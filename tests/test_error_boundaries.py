@@ -8,19 +8,22 @@ import pytest
 from kanamemory.ai_ui import AIUIMixin
 from kanamemory.tutor_ui import TutorUIMixin
 from kanamemory.material_study_ui import MaterialStudyUIMixin
+from support import material_support as _ms
+from support import tutor_support as _ts
 
 
 def test_tutor_audio_draft_failure_keeps_previous_answer_and_allows_retry():
     draft = {"answer": "途中"}
     service = SimpleNamespace(save_draft=Mock(side_effect=OSError("private path")))
     app = SimpleNamespace(page="tutor_question", _page_token=1,
-        _tutor_current={"id": "row", "question": {"kind": "vocab_audio_meaning", "audio_text": "手紙"}},
-        _tutor_answer_state=draft, _tutor_status=SimpleNamespace(text=""),
         tutor_store=lambda: service, platform=SimpleNamespace(play=AsyncMock()),
         loop=SimpleNamespace(create_task=asyncio.run))
+    _ts.set_current(app, {"id": "row", "question": {"kind": "vocab_audio_meaning", "audio_text": "手紙"}})
+    _ts.set_answer_state(app, draft)
+    _ts.set_status(app, SimpleNamespace(text=""))
     TutorUIMixin.play_tutor_prompt(app, row_id="row")
-    assert draft == {"answer": "途中"} and "语音已播放" in app._tutor_status.text
-    assert "未保存" in app._tutor_status.text
+    assert draft == {"answer": "途中"} and "语音已播放" in _ts.status(app).text
+    assert "未保存" in _ts.status(app).text
     service.save_draft.side_effect = None
     TutorUIMixin.play_tutor_prompt(app, row_id="row")
     assert draft == {"answer": "途中", "audio_ok": True}
@@ -68,7 +71,7 @@ def test_material_import_failed_save_retains_input_and_does_not_claim_import(mon
         save_ai_form=Mock(side_effect=OSError("private storage") if raises else None, return_value=False))
     asyncio.run(MaterialStudyUIMixin.read_material_file(app))
     assert app._ai_form_fields["source_text"].value == "教室。"
-    assert not app._material_file_busy and not origin.called
+    assert not _ms.file_busy(app) and not origin.called
     assert "保存未完成" in app._ai_form_status.text if raises else app._ai_form_status.text == "precise rejection"
 
 
@@ -109,12 +112,15 @@ def test_feedback_failure_status_survives_final_render_without_resending(monkeyp
 def test_tutor_saved_reply_is_not_cancelled_when_render_fails():
     service = SimpleNamespace(finish_request=Mock(return_value=True), cancel_request=Mock())
     context = {'context_fingerprint': 'same'}
-    app = SimpleNamespace(page='tutor_loading', _page_token=1, _tutor_request_id='request', _tutor_busy=True,
-        _tutor_loading_status=SimpleNamespace(text=''), tutor_store=lambda: service,
+    app = SimpleNamespace(page='tutor_loading', _page_token=1,
+        tutor_store=lambda: service,
         tutor_client=lambda: SimpleNamespace(tutor=Mock(return_value={})), _tutor_context=lambda: context,
         _tutor_accept_response=Mock(side_effect=RuntimeError('render')))
+    _ts.set_request_id(app, 'request')
+    _ts.set_busy(app, True)
+    _ts.set_loading_status(app, SimpleNamespace(text=''))
     asyncio.run(TutorUIMixin._run_tutor_request(app, {'request_id': 'request'}, context,
         'same', 'fingerprint', 1, 'ask', 'question', {}))
     service.finish_request.assert_called_once()
     service.cancel_request.assert_not_called()
-    assert not app._tutor_busy and '回复已保存' in app._tutor_loading_status.text
+    assert not _ts.busy(app) and '回复已保存' in _ts.loading_status(app).text

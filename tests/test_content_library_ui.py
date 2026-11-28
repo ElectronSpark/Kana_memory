@@ -546,3 +546,50 @@ def test_after_a_core_pack_was_removed_and_the_app_started_again_no_change_is_pe
     LearningUIMixin.show_settings_hub.__wrapped__(app)
     app.show_content_libraries()
     assert library_ui.PENDING_NOTE not in text_of(app.body) and library_ui.RESTART_NOW not in _buttons(app)
+
+
+def test_leaving_precheck_via_back_navigation_or_exit_discards_staging(library_app):
+    from types import MethodType
+    from kanamemory.app import KanaMemory
+    from support.fake_ui import View
+
+    app = library_app
+    app.title_label = View()
+    app.subtitle_label = View()
+    app.content_slot = View()
+    app._paint_handle = None
+    app._ink_revision = 0
+    app._audio_serial = 0
+    app._active_stroke = None
+    app._checkpoint = lambda: True
+    app._sync_back_handler = lambda: None
+    app.show_content_libraries()
+
+    # 1) Leaving precheck by navigating to another screen (real KanaMemory.screen) discards staging immediately.
+    asyncio.run(app.add_content_library())
+    assert app.page == "content_library_precheck"
+    staging_nav = app._content_library_inspection.staging
+    assert staging_nav.is_dir()
+    KanaMemory.screen(app, "settings", "设置")
+    assert not staging_nav.exists() and app._content_library_inspection is None
+
+    # 2) Leaving precheck via native Back discards staging without needing show_content_libraries().
+    app.show_content_libraries()
+    asyncio.run(app.add_content_library())
+    assert app.page == "content_library_precheck"
+    staging_back = app._content_library_inspection.staging
+    assert staging_back.is_dir()
+    app._go_back_navigate = MethodType(KanaMemory._go_back_navigate, app)
+    app._go_back_navigate()
+    assert not staging_back.exists() and app._content_library_inspection is None
+
+    # 3) Closing the app while on precheck discards staging in on_exit().
+    app.show_content_libraries()
+    asyncio.run(app.add_content_library())
+    assert app.page == "content_library_precheck"
+    staging_exit = app._content_library_inspection.staging
+    assert staging_exit.is_dir()
+    app.platform.close = lambda: None
+    app.repo.close = lambda: None
+    assert KanaMemory.on_exit(app) is True
+    assert not staging_exit.exists() and app._content_library_inspection is None

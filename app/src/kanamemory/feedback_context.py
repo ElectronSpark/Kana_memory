@@ -414,11 +414,15 @@ def _capture_content(c, app, page, key):
         item = c.attr(app, "_learning_detail_item", "content/current_learning_item")
         if isinstance(item, Mapping) and item.get("id") == identity:
             result["learning_item"] = c.copy(item, "content/current_learning_item")
+    example_page = c.attr(app, "_example_page", "content/example_page", _MISSING)
+    ep = example_page if example_page is not _MISSING and example_page is not None else None
     if page == "example_detail":
-        result["example_selection"] = c.copy(c.attr(app, "_example_detail_state", "content/example_selection"), "content/example_selection")
+        sel = ep.detail_state if ep is not None else c.attr(app, "_example_detail_state", "content/example_selection")
+        result["example_selection"] = c.copy(sel, "content/example_selection")
     if page == "example_editor":
-        for name in ("_example_editor_target", "_example_editor_existing"):
-            result[name.removeprefix("_")] = c.copy(c.attr(app, name, "content/" + name), "content/" + name)
+        for name, ep_attr in (("_example_editor_target", "editor_target"), ("_example_editor_existing", "editor_existing")):
+            raw_val = getattr(ep, ep_attr) if ep is not None else c.attr(app, name, "content/" + name)
+            result[name.removeprefix("_")] = c.copy(raw_val, "content/" + name)
         result["target_id"] = result.get("example_editor_target")
     if page == "words":
         words = c.attr(app, "current_words", "content/visible_words", ())
@@ -431,8 +435,12 @@ def _capture_content(c, app, page, key):
         "example_library": ("example_query",), "example_picker": ("example_target_query",),
         "cards": ("card_query", "card_state", "card_kind", "card_research"),
     }
+    ep_controls = {"example_query": "library_query_control", "example_target_query": "target_query_control"}
     for name in control_fields.get(page, ()):
-        control = c.attr(app, name, "content/filter_values/" + name)
+        if ep is not None and name in ep_controls:
+            control = getattr(ep, ep_controls[name])
+        else:
+            control = c.attr(app, name, "content/filter_values/" + name)
         value = c.attr(control, "value", "content/filter_values/" + name)
         result.setdefault("filter_values", {})[name] = c.copy(value, "content/filter_values/" + name)
     # The exact composed plans in fragments take precedence over any newly

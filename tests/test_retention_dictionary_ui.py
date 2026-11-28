@@ -6,6 +6,7 @@ from support.app_fixtures import setup_app
 from support.learning_fixtures import click
 from support.fake_ui import text_of
 from support.retention_dictionary_support import prepare
+from support import retention_support as _rs
 
 
 def test_dictionary_sense_is_available_from_normal_scope_and_preserves_result(ai_app):
@@ -16,7 +17,7 @@ def test_dictionary_sense_is_available_from_normal_scope_and_preserves_result(ai
     app.show_diagnostic_scope(scope_ids=[item['id']])
     click(app, '开始检查')
     assert app.page == 'diagnostic_question'
-    context = app._diagnostic_context
+    context = _rs.diagnostic_context(app)
     assert context['row']['question']['target_id'] == item['id']
     app.submit_diagnostic(context, context['row']['question']['answer'])
     assert app.page == 'diagnostic_feedback' and '✓' in text_of(app.body)

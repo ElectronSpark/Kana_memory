@@ -412,11 +412,48 @@ class ContentLibraryService:
         finished = self._delete_pending(registry)
         if finished:
             registry, changed = rules.with_pending_delete(registry, drop=finished), True
+        self._cleanup_orphaned_temp_entries()
         if changed:
             registry = self._write(registry)
         elif loaded != registry:
             self.write_mirror(registry)
         return {"root_mismatch": self.root_mismatch(), "pending_restart": rules.pending_restart(registry)}
+
+    def _cleanup_orphaned_temp_entries(self):
+        """Remove leftover .incoming-*/.mirror-*.json and <lib>/.new-* left by a killed process.
+
+        Called only from startup_sync(), when no import or install is running in this process.
+        Never touches active layers, .index folders, or symlinks.
+        """
+        if not self.root.is_dir() or self.root.is_symlink():
+            return
+        reading = {
+            Path(directory).resolve()
+            for layer in content_pack.library_layers()
+            if (directory := getattr(layer, "directory", None)) is not None
+        }
+        try:
+            root_entries = list(self.root.iterdir())
+        except OSError:
+            return
+        for child in root_entries:
+            try:
+                if child.is_symlink():
+                    continue
+                if child.name.startswith(".incoming-") and child.is_dir():
+                    _remove_tree(self.root, child)
+                elif child.name.startswith(".mirror-") and child.name.endswith(".json") and child.is_file():
+                    child.unlink(missing_ok=True)
+                elif child.is_dir() and not child.name.startswith("."):
+                    for sub in child.iterdir():
+                        if (sub.name.startswith(".new-") and sub.is_dir() and not sub.is_symlink()
+                                and sub.resolve() not in reading):
+                            try:
+                                _remove_tree(self.root, sub)
+                            except (OSError, ValueError):
+                                continue
+            except (OSError, ValueError):
+                continue
 
     def _passes_recheck(self, entry):
         """A damaged library's files pass the startup checks again (manifest, sizes, teaching checksums).
@@ -468,7 +505,11 @@ class ContentLibraryService:
             return
         keep = (self.root / entry["path"]).resolve()
         # A folder this process still reads (parts of its documents are read on demand) waits for a later start.
-        reading = {layer.directory.resolve() for layer in content_pack.library_layers()}
+        reading = {
+            Path(directory).resolve()
+            for layer in content_pack.library_layers()
+            if (directory := getattr(layer, "directory", None)) is not None
+        }
         for child in parent.iterdir():
             if (child.is_dir() and not child.is_symlink() and child.resolve() != keep
                     and child.resolve() not in reading and not child.name.startswith(".")):
@@ -941,7 +982,8 @@ class ContentLibraryService:
                 _remove_tree(self.root, prepared.target)
                 raise ValueError("内容库设置在安装期间有了变化，请重新添加这个内容库文件。")
             entry = prepared.entry
-            self._manifests.pop((entry["library_id"], entry["content_sha256"]), None)
+            for key in [k for k in self._manifests if k[0] == entry["library_id"]]:
+                self._manifests.pop(key, None)
             self._write(prepared.registry)
             self._clear_bundled_notice()
             return entry

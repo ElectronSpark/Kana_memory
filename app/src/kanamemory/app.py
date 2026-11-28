@@ -65,6 +65,10 @@ from .learning_store import LearningStore
 from .study_path_runtime import StudyPathRuntimeMixin, current_route_next
 from . import home_counts
 from . import kana_practice_runtime as _kana_rt
+from . import retention_runtime as _ret_rt
+from . import example_runtime as _example_rt
+from . import material_runtime as _mat_rt
+from . import tutor_runtime as _tutor_rt
 from .kana_practice.model import KanaStepKind
 from .home_counts import practice_header
 from .kana_learning_intro import should_introduce
@@ -114,20 +118,20 @@ PAGE_BINDINGS = {
     "learning_feedback_detail": ["_course_answer"],
     "ai_service": ["ai_model_input", "ai_tutor_model_input", "ai_connection_label"],
     "material_budget_settings": ['_material_budget_config', '_material_budget_fields', '_material_budget_status'],
-    "tutor_question": "_tutor_current _tutor_answer_input _tutor_answer_state _tutor_status _learning_pitch_context".split(),
-    "tutor_feedback": ["_tutor_current"],
-    "tutor_chat": "_tutor_chat_origin _tutor_chat_input _tutor_chat_status".split(),
-    "tutor_loading": ["_tutor_loading_status"],
+    "tutor_question": ["_tutor_page", "_learning_pitch_context"],
+    "tutor_feedback": ["_tutor_page"],
+    "tutor_chat": ["_tutor_page"],
+    "tutor_loading": ["_tutor_page"],
     "ai_form": "_ai_form_context _ai_form_fields _ai_form_status _ai_generate_button _ai_cancel_button _ai_connection_slot _ai_source_scope_label".split(),
-    "material_selection": ["_material_selection_context"],
+    "material_selection": ["_material_page"],
     "ai_target_picker": ["_ai_target_query"],
     "ai_proposal": "_ai_proposal_id _ai_review_controls".split(),
     "material_task": ["_material_task_id"],
-    "material_study": ["_material_study_id"],
-    "material_enrollment": ["_material_enrollment"],
-    "material_reference_source": ["_material_reference_owner", "_material_reference_save"],
-    "material_reference_claim": ["_material_reference_owner", "_material_reference_save"],
-    "material_senses": ["_material_sense_owner"],
+    "material_study": ["_material_page"],
+    "material_enrollment": ["_material_page"],
+    "material_reference_source": ["_material_page"],
+    "material_reference_claim": ["_material_page"],
+    "material_senses": ["_material_page"],
     "ai_question_preview": ["_ai_question_preview"],
     "ai_question": "_ai_current _ai_answer_input _ai_question_status".split(),
     "ai_feedback": ["_ai_current"],
@@ -136,13 +140,13 @@ PAGE_BINDINGS = {
     "study_reference": ["_study_reference_entry_id"],
     "session_wait": "_kana_session _review_wait_status _review_wait_button".split(),
     "study_path_add": ("_study_add",),
-    "example_detail": ["_example_detail_state"],
-    "item_examples": ["_item_examples_state"],
-    "example_editor": "_example_editor_target _example_editor_existing _example_editor_fields _example_editor_preview".split(),
-    "example_picker": ["example_target_query"],
-    "example_library": ["example_query"],
-    "lexical_example_library": ["lexical_example_query", "lexical_example_state", "_lexical_example_library_state"],
-    "example_exchange": ["_example_json_input", "_example_import_preview"],
+    "example_detail": ["_example_page"],
+    "item_examples": ["_example_page"],
+    "example_editor": ["_example_page"],
+    "example_picker": ["_example_page"],
+    "example_library": ["_example_page"],
+    "lexical_example_library": ["_example_page"],
+    "example_exchange": ["_example_page"],
     "learning_library": ["learning_library_query", "learning_library_category", "_library_family"],
     "home": ("_study_home",),
     "kana": ["kana_filter", "kana_grid"],
@@ -153,10 +157,10 @@ PAGE_BINDINGS = {
     "cards": "card_query card_state_picker card_kind_picker card_research_switch card_results card_page_label card_offset card_previous_button card_next_button".split(),
     "word_question": ["_kana_session", "word_answer_label", "_word_converter"],
     "romaji_tool": ["_romaji_tool_context"],
-    "diagnostic_scope": ["_diagnostic_scope"],
-    "diagnostic_question": ["_diagnostic_context"],
-    "diagnostic_feedback": ["_diagnostic_context"],
-    "diagnostic_dialogue": ["_diagnostic_context", "_diagnostic_dialogue"],
+    "diagnostic_scope": ["_retention_page"],
+    "diagnostic_question": ["_retention_page"],
+    "diagnostic_feedback": ["_retention_page"],
+    "diagnostic_dialogue": ["_retention_page"],
     "question": "_kana_session romaji_input word_romaji_choices word_romaji_position word_romaji_current word_romaji_parts_label word_romaji_answer_label word_romaji_submit word_romaji_delete".split(),
 }
 
@@ -358,6 +362,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return False
         self._backup_closing = True
         KanaMemory.clear_ai_secret_input(self)
+        KanaMemory._discard_content_library_inspection(self)
         KanaMemory.cancel_ai_generation(self, shutdown=True)
         KanaMemory.cancel_tutor_request(self, navigate=False)
         KanaMemory._cancel_review_wait(self)
@@ -402,9 +407,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self._draft_unsaved_back = False
         if getattr(self, "page", None) == "ai_service" and name != "ai_service":
             KanaMemory.clear_ai_secret_input(self)
+        if getattr(self, "page", None) == "content_library_precheck" and name != "content_library_precheck":
+            KanaMemory._discard_content_library_inspection(self)
         if name != getattr(self, "page", None):
             KanaMemory.cancel_ai_generation(self, navigation=True)
-            if getattr(self, "page", None) == "tutor_loading" and getattr(self, "_tutor_busy", False):
+            if getattr(self, "page", None) == "tutor_loading" and _tutor_rt.busy(self):
                 KanaMemory.cancel_tutor_request(self, navigate=False)
         KanaMemory._cancel_review_wait(self)
         self.platform.stop()
@@ -459,8 +466,6 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         bindings["_practice_context"] = getattr(self, "_practice_context", False)
         if self.page in {"learning_wait", "kana_intro_wait"}:
             bindings["_learning_wait_due"] = getattr(self, "_learning_wait_due", None)
-        if self.page == 'example_library':
-            bindings['_example_library_state'] = getattr(self, '_example_library_state', ('', 0))
         from .personal_content_refresh import generation
         return PageState(self._view_key, self.page, self.title_label.text,
                          self.content_slot.children[0], bindings, self._page_scroll,
@@ -572,6 +577,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return self.diagnostic_back()
         if self.page == "ai_service":
             KanaMemory.clear_ai_secret_input(self)
+        if self.page == "content_library_precheck":
+            KanaMemory._discard_content_library_inspection(self)
         if self.page in TUTOR_PAGES:
             return KanaMemory.tutor_back(self)
         if self.page in AI_PRACTICE_PAGES:
@@ -630,10 +637,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return True
         if self.page in DIAGNOSTIC_RUNNING:
-            if self.page == 'diagnostic_dialogue':
-                self.show_diagnostic_dialogue(self._diagnostic_context['episode'], self._diagnostic_context['row']['id'])
-            else:
-                self.continue_diagnostic(self._diagnostic_context['episode'])
+            _ret_rt.restore_running_page(self)
             return True
         KanaMemory._update_chrome(self)
         self.title_label.text = previous.title
@@ -675,14 +679,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         elif self.page == "material_tasks":
             self.show_material_tasks()
         elif self.page == "material_study":
-            self.show_material_study(self._material_study_id)
+            _mat_rt.restore_material_study(self)
         elif self.page == "settings":
             self.settings_message.text = self.service_message
             self.refresh_model_ui()
         elif self.page == "ai_proposal":
             self._render_ai_proposal(self._ai_proposal_id)
         elif self.page == "example_detail":
-            self._render_example_detail(*self._example_detail_state)
+            _example_rt.restore_example_detail(self)
         elif self.page == "study_path_add":
             self._rebase_study_selection()
         elif self.page in {"learning_wait", "kana_intro_wait"}:
@@ -1324,7 +1328,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.entry_card(ui.label("学习概况", size=14, color=MUTED, bold=True),
                             showing.stats_label),
             ui.button("针对性练习 · 问 AI", self.show_tutor_center, multiline=True),
-            ui.button("继续掌握检查" if isinstance(self.store.get_setting('retention_active_v2', None), str) else "检查掌握情况", self.show_retention_check_center, multiline=True),
+            ui.button("继续掌握检查" if _ret_rt.has_active_diagnostic(self) else "检查掌握情况", self.show_retention_check_center, multiline=True),
             ui.button("学习记录", self.show_progress, multiline=True),
         )
         KanaMemory._arm_home_review_refresh(self)

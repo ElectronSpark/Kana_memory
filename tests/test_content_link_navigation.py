@@ -5,7 +5,9 @@ from pathlib import Path
 import sys
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
+from support import example_support as _es
 from support import kana_support as _ks
+from support import retention_support as _rs
 
 ROOT = Path(__file__).resolve().parents[1]
 from kanamemory import app as app_module
@@ -102,12 +104,12 @@ def test_normal_back_rebuilds_current_content_before_mounting_retained_widgets(m
     from kanamemory import personal_content_refresh
     value = state(page="kana_detail")
     previous = PageState(("show_example_detail", "example"), "example_detail", "", object(),
-                         {"_example_detail_state": ("example", None)})
+                         _es.detail_bindings(("example", None)))
     value.back_stack.pages.append(previous)
     refresh = Mock(return_value=True)
     monkeypatch.setattr(personal_content_refresh, "refresh_return", refresh)
     assert KanaMemory.go_back(value)
-    assert value._example_detail_state == ("example", None)
+    assert _es.detail_state(value) == ("example", None)
     refresh.assert_called_once_with(value, previous)
     value.content_slot.add.assert_not_called()
     value._checkpoint.assert_not_called()
@@ -117,7 +119,7 @@ def test_normal_back_rebuilds_diagnostic_without_mounting_stale_page():
     value = state(page="kana_detail")
     context = {"episode": "saved-episode"}
     value.back_stack.pages.append(PageState(("diagnostic_question", None), "diagnostic_question", "",
-        object(), {"_diagnostic_context": context}))
+        object(), _rs.diagnostic_bindings(context=context)))
     value.continue_diagnostic = Mock()
     assert KanaMemory.go_back(value)
     value.continue_diagnostic.assert_called_once_with("saved-episode")

@@ -291,7 +291,8 @@ class ContentLibraryUIMixin:
 
     def _discard_content_library_inspection(self):
         inspection = getattr(self, "_content_library_inspection", None)
-        self._content_library_differences = None
+        if getattr(self, "_content_library_differences", None) is not None:
+            self._content_library_differences = None
         if inspection is not None:
             self._content_library_inspection = None
             self.content_library_service().discard(inspection)

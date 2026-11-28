@@ -9,6 +9,7 @@ from kanamemory import diagnostic_events, request_outcome
 from kanamemory.retention_ai_ui import DiagnosticAIUIMixin
 from kanamemory.retention_scope_ui import ScopeUIMixin
 from kanamemory.retention_dialogue_ui import DiagnosticDialogueUIMixin
+from support import retention_support as _rs
 
 
 @pytest.mark.parametrize("failure", ["request", "save", "cancel"])
@@ -42,10 +43,12 @@ def test_cancelled_diagnostic_releases_own_ui_without_touching_new_page(monkeypa
         "send": SimpleNamespace(enabled=False), "status": SimpleNamespace(text="original"), "form": {"id": "form"}}
     context["context"] = {"status": context["status"]}
     page = {"plan": "diagnostic_scope", "scope": "diagnostic_scope", "mid": "diagnostic_feedback", "dialogue": "diagnostic_dialogue"}[kind]
-    app = SimpleNamespace(page="home" if late else page, _diagnostic_scope=context,
-        _diagnostic_context=context, _diagnostic_dialogue=context,
+    app = SimpleNamespace(page="home" if late else page,
         diagnostic_ai=lambda: service, scope_ai=lambda: service, diagnostic_dialogue=lambda: service,
         _show_diagnostic_mid=Mock())
+    _rs.set_diagnostic_scope(app, context)
+    _rs.set_diagnostic_context(app, context)
+    _rs.set_diagnostic_dialogue(app, context)
     job = {"id": "job", "request": {"mode": "ask"}}
     if kind == "plan":
         coroutine = DiagnosticAIUIMixin._run_diagnostic_ai(app, context, job, {}, object(), "token")

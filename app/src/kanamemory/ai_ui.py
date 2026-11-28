@@ -15,6 +15,7 @@ from .tutor_ui import TutorUIMixin
 from .retention_check_ui import RetentionCheckUIMixin
 from .material_study_ui import MaterialStudyUIMixin
 from .material_reference_ui import MaterialReferenceUIMixin
+from . import material_runtime as _mat_rt
 from .ai_ui_state import AI_FORM_SETTING, AI_PREVIEW_SETTING
 from .navigation import page_view
 from .question_instruction_ui import instruction_widgets
@@ -712,7 +713,7 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             return
         if self.page != "ai_form" or getattr(self, "_ai_request_operation", None) is not None:
             return
-        if getattr(self, "_material_file_busy", False):
+        if _mat_rt.file_busy(self):
             self._ai_form_status.text = "请先完成文本文件导入。"
             return
         try:
@@ -1233,7 +1234,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         except ValueError as exc:
             self.alert(str(exc))
             return
-        self._example_cache_key = None
+        from . import example_runtime as _example_rt
+        _example_rt.invalidate_cache(self)
         self._render_ai_proposal(self._ai_proposal_id)
 
     def activate_ai_material_references(self, proposal_id, reference_ids):
@@ -1245,7 +1247,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         except ValueError as exc:
             self.alert(str(exc))
             return
-        self._example_cache_key = None
+        from . import example_runtime as _example_rt
+        _example_rt.invalidate_cache(self)
         self._render_ai_proposal(proposal_id)
 
     def enroll_ai_item(self, item_id):

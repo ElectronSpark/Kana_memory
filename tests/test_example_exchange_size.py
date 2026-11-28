@@ -11,6 +11,7 @@ from kanamemory.example_store import (
 )
 from kanamemory.learning_content import learning_items
 from kanamemory.example_ui import ExampleUIMixin
+from support import example_support as _es
 from support.example_store_support import snapshot
 from support.learning_store_fixtures import stores, item, question, START
 
@@ -75,9 +76,10 @@ def test_ui_exports_compact_and_reads_the_full_legacy_pretty_file(complete_mater
     app = SimpleNamespace(
         example_store=lambda: SimpleNamespace(export_pack=lambda: pack),
         platform=SimpleNamespace(export_backup=export_backup, import_backup=import_backup),
-        alert=Mock(), _page_token=1, _example_json_input=SimpleNamespace(value=""),
+        alert=Mock(), _page_token=1,
         preview_example_import=Mock(),
     )
+    _es.set_json_input(app, SimpleNamespace(value=""))
     # The platform stubs complete without I/O. Drive the coroutine directly;
     # Windows' event-loop socketpair is unavailable in restricted test hosts.
     with pytest.raises(StopIteration):
@@ -86,7 +88,7 @@ def test_ui_exports_compact_and_reads_the_full_legacy_pretty_file(complete_mater
     assert json.loads(captured[0]) == pack
     with pytest.raises(StopIteration):
         ExampleUIMixin.read_examples(app).send(None)
-    assert app._example_json_input.value == pretty.decode("utf-8")
+    assert _es.json_input(app).value == pretty.decode("utf-8")
     app.preview_example_import.assert_called_once()
     app.alert.assert_called_once_with('已导出例句与关联。')
 

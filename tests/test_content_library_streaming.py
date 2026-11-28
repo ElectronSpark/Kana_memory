@@ -277,3 +277,37 @@ def test_the_desktop_copies_a_picked_file_in_blocks_and_names_it(world, tmp_path
             writes.append(len(block))
     assert platform_desktop.copy_library_file(path, Sink(), block=1000) == path.name
     assert sum(writes) == len(data) and max(writes) == 1000
+
+
+def test_startup_sync_cleans_orphaned_temp_folders_and_keeps_installed_files(world):
+    entry, _registry, tree = _installed_v1(world)
+    content_pack.clear_cache()
+    # Simulate folders/files left behind by a killed import/install/mirror write.
+    orphan_incoming = world.root / ".incoming-killed123"
+    (orphan_incoming / "pack").mkdir(parents=True)
+    (orphan_incoming / "pack" / "teaching.sqlite3").write_bytes(b"orphaned payload")
+    orphan_mirror = world.root / ".mirror-killed123.json"
+    orphan_mirror.write_text("{}", encoding="utf-8")
+    orphan_new = world.root / "author.n3" / ".new-killed123"
+    orphan_new.mkdir(parents=True)
+    (orphan_new / "manifest.json").write_text("{}", encoding="utf-8")
+    # Existing .index files inside the active version directory must stay intact.
+    assert any(k.startswith(".index/") for k in tree)
+
+    world.service.startup_sync()
+
+    assert not orphan_incoming.exists()
+    assert not orphan_mirror.exists()
+    assert not orphan_new.exists()
+    assert (world.root / rules.MIRROR_FILE).is_file()
+    assert _tree(world.root / entry["path"]) == tree
+
+
+def test_commit_install_evicts_superseded_manifest_cache_entry(world):
+    entry_v1, _registry, _tree_v1 = _installed_v1(world)
+    assert world.service.installed_manifest(entry_v1) is not None
+    old_key = (entry_v1["library_id"], entry_v1["content_sha256"])
+    assert old_key in world.service._manifests
+    entry_v2 = _install(world.service, _v2())
+    assert entry_v2["content_sha256"] != entry_v1["content_sha256"]
+    assert old_key not in world.service._manifests

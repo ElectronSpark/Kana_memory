@@ -1,0 +1,407 @@
+"""Headless application service for material study, references and share inbox (design 13, S7.3).
+
+Imports neither Toga nor ui_components nor app. Store-backed workflows live here
+so UI mixins hold zero store access and zero direct app state.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
+
+from .. import (
+    material_eligibility,
+    material_input,
+    material_pretest,
+    material_qualification,
+    material_reference,
+    material_senses,
+)
+from ..ai_ui_state import AI_FORM_SETTING
+from ..diagnostic_events import record_error
+from ..draft_debounce import is_database_locked, persist_with_lock_notice
+from ..material_admission import MaterialAdmissionStore
+from ..material_share import MaterialShareStore
+from ..material_study import MaterialStudyStore
+from . import display
+from .model import EnrollmentActionModel, MaterialActionsModel
+
+
+def classify_selection_lock(error: Exception) -> bool:
+    """A lock timeout on an explicit material selection/admission save."""
+    if not is_database_locked(error):
+        return False
+    record_error("material_selection", "save", error)
+    return True
+
+
+def classify_reference_commit_lock(error: Exception) -> bool:
+    """A lock timeout on a reference source or claim commit."""
+    if not is_database_locked(error):
+        return False
+    record_error("material_reference_draft", "commit", error)
+    return True
+
+
+def record_material_input_error(phase: str, error: Exception) -> None:
+    record_error("material_input", phase, error)
+
+
+@dataclass(frozen=True)
+class ActionsSummary:
+    model: MaterialActionsModel
+    extension: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class ReferencesOverview:
+    proposal: dict[str, Any]
+    latest: dict[str, Any]
+    sources: list[dict[str, Any]]
+    claim_rows: list[dict[str, Any]]
+    has_sense_options: bool
+
+
+@dataclass(frozen=True)
+class ReferenceClaimLoaded:
+    expected: dict[str, Any]
+    claim: dict[str, Any]
+    draft_key: str
+    draft: dict[str, Any]
+    sources: list[dict[str, Any]]
+    old: dict[str, Any] | None
+    check_items: dict[str, str]
+    model_note: str | None
+
+
+class MaterialAppService:
+    """Coordinates store operations for material study, references and share inbox."""
+
+    def __init__(self, store, learning_store=None, *, repo=None, example_store_getter=None):
+        self.store = store
+        self.learning_store = learning_store
+        self.repo = repo
+        self._example_store_getter = example_store_getter
+
+    def _examples(self):
+        return self._example_store_getter() if callable(self._example_store_getter) else self._example_store_getter
+
+    def study_store(self) -> MaterialStudyStore:
+        return MaterialStudyStore(self.store, self.learning_store, repo=self.repo, examples=self._examples())
+
+    def share_store(self) -> MaterialShareStore:
+        return MaterialShareStore(self.store)
+
+    def reference_store(self) -> material_reference.MaterialReferenceStore:
+        return material_reference.MaterialReferenceStore(self.store)
+
+    def sense_store(self) -> material_senses.MaterialSenseStore:
+        return material_senses.MaterialSenseStore(self.store, repo=self.repo)
+
+    def admission_store(self) -> MaterialAdmissionStore:
+        return MaterialAdmissionStore(self.study_store())
+
+    # --- Share inbox -------------------------------------------------------------------------------------
+
+    def ingest_shared_materials(self, incoming) -> list[str]:
+        return self.share_store().ingest(incoming)
+
+    def list_active_shared_materials(self) -> list[dict[str, Any]]:
+        return [row for row in self.share_store().list() if row["status"] != "discarded"]
+
+    def discard_shared_material(self, identity: str) -> None:
+        self.share_store().discard(identity)
+
+    # --- Input selection & UTF-8 file import -------------------------------------------------------------
+
+    def selection_scope_caption(self, text: str, *, draft_key: str) -> str:
+        try:
+            selection = material_input.current_selection(self.store, text, draft_key=draft_key)
+            return display.selection_scope_caption(text, selection, material_input.selected_text(selection))
+        except ValueError as exc:
+            return str(exc)
+
+    def validate_full_selection(self, text: str) -> dict[str, Any]:
+        return material_input.select_ranges(text, [(0, len(text))])
+
+    def current_selection_or_empty(self, text: str, *, draft_key: str) -> dict[str, Any]:
+        try:
+            return material_input.current_selection(self.store, text, draft_key=draft_key)
+        except ValueError:
+            return {"spans": []}
+
+    def paragraph_ranges(self, text: str) -> list[tuple[int, int]]:
+        return material_input.paragraph_ranges(text)
+
+    def save_selection(
+        self,
+        draft_key: str,
+        *,
+        expected_text: str,
+        full_selection: dict[str, Any],
+        chosen_ranges: list[tuple[int, int]] | None,
+    ) -> None:
+        current = (
+            self.store.get_setting(AI_FORM_SETTING, {})
+            .get("drafts", {})
+            .get(draft_key, {})
+            .get("source_text")
+        )
+        if current != expected_text:
+            raise ValueError("原文已修改，请返回重新选择。")
+        selected = (
+            full_selection
+            if chosen_ranges is None
+            else material_input.select_ranges(expected_text, chosen_ranges)
+        )
+        self.store.set_setting(material_input.selection_key(draft_key), selected)
+
+    def decode_material_text(self, data: bytes) -> str:
+        return material_input.decode_text(data)
+
+    def save_material_origin(self, text: str, origin: str) -> None:
+        material_input.save_origin(self.store, text, origin)
+
+    # --- Material study, pretest & enrollment ------------------------------------------------------------
+
+    def actions_summary(self, identity: str, *, diagnostics) -> ActionsSummary | None:
+        study = self.study_store()
+        try:
+            targets = study.teaching_targets(identity)
+            checks = material_eligibility.pretest_targets(
+                self.store, identity, repo=self.repo, examples=self._examples()
+            )
+        except ValueError:
+            return None
+        has_sense_options = bool(self.sense_store().options(identity))
+        if not targets and not checks:
+            return ActionsSummary(
+                model=display.build_material_actions_model(
+                    has_sense_options=has_sense_options,
+                    has_targets=False,
+                    check_count=0,
+                    has_state=False,
+                    episode=None,
+                    extension_count=0,
+                    extra_check_count=0,
+                ),
+                extension=None,
+            )
+        state = study.get(identity)
+        receipt = material_pretest.get(self.store, identity) or state
+        episode = diagnostics.get(receipt["diagnostic_id"]) if receipt and receipt.get("diagnostic_id") else None
+        extension = study.extension_preview(identity) if (targets and state) else None
+        extra_count = len(material_pretest.added_targets(study, identity)) if receipt else 0
+        model = display.build_material_actions_model(
+            has_sense_options=has_sense_options,
+            has_targets=bool(targets),
+            check_count=len(checks),
+            has_state=bool(state),
+            episode=episode,
+            extension_count=len(extension["added_target_ids"]) if extension else 0,
+            extra_check_count=extra_count,
+        )
+        return ActionsSummary(model=model, extension=extension)
+
+    def extend_study(self, identity: str, extension: dict[str, Any]) -> None:
+        self.study_store().extend(identity, extension)
+
+    def candidate_fact(self, identity: str, target_id: str) -> dict[str, Any] | None:
+        items = material_qualification.targets(
+            self.store, identity, repo=self.repo, examples=self._examples()
+        )
+        return next((item for item in items if item["id"] == target_id), None)
+
+    def verify_candidate_reading(self, identity: str, target_id: str, expected_reading: str) -> str | None:
+        items = material_qualification.targets(
+            self.store, identity, repo=self.repo, examples=self._examples()
+        )
+        current = next(
+            (row for row in items if row["id"] == target_id and row["reading"] == expected_reading),
+            None,
+        )
+        return current["reading"] if current else None
+
+    def enrollment_action(self, identity: str, *, workflow) -> EnrollmentActionModel:
+        study = self.study_store()
+        ready = study.enrollment_readiness(identity)
+        state = study.get(identity)
+        same_targets = state is None or set(ready["target_ids"]) <= set(state["target_ids"])
+        if ready["ready"] and same_targets:
+            return display.classify_enrollment_action(ready, state)
+        if any(row.get("reason") == "not_retained" for row in ready["blocked"]):
+            job = workflow.get(identity)
+            return display.classify_enrollment_action(ready, state, proposal_id=job["proposal_id"])
+        has_admission = any(row["abilities"] for row in MaterialAdmissionStore(study).options(identity))
+        return display.classify_enrollment_action(ready, state, has_admission_options=has_admission)
+
+    def admission_options(self, identity: str) -> list[dict[str, Any]]:
+        return self.admission_store().options(identity)
+
+    def preview_ability_admission(self, identity: str, selected: dict[str, list[str]]) -> dict[str, Any]:
+        return self.admission_store().preview(identity, selected)
+
+    def enroll_ability_admission(self, preview: dict[str, Any]) -> None:
+        self.admission_store().enroll(preview)
+
+    def start_pretest(self, identity: str, enabled_kinds, *, append: bool = False) -> dict[str, Any]:
+        return self.study_store().start_pretest(identity, enabled_kinds, append=append)
+
+    def present_or_revision(self, identity: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        study = self.study_store()
+        try:
+            return study.present(identity), None, None
+        except ValueError as exc:
+            try:
+                revised = study.lesson_revision_preview(identity)
+            except ValueError:
+                revised = None
+            return None, revised, str(exc)
+
+    def refresh_lesson(self, identity: str, revised: dict[str, Any]) -> None:
+        self.study_store().refresh_lesson(identity, revised)
+
+    def is_current_lesson(self, identity: str, item_id: str) -> bool:
+        current = self.study_store().get(identity)
+        pending = (
+            next((row for row in current["lessons"] if row["completed_at"] is None), None)
+            if current
+            else None
+        )
+        return pending is not None and pending["item"]["id"] == item_id
+
+    def record_lesson_tts(self, identity: str) -> None:
+        self.study_store().present(identity, surface="tts")
+
+    def advance_lesson(self, identity: str, item_id: str) -> None:
+        self.study_store().advance(identity, item_id)
+
+    def load_enrollment_form(self, identity: str) -> tuple[dict[str, Any], list[tuple[dict[str, Any], bool, frozenset[str]]]]:
+        study = self.study_store()
+        preview = study.enrollment_preview(identity)
+        targets_with_admitted = []
+        for item in study.available_targets(identity):
+            if item["id"] not in preview["target_ids"]:
+                continue
+            existing = self.learning_store.get_item(item["id"])
+            admitted = frozenset(existing["enrolled_abilities"]) if existing else frozenset()
+            targets_with_admitted.append((item, existing is not None, admitted))
+        return preview, targets_with_admitted
+
+    def enroll_material(self, identity: str, payload: dict[str, Any]) -> None:
+        self.study_store().enroll(identity, payload)
+
+    # --- Senses & secondary reference workspace ----------------------------------------------------------
+
+    def sense_options(self, identity: str) -> list[dict[str, Any]]:
+        return self.sense_store().options(identity)
+
+    def choose_sense(self, row: dict[str, Any], source_id: str) -> None:
+        self.sense_store().choose(row, source_id)
+
+    def references_overview(self, identity: str, proposal_id: str) -> ReferencesOverview:
+        refs = self.reference_store()
+        proposal = refs.proposal(proposal_id)
+        latest = refs.latest(proposal["id"])
+        sources = refs.sources(proposal["id"])
+        has_sense_options = bool(self.sense_store().options(identity))
+        claim_rows = material_reference.claims(proposal)
+        return ReferencesOverview(
+            proposal=proposal,
+            latest=latest,
+            sources=sources,
+            claim_rows=claim_rows,
+            has_sense_options=has_sense_options,
+        )
+
+    def load_reference_source_draft(self, proposal_id: str) -> tuple[str, dict[str, Any]]:
+        key = "material_reference_form_v1:" + proposal_id
+        return key, self.store.get_setting(key, {})
+
+    def commit_reference_source(
+        self,
+        proposal_id: str,
+        draft_key: str,
+        *,
+        label: str,
+        locator: str,
+        text: str,
+    ) -> None:
+        self.reference_store().add_source(proposal_id, label or "", locator or "", text or "")
+        self.store.set_setting(draft_key, {})
+
+    def load_reference_claim_form(
+        self,
+        proposal_id: str,
+        claim_id: str,
+        *,
+        report: dict[str, Any] | None = None,
+    ) -> ReferenceClaimLoaded:
+        refs = self.reference_store()
+        expected = refs.preview(proposal_id, claim_id)
+        claim = expected["claim"]
+        draft_key = "material_reference_claim_form_v1:" + claim_id
+        draft = self.store.get_setting(draft_key, {})
+        if draft.get("expected", {}).get("proposal_id") != proposal_id:
+            draft = {}
+        sources = refs.sources(proposal_id)
+        old = refs.latest(proposal_id).get(claim_id)
+        check_items = material_reference.checks(claim)
+        model_entry = next((r for r in (report or {}).get("claims", []) if r["id"] == claim_id), None)
+        model_note = model_entry.get("model_note") if model_entry else None
+        return ReferenceClaimLoaded(
+            expected=expected,
+            claim=claim,
+            draft_key=draft_key,
+            draft=draft,
+            sources=sources,
+            old=old,
+            check_items=check_items,
+            model_note=model_note,
+        )
+
+    def record_reference_claim(
+        self,
+        expected: dict[str, Any],
+        *,
+        citations: list[dict[str, Any]],
+        status: str,
+        reason: str,
+        check_notes: dict[str, str],
+        model_comparison: str,
+        request_id: str,
+    ) -> None:
+        self.reference_store().record(
+            expected,
+            citations=citations,
+            status=status,
+            reason=reason,
+            check_notes=check_notes,
+            model_comparison=model_comparison,
+            request_id=request_id,
+        )
+
+    def clear_reference_draft(self, draft_key: str) -> None:
+        self.store.set_setting(draft_key, {})
+
+    def persist_reference_draft(
+        self,
+        key: str,
+        value: dict[str, Any],
+        *,
+        debouncer=None,
+        on_busy=None,
+    ) -> bool:
+        def write():
+            if self.store.get_setting(key, {}) != value:
+                self.store.set_setting(key, value)
+
+        result = persist_with_lock_notice(
+            write,
+            record=lambda exc: record_error("material_reference_draft", "save", exc),
+            debouncer=debouncer,
+            key=key,
+            value=deepcopy(value),
+            notice=on_busy,
+        )
+        return result is not False
