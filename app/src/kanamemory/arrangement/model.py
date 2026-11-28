@@ -316,9 +316,16 @@ class ConsolidationFacts:
     """What rules/consolidation needs to know about one course state taught today (design 12 N5).
 
     ``taught_at``: its lesson's teaching mark in the probe-first flow (None:
-    none); ``due``: the queue's serviceable due; ``repeats``: consolidation
-    answers since the teaching mark; ``last_exposure``: its latest formal or
-    practice answer; ``last_kind``: the question kind it was last shown with.
+    none); ``due``: the queue's serviceable due; ``repeats``: total
+    consolidation answers (right and wrong) since the teaching mark;
+    ``last_exposure``: its latest formal or practice answer; ``last_kind``: the
+    question kind it was last shown with; ``correct_count``: unassisted correct
+    consolidation answers since the teaching mark; ``formal_correct``:
+    unassisted correct formal answers since the teaching mark;
+    ``correct_kinds``: distinct question kinds answered right without
+    assistance since the teaching mark (formal and consolidation);
+    ``available_kinds``: distinct enabled selectable question kinds for this
+    ability (0 when none can be built).
     """
 
     ref: StateRef
@@ -329,6 +336,10 @@ class ConsolidationFacts:
     repeats: int = 0
     last_exposure: datetime | None = None
     last_kind: str = ""
+    correct_count: int = 0
+    formal_correct: int = 0
+    correct_kinds: frozenset[str] = frozenset()
+    available_kinds: int = 1
 
     @property
     def key(self) -> str:

@@ -13,6 +13,7 @@ from kanamemory.feedback_context import capture_feedback_context
 from kanamemory.learning_questions import PREFERENCE_VERSION, SOUND_PREFERENCE_VERSION
 from kanamemory.learning_ui import LEARNING_PREFS
 from kanamemory.platform_android import PlatformError, PlaybackStopped
+from support import course_support as _cs
 
 CID = "word:synthetic:form"
 GID = "grammar:synthetic:guide"
@@ -125,11 +126,11 @@ def test_a_reading_probe_shows_the_cue_alone(learning_app):
     app = learning_app
     start(app, word(["reading"], {"vocab_reading": [typed("語一", "ごいち", task=SENSE)]}))
     app.continue_learning()
-    assert app.page == "learning_question" and app._learning_question["kind"] == "vocab_reading"
+    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_reading"
     shown = text_of(app.body)
     assert "読" in shown and "词一" not in shown and "ごいち" not in shown
     from kanamemory.question_presentation import question_presentation
-    question = app._learning_question
+    question = _cs.course_question(app)
     assert question_presentation(question)["instruction"] == "読み · 词一"   # an ordinary reading question
     assert question_presentation(probe_rules.bare_view(question))["instruction"] == "読み"
 
@@ -164,7 +165,7 @@ def failed_guide(app):
     assert app.page == "learning_intro"
     click(app, "跟着做一题")
     assert app.page == "learning_guide"
-    guide = app._learning_guide
+    guide = _cs.guide_question(app)
     wrong = next(option for option in guide["choices"] if option != guide["answer"])
     return guide, wrong
 
@@ -193,11 +194,11 @@ def test_the_export_reads_a_separated_scope(learning_app):
     scope = app.learning_store.ability_instruction_scope(CID, "use")
     assert scope == "use"
     app.page = "learning_guide"
-    app._learning_guide = {"id": "guide", "kind": "vocab_usage"}
-    app._learning_item = app.learning_store.instruction_item(CID, scope)
+    _cs.set_guide_question(app, {"id": "guide", "kind": "vocab_usage"})
+    _cs.set_taught_item(app, app.learning_store.instruction_item(CID, scope))
     practice = capture_feedback_context(app)["practice"]
     assert practice["guide_scope"]["instruction_scope"] == "use"
-    assert practice["guide_scope"]["checkpoint"] == app._learning_item["checkpoint"]
+    assert practice["guide_scope"]["checkpoint"] == _cs.taught_item(app)["checkpoint"]
 
 
 # R8
@@ -286,7 +287,7 @@ def test_a_rebuilt_guide_page_shows_the_stored_pick_and_verdict_without_judging(
     def no_judging(*args, **kwargs):
         raise AssertionError("the stored guide verdict was judged again")
     monkeypatch.setattr(learning_ui, "grade_learning_answer", no_judging)
-    item = app.learning_store.instruction_item(GID, app._learning_item.get("instruction_scope"))
+    item = app.learning_store.instruction_item(GID, _cs.taught_item(app).get("instruction_scope"))
     app.show_learning_instruction(item)
     assert app.page == "learning_guide"
     shown = text_of(app.body)

@@ -266,6 +266,23 @@ def test_a_typed_template_without_a_kana_answer_is_never_available(catalogue, sy
     assert available(built(choice), system_japanese=system_japanese)  # not typed: no kana needed
 
 
+def test_t9_recognises_app_keyboard_symbols_in_kana_answers(catalogue):
+    raw = dict(TRANSFORM, prompt="ニュース：明日は雪がおそれがあります。",
+               answer="ニュース：明日は雪のおそれがあります",
+               accepted_answers=["ニュース：明日は雪のおそれがあります",
+                                 "ニュース：あしたはゆきのおそれがあります"])
+    catalogue(raw)
+    question = built(raw)
+    assert has_kana_answer(question)
+    assert available(question, system_japanese=False)
+    assert available(question, system_japanese=True)
+    # Symbols alone or symbols mixed with kanji / Latin still do not count as a kana answer.
+    for non_kana in ("：", "「」", "ニュース：明日は", "A：あした"):
+        bad = dict(TRANSFORM, answer=non_kana, accepted_answers=[non_kana])
+        catalogue(bad)
+        assert not has_kana_answer(built(bad))
+
+
 # ---------------------------------------------------------------- probes read the effective policy
 
 def test_a_non_strict_typed_template_with_a_strict_row_can_be_a_probe(catalogue):

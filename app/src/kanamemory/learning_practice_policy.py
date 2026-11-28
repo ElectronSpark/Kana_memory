@@ -605,9 +605,26 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 bool(candidate.get("early_rules") or candidate.get("stem_gloss")),
                 stage_gap, rotating_rank[index])
 
-    pool = [pair for pair in enumerate(candidates) if (pair[1]["kind"], pair[1]["variant"]) != avoid] if avoid else []
+    pool = _filter_avoid(candidates, avoid)
     chosen = min(pool or enumerate(candidates), key=lambda pair: key(pair[1], pair[0]))[1]
     return {name: chosen[name] for name in ("kind", "variant", "input_mode")}
+
+
+def _filter_avoid(candidates, avoid):
+    """Filter candidate pairs by ``avoid``: either one (kind, variant) tuple or {"recent": set, "last": tuple}."""
+    if not avoid:
+        return []
+    if isinstance(avoid, dict):
+        recent = avoid.get("recent") or ()
+        if recent:
+            pool = [pair for pair in enumerate(candidates) if (pair[1]["kind"], pair[1]["variant"]) not in recent]
+            if pool:
+                return pool
+        last = avoid.get("last")
+        if last is not None:
+            return [pair for pair in enumerate(candidates) if (pair[1]["kind"], pair[1]["variant"]) != last]
+        return []
+    return [pair for pair in enumerate(candidates) if (pair[1]["kind"], pair[1]["variant"]) != avoid]
 
 
 def validate_practice_guide(content_id, revision, checkpoint, *, item=None, validate_result=True, judged_now=False):

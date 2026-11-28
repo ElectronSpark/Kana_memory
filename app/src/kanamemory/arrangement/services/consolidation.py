@@ -37,19 +37,20 @@ class Consolidation:
         serve = self._serve(now) if facts else None
         return facts if serve is None else [item for item in facts if allows(serve, item.ref.content_id)]
 
-    def ready(self, now: datetime) -> list[ConsolidationFacts]:
+    def ready(self, now: datetime, *, nothing_else: bool = False) -> list[ConsolidationFacts]:
         """The states whose next repeat is ready at ``now``."""
-        return [item for item in self._served(now) if is_ready(item, now)]
+        return [item for item in self._served(now) if is_ready(item, now, nothing_else=nothing_else)]
 
     def due_deck(self, now: datetime, *, nothing_else: bool = False) -> tuple[DeckItem, ...]:
         """The items of the deck to offer now, or () (none due, or the leave pause)."""
         if paused(self._left_at, now):
             return ()
         facts = self._served(now)
-        ready = [ready_at(item, now) for item in facts if is_ready(item, now)]
+        ready = [ready_at(item, now, nothing_else=nothing_else)
+                 for item in facts if is_ready(item, now, nothing_else=nothing_else)]
         if not deck_due(ready, now, nothing_else=nothing_else):
             return ()
-        return tuple(DeckItem(item.ref) for item in deck_order(facts, now))
+        return tuple(DeckItem(item.ref) for item in deck_order(facts, now, nothing_else=nothing_else))
 
     def deck(self, items: Sequence[DeckItem]):
         """A PracticeDeck of ``items`` (practice only; its answers write consolidation exposure rows)."""

@@ -269,6 +269,42 @@ def plannable_abilities(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     return found
 
 
+def selectable_kinds(item: dict, ability: str, *, enabled_kinds: Iterable[str], queries: CourseQueries,
+                     learning_store: CourseProgressReader | None = None, system_japanese_input: bool = False,
+                     unit_state: dict | None = None, facts: PassFacts | None = None) -> frozenset[str]:
+    """Enabled question kinds that can actually produce a candidate for ``(item, ability)`` now (design 12 N5)."""
+    from .learning_practice_policy import has_practice_candidate
+    from .learning_questions import practice_templates
+    enabled = set(enabled_kinds)
+    if not enabled:
+        return frozenset()
+    templates = practice_templates(item)
+    available = question_kinds(item, templates=templates)
+    gate = None
+    if learning_store is not None and (item.get("checkpoint") or {}).get(ROUTE_KEY) == ROUTE:
+        reader = getattr(learning_store, "batch_ability_gate", None)
+        gate = reader(item["id"], enabled) if callable(reader) else None
+    closed_kinds = gate["closed_kinds"] if gate else frozenset()
+    kinds = [k for k in available if KIND_ABILITIES[k] == ability and k in enabled and k not in closed_kinds]
+    if not kinds:
+        return frozenset()
+    state = unit_state if unit_state is not None else (
+        learning_store.get_unit(item["id"], ability) if learning_store is not None else None)
+    policy_state = dict(state or {})
+    policy_state["system_japanese_input"] = system_japanese_input
+    known = (known_ids(queries) if facts is None else facts.known()) | {item["id"]}
+    policy_state["known_background_ids"] = known
+    if facts is not None:
+        policy_state["early_opening"] = facts.opening(item["id"])
+    policy_state["early_allowance"] = True
+    enrolled = enrolled_ids_reader(queries) if facts is None else facts.enrolled_reader()
+    if enrolled is not None:
+        policy_state["gloss_allowance"] = True
+        policy_state["enrolled_ids"] = enrolled
+    return frozenset(k for k in kinds if has_practice_candidate(
+        item, ability, (k,), policy_state, templates=templates, shared=True))
+
+
 def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: CourseQueries,
                         learning_store: CourseProgressReader, system_japanese_input: bool,
                         unit_states: dict | None = None,

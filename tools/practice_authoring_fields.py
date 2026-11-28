@@ -33,7 +33,7 @@ from copy import deepcopy
 import re
 
 AUTHORING_FIELDS = frozenset({"glosses", "opens_after_reviews", "scenario_id", "needs", "answer_display",
-                              "answer_reading"})
+                              "answer_reading", "option_notes"})
 # The answer's standard spelling and its reading, beside the template like the glosses (the App reads them with
 # learning_questions.reviewed_answer_form, on result pages only); learning_questions.ANSWER_FORM_KEYS.
 ANSWER_FORM_FIELDS = ("answer_display", "answer_reading")
@@ -203,10 +203,10 @@ def _closed_reason(raw, kind, target_id):
     """Why the App never shows a background gloss on this template, or None."""
     from kanamemory.learning_questions import KIND_ABILITIES
     from kanamemory.multi_cloze import is_cloze_question
-    from kanamemory.question_support import _BACKGROUND_KINDS, _MEANING_KINDS, _UNSAFE_ABILITIES
+    from kanamemory.question_support import _BACKGROUND_GLOSS_KINDS, _UNSAFE_ABILITIES
     if is_cloze_question(raw) or "multi_cloze" in raw:
         return "a multi-cloze template takes no glosses (its slot values and the stem cannot be told apart)"
-    if kind not in (_MEANING_KINDS | _BACKGROUND_KINDS) or KIND_ABILITIES.get(kind) in _UNSAFE_ABILITIES:
+    if kind not in _BACKGROUND_GLOSS_KINDS or KIND_ABILITIES.get(kind) in _UNSAFE_ABILITIES:
         return f"the App shows no background glosses on {kind} questions"
     if isinstance(target_id, str) and target_id.startswith("pronunciation:"):
         return "the App shows no background glosses on pronunciation questions"
@@ -223,6 +223,8 @@ def _protected(raw, kind=None):
     practice = raw.get("practice") or {}
     chinese = kind in _MEANING_KINDS
     forms = [(value, not chinese) for value in (raw.get("answer", ""), *raw.get("accepted_answers", ()))]
+    if kind == "vocab_orthography":
+        forms.extend((choice, True) for choice in (raw.get("choices") or ()) if isinstance(choice, str))
     forms.extend((span.get("quote", ""), True) for span in practice.get("target_spans", ())
                  if isinstance(span, dict) and isinstance(span.get("quote"), str) and not _GAP.search(span["quote"]))
     return [(value, japanese) for value, japanese in forms if isinstance(value, str)]
@@ -312,10 +314,26 @@ def gloss_rows(raw, kind, target_id, entries, *, key, known_items=None, existing
 
 def context_row(rows, existing=(), form=None):
     """The stored context of one template: existing and new gloss rows in prompt order, then the answer's display
-    form (answer_form_fields) when there is one; without it the row is exactly the glosses row of before."""
+    form (answer_form_fields) and optional per-option notes when present; without them the row is exactly the
+    glosses row of before."""
     row = {"background_glosses": sorted([*deepcopy(list(existing)), *deepcopy(rows)], key=lambda row: row["start"])}
     row.update((name, form[name]) for name in ANSWER_FORM_FIELDS if form and name in form)
+    if form and "option_notes" in form:
+        row["option_notes"] = deepcopy(form["option_notes"])
     return row
+
+
+def option_notes_fields(raw, fields, *, key):
+    """Validated {option: note} from authoring fields ({} when absent) for contexts[sha]['option_notes']."""
+    if not isinstance(fields, dict) or "option_notes" not in fields:
+        return {}
+    from kanamemory.learning_questions import validate_option_notes
+    if raw.get("input_mode", "choice") != "choice":
+        _fail(key, "option_notes is only allowed on a choice template")
+    try:
+        return validate_option_notes(fields["option_notes"], raw.get("choices") or ())
+    except ValueError as error:
+        _fail(key, str(error))
 
 
 def _reading_chars_ok(text):

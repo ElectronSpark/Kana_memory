@@ -63,9 +63,13 @@ MISSING = dataclasses.MISSING
 
 
 def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
-    assert fields(model.CourseItem) == [("selected_current", None)]
-    assert fields(model.KanaItem) == [("first_teaching_targets", None), ("prepared", None), ("preserve_audio", False)]
+    assert fields(model.CourseItem) == [("selected_current", None), ("hold_notice", None)]
+    assert fields(model.KanaItem) == [("first_teaching_targets", None), ("prepared", None), ("preserve_audio", False),
+                                      ("hold_notice", None)]
     assert fields(model.ExtraOr) == [("fallback", MISSING)]
+    assert fields(model.ScopeDoneOr) == [("fallback", MISSING), ("due", None)]
+    assert fields(model.Rearrange) == [("identities", MISSING)]
+    assert fields(model.Consolidate) == [("items", MISSING), ("after_empty", False)]
     assert fields(model.RoundEnd) == [] and fields(model.NoKanaKind) == []
     assert fields(model.Reference) == [("entry_id", MISSING)]
     assert fields(model.RouteEnd) == [("service", MISSING), ("path", MISSING)]
@@ -75,8 +79,9 @@ def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
     assert fields(model.Stay) == [("reason", MISSING)]
     assert fields(model.Failed) == [("error", MISSING), ("title", None)]
     assert (model.STAY_CHECKPOINT, model.STAY_LANE, model.STAY_KINDS) == ("checkpoint", "lane", "kinds")
-    steps = (model.CourseItem, model.KanaItem, model.ExtraOr, model.RoundEnd, model.Reference, model.NoKanaKind,
-             model.RouteEnd, model.WaitKanaPlan, model.WaitCourseHead, model.Stay, model.Failed)
+    steps = (model.CourseItem, model.KanaItem, model.ExtraOr, model.ScopeDoneOr, model.Rearrange, model.Consolidate,
+             model.RoundEnd, model.Reference, model.NoKanaKind, model.RouteEnd, model.WaitKanaPlan,
+             model.WaitCourseHead, model.Stay, model.Failed)
     assert set(model.NextStep.__args__) == set(steps)
     for cls in (*steps, EndAction):
         assert cls.__dataclass_params__.frozen, cls
@@ -121,12 +126,18 @@ def test_every_fixed_text_of_the_end_pages():
     assert display.HOME == "回到今日"
 
 
+def test_the_waiting_page_name_is_the_one_the_app_uses():
+    from kanamemory.app import KANA_ASSEMBLY_PAGE
+    assert display.KANA_ASSEMBLY_PAGE == KANA_ASSEMBLY_PAGE == "kana_queue_assembly"
+
+
 def test_the_display_models():
     home = EndButton("回到今日", EndAction(Kind.HOME))
     hub = EndButton("题型与练习设置", EndAction(Kind.PRACTICE_HUB))
     assert round_end_model() == RoundEndModel(
         page="learning_done", title="本轮已保存", text="作答记录和复习安排已保存。",
-        new_round=EndButton("开始新一轮", EndAction(Kind.NEW_ROUND)), home=home)
+        new_round=EndButton("开始新一轮", EndAction(Kind.NEW_ROUND)), home=home, review_line=None)
+    assert round_end_model("下次复习：10 分钟后").review_line == "下次复习：10 分钟后"
     assert no_kana_kind_model() == NoKanaKindModel(
         page="learning_wait", title="暂时没有可进行的假名题型",
         text="已加入的小节仍保留。请检查题型设置、语音或手写模型，以及内容是否已暂停。", practice_hub=hub,
@@ -162,6 +173,15 @@ def test_the_round_end_page_without_handed_in_rows(fake_ui):
     children = end_pages.round_end_page(round_end_model(), next_content_rows=[], extra_rows=[],
                                         on_action=lambda action, widget: None)
     assert [child.text for child in children] == ["作答记录和复习安排已保存。", "开始新一轮", "回到今日"]
+
+
+def test_the_round_end_page_shows_the_optional_review_line(fake_ui):
+    children = end_pages.round_end_page(round_end_model("下次复习：10 分钟后"), next_content_rows=[], extra_rows=[],
+                                        on_action=lambda action, widget: None)
+    assert drawn(children) == [("label", "作答记录和复习安排已保存。", {"size": 17}),
+                               ("label", "下次复习：10 分钟后", {"size": 14, "color": component_ui.MUTED}),
+                               ("button", "开始新一轮", {"primary": True}),
+                               ("button", "回到今日", {})]
 
 
 def test_the_no_kana_kind_page(fake_ui):

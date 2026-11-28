@@ -767,17 +767,60 @@ def rebuild_practice_question(question, item):
 
 
 ANSWER_FORM_KEYS = ("answer_display", "answer_reading")
+OPTION_NOTES_KEY = "option_notes"
+_RESULT_ONLY_CONTEXT_KEYS = (*ANSWER_FORM_KEYS, OPTION_NOTES_KEY)
+MAX_OPTION_NOTE_CHARS = 240
+
+
+def validate_option_notes(notes, choices):
+    """Validate optional per-option result explanations ({choice: short note})."""
+    if not isinstance(notes, dict) or not notes:
+        raise ValueError("Option notes must be a non-empty object mapping options to notes")
+    choice_set = set(choices or ())
+    cleaned = {}
+    for option, note in notes.items():
+        if not isinstance(option, str) or option not in choice_set:
+            raise ValueError(f"Option note key {option!r} is not one of the choices")
+        if not isinstance(note, str) or not note.strip() or len(note.strip()) > MAX_OPTION_NOTE_CHARS:
+            raise ValueError(f"Option note for {option!r} must be 1..{MAX_OPTION_NOTE_CHARS} characters")
+        cleaned[option] = note.strip()
+    return cleaned
 
 
 def reviewed_practice_context(question):
     """Read verified background glosses; never trust imported display flags.
 
-    The answer's display form (ANSWER_FORM_KEYS) is left out: it is for the result page only
-    (reviewed_answer_form), never for anything shown while the question is open.
+    Result-only fields (ANSWER_FORM_KEYS, option_notes) are left out: they are for the result
+    page only (reviewed_answer_form, reviewed_option_notes), never shown while the question is open.
     """
     context = _reviewed_context(question)
     return None if context is None else {key: value for key, value in context.items()
-                                         if key not in ANSWER_FORM_KEYS}
+                                         if key not in _RESULT_ONLY_CONTEXT_KEYS}
+
+
+def reviewed_option_notes(question):
+    """{option: note} for a choice question's result page: from the snapshot or its reviewed context.
+
+    Result pages only (result_explanations); {} when absent or malformed.
+    """
+    if not isinstance(question, dict):
+        return {}
+    choices = question.get("choices") or question.get("options") or ()
+    if not isinstance(choices, (list, tuple)) or not choices:
+        return {}
+    raw = question.get(OPTION_NOTES_KEY)
+    if not isinstance(raw, dict):
+        try:
+            context = _reviewed_context(question)
+        except (AttributeError, KeyError, TypeError):
+            context = None
+        raw = context.get(OPTION_NOTES_KEY) if isinstance(context, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    choice_set = set(choices)
+    return {opt: note.strip() for opt, note in raw.items()
+            if isinstance(opt, str) and opt in choice_set
+            and isinstance(note, str) and 0 < len(note.strip()) <= MAX_OPTION_NOTE_CHARS}
 
 
 def reviewed_answer_form(question):
@@ -1430,6 +1473,10 @@ def build_learning_question(content_id, kind=None, *, variant=0, guided=False, i
         "exposure_group": target["id"] + ":" + target["revision"],
         "variant": variant,
     }
+    if OPTION_NOTES_KEY in raw and raw[OPTION_NOTES_KEY] is not None:
+        if mode != "choice":
+            raise ValueError("Option notes require a choice template")
+        result[OPTION_NOTES_KEY] = validate_option_notes(raw[OPTION_NOTES_KEY], choices)
     if practice is not None:
         result["practice"] = practice
         source = _practice_source(target, kind, raw)

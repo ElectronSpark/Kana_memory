@@ -13,6 +13,7 @@ from support.study_home_support import home_page
 from support.learning_fixtures import learning_app
 from support.app_fixtures import setup_app
 from support.app_fixtures import question_app
+from kanamemory.arrangement.rules.recent import serviceable_due
 from kanamemory.domain import Question, StudyStore
 from kanamemory.learning_store import LearningStore
 from kanamemory.practice_availability import summarize_queue_availability
@@ -134,7 +135,8 @@ def test_prompt_rating_keeps_original_fsrs_due_and_queue_time(tmp_path, rating):
         result = learning.finalize("q1", rating, now=submitted)
         learning.append_questions(question(qid="next"), now=submitted)
         assert learning.get_question("next")["not_before_utc"] == result["due_at_utc"]
-        assert learning.current(now=submitted)["due_at_utc"] == result["due_at_utc"]
+        expected_due = serviceable_due(datetime.fromisoformat(result["due_at_utc"]), submitted, submitted, submitted)
+        assert learning.current(now=submitted)["due_at_utc"] == expected_due.isoformat()
 
 
 def kana_question(cid="kana-a", kind="kana_choice", script="hiragana"):

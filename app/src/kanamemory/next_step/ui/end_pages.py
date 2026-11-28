@@ -28,8 +28,9 @@ def _press(on_action: OnAction, action: EndAction):
 
 def round_end_page(model: RoundEndModel, *, next_content_rows: Sequence, extra_rows: Sequence,
                    on_action: OnAction) -> list:
-    """本轮已保存: the text, 开始新一轮, the next content's rows, extra practice's rows, 回到今日."""
+    """本轮已保存: the text, optional next-review line, 开始新一轮, next content rows, extra rows, 回到今日."""
     return [u.label(model.text, size=17),
+            *([u.label(model.review_line, size=14, color=u.MUTED)] if model.review_line else []),
             u.button(model.new_round.caption, _press(on_action, model.new_round.action), primary=True),
             *next_content_rows,
             *extra_rows,

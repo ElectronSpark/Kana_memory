@@ -48,3 +48,40 @@ def shown_course_explanation(question, explanation=None):
     if not text or text == str(question.get("answer", "")).strip():
         return ""
     return shown_explanation(question, text)
+
+
+def option_notes_text(question, answered_text=None):
+    """Plain per-option notes for a choice question's result page, or "" when none are authored.
+
+    When the learner chose a wrong option that has a note, that option is listed first so the
+    learner sees immediately why their choice does not fit, followed by the remaining noted options
+    in choice order. Pure display rule; nothing stored uses this string.
+    """
+    if not isinstance(question, dict) or question.get("input_mode", "choice") != "choice":
+        return ""
+    from .learning_questions import reviewed_option_notes
+    notes = reviewed_option_notes(question)
+    if not notes:
+        return ""
+    answer = question.get("answer")
+    choices = list(question.get("choices") or question.get("options") or ())
+    ordered = [opt for opt in choices if opt in notes]
+    for opt in notes:
+        if opt not in ordered:
+            ordered.append(opt)
+    chosen_wrong = answered_text if (isinstance(answered_text, str) and answered_text in notes
+                                     and answered_text != answer) else None
+    if chosen_wrong is not None:
+        ordered = [chosen_wrong, *(opt for opt in ordered if opt != chosen_wrong)]
+    lines = []
+    for opt in ordered:
+        tag = "（所选）" if opt == chosen_wrong else "（正解）" if opt == answer else ""
+        lines.append(f"「{opt}」{tag}：{notes[opt]}")
+    return "\n".join(lines)
+
+
+def shown_option_notes(question, answered_text=None):
+    """Per-option notes as a result page draws them, with kana on Japanese words (rule 9), or ""."""
+    from .answer_result_ui import shown_explanation
+    text = option_notes_text(question, answered_text)
+    return shown_explanation(question, text) if text else ""

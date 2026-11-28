@@ -567,3 +567,39 @@ def test_wrong_options_become_the_templates_known_wrong_and_are_checked():
         with pytest.raises(bqb.BatchError) as caught:
             bqb.build_batch([entry(**{"choices": ["は", "が", "を"], **change})], "x.authored.json")
         assert message in str(caught.value)
+
+
+def test_option_notes_and_expression_lesson_new_kinds_build_and_validate():
+    from kanamemory import learning_questions as lq
+    # Optional option_notes on a choice entry builds cleanly and leaves entries without it unchanged.
+    variant, _ = build_one(entry(choices=["は", "が", "を"],
+                                 option_notes={"が": "主语标记。", "を": "宾语标记。"}))
+    assert variant["template"]["option_notes"] == {"が": "主语标记。", "を": "宾语标记。"}
+    assert "option_notes" not in build_one(entry())[0]["template"]
+    for change, message in (
+        ({"option_notes": {"に": "x"}}, "not one of the choices"),
+        ({"option_notes": {}}, "non-empty object"),
+        ({"option_notes": {"は": "  "}}, "non-empty string"),
+        ({"option_notes": {"は": "x"}, "choices": None}, "only allowed on a choice entry"),
+    ):
+        with pytest.raises(bqb.BatchError) as caught:
+            bqb.build_batch([entry(**{"choices": ["は", "が"], **change})], "x.authored.json")
+        assert message in str(caught.value)
+    # Item 7: expression lesson grammar_cloze (partial gap) and grammar_meaning with task_family=usage_judgment.
+    expr_item = {"id": "grammar:expression:ojama_shimashita", "family": "grammar", "domain": "expression",
+                 "title": "お邪魔しました", "reading": "おじゃましました", "revision": "r1",
+                 "abilities": ["understanding", "application"], "question_templates": {}}
+    cloze_v, _ = build_one(entry("grammar_cloze", key="expr.cloze.1", target_id=expr_item["id"],
+                                 prompt="A：お邪魔（　）。", task="选择恰当的表达。",
+                                 choices=["しました", "します", "してください", "でした"], answer="しました"))
+    judge_v, _ = build_one(entry("grammar_meaning", key="expr.judge.1", target_id=expr_item["id"],
+                                 family="usage_judgment", prompt="刚进别人家门时说「お邪魔しました」。",
+                                 task="这种说法对不对？", choices=["不对，离开时才说", "对，进门时说"],
+                                 answer="不对，离开时才说"))
+    expr_item["question_templates"] = {"grammar_cloze": [cloze_v["template"]],
+                                       "grammar_meaning": [judge_v["template"]]}
+    q_cloze = lq.build_learning_question(expr_item["id"], "grammar_cloze", item=expr_item, apply_review=False)
+    q_judge = lq.build_learning_question(expr_item["id"], "grammar_meaning", item=expr_item, apply_review=False)
+    assert q_cloze["ability"] == "application" and q_judge["practice"]["task_family"] == "usage_judgment"
+    assert lq.grade_learning_answer(q_cloze, "しました")["status"] == "correct"
+    assert lq.grade_learning_answer(q_judge, "不对，离开时才说")["status"] == "correct"

@@ -214,9 +214,11 @@ def test_the_candidate_rows_are_the_app_format_once_the_course_source_is_known(t
     assert text == MISE and [s["reading_derivation"] for s in record["segments"]] == ["course", "analyser",
                                                                                      "homograph"]
     source = json.loads((tmp_path / "annotation_source.json").read_text("utf-8"))
+    without_course = tuple(s for s in sentence_annotations.ANNOTATION_SOURCES if s.get("id") != tool.COURSE_SOURCE)
+    monkeypatch.setattr(sentence_annotations, "ANNOTATION_SOURCES", without_course)
     assert sentence_annotations._validated(text, record) is None  # an unknown source fails closed
     monkeypatch.setattr(sentence_annotations, "ANNOTATION_SOURCES",
-                        (*sentence_annotations.ANNOTATION_SOURCES, source,
+                        (*without_course, source,
                          {"id": tool.ANALYSER_SOURCE, "title": "x", "url": "", "note": ""}))
     checked = sentence_annotations._validated(text, record)
     assert [s["reading"] for s in checked["segments"]] == ["みせ", "くじ", "あく"]
@@ -574,3 +576,88 @@ def test_a_number_with_a_kana_counter_is_one_unit():
     record = result["sentences"]["六にんいます"]
     assert ["六にんいます"[a:b] for a, b in record["word_boundaries"]] == ["六にん", "います"]
     assert result["totals"]["word units: kana counter"] == 1
+
+
+def test_blank_filled_spans_never_overlap_existing_spans():
+    # Filled span wholly supersedes a piece-level span (急 -> 急が; 菓子 -> お菓子): keep only the filled span.
+    analysed = {
+        "急が": [T("急", "キュウ"), T("が", "ガ", "助詞", "格助詞")],
+        "急がなきゃ": [T("急が", "イソガ", "動詞", "自立", lemma="急ぐ"), T("なきゃ", "ナキャ", "助動詞")],
+        "お菓子を": [T("お", "オ", "接頭詞"), T("菓子", "カシ"), T("を", "ヲ", "助詞", "格助詞")],
+        "母が私にくれたお菓子を": [T("母", "ハハ"), T("が", "ガ", "助詞"), T("私", "ワタシ"), T("に", "ニ", "助詞"),
+                           T("くれた", "クレタ", "動詞"), T("お菓子", "オカシ"), T("を", "ヲ", "助詞")],
+        "母が私に": [T("母", "ハハ"), T("が", "ガ", "助詞"), T("私", "ワタシ"), T("に", "ニ", "助詞")],
+        # Partial cross-boundary overlap (一定 [2,4] vs 定額 [3,5]): keep 一定 and leave 額 unannotated.
+        "毎月一定額": [T("毎月", "マイツキ"), T("一定", "イッテイ"), T("額", "ガク")],
+        "毎月一定額を": [T("毎月", "マイツキ"), T("一", "イチ"), T("定額", "テイガク"), T("を", "ヲ", "助詞")],
+    }
+    spans, _ = tool.text_spans("急が（　）", analysed, knowledge(), blanks=True, fills=[(2, 5, "なきゃ")])
+    assert [(s["start"], s["end"], s["surface"], s["reading"]) for s in spans] == [(0, 2, "急が", "いそが")]
+    spans, _ = tool.text_spans("母が私に（1）お菓子を", analysed, knowledge(), blanks=True, fills=[(4, 7, "くれた")])
+    assert [(s["start"], s["end"], s["surface"]) for s in spans] == [(0, 1, "母"), (2, 3, "私"), (7, 10, "お菓子")]
+    spans, _ = tool.text_spans("毎月一定額（1）", analysed, knowledge(), blanks=True, fills=[(5, 8, "を")])
+    assert [(s["start"], s["end"], s["surface"]) for s in spans] == [(0, 2, "毎月"), (2, 4, "一定")]
+    assert all(a["end"] <= b["start"] for a, b in zip(spans, spans[1:]))
+
+
+def test_hitotsugaki_before_masu_and_kana_man_are_not_mismerged():
+    # 一つ書き + ます splits into 一つ + 書き (both segments and word boundaries).
+    table = {
+        "一つ書きます": [T("一つ書き", "ヒトツガキ"), T("ます", "マス", "助動詞")],
+        "二まん人です": [T("二", "ニ", **NUM), T("ま", "マ", **CTR), T("ん", "ン"),
+                    T("人", "ニン", **CTR), T("です", "デス", "助動詞")],
+    }
+    analysed, _ = TokenAnalyser(table).tokenise(list(table))
+    spans, _ = tool.text_spans("一つ書きます", analysed, knowledge())
+    assert [(s["surface"], s["reading"]) for s in spans] == [("一つ", "ひとつ"), ("書き", "かき")]
+    pairs, _ = tool.word_boundaries("一つ書きます", analysed, spans)
+    assert ["一つ書きます"[a:b] for a, b in pairs] == ["一つ", "書きます"]
+    # 二まん人: ま before ん is part of まん (万), never a counter unit 二ま=にま.
+    spans, _ = tool.text_spans("二まん人です", analysed, knowledge())
+    assert all(s["surface"] != "二ま" for s in spans)
+    assert [(s["surface"], s["reading"]) for s in spans] == [("二", "に"), ("人", "にん")]
+
+
+def test_bare_lesson_title_card_quote_takes_own_lesson_reading_not_contrast():
+    lessons = [
+        {"id": "word:t:tomeru", "family": "word", "title": "止める", "reading": "とめる"},
+        {"id": "word:t:yameru", "family": "word", "title": "止める", "reading": "やめる"},
+        {"id": "word:t:kuruma", "family": "word", "title": "車", "reading": "くるま"},
+    ]
+    known = CourseKnowledge.from_items(lessons)
+    table = {
+        "止める": [T("止める", "トメル", "動詞", "自立")],
+        "車を止める": [T("車", "クルマ"), T("を", "ヲ", "助詞"), T("止める", "トメル", "動詞", "自立")],
+    }
+    result = tool.annotate(TokenAnalyser(table), known, cards=[
+        ("word:t:yameru", "notes.0.0", "止める"),
+        ("word:t:yameru", "blocks.1.rows.1.1", "車を止める"),
+    ])
+    assert result["cards"]["word:t:yameru"]["notes.0.0"]["止める"] == [[0, 1, "や", "course", ["止める", "やめる"]]]
+    assert result["cards"]["word:t:yameru"]["blocks.1.rows.1.1"]["車を止める"][-1][:4] == [2, 3, "と", "analyser"]
+
+
+def test_speaker_label_before_kana_sentence_is_not_dropped_as_reading_note():
+    assert tool.explanation_verdict("店員：エスカレーターはこちらです。") is None
+    assert tool.explanation_verdict("学生：ありがとうございました。") is None
+    assert tool.explanation_verdict("人：にん。") == "reading note"
+    assert tool.explanation_verdict("人：にん、日：にち") == "reading note"
+
+
+def test_backfill_word_boundaries_preserves_segments_and_adds_boundaries(tmp_path):
+    db_path = tmp_path / "existing.sqlite3"
+    existing_record = {"text": MISE, "version": 1, "status": "precomputed",
+                       "segments": [{"start": 0, "end": 1, "surface": "店", "reading": "みせ",
+                                     "reading_source_id": tool.COURSE_SOURCE}]}
+    with sqlite3.connect(db_path) as db:
+        db.executescript("CREATE TABLE sentence(fingerprint TEXT PRIMARY KEY,text TEXT NOT NULL,record TEXT NOT NULL);")
+        db.execute("INSERT INTO sentence VALUES (?,?,?)", ("fp1", MISE, json.dumps(existing_record, ensure_ascii=False)))
+        db.commit()
+    backfilled = tool.backfill_word_boundaries(FakeAnalyser(TABLE), db_path)
+    assert set(backfilled["sentences"]) == {MISE}
+    updated = backfilled["sentences"][MISE]
+    assert updated["segments"] == existing_record["segments"]
+    assert [MISE[a:b] for a, b in updated["word_boundaries"]] == ["店", "は", "九時", "に", "開く"]
+    summary = tool.write_boundary_backfill(tmp_path / "out", backfilled)
+    assert summary["totals"]["backfill rows with word boundaries"] == 1
+    assert (tmp_path / "out" / "sentence_annotations.boundaries.sqlite3").is_file()

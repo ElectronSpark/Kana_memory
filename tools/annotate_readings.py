@@ -171,10 +171,13 @@ def _strings(value):
 class CourseKnowledge:
     """What the course knows about readings: word lessons, reviewed overrides, homograph rules, dictionary."""
 
-    def __init__(self, words=None, overrides=(), homographs=None, dictionary=None, word_keys=(), own_chars=None):
+    def __init__(self, words=None, overrides=(), homographs=None, dictionary=None, word_keys=(), own_chars=None,
+                 own_titles=None):
         self.words = {form: dict(readings) for form, readings in (words or {}).items()}  # form -> {reading: [ids]}
         # lesson id -> {kanji: reading} that the lesson itself states for one character (lesson_own_chars)
         self.own_chars = {key: dict(value) for key, value in (own_chars or {}).items()}
+        # lesson id -> (title, primary reading) for word lessons with kanji (bare-title card quotes: 止める -> やめる)
+        self.own_titles = dict(own_titles or {})
         # (written form, reading) of the course word lessons as the app looks them up (card spans' fifth element).
         self.word_keys = defaultdict(set)
         for title, reading in word_keys:
@@ -194,17 +197,21 @@ class CourseKnowledge:
             from kanamemory.word_sound_questions import word_pool
             word_keys = {(row[1], row[2]) for row in word_pool(item for item in items if item.get("family") == "word")}
         words = defaultdict(lambda: defaultdict(list))
+        own_titles = {}
         for item in items:
             if item.get("family") != "word":
                 continue
             readings = [hiragana(r) for r in (item.get("reading"), *_strings(item.get("accepted_readings")))
                         if isinstance(r, str) and r]
+            title, primary = item.get("title"), hiragana(item.get("reading") or "")
+            if isinstance(title, str) and KANJI.search(title) and HIRAGANA_READING.fullmatch(primary):
+                own_titles[item["id"]] = (title, primary)
             for form in {item.get("title"), *_strings(item.get("spellings"))}:
                 if isinstance(form, str) and KANJI.search(form):
                     for reading in dict.fromkeys(readings):
                         if HIRAGANA_READING.fullmatch(reading):
                             words[form][reading].append(item["id"])
-        return cls(words, overrides, homographs, dictionary, word_keys, lesson_own_chars(items))
+        return cls(words, overrides, homographs, dictionary, word_keys, lesson_own_chars(items), own_titles)
 
     def word_key(self, token, reading):
         """[written form, reading] of the course word lesson that teaches ``token`` as read here (``reading``:
@@ -519,6 +526,22 @@ def spoken(token):
 # The suffixes that belong to a counted unit (三時間, 三日目, 五分前, 二時半); not 上／下 (三歳上 うえ) nor a noun the
 # analyser tags as a suffix after a counter (三回薬, 三回年).
 COUNTER_TAILS = frozenset("間 目 半 前 後 頃 弱 強 余 先".split())
+# A kana number magnitude right after a numeral (二まん人 -> 二 + ま + ん): ま is part of まん (万), not a counter.
+KANA_MAGNITUDE = re.compile(r"(?:まん|せん|ぜん|ひゃく|びゃく|ぴゃく)")
+
+
+def _split_mismerged_tokens(tokens):
+    """Split IPADIC dictionary fusions that swallow a following verb stem before ます (一つ書き + ます -> 一つ + 書き + ます)."""
+    out = []
+    for index, token in enumerate(tokens):
+        nxt = tokens[index + 1] if index + 1 < len(tokens) else None
+        if (token.surface == "一つ書き" and token.pos == "名詞"
+                and nxt is not None and nxt.pos == "助動詞" and nxt.lemma == "ます"):
+            out.append(Token("一つ", "一つ", "ひとつ", "名詞", "一般", pron="ひとつ"))
+            out.append(Token("書き", "書く", "かき", "動詞", "自立", pron="かき"))
+        else:
+            out.append(token)
+    return out
 
 
 def numeral_units(piece, tokens, placed):
@@ -535,7 +558,8 @@ def numeral_units(piece, tokens, placed):
                 and NUMERAL.fullmatch(tokens[index].surface):
             index += 1
         counter = tokens[index] if first < index < len(tokens) else None
-        if counter is None or counter.pos1 != "接尾" or counter.pos2 != "助数詞" or id(counter) not in at:
+        if (counter is None or counter.pos1 != "接尾" or counter.pos2 != "助数詞" or id(counter) not in at
+                or (not KANJI.search(counter.surface) and KANA_MAGNITUDE.match(piece, at[id(counter)]))):
             index = max(index, first + 1)
             continue
         numerals = tokens[first:index]
@@ -592,6 +616,8 @@ def foreign_runs(text):
 
 
 def _piece_spans(text, offset, piece, tokens, knowledge, spans, problems, landing=True):
+    if landing:
+        tokens = _split_mismerged_tokens(tokens)
     placed, status = _aligned(piece, tokens)
     if status == "failed":
         problems.append({"flag": "coverage", "piece": piece,
@@ -699,7 +725,13 @@ def text_spans(text, analysed, knowledge, *, blanks=False, fills=None, landing=T
                 if start <= span["start"] and span["end"] <= end:
                     moved = {**span, "start": span["start"] - start + visible, "end": span["end"] - start + visible}
                     if text[moved["start"]:moved["end"]] == span["surface"] and beside(moved):
-                        kept.append({**moved, "filled": True})
+                        overlapping = [s for s in kept if s["start"] < moved["end"] and moved["start"] < s["end"]]
+                        # Replace any narrower piece-level span the filled-text span wholly supersedes (急 -> 急が,
+                        # 菓子 -> お菓子); drop a cross-boundary partial overlap (一定 vs 定額) so segments never overlap.
+                        if all(moved["start"] <= s["start"] and s["end"] <= moved["end"] for s in overlapping):
+                            if overlapping:
+                                kept = [s for s in kept if s not in overlapping]
+                            kept.append({**moved, "filled": True})
                     break
     return sorted(kept, key=lambda span: span["start"]), problems
 
@@ -759,6 +791,7 @@ def _token_kind(token):
 
 def _units(offset, piece, tokens, counts):
     """[[start, end]] of the units of one stretch (word_boundaries); counts: merges per rule."""
+    tokens = _split_mismerged_tokens(tokens)
     placed, _ = _aligned(piece, tokens)
     at = {id(token): start for start, token in placed}
     numeral = {}
@@ -948,8 +981,32 @@ CHINESE_EXPLANATION_WORDS = re.compile(r"写作|读作|表示(?![さしすせ])|
                                        r"前接|也可以|改成|再加|要去|要用|去ます|接ない|普通形|[てたな]形|ます形|使役|"
                                        r"受益者|做事者|不要做|[一五]段：")
 # A reading note: a word, a colon and its reading, once or several times (人：にん。 / 人：にん、日：にち).
+# Speaker labels before a kana-only sentence (店員：エスカレーターはこちらです。 / 学生：ありがとうございました。)
+# are NOT reading notes: a reading note's gloss is single-script (all hiragana or all katakana) and never a polite
+# clause or greeting sentence.
 READING_NOTE = re.compile(r"(?:[^：:\s、，。]+[：:]\s*[ぁ-ゖァ-ヺー]+[。．]?[\s、，；／/]*)+")
+_READING_NOTE_PAIR = re.compile(r"([^：:\s、，。]+)[：:]\s*([ぁ-ゖァ-ヺー]+)[。．]?")
+_SPEAKER_SENTENCE_END = re.compile(
+    r"(?:です|ます|ました|でした|ません|ください|ましょう|ございます|ございました|いらっしゃいませ|すみません|ありがとう)\Z"
+)
+_HIRA_ONLY = re.compile(r"[ぁ-ゖー]+\Z")
+_KATA_ONLY = re.compile(r"[ァ-ヺー]+\Z")
 GIVEN_KANA = re.compile(r"（[ぁ-ゖァ-ヺー]+）")
+
+
+def is_reading_note(line):
+    """Whether ``line`` is a word:reading glossary note rather than a dialogue sentence after a speaker label."""
+    if not READING_NOTE.fullmatch(line):
+        return False
+    pairs = _READING_NOTE_PAIR.findall(line)
+    if not pairs:
+        return False
+    for word, reading in pairs:
+        if not (_HIRA_ONLY.fullmatch(reading) or _KATA_ONLY.fullmatch(reading)):
+            return False  # mixed katakana + hiragana (エスカレーターはこちらです): a sentence, not a reading
+        if _SPEAKER_SENTENCE_END.search(reading):
+            return False  # polite clause or greeting (ありがとうございました): dialogue, not a reading
+    return True
 
 
 def explanation_verdict(line, own_texts=()):
@@ -977,7 +1034,7 @@ def explanation_verdict(line, own_texts=()):
         return "conjugation note"
     if "→" in line or "＋" in line:
         return "note with → or ＋"  # a Japanese sentence of the course never writes them
-    if READING_NOTE.fullmatch(line):
+    if is_reading_note(line):
         return "reading note"
     if any(not KANA.search(after) for after in line.split("：")[1:]):
         return "gloss"
@@ -1303,6 +1360,7 @@ def annotate(analyser, knowledge, *, sentences=(), cards=(), have_sentences=(), 
             totals["sentence largest word boundary count"] = max(totals["sentence largest word boundary count"],
                                                                  len(boundaries))
     for cid, field, quote in todo_cards:
+        own_title = knowledge.own_titles.get(cid)
         if landing and len(quote) == 1 and KANJI.match(quote):
             # rule 3: a single kanji takes the lesson's own reading of that character, never the analyser's
             own = knowledge.own_chars.get(cid, {}).get(quote)
@@ -1311,6 +1369,14 @@ def annotate(analyser, knowledge, *, sentences=(), cards=(), have_sentences=(), 
             spans = [] if own is None else [{"start": 0, "end": 1, "surface": quote, "reading": own,
                                              "source": "course", "lemma": quote, "heteronym": False,
                                              "word": knowledge.word_key(Token(quote, quote, own), own)}]
+            problems = []
+        elif landing and own_title is not None and quote == own_title[0]:
+            # A bare quotation of the lesson's own written title (「止める」 in the やめる lesson) takes that
+            # lesson's own reading rather than the analyser's default homograph reading (とめる).
+            title, reading = own_title
+            spans = [{"start": 0, "end": len(title), "surface": title, "reading": reading,
+                      "source": "course", "lemma": title, "heteronym": False,
+                      "word": knowledge.word_key(Token(title, title, reading), reading)}]
             problems = []
         else:
             spans, problems = text_spans(quote, analysed, knowledge, landing=landing)
@@ -1447,6 +1513,91 @@ def reviewed_references(annotations, readings_namespace, wanted, limit=None):
     return references[:limit] if limit else references
 
 
+def backfill_word_boundaries(analyser, annotations_path, *, course_words=None, limit=None):
+    """Compute word_boundaries for existing rows of ``annotations_path`` that lack them, leaving every existing
+    segment and reading untouched. Returns {"sentences": {text: record}, "totals": Counter, "engine": str}."""
+    annotations_path = Path(annotations_path)
+    if not annotations_path.is_file():
+        return {"sentences": {}, "totals": Counter(), "engine": ""}
+    missing = []
+    with closing(sqlite3.connect(annotations_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        for text, raw in db.execute("SELECT text, record FROM sentence ORDER BY text"):
+            record = json.loads(raw)
+            if not record.get("word_boundaries"):
+                missing.append((text, record))
+    if limit:
+        missing = missing[:limit]
+    if not missing:
+        return {"sentences": {}, "totals": Counter(), "engine": ""}
+    course_words = course_words or {}
+    texts = {piece for text, _ in missing for _, piece in pieces(text)}
+    analysed, engine = analyser.tokenise(sorted(texts)) if texts else ({}, "")
+    unit_counts, forced, candidates = Counter(), {}, {}
+    for text, _ in missing:
+        found = course_word_candidates(text, course_words.get(text) or ())
+        if found:
+            plain, _ = word_boundaries(text, analysed)
+            found = [c for c in found if not any(a <= c[0] and c[1] <= b and b - a > c[1] - c[0] for a, b in plain)]
+            if found:
+                candidates[text] = found
+    variants = {piece for text, found in candidates.items() for c in found
+                for _, piece in pieces(kanji_variant(text, c)[0])} - set(analysed)
+    if variants:
+        analysed.update(analyser.tokenise(sorted(variants))[0])
+    for text, found in candidates.items():
+        kept = [(c[0], c[1]) for c in found if analyser_agrees(*kanji_variant(text, c), analysed)]
+        unit_counts["course words placed"] += len(kept)
+        unit_counts["course words refused by the analyser"] += len(found) - len(kept)
+        if kept:
+            forced[text] = kept
+    for text, _ in missing:
+        numbers = [(a, b) for a, b in kana_counter_units(text)
+                   if not any(a < y and x < b for x, y in forced.get(text, ()))]
+        if numbers:
+            unit_counts["kana counter"] += len(numbers)
+            forced[text] = sorted([*forced.get(text, ()), *numbers])
+    stretches = {part for text, kept in forced.items() for offset, piece in pieces(text)
+                 for _, part in _stretches(offset, piece, kept)[0]} - set(analysed)
+    if stretches:
+        analysed.update(analyser.tokenise(sorted(stretches))[0])
+    updated, totals = {}, Counter()
+    for text, record in missing:
+        boundaries, unaligned = word_boundaries(text, analysed, record.get("segments") or (),
+                                                forced.get(text, ()), unit_counts)
+        totals["backfill rows inspected"] += 1
+        totals["backfill word tokens not aligned"] += unaligned
+        if boundaries:
+            updated[text] = {**record, "word_boundaries": [list(pair) for pair in boundaries]}
+            totals["backfill rows with word boundaries"] += 1
+            totals["backfill word boundaries"] += len(boundaries)
+    totals.update({f"word units: {key}": value for key, value in unit_counts.items()})
+    return {"sentences": updated, "totals": totals, "engine": engine}
+
+
+def write_boundary_backfill(out, result):
+    """Write backfilled sentence records (existing segments preserved, word_boundaries added) into ``out``."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    database = out / "sentence_annotations.boundaries.sqlite3"
+    database.unlink(missing_ok=True)
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript("PRAGMA user_version=1; CREATE TABLE sentence(fingerprint TEXT PRIMARY KEY,text TEXT NOT "
+                         "NULL,record TEXT NOT NULL); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);")
+        db.executemany("INSERT INTO meta VALUES (?,?)", [("format", sentence_format.FORMAT),
+                                                          ("version", str(sentence_format.VERSION)),
+                                                          ("engine", result["engine"]), ("backfill", "word_boundaries")])
+        db.executemany("INSERT INTO sentence VALUES (?,?,?)",
+                       [(sha256(text.encode("utf-8")).hexdigest(), text,
+                         json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+                        for text, record in sorted(result["sentences"].items())])
+        db.commit()
+        db.execute("VACUUM")
+    summary = {"engine": result["engine"], "mode": "backfill-boundaries",
+               "totals": dict(sorted(result["totals"].items()))}
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    return summary
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True, help="folder for the candidates (outside the resources)")
@@ -1460,13 +1611,15 @@ def main(argv=None):
     parser.add_argument("--markers", type=Path, default=ROOT / "config" / "grammar_form_markers.json")
     parser.add_argument("--agreement", action="store_true", help="also compare the analyser with reviewed spans")
     parser.add_argument("--limit", type=int, help="at most this many texts per kind (trial runs)")
+    parser.add_argument("--backfill-boundaries", action="store_true",
+                        help="compute word_boundaries for existing rows in --annotations lacking them (keeps segments)")
     parser.add_argument("--edition", choices=("landing", "development"), default="landing",
                         help="landing: the reading rules of the landing edition (numeral units, words beside a "
                              "blank, single-kanji card quotations, non-Japanese runs); development: the readings "
                              "of 2026-11-25")
     args = parser.parse_args(argv)
     kinds = {kind.strip() for kind in args.kinds.split(",") if kind.strip()}
-    if not kinds or kinds - {"sentences", "cards", "explanations"}:
+    if not args.backfill_boundaries and (not kinds or kinds - {"sentences", "cards", "explanations"}):
         parser.error("--kinds takes sentences, cards and/or explanations")
     if args.analyser_python is None:
         print("No analyser: pass --analyser-python <interpreter with pyopenjtalk-plus> "
@@ -1478,6 +1631,19 @@ def main(argv=None):
     if args.out.resolve().is_relative_to(resources):
         parser.error("--out must be outside the app's resources")
     annotations = args.annotations or side_file_path("sentence_annotations.sqlite3")
+    if args.backfill_boundaries:
+        from sentence_annotation_corpus import collect_sentence_records
+        items = learning_items()
+        _, words = corpus_context(collect_sentence_records(items=items), items)
+        analyser = SubprocessAnalyser(args.analyser_python)
+        try:
+            backfilled = backfill_word_boundaries(analyser, annotations, course_words=words, limit=args.limit)
+        except AnalyserUnavailable as error:
+            print("No analyser: " + str(error), file=sys.stderr)
+            return EXIT_NO_ANALYSER
+        summary = write_boundary_backfill(args.out, backfilled)
+        print(json.dumps(summary, ensure_ascii=False, indent=1))
+        return 0
     card_file = args.card_readings or side_file_path(card_format.FILE)
     from kanamemory.question_readings import course_words
     items = learning_items()

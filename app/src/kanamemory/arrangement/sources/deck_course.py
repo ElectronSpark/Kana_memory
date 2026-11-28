@@ -51,11 +51,12 @@ class CourseDeckLane:
     """The course lane of ports.DeckQuestions over one LearningStore; ``enabled_kinds``: the learner's course kinds."""
 
     def __init__(self, store, learning, enabled_kinds: Iterable[str] = (), *, system_japanese_input: bool = False,
-                 avoid_last: bool = False):
+                 avoid_last: bool = False, prefer_unseen_kinds: bool = False):
         self._store, self._learning = store, learning
         self._enabled = frozenset(enabled_kinds)
         self._system_japanese = bool(system_japanese_input)
-        self._avoid_last = bool(avoid_last)   # the consolidation deck (design 12 N5)
+        self._avoid_last = bool(avoid_last)                # rotate templates across exposures (N5, E10)
+        self._prefer_unseen_kinds = bool(prefer_unseen_kinds)  # Day-0 consolidation: cover distinct kinds first (N5)
 
     def last_template(self, ref: StateRef) -> tuple[str, object] | None:
         """(kind, variant) of the state's most recent exposure: its latest formal question or practice answer."""
@@ -70,6 +71,30 @@ class CourseDeckLane:
             candidates.append((datetime.fromisoformat(practice["at"]), (practice["kind"], practice["variant"])))
         return max(candidates, key=lambda value: value[0])[1] if candidates else None
 
+    def _recent_exposures(self, ref: StateRef, now: datetime) -> tuple[frozenset[tuple[str, object]], frozenset[str]]:
+        """(recent (kind, variant) pairs, unassisted correct kinds) within TAUGHT_WINDOW before ``now``."""
+        from ..rules.consolidation import TAUGHT_WINDOW
+        since = now - TAUGHT_WINDOW
+        shown: set[tuple[str, object]] = set()
+        correct_kinds: set[str] = set()
+        for row in self._learning.practice_history(ref.content_id, ref.ability, limit=24):
+            at = datetime.fromisoformat(row["occurred_at_utc"])
+            if at < since:
+                continue
+            question = row.get("question") or {}
+            kind = question.get("kind")
+            if kind:
+                shown.add((kind, question.get("variant")))
+                if row.get("outcome") == "correct" and not row.get("assisted"):
+                    correct_kinds.add(kind)
+        for row in self._store.teaching_queries.recent_practice_exposures(ref.content_id, ref.ability, since):
+            kind = row["kind"]
+            if kind:
+                shown.add((kind, row["variant"]))
+                if row["outcome"] == "correct" and not row["assisted"]:
+                    correct_kinds.add(kind)
+        return frozenset(shown), frozenset(correct_kinds)
+
     @staticmethod
     def scheduled(ref: StateRef) -> bool:
         return True
@@ -83,12 +108,27 @@ class CourseDeckLane:
         if item is None:
             return None
         admitted = item.get("enrolled_abilities", item.get("abilities", []))
-        avoid = {ref.ability: self.last_template(ref)} if self._avoid_last else None
-        plan = next(iter(iter_question_plans(item, enabled_kinds=self._enabled,
-                                             queries=_OneAbility(self._store.queries, admitted, ref.ability),
-                                             learning_store=self._learning,
-                                             system_japanese_input=self._system_japanese,
-                                             avoid_templates=avoid)), None)
+        avoid = None
+        unseen_kinds: frozenset[str] = frozenset()
+        if self._avoid_last or self._prefer_unseen_kinds:
+            recent_templates, correct_kinds = self._recent_exposures(ref, now)
+            last_tpl = self.last_template(ref)
+            if recent_templates or last_tpl is not None:
+                avoid = {ref.ability: {"recent": recent_templates, "last": last_tpl}}
+            if self._prefer_unseen_kinds:
+                unseen_kinds = self._enabled - correct_kinds
+        queries = _OneAbility(self._store.queries, admitted, ref.ability)
+        plan = None
+        if unseen_kinds:
+            plan = next(iter(iter_question_plans(item, enabled_kinds=unseen_kinds, queries=queries,
+                                                 learning_store=self._learning,
+                                                 system_japanese_input=self._system_japanese,
+                                                 avoid_templates=avoid)), None)
+        if plan is None:
+            plan = next(iter(iter_question_plans(item, enabled_kinds=self._enabled, queries=queries,
+                                                 learning_store=self._learning,
+                                                 system_japanese_input=self._system_japanese,
+                                                 avoid_templates=avoid)), None)
         if plan is None or plan.question.get("ability") != ref.ability:
             return None
         question = plan.question
@@ -106,10 +146,13 @@ class CourseDeckLane:
     def texts(self, ref: StateRef, question: Mapping[str, object]) -> DeckTexts:
         from ...answer_furigana import answer_cells, answer_pitch
         from ...answer_result_ui import answer_text
-        from ...result_explanations import shown_course_explanation
-        answer = answer_text(dict(question))
+        from ...result_explanations import shown_course_explanation, shown_option_notes
+        shown_dict = dict(question)
+        answer = answer_text(shown_dict)
         options = (tuple(question.get("choices") or ())
                    if self.mode(ref, question) is DeckAnswerMode.CHOICE else ())
+        explanation = "\n\n".join(part for part in (shown_course_explanation(shown_dict),
+                                                    shown_option_notes(shown_dict)) if part)
         # The answer's cells (standard spelling, kana above) are made only when the page shows the answer.
         return DeckTexts(prompt=str(question.get("prompt", "")), task=str(question.get("task") or ""),
                          options=options, answer=str(answer),
@@ -117,10 +160,10 @@ class CourseDeckLane:
                          answer_cells=lambda shown=dict(question): tuple(answer_cells(shown, pitch=answer_pitch(
                              getattr(self, "_store", None), getattr(self, "_learning", None), shown))),
                          # The same visible text as the course result page of this question
-                         # (result_explanations.shown_course_explanation): no line that is only the answer
-                         # (owner 2026-11-18: the sentence is shown once, in the answer line), every reading
-                         # (rule 9) and no bracket that only repeats the kana before it.
-                         explanation=shown_course_explanation(dict(question)),
+                         # (result_explanations.shown_course_explanation + shown_option_notes): no line that
+                         # is only the answer (owner 2026-11-18: the sentence is shown once, in the answer
+                         # line), every reading (rule 9) and no bracket that only repeats the kana before it.
+                         explanation=explanation,
                          # As on the course question page: a question with audio is heard (播放题目), its
                          # prompt text is not shown (prompt_rows draws none for it).
                          audio_text=str(question.get("audio_text") or ""),

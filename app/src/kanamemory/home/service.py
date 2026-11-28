@@ -376,6 +376,20 @@ class HomeOverviewService:
         (design 12 B5)."""
         return frozenset(self._course_preview(projection=projection, round_limited=False)[1]["due"])
 
+    def unqueued_due_states(self, projection=None) -> frozenset[tuple]:
+        """unqueued_due, each unit keyed by review_count: ("due", content id, ability, review_count).
+
+        Re-arranges a frozen round at most once per review_count of a newly due
+        ability (so a bridge check at review_count=0 and its 10-minute step at
+        review_count=1 each get one re-arrangement without ever looping).
+        """
+        states = set()
+        for content_id, ability in self.unqueued_due(projection=projection):
+            unit = self._learning.get_unit(content_id, ability)
+            if unit is not None:
+                states.add(("due", content_id, ability, int(unit.get("review_count") or 0)))
+        return frozenset(states)
+
     def unqueued_reviews(self, inputs: HomeInputs, pending=UNREAD) -> dict:
         """Due kana reviews without a queued question: {"ready", "waiting", "next_due"} (previews.kana_preview).
 

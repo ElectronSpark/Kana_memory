@@ -19,6 +19,7 @@ from kanamemory.learning_questions import PREFERENCE_VERSION, SOUND_PREFERENCE_V
 from kanamemory.learning_store import LearningStore, validate_backup_rows
 from kanamemory.learning_ui import LEARNING_PREFS
 from kanamemory.practice_archive import archive_previous_rounds
+from support import course_support as _cs
 
 CID = "word:synthetic:probe"
 GID = "grammar:synthetic:probe"
@@ -78,7 +79,7 @@ def events(app):
 
 
 def answer(app, value):
-    q = app._learning_question
+    q = _cs.course_question(app)
     if q.get("input_mode", "choice") == "choice":
         click(app, value)
     else:
@@ -130,7 +131,7 @@ def test_three_probes_passed_never_show_the_explanation(learning_app):
     original_screen = app.screen
     app.screen = lambda page, *args, **kwargs: (pages.append(page), original_screen(page, *args, **kwargs))[1]
     start(app)
-    assert app.page == "learning_question" and app._learning_question["kind"] == "vocab_meaning"
+    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_meaning"
     assert "还不会" in text_of(app.body) and "再看讲解" not in text_of(app.body)
     saved, stage = profile(app)
     assert saved == probe_rules.probe_profile("understanding", app._test_clock[0]) and stage == "check"
@@ -142,10 +143,10 @@ def test_three_probes_passed_never_show_the_explanation(learning_app):
     click(app, "很轻松")
     for kind, value, reduced in (("vocab_reading", "ごいち", True), ("vocab_usage", "ごいち", False)):
         app.continue_learning()
-        assert app.page != "learning_question" or app._learning_question["kind"] != kind   # the spacing holds it
+        assert app.page != "learning_question" or _cs.course_question(app)["kind"] != kind   # the spacing holds it
         later(app)
         app.continue_learning()
-        assert app.page == "learning_question" and app._learning_question["kind"] == kind
+        assert app.page == "learning_question" and _cs.course_question(app)["kind"] == kind
         answer(app, value)
         # Reduced only while another ability can still be probed; the last probe gets the full page.
         assert ("词一的说明" not in text_of(app.body)) is reduced
@@ -175,7 +176,7 @@ def test_a_failed_probe_writes_the_failed_diagnostic_and_teaches(learning_app, p
         later(app)
         app.continue_learning()
     ability = order[position]
-    assert app._learning_question["ability"] == ability
+    assert _cs.course_question(app)["ability"] == ability
     before = app.learning_store.get_unit(CID, ability)
     if how == "wrong":
         answer(app, "别的词" if position == 0 else "ごに")
@@ -256,7 +257,7 @@ def test_an_ability_that_cannot_be_probed_by_form_opens_a_first_check_and_later_
     app.continue_learning()
     # Reading has no strict typed template, so no template can ever be its probe (brief J6 R5): it opens as an
     # ordinary first check (after the usual delay) instead of waiting for ever; use is probed meanwhile.
-    assert app.page == "learning_question" and app._learning_question["kind"] == "vocab_usage"
+    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_usage"
     saved, stage = profile(app, ability="reading")
     assert (saved["route"], saved["levels"], saved["diagnostic_state"], stage) == (
         "full", {"reading": "new"}, "not_requested", "bridge")
@@ -266,7 +267,7 @@ def test_an_ability_that_cannot_be_probed_by_form_opens_a_first_check_and_later_
 def test_an_item_with_one_probe_only(learning_app):
     app = learning_app
     start(app, grammar())
-    assert app._learning_question["kind"] == "grammar_meaning"
+    assert _cs.course_question(app)["kind"] == "grammar_meaning"
     answer(app, "是书")
     # No other ability can be probed: the full result page, as before probe first.
     assert app.page == "learning_feedback" and "词一的说明" in text_of(app.body)
@@ -279,7 +280,7 @@ def test_result_page_is_full_when_no_next_probe_is_available(learning_app):
     app = learning_app
     # The next ability has no qualifying probe now (reading not strict, use absent): the full page.
     start(app, word(reading_strict=False, use=False))
-    assert app._learning_question["kind"] == "vocab_meaning"
+    assert _cs.course_question(app)["kind"] == "vocab_meaning"
     answer(app, "词一")
     assert app.page == "learning_feedback" and "词一的说明" in text_of(app.body)
 
@@ -298,7 +299,7 @@ def due_review(app, item=None):
     click(app, "记住了")
     later(app)
     app.continue_learning()
-    q = app._learning_question
+    q = _cs.course_question(app)
     assert app.page == "learning_question" and q["kind"] == "vocab_meaning" and q["id"] == pending_review(app)
     assert app.learning_store.get_unit(CID, "understanding")["review_count"] == 1
     return q
@@ -365,7 +366,7 @@ def test_after_all_probes_every_question_of_the_lesson_gets_the_full_page(learni
     for kind, value in (("vocab_reading", "ごいち"), ("vocab_usage", "ごいち")):
         later(app)
         app.continue_learning()
-        assert app._learning_question["kind"] == kind
+        assert _cs.course_question(app)["kind"] == kind
         asked.append(answer(app, value))
         click(app, "很轻松")
     assert all(app.learning_store.get_unit(CID, ability)["review_count"] == 1
@@ -561,8 +562,8 @@ def to_reading_probe(app, kinds=KINDS):
     click(app, "很轻松")
     later(app)
     app.continue_learning()
-    assert app._learning_question["ability"] == "reading"
-    return app._learning_question["id"]
+    assert _cs.course_question(app)["ability"] == "reading"
+    return _cs.course_question(app)["id"]
 
 
 def test_an_exchanged_probe_comes_back_as_a_probe_after_a_restart(learning_app):
@@ -578,7 +579,7 @@ def test_an_exchanged_probe_comes_back_as_a_probe_after_a_restart(learning_app):
     assert again.startswith(f"{CID}:reading:review:0:round:")
     head = app.learning_store.current(KINDS)
     assert head["question"]["id"] == again and head.get("probe") is True
-    assert app.page == "learning_question" and app._learning_question["id"] == again
+    assert app.page == "learning_question" and _cs.course_question(app)["id"] == again
     answer(app, "ごいち")
     click(app, "很轻松")
     unit = app.learning_store.get_unit(CID, "reading")
@@ -586,7 +587,7 @@ def test_an_exchanged_probe_comes_back_as_a_probe_after_a_restart(learning_app):
     assert [(e["role"], e["rating"], e["ability"]) for e in events(app)][-1] == ("primary", 4, "reading")
     later(app)
     app.continue_learning()
-    assert app.page == "learning_question" and app._learning_question["ability"] == "use"
+    assert app.page == "learning_question" and _cs.course_question(app)["ability"] == "use"
     validate_backup_rows(app.learning_store._db)
 
 
@@ -620,8 +621,8 @@ def test_an_exchanged_round_copy_is_planned_again_as_a_probe(learning_app, met):
     restart(app)
     later(app)
     app.continue_learning()
-    probe = app._learning_question["id"]
-    assert app._learning_question["ability"] == "reading" and probe.startswith("replacement:")
+    probe = _cs.course_question(app)["id"]
+    assert _cs.course_question(app)["ability"] == "reading" and probe.startswith("replacement:")
     exchanged = json.loads(queued(app, "reading")[-1]["snapshot_json"])["replacement_of"]
     if met:
         assert exchanged.startswith(first + ":round:") and archived_question(app.store, first) is not None
@@ -691,7 +692,7 @@ def test_the_probe_page_offers_still_unknown_and_show_answer_in_one_row(learning
     monkeypatch.setattr(component_ui, "button", button)
     app = learning_app
     start(app)
-    assert app.page == "learning_question" and app._learning_question["kind"] == "vocab_meaning"
+    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_meaning"
     rows = [node for node in descendants(app.body)
             if any(child.text in {"还不会", "显示答案"} for child in node.children)]
     assert len(rows) == 1 and [child.text for child in rows[0].children] == ["还不会", "显示答案"]

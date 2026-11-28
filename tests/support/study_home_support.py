@@ -28,7 +28,7 @@ support.fake_ui and kanamemory modules.
 """
 from types import MethodType
 
-from kanamemory import study_path_display, study_path_runtime, study_path_ui
+from kanamemory import study_path_display, study_path_ui
 from kanamemory import ui_components as component_ui
 from kanamemory.app import KanaMemory
 from kanamemory.home import service as overview
@@ -240,11 +240,13 @@ def patch_home_counts(monkeypatch, replacement):
 
 def patch_kana_availability(monkeypatch, value):
     """The main kana queue summary (summarize_queue_availability) answers ``value`` for every caller it has:
-    the home and can_continue (the home service) and 继续学习's dispatch (study_path_runtime)."""
+    the home and can_continue (the home service) and 继续学习's dispatch (through support.continue_support)."""
+    from support.continue_support import patch_dispatch_availability
+
     def answer(*args, **kwargs):
         return value
-    for module in (overview, study_path_runtime):
-        monkeypatch.setattr(module, "summarize_queue_availability", answer)
+    monkeypatch.setattr(overview, "summarize_queue_availability", answer)
+    patch_dispatch_availability(monkeypatch, answer)
 
 
 def patch_other_routes(monkeypatch, rows):

@@ -17,8 +17,17 @@ from .credit import FORMAL_SPACING
 # Product parameters (design 12 sections 11 and 21): starting values, not memory-model constants.
 RECENT_DAYS = 14
 RECENT = timedelta(days=RECENT_DAYS)       # 14 x 24 hours of elapsed time, not calendar days
-EARLY_INTERVAL = timedelta(days=3)         # a recent state's interval up to this is served after one day
+EARLY_INTERVAL = timedelta(days=3)         # after RECENT_REVIEW_STEPS, a short interval is still served after one day
 SERVE_AFTER = FORMAL_SPACING               # one day: the scheduler library's own 24 hours of an early rating
+# Multi-day recent review caps within the 14-day window (age since first formal rating < cutoff -> max gap from last
+# formal rating): Day 0 -> Day 1 (+1d), Day 1 -> Day 3 (+2d), Day 3 -> Day 6 (+3d), Day 6 -> Day 10 (+4d).
+# Stored due_at_utc and FSRS parameters never change; each answer is an early formal rating at its real time.
+RECENT_REVIEW_STEPS = (
+    (timedelta(days=1), timedelta(days=1)),
+    (timedelta(days=3), timedelta(days=2)),
+    (timedelta(days=6), timedelta(days=3)),
+    (timedelta(days=10), timedelta(days=4)),
+)
 
 REVIEW_TIER = 3   # ordinary due reviews; tiers 0-2 (feedback, a started answer, short steps) are never reordered
 LEARNING_DAY = timedelta(hours=24)  # the day a state is learned: its formal answers then are new content (N3)
@@ -34,18 +43,37 @@ def learning_day(first_rated: datetime | None, at: datetime) -> bool:
     return first_rated is not None and timedelta(0) <= at - first_rated < LEARNING_DAY
 
 
+def recent_max_gap(first_rated: datetime | None, last_rated: datetime | None) -> timedelta | None:
+    """Maximum spacing from ``last_rated`` for a recent course state's next formal review, or None once past the steps."""
+    if first_rated is None or last_rated is None:
+        return None
+    age = last_rated - first_rated
+    if age < timedelta(0):
+        return None
+    for cutoff, gap in RECENT_REVIEW_STEPS:
+        if age < cutoff:
+            return gap
+    return None
+
+
 def serviceable_due(due: datetime | None, last_rated: datetime | None, first_rated: datetime | None,
                     now: datetime) -> datetime | None:
     """When the course queue may serve a state as an ordinary due review (N2).
 
-    A recent state whose scheduled interval (``due`` minus its last formal
-    rating) is at most EARLY_INTERVAL is served once SERVE_AFTER has passed
-    since that rating; every other state at its ``due``. The stored due is
-    never changed: this is the queue's reading of it, and the answer is a
-    formal rating at its real time (the scheduler discounts the earliness).
+    While a course state is recent (first rated less than RECENT_DAYS ago), its
+    early reviews follow RECENT_REVIEW_STEPS (Day 1, Day 3, Day 6, Day 10); once
+    past those steps, a scheduled interval up to EARLY_INTERVAL is still served
+    once SERVE_AFTER has passed since its last formal rating; every other state
+    at its ``due``. Short learning steps and shorter FSRS intervals keep their
+    own ``due``. The stored due is never changed: this is the queue's reading
+    of it, and the answer is a formal rating at its real time (the scheduler
+    discounts the earliness).
     """
     if due is None or last_rated is None or not is_recent(first_rated, now):
         return due
+    cap = recent_max_gap(first_rated, last_rated)
+    if cap is not None:
+        return min(due, last_rated + cap)
     if due - last_rated > EARLY_INTERVAL:
         return due
     return min(due, last_rated + SERVE_AFTER)

@@ -20,7 +20,9 @@ import re
 from ..content_caches import register as register_content_cache
 from . import overlay
 
-_KANA = re.compile(r"[ぁ-ゖァ-ヺー0-9]+")
+_KANA_CORE = re.compile(r"[ぁ-ゖァ-ヺー0-9]")
+# Kana, long-vowel mark, digits, plus the app keyboard symbols (answer_input.SYMBOLS) that survive NFKC + _normal.
+_KANA = re.compile(r"[ぁ-ゖァ-ヺー0-9「」『』()・〜~:;=+/]+")
 # Judged questions without a listed kana answer (the reading-form path is the slow one): key -> bool.
 _JUDGED = {}
 _JUDGED_SIZE = 4096
@@ -28,11 +30,14 @@ register_content_cache(lambda: _JUDGED.clear(), "answer_policy.kana_answer._JUDG
 
 
 def kana_text(value, normal) -> bool:
-    """``value`` normalised with ``normal`` is non-empty kana / long-vowel mark / digits only."""
+    """``value`` normalised with ``normal`` contains only kana, digits and app-keyboard symbols, with at least
+    one kana, long-vowel mark or digit."""
     if not isinstance(value, str):
         return False
     text = normal(value)
-    return isinstance(text, str) and bool(text) and _KANA.fullmatch(text) is not None
+    return (isinstance(text, str) and bool(text)
+            and _KANA.fullmatch(text) is not None
+            and _KANA_CORE.search(text) is not None)
 
 
 def _correct(question, answer, policy) -> bool:

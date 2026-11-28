@@ -168,8 +168,12 @@ def test_typed_templates_without_a_kana_answer_are_listed_by_the_apps_rule(monke
     monkeypatch.setattr("kanamemory.learning_questions._CONTENT", {"GRAMMAR_READINGS": {}})
     kanji_only = dict(TYPED, answer="確認して", accepted_answers=["確認して"], prompt="確認する → ＿＿",
                       known_wrong=[])
+    retired_kanji = dict(kanji_only, prompt="確認する（旧） → ＿＿")
     item = {**ITEMS[TE], "abilities": ["application"],
-            "question_templates": {"grammar_transform": [kanji_only, TYPED], "grammar_cloze": [CHOICE]}}
+            "question_templates": {"grammar_transform": [kanji_only, TYPED, retired_kanji],
+                                   "grammar_cloze": [CHOICE]}}
+    monkeypatch.setattr("kanamemory.learning_questions.retired_practice_variants",
+                        lambda it, t: frozenset({("grammar_transform", 2)}))
     assert check.without_kana(items=[item]) == [{"content_id": TE, "kind": "grammar_transform", "variant": 0,
                                                  "template_sha256": template_fingerprint(kanji_only),
                                                  "answer": "確認して"}]

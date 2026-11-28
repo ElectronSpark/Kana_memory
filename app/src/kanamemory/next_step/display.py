@@ -14,6 +14,8 @@ from .model import EndAction, EndActionKind
 
 DONE_PAGE = "learning_done"
 WAIT_PAGE = "learning_wait"
+# The waiting page both background waits of the continue action draw.
+KANA_ASSEMBLY_PAGE = "kana_queue_assembly"
 # 本轮已保存
 ROUND_END_TITLE = "本轮已保存"
 ROUND_END_TEXT = "作答记录和复习安排已保存。"
@@ -48,6 +50,7 @@ class RoundEndModel:
     text: str
     new_round: EndButton
     home: EndButton
+    review_line: str | None = None   # the wait page's 下次复习 line, when nothing is answerable now
 
 
 @dataclass(frozen=True)
@@ -80,11 +83,11 @@ def _button(caption: str, kind: EndActionKind) -> EndButton:
     return EndButton(caption, EndAction(kind))
 
 
-def round_end_model() -> RoundEndModel:
+def round_end_model(review_line: str | None = None) -> RoundEndModel:
     """The model of 本轮已保存."""
     return RoundEndModel(page=DONE_PAGE, title=ROUND_END_TITLE, text=ROUND_END_TEXT,
                          new_round=_button(NEW_ROUND, EndActionKind.NEW_ROUND),
-                         home=_button(HOME, EndActionKind.HOME))
+                         home=_button(HOME, EndActionKind.HOME), review_line=review_line)
 
 
 def no_kana_kind_model() -> NoKanaKindModel:

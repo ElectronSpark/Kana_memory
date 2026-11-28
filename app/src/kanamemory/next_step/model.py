@@ -18,6 +18,7 @@ class CourseItem:
     """The course line (continue_learning) serves its next item."""
 
     selected_current: dict | None = None   # the protected or share-promoted head; None: the line chooses
+    hold_notice: dict | None = None        # design 12 G3: one-shot thorough-mode hold notice on the reached page
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class KanaItem:
     first_teaching_targets: object = None  # the protected first-teaching head's targets (a set); None otherwise
     prepared: object = None                # the question prepared while deciding; None when none or protected
     preserve_audio: bool = False           # True: a reopened question keeps its "audio was played" mark
+    hold_notice: dict | None = None        # design 12 G3: one-shot thorough-mode hold notice on the reached page
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,30 @@ class ExtraOr:
     """Extra practice takes over if it can; otherwise ``fallback`` is performed."""
 
     fallback: NextStep
+
+
+@dataclass(frozen=True)
+class ScopeDoneOr:
+    """Under 只做范围内: show 范围内的都做完了 when nothing inside can be served (nor waits within horizon),
+    else perform ``fallback``."""
+
+    fallback: NextStep
+    due: str | None = None                 # ISO wait due when wrapping a wait outcome; None for end pages
+
+
+@dataclass(frozen=True)
+class Rearrange:
+    """Design 12 B5/N9: re-arrange the frozen round once for ``identities`` outside the read context and continue."""
+
+    identities: frozenset
+
+
+@dataclass(frozen=True)
+class Consolidate:
+    """Design 12 N5: show the consolidation deck for ``items``; ``after_empty`` distinguishes the end branch."""
+
+    items: tuple
+    after_empty: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,7 +127,8 @@ class Failed:
     title: str | None = None   # the course title line; None from the background failures
 
 
-NextStep: TypeAlias = (CourseItem | KanaItem | ExtraOr | RoundEnd | Reference | NoKanaKind | RouteEnd
+NextStep: TypeAlias = (CourseItem | KanaItem | ExtraOr | ScopeDoneOr | Rearrange | Consolidate
+                       | RoundEnd | Reference | NoKanaKind | RouteEnd
                        | WaitKanaPlan | WaitCourseHead | Stay | Failed)
 
 

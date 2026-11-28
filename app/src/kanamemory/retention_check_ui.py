@@ -155,7 +155,7 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
     def show_retention_check_result(self,context):
         from .answer_feedback import build_answer_feedback
         from .answer_result_ui import answer_furigana_block, asked_text, entered_answer_row, shown_answer, shown_explanation
-        from .result_explanations import course_explanation, shown_course_explanation
+        from .result_explanations import course_explanation, shown_course_explanation, shown_option_notes
         from .answer_autoplay import autoplay_answer
         row=context['row'];q=row['question'];result=row['result']
         # After the answer every Japanese word of the result carries its kana (design 11 section 7, rule 9);
@@ -176,6 +176,8 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
         if near is not None: children.append(near)
         shown = shown_course_explanation(q, explanation)
         if shown: children.append(u.label(shown, size=15))
+        option_notes = shown_option_notes(q, result.get('answered_text'))
+        if option_notes: children.append(u.label(option_notes, size=14, color=u.MUTED))
         children.append(u.label('本次只作检查，不调整复习。' if not result['assisted'] else '这次使用了帮助，只记录练习。',size=12,color=u.MUTED))
         def advance(widget=None,**kwargs):
             if self.page!='retention_feedback' or self._retention_context is not context:return

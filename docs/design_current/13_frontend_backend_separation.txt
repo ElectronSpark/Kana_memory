@@ -243,8 +243,56 @@ S4 调度与页面分开。_continue_dispatch 返回“下一步”的描述（C
    调度里搬成页面。两处后台等待（假名排题、课程队头）保持“先显示等待页、回来再接着做”的做法，作为“等待”这一取值带着
    恢复用的令牌。课程与假名两条线的入口（continue_learning、resume_practice）先保持原样，由协调层调用——所以这一阶段
    分开的是“走哪条线、去哪个结束页”，课程线内部的十来种分支留到 S5。
+   [I 2026-11-28] S4 已在现行主线落地（随 0.36.33 发布；fake UI、不经界面的决定测试与只用手写模型的页面测试，
+   原生未验）。
+   结构：子包 next_step——model（纯：“继续学习”下一步的取值：CourseItem、KanaItem〔带可选的深度优先暂缓告知 hold_notice〕、
+   ExtraOr、ScopeDoneOr〔设计 12 H8/H12 只做范围内〕、Rearrange〔设计 12 B5/N9 退出只读上下文后重排〕、Consolidate〔设计 12 N5
+   巩固牌组及其空牌组回退标记〕、RoundEnd、Reference、NoKanaKind、RouteEnd、WaitKanaPlan、WaitCourseHead、Stay、Failed；
+   EndAction）、display（纯：三个结束页的页名、全部固定措辞与冻结的显示模型，含 RoundEndModel 的可选下次复习行 review_line 与
+   等待页名 KANA_ASSEMBLY_PAGE）、ui/end_pages（三个页面函数：模型、已经建好的行、on_action 回调 → 控件）。外层 continue_runtime
+   （读主程序对象，不创建控件，不导入 Toga、控件组件与主程序模块）：continue_action（在 review_filter 上下文下准备检查点、主线、
+   断座重排、假名队列、题型策略与下一道假名题，可能停在两种后台等待之一）、decide（按原来的次序读与写，返回 NextStep 而不画）、
+   perform（执行取值代表的调用，含 ExtraOr、ScopeDoneOr、Consolidate、Rearrange、三条结束页、参考页、等待页与出错页）、
+   share_dispatch（含线份额、近期复习与巩固前移、重排请求）、两种等待的请求与回来守卫（kana_wait_request／finish_kana_wait、
+   course_wait_request／finish_course_wait／resume_course）、run_end_action、route_end_view（保留 route_overview 共享读取、
+   SectionNames 与 offered_section 过滤）、ContinueState（告知、等待页与定时器、两个等待任务，经 continue_state(app) 存取）。
+   StudyPathRuntimeMixin 留入口 continue_study_path 与零存储耦合的辅助（_sealed_round_left_out、_scope_done_instead、
+   show_scope_done、_show_consolidation、next_offer、offered_section）；等待页与出错页的画法、取消等待、跳过的讲解、
+   route_overview 与后台算课程队头留在 study_path_runtime，continue_runtime 在调用时查找。app.py 移出假名队列后台组装的
+   两个方法；study_path_ui 改经 continue_state 读写入队告知；material_qualification 新增公开只读入口 bound_resources(store)。
+   数目（G1–G3）：study_path_runtime 的 store_access 49 → 9、私有成员 1 → 0、app_state 8 → 4；study_path_ui 的 app_state
+   8 → 7；app.py 的 store_access 98 → 94、app_state 181 → 180；全部创建控件的文件合计 store_access 476 → 432、app_state
+   404 → 398、私有成员 4 → 3；app_reverse 去掉两条（_continue_dispatch、_course_current_in_background）。
+   A1／A3：先加统一测试入口 tests/support/continue_support.py 与 102 项特征测试 tests/test_continue_characterisation.py，7 个既有
+   测试文件改为经入口访问并在未改应用代码上全过（148 passed）；迁移后仅改入口内部，特征测试一字未改全部通过。新增不经界面的
+   决定测试与导入守卫 tests/test_continue_decide.py，扩展 tests/test_next_step_pages.py 与 tests/test_library_availability_store.py；
+   tools/check_python.py 与 S4／调度／首页回归套件全部通过。
 S5 课程答题。课程答题会话服务：取当前步骤的模型、保存草稿、提交作答（判分与结算在服务里）、评分、给出下一步；
    continue_learning 的分支变成“下一步”的取值；显示页面时顺带的写入挪到服务的明确动作里；C8 的事件逐条接上。
+   [I 2026-11-28] S5（S5.1 课程线决定与 6 页、S5.2 批量引入、S5.3 课程答题与作答结果、S5.4 讲解与引导）已在现行主线落地
+   （随 0.36.33 发布；fake UI、不经界面的服务测试与只用手写模型的页面测试，原生未验）。
+   结构：子包 course_line——model／display／ui.line_pages（S5.1：课程线 10 种去向取值与 6 个停止／前置页，均为纯模块或 C4 页面，
+   保留设计 12 Q3 广度优先前置已讲说明）；batch_model／batch_display／batch／ui.batch_pages 与纯选题模块 intro_batch_quiz
+   （S5.2：批量引入卡片与批小测，保留 card_reading_options.course_page、drop_kana_echo、answer_furigana）；answer_model／
+   answer_display／answer／ui.answer_pages（S5.3：AnswerSession 与 CourseAnswering，承接 begin／settle_open／草稿／退格／提交／
+   探测“还不会”／结算／评分／结果与详情显示模型，保留探测简化结果页、提示朗读、选项说明、已知错答提示与近错反馈）；
+   teaching_model／teaching_display／teaching／ui.teaching_pages（S5.4：TeachingSession 与 CourseTeaching，承接讲解步骤决定、
+   探测开局 open_new_scope〔取代旧开始前自评页〕、引导题检查点／判分／“看过了，继续”／序列推进与 4 个停止页，保留 J6 R1
+   只读课、card_page、drop_kana_echo、answer_furigana_block、J6 R7 错选“我的回答”行与词／表达标题字体角色）。外层四个薄运行时
+   course_runtime、intro_batch_runtime、course_answer_runtime、course_teaching_runtime 均不导入 Toga、控件组件与主程序模块，
+   页面模块在绘制时按需导入；app.py 的 PAGE_BINDINGS 与 feedback_context 改读 _intro_batch_page、_course_answer、_course_teaching
+   （含 learning_familiarity 的向后兼容采集与 learning_guide 的 guide_scope）。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 432 → 422（S5.1）→ 394（S5.2）→ 365（S5.3）→ 330（S5.4，共 -102），
+   app_state 398 → 398 → 393 → 383 → 378（共 -20），私有存储成员保持 3（learning_ui 1、example_ui 2）。其中 intro_batch_ui
+   的 store_access 与 app_state 均降为 0；learning_pitch_ui 的 store_access 3 → 0、app_state 2 → 1；learning_ui 的 store_access
+   128 → 57、app_state 38 → 25；tutor_ui 的 app_state 26 → 25。
+   A1／A3／A4／A5／A6：四小步均先建统一测试入口 tests/support/course_support.py 与特征测试（tests/test_course_decision_characterisation.py、
+   test_intro_batch_characterisation.py、test_course_answer_characterisation.py、test_course_result_characterisation.py、
+   test_course_teaching_characterisation.py、test_course_guide_characterisation.py），在未改应用代码上全过后迁移，迁移后仅改入口内部、
+   特征断言一字未改全部通过；另增服务与页面契约测试（test_course_decide.py、test_course_line_pages.py、test_intro_batch_service.py、
+   test_course_batch_pages.py、test_course_answering.py、test_course_answer_pages.py、test_course_teaching.py、
+   test_course_guide_service.py、test_course_teaching_pages.py）；新纯模块均登记 pure_imports，全部新源码与测试文件已列入公开清单，
+   tools/check_python.py 与 S4／S5 全部相关回归套件通过。未做：桌面实跑、安卓模拟器与真机手测。
 S6 假名练习。假名练习会话对象收回主程序对象上的约 40 个属性。分三小步，每一小步里一组属性要么全搬、要么不动：
    先计时与防泄题的证据，再会话位置，最后评分调用的组装。
 S7 其余页面。按使用频率与体量依次：批量引入、掌握检查、例句、材料、模型出题、导师、设置与备份等，同一做法。

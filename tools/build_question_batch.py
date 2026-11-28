@@ -210,6 +210,21 @@ def wrong_problems(key, wrong, choices, answer):
     return problems
 
 
+def option_notes_problems(key, option_notes, choices):
+    """Messages for optional per-option result explanations: choice entries only, {option: short note}."""
+    if choices is None:
+        return [f"{key}: option_notes is only allowed on a choice entry"]
+    if not isinstance(option_notes, dict) or not option_notes:
+        return [f"{key}: option_notes must be a non-empty object mapping options to notes (leave it out when none)"]
+    problems = []
+    for option, note in option_notes.items():
+        if not isinstance(option, str) or not isinstance(choices, list) or option not in choices:
+            problems.append(f"{key}: option_notes key {option!r} is not one of the choices")
+        elif not isinstance(note, str) or not note.strip() or len(note.strip()) > 240:
+            problems.append(f"{key}: option_notes[{option!r}] must be a non-empty string up to 240 characters")
+    return problems
+
+
 def entry_problems(entry):
     """Messages for an entry the builder cannot turn into a valid template (empty when it can)."""
     key = entry.get("key")
@@ -252,6 +267,8 @@ def entry_problems(entry):
     if "wrong" in entry:
         problems += wrong_problems(key, entry["wrong"], entry.get("choices") if mode == "choice" else None,
                                    entry.get("answer"))
+    if "option_notes" in entry:
+        problems += option_notes_problems(key, entry["option_notes"], entry.get("choices") if mode == "choice" else None)
     if "strict" in entry and (type(entry["strict"]) is not bool or mode != "text"):
         problems.append(f"{key}: strict must be true or false, and only on a typed answer (text input); "
                         "choices are always strict, reorders never")
@@ -304,6 +321,8 @@ def build_template(entry):
                 # Options written wrong on purpose (書って, 行いて): the App's known_wrong (graded wrong, as every
                 # other option of a strict choice); the dependency tool reads them as requiring nothing.
                 template["known_wrong"] = list(entry["wrong"])
+            if entry.get("option_notes"):
+                template["option_notes"] = {opt: note.strip() for opt, note in entry["option_notes"].items()}
     template["feedback"] = entry["feedback"]
     if kind in TEXT_KINDS or kind in WORD_FAMILY:
         template["support"] = dict(NO_SUPPORT)

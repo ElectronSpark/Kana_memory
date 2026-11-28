@@ -19,6 +19,7 @@ from kanamemory.learning_store import LearningStore
 from kanamemory.learning_ui import LearningUIMixin, LEARNING_PREFS
 from kanamemory import learning_store as store_module
 from kanamemory.app_clock import SystemClock, install_clock, restore_clock
+from support import course_support as _cs
 
 NOW = datetime(2026, 10, 25, 18, tzinfo=timezone.utc)
 
@@ -129,15 +130,17 @@ def finish_guided_learning(app, limit=8):
     """
     for _ in range(limit):
         if app.page == "learning_guide":
-            click(app, app._learning_guide["answer"])
+            click(app, _cs.guide_question(app)["answer"])
             click(app, "继续")
         elif app.page == "learning_familiarity":
             click(app, "初学")
         elif app.page == "learning_card":
             click(app, "下一项")
         elif app.page == "learning_batch_quiz":
-            if app._intro_quiz_question is not None:
-                click(app, app._intro_quiz_question["answer"])
+            from support.course_support import batch_quiz_question
+            question = batch_quiz_question(app)
+            if question is not None:
+                click(app, question["answer"])
             click(app, "继续")
         else:
             return app.page
@@ -229,7 +232,8 @@ def earlier_release_batches(app):
     then drive the unchanged resume, card, quiz and ability pages.
     """
     from kanamemory import intro_batch
-    from kanamemory.intro_batch_ui import intro_quiz_question
+    from kanamemory.intro_batch_quiz import intro_quiz_question
+    from kanamemory.new_dispatch import enabled as fair_enabled
     real = app.route_intro_batch
 
     def route(current, enabled):
@@ -238,7 +242,7 @@ def earlier_release_batches(app):
         if (store.intro_batch() is None and (current or {}).get("type") == "instruction"
                 and content.get("instruction_scope") is None and content.get("family") in intro_batch.SIZE_RANGES
                 and content.get("stage") == "intro" and not (content.get("checkpoint") or {}).get("initial_familiarity")):
-            candidates = store.intro_batch_candidates(enabled, content["id"], fair_new=app._intro_batch_fair())
+            candidates = store.intro_batch_candidates(enabled, content["id"], fair_new=fair_enabled(app))
             known = app._intro_batch_known_ids(candidates)
 
             def quizzable(cid):
@@ -255,7 +259,6 @@ def earlier_release_batches(app):
                     store.start_intro_batch(candidates, family=content["family"])
                 except ValueError:
                     return real(current, enabled)
-                app.show_intro_batch()
                 return True
         return real(current, enabled)
     app.route_intro_batch = route

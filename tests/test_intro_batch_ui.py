@@ -5,10 +5,12 @@ import pytest
 
 from support.learning_fixtures import learning_app, click, earlier_release_batches
 from support.app_fixtures import question_app, setup_app
+from support.course_support import batch_card_entry, batch_quiz_question
 from support.fake_ui import text_of, descendants
 from kanamemory import intro_batch
 from kanamemory.learning_store import LearningStore
 from kanamemory.learning_ui import LEARNING_PREFS
+from support import course_support as _cs
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +79,7 @@ def test_next_advances_and_restart_resumes_at_saved_card(learning_app):
     app.learning_store = LearningStore(app.store)
     app.page = "home"
     app.continue_learning()
-    assert app.page == "learning_card" and app._learning_item["id"] == "word:synthetic:w2"
+    assert app.page == "learning_card" and _cs.taught_item(app)["id"] == "word:synthetic:w2"
     assert app.learning_store.intro_batch()["card_index"] == 1
 
 
@@ -87,7 +89,7 @@ def test_known_writes_diagnostic_profile_and_skips_quiz(learning_app):
     now = app._test_clock[0]
     # Probe first: the card no longer offers it; a saved batch can still hold this choice.
     assert "我已经会了" not in text_of(app.body)
-    app.choose_intro_card("known", expected=dict(app._intro_card_entry))
+    app.choose_intro_card("known", expected=dict(batch_card_entry(app)))
     item = app.learning_store.instruction_item("word:synthetic:w1")
     profile = item["checkpoint"]["initial_familiarity"]
     assert profile["route"] == "diagnostic" and profile["levels"] == {"understanding": "familiar"}
@@ -98,7 +100,7 @@ def test_known_writes_diagnostic_profile_and_skips_quiz(learning_app):
     click(app, "下一项")
     assert app.page == "learning_batch_quiz"
     assert app.learning_store.intro_batch()["quiz_queue"][0]["content_id"] == "word:synthetic:w2"
-    click(app, app._intro_quiz_question["answer"])
+    click(app, batch_quiz_question(app)["answer"])
     click(app, "继续")
     assert app.learning_store.intro_batch() is None
     assert app.learning_store.get_item("word:synthetic:w2")["stage"] == "bridge"
@@ -117,13 +119,13 @@ def test_four_words_then_one_grammar(learning_app):
         click(app, "下一项")
     assert app.page == "learning_batch_quiz"
     while app.page == "learning_batch_quiz":
-        click(app, app._intro_quiz_question["answer"])
+        click(app, batch_quiz_question(app)["answer"])
         click(app, "继续")
     # The fifth word opens its own batch before the grammar in dispatch order.
     state = app.learning_store.intro_batch()
     assert app.page == "learning_card" and [e["content_id"] for e in state["entries"]] == ["word:synthetic:w5"]
     click(app, "下一项")
-    click(app, app._intro_quiz_question["answer"])
+    click(app, batch_quiz_question(app)["answer"])
     click(app, "继续")
     state = app.learning_store.intro_batch()
     assert app.page == "learning_card" and state["family"] == "grammar" and len(state["entries"]) == 1
@@ -153,7 +155,7 @@ def test_pronunciation_item_starts_with_a_probe(learning_app):
                                                            "text_roles": {"prompt": "study", "answer": "ui"}}]}}
     start(app, [item])
     # Probe first (2026-11-21): no picker and no batch; the rule's first question is its probe.
-    assert app.page == "learning_question" and app._learning_question["kind"] == "pronunciation_rule"
+    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "pronunciation_rule"
     assert checkpoint(app, cid)["initial_familiarity"]["evidence"] == "probe_v1"
     assert app.learning_store.intro_batch() is None
 
@@ -183,7 +185,7 @@ def test_review_backlog_hint_does_not_block(learning_app):
     app.learning_store.advance_instruction(due["id"], "guide_correct", now=app._test_clock[0] - timedelta(minutes=3))
     app.continue_learning()
     # Dispatch still owns order: the due review comes first, the batch waits.
-    assert app.page == "learning_question" and app._learning_question["target_id"] == due["id"]
+    assert app.page == "learning_question" and _cs.course_question(app)["target_id"] == due["id"]
     assert app.learning_store.intro_batch()["card_index"] == 0
     # Returning to the open batch shows the hint, which never blocks it.
     app.show_intro_batch()

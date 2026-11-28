@@ -23,6 +23,7 @@ from support import practice_archive_original as original
 from support.learning_store_fixtures import START, item, question, ready, stores  # noqa: F401
 from support.learning_fixtures import learning_app, click  # noqa: F401
 from support.app_fixtures import question_app, setup_app  # noqa: F401 (fixtures used by learning_app)
+from support import course_support as _cs
 
 KINDS = ['grammar_meaning']
 
@@ -518,7 +519,7 @@ def test_restart_with_the_question_on_screen_archives_it(learning_app, tmp_path,
     app = learning_app
     app_start(app)
     assert app.page == 'learning_question'
-    shown = app._learning_question['id']
+    shown = _cs.course_question(app)['id']
     assert json.loads(app.store._db.execute('SELECT draft_json FROM learning_question WHERE question_id=?',
                                             (shown,)).fetchone()[0]) == {'presented': True}
     if draft:
@@ -527,13 +528,13 @@ def test_restart_with_the_question_on_screen_archives_it(learning_app, tmp_path,
     assert shown not in removed and archived_question(app.store, shown) is not None
     app._test_clock[0] += timedelta(minutes=11)
     app.continue_learning()
-    assert app.page == 'learning_question' and app._learning_question['id'] != shown
+    assert app.page == 'learning_question' and _cs.course_question(app)['id'] != shown
 
 
 def test_restart_right_after_still_unknown_and_while_teaching_keeps_the_lesson_state(learning_app, tmp_path):
     app = learning_app
     app_start(app)
-    probe = app._learning_question['id']
+    probe = _cs.course_question(app)['id']
     click(app, '还不会')        # the probe's failed diagnostic; the round is sealed
     lesson = rows(app.store, 'learning_content')
     events = rows(app.store, 'learning_event')

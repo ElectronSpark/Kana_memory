@@ -390,7 +390,7 @@ def _capture_content(c, app, page, key):
             method = "get_word" if str(question.get("kind", "")).startswith("word_") else "get_kana"
             result["question_content"] = c.copy(c.read(repo, method, "content/question_content", content_id), "content/question_content")
     if page in _LEARNING_QUESTION_PAGES:
-        q = c.attr(app, "_learning_question", "content/question")
+        q = getattr(c.attr(app, "_course_answer", "content/question"), "question", None)
         target = q.get("target_id", q.get("content_id")) if isinstance(q, Mapping) else None
         if isinstance(target, str):
             item = c.read(c.attr(app, "learning_store", "content/learning_item"), "get_item", "content/learning_item", target)
@@ -403,11 +403,11 @@ def _capture_content(c, app, page, key):
             result["learning_item"] = c.copy(item, "content/learning_item")
     title = c.attr(c.attr(app, "title_label", "content/page_title"), "text", "content/page_title", "") or c.attr(app, "title", "content/page_title", "")
     if page in {"learning_familiarity", "learning_intro", "learning_guide", "learning_card", "learning_batch_quiz"} or page == "learning_prerequisite" and title == "接续说明":
-        item = c.attr(app, "_learning_item", "content/current_learning_item")
+        item = getattr(c.attr(app, "_course_teaching", "content/current_learning_item"), "item", None)
         if isinstance(item, Mapping):
             result["learning_item"] = c.copy(item, "content/current_learning_item")
     if page == "learning_familiarity":
-        state = c.attr(app, '_learning_familiarity_state', 'content/familiarity_selections', {})
+        state = getattr(c.attr(app, "_course_teaching", "content/familiarity_selections"), "familiarity", None)
         if isinstance(state, Mapping):
             result['familiarity_selections'] = c.copy(state, 'content/familiarity_selections')
     if page == "learning_detail" and route == "show_learning_detail":
@@ -477,21 +477,26 @@ def _capture_practice(c, app, page):
                 session_id = c.attr(app, "session_id", "practice/session_id")
                 result[name.removeprefix("_")] = index in indices or (session_id, index) in indices
     if page in _LEARNING_QUESTION_PAGES:
-        q = c.attr(app, "_learning_question", "practice/question")
+        session = c.attr(app, "_course_answer", "practice/question")
+        q = getattr(session, "question", None)
         result.update(_question_capture(c, q, "practice"))
-        for name in ("_learning_question_state", "_learning_parts", "_learning_used", "_learning_audio_ok"):
-            value = c.attr(app, name, "practice/" + name, _MISSING)
-            if value is not _MISSING:
+        # The report keeps its keys. A field the question pages have not set yet (None) is left out, as its
+        # attribute was while it did not exist yet.
+        for name, field in (("_learning_question_state", "state"), ("_learning_parts", "parts"),
+                            ("_learning_used", "used"), ("_learning_audio_ok", "audio_ok")):
+            value = getattr(session, field, None)
+            if value is not None:
                 result[name.removeprefix("_")] = c.copy(value, "practice/" + name)
         if isinstance(q, Mapping) and q.get("id"):
             saved = c.read(c.attr(app, "learning_store", "practice/saved"), "get_question", "practice/saved", q["id"])
             if isinstance(saved, Mapping):
                 result["saved_state"] = c.copy({key: saved.get(key) for key in ("question_id", "status", "draft", "result", "not_before_utc")}, "practice/saved_state")
     if page == "learning_guide":
-        result.update(_question_capture(c, c.attr(app, "_learning_guide", "practice/guide"), "practice"))
+        teaching = c.attr(app, "_course_teaching", "practice/guide")
+        result.update(_question_capture(c, getattr(teaching, "guide", None), "practice"))
         # The checkpoint of the scope this guide belongs to (a separated ability scope when there is one):
         # it holds the learner's pick (guide_answer), which the original row's checkpoint does not (J6 R7).
-        item = c.attr(app, "_learning_item", "practice/guide_scope")
+        item = getattr(c.attr(app, "_course_teaching", "practice/guide_scope"), "item", None)
         if isinstance(item, Mapping) and item.get("id"):
             scope = item.get("instruction_scope")
             saved = c.read(c.attr(app, "learning_store", "practice/guide_scope"), "instruction_item",

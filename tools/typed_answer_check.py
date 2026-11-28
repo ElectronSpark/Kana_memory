@@ -25,18 +25,25 @@ sys.path.insert(0, str(ROOT / "app" / "src"))
 
 
 def typed_templates(items=None):
-    """(item, kind, variant, raw template, the question the selection checks) of every typed template."""
+    """(item, kind, variant, raw template, the question the selection checks) of every live typed template.
+
+    Retired templates (learning_questions.retired_practice_variants) are skipped, matching selection
+    (learning_practice_policy._usable_templates): they are kept only to rebuild saved history and are never served.
+    """
     from kanamemory.learning_content import learning_items
-    from kanamemory.learning_questions import practice_templates
+    from kanamemory.learning_questions import practice_templates, retired_practice_variants
     for item in items if items is not None else learning_items():
         try:
             templates = practice_templates(item)
         except (ValueError, KeyError, TypeError):
             continue
+        retired = retired_practice_variants(item, templates) if templates else frozenset()
         for kind, variants in (templates or {}).items():
             if not isinstance(variants, list):
                 continue
             for variant, raw in enumerate(variants):
+                if (kind, variant) in retired:
+                    continue
                 if not isinstance(raw, dict) or raw.get("input_mode", "choice") != "text":
                     continue
                 question = dict(raw, kind=kind, family=item.get("family"), domain=item.get("domain"),

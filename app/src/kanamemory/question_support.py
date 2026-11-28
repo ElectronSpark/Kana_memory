@@ -29,6 +29,10 @@ _BACKGROUND_KINDS = frozenset({
     "vocab_usage", "vocab_context_choice", "grammar_cloze", "grammar_transform", "grammar_reorder",
     "targeted_correction", "controlled_sentence_production",
 })
+# Kinds whose reviewed background glosses and unmet-word glosses may be shown beside the prompt
+# (15b: vocab_orthography tests the written form of the target word, never the background words
+# of its sentence; target spans, answer, choices and lesson title/reading stay leak-protected).
+_BACKGROUND_GLOSS_KINDS = _MEANING_KINDS | _BACKGROUND_KINDS | frozenset({"vocab_orthography"})
 _UNSAFE_ABILITIES = frozenset({
     "reading", "listening", "spelling", "handwriting", "pitch", "pronunciation",
     "K识读", "K拼写", "K听辨", "K手写", "V读法", "V听辨理解", "P发音训练",
@@ -379,7 +383,7 @@ def _practice_background_context(question):
     An imported question cannot authorize its own hint by copying a flag.
     """
     if (not isinstance(question, Mapping) or not question.get("practice_source")
-            or question.get("kind") not in (_MEANING_KINDS | _BACKGROUND_KINDS)
+            or question.get("kind") not in _BACKGROUND_GLOSS_KINDS
             or question.get("ability") in _UNSAFE_ABILITIES
             or question.get("ai_generated") or question.get("tests_reading")
             or question.get("tests_pitch") or question.get("requires_audio")
@@ -402,6 +406,14 @@ def _practice_background_context(question):
     # (value, Japanese): the answers of a meaning kind are Chinese text; target quotes are Japanese.
     chinese_answers = question.get("kind") in _MEANING_KINDS
     protected = [(value, not chinese_answers) for value in _protected_answer_forms(question)]
+    if question.get("kind") == "vocab_orthography":
+        protected.extend((choice, True) for choice in (question.get("choices") or ()) if isinstance(choice, str))
+        from .learning_content import get_learning_item
+        target_id = question.get("target_id")
+        lesson = get_learning_item(target_id) if isinstance(target_id, str) else None
+        if isinstance(lesson, Mapping):
+            protected.extend((lesson.get(k, ""), True) for k in ("title", "reading")
+                             if isinstance(lesson.get(k), str) and lesson.get(k))
     protected.extend((span.get("quote", ""), True) for span in targets
                      if isinstance(span, Mapping) and not _GAP.search(span.get("quote", "")))
     results = []
@@ -474,7 +486,7 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
     snapshots, drafts and grading are unchanged.
     """
     if (not isinstance(question, Mapping) or not isinstance(question.get("prompt"), str)
-            or question.get("kind") not in (_MEANING_KINDS | _BACKGROUND_KINDS)
+            or question.get("kind") not in _BACKGROUND_GLOSS_KINDS
             or question.get("ability") in _UNSAFE_ABILITIES
             or question.get("guided") or question.get("ai_generated") or question.get("tests_reading")
             or question.get("tests_pitch") or question.get("requires_audio")
@@ -494,8 +506,11 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
     targets = [span for span in meta.get("target_spans", ()) if isinstance(span, Mapping)
                and type(span.get("start")) is int and type(span.get("end")) is int]
     protected = [*_protected_answer_forms(question), item.get("title", "")]
+    if question.get("kind") == "vocab_orthography":
+        protected.append(item.get("reading", ""))
+        protected.extend(choice for choice in (question.get("choices") or ()) if isinstance(choice, str))
     protected.extend(span.get("quote", "") for span in targets
-                     if isinstance(span.get("quote"), str) and not _GAP.search(span["quote"]))
+                     if isinstance(span, Mapping) and isinstance(span.get("quote"), str) and not _GAP.search(span["quote"]))
     results = []
     for cid in sorted(cid for cid in requires - known if cid.startswith("word:")):
         lesson = get_learning_item(cid)

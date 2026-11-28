@@ -515,7 +515,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         if viewed.get('correct') is not True and result['answered_text'] and result['answered_text'] != q['answer'] and near is None:
             entered = answer_label(q, result['answered_text']) if pitch else shown_answer(q, result['answered_text'])
             children.append(entered_answer_row(u, entered, text_role=learning_text_role(q, 'answer')))
-        from .result_explanations import course_explanation, shown_course_explanation
+        from .result_explanations import course_explanation, shown_course_explanation, shown_option_notes
         explanation = course_explanation(q)  # the course result page's text (result_explanations)
         asked = None if pitch else asked_text(q, explanation)
         if asked: children.append(u.label(asked, size=15, color=u.MUTED, text_role=learning_text_role(q, 'prompt')))
@@ -525,6 +525,8 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         if near is not None: children.append(near)
         shown = shown_course_explanation(q, explanation)
         if shown: children.append(u.label(shown, size=15))
+        option_notes = shown_option_notes(q, result.get('answered_text'))
+        if option_notes: children.append(u.label(option_notes, size=14, color=u.MUTED))
         formal =(result.get('assessment', {}).get('settlement_channel') == 'formal'
                   and value['purpose'] == 'check_and_adjust' and not row['credit_revoked'])
         children.append(u.label('这次是接受帮助后的练习。' if result['assisted'] else '按本次作答调整此项复习。' if formal else '检查已保存，复习间隔不变。', size=12, color=u.MUTED))

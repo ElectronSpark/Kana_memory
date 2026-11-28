@@ -287,14 +287,39 @@ class TeachingQueries:
             ORDER BY julianday(occurred_at_utc) DESC,rowid DESC LIMIT 1''', (target_id, ability)).fetchone()
 
     def consolidation_exposures(self, since: datetime) -> Iterator[sqlite3.Row]:
-        """Every consolidation practice answer at or after ``since`` (the N5 count and last exposure).
+        """Every consolidation practice answer at or after ``since`` (the N5 count, pass gate and template rotation).
 
-        Columns: target_id, ability, kind, at (occurred_at_utc), oldest first.
+        Columns: target_id, ability, kind, outcome, assisted, variant, at (occurred_at_utc), oldest first.
         """
-        return (row for row in self._connection.execute('''SELECT target_id,ability,kind,occurred_at_utc AS at
-            FROM learning_evidence WHERE event_id GLOB ? AND source='course' AND role='exposure'
+        return (row for row in self._connection.execute('''SELECT target_id,ability,kind,outcome,assisted,
+            json_extract(snapshot_json,'$.assessment_question.variant') AS variant,occurred_at_utc AS at
+            FROM learning_evidence WHERE event_id GLOB ? AND source='course' AND role='exposure' AND retracted=0
             AND julianday(occurred_at_utc)>=julianday(?) ORDER BY julianday(occurred_at_utc),rowid''',
             (self.CONSOLIDATION_EVENTS, since.isoformat())))
+
+    def formal_course_answers_since(self, since: datetime) -> Iterator[sqlite3.Row]:
+        """Primary formal course answers at or after ``since`` (design 12 N5 Day-0 pass gate).
+
+        Columns: content_id, ability, kind, outcome, assisted, variant, at (finalized instant), oldest first.
+        """
+        finalized = "COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc)"
+        return (row for row in self._connection.execute(f'''SELECT u.content_id,u.ability,q.kind,e.outcome,e.assisted,
+            json_extract(q.snapshot_json,'$.variant') AS variant,{finalized} AS at
+            FROM learning_event e JOIN learning_unit u ON u.unit_id=e.unit_id
+            JOIN learning_question q ON q.question_id=e.question_id
+            WHERE e.role='primary' AND julianday({finalized})>=julianday(?)
+            ORDER BY julianday({finalized}),e.rowid''', (since.isoformat(),)))
+
+    def recent_practice_exposures(self, target_id: str, ability: str, since: datetime) -> Iterator[sqlite3.Row]:
+        """Practice answers (practice:*) of one course unit at or after ``since``, oldest first.
+
+        Columns: kind, outcome, assisted, variant, at (occurred_at_utc).
+        """
+        return (row for row in self._connection.execute('''SELECT kind,outcome,assisted,
+            json_extract(snapshot_json,'$.assessment_question.variant') AS variant,occurred_at_utc AS at
+            FROM learning_evidence WHERE target_id=? AND ability=? AND source='course' AND role='exposure'
+            AND retracted=0 AND event_id GLOB 'practice:*' AND julianday(occurred_at_utc)>=julianday(?)
+            ORDER BY julianday(occurred_at_utc),rowid''', (target_id, ability, since.isoformat())))
 
     def clock_log_tail(self, log: str) -> tuple[int, str] | None:
         """(rowid, id) of the newest row of one answer log, or None when it is empty."""

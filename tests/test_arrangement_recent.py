@@ -95,7 +95,7 @@ def test_the_learning_day_edge_is_24_hours_after_the_first_rating():
     assert not recent.learning_day(None, T0)
 
 
-# ---- N2: one day is enough for a short interval
+# ---- N2: multi-day recent reviews without changing FSRS or the stored due
 
 def test_a_recent_two_day_interval_is_served_a_day_after_its_rating():
     last, due = T0, T0 + 2 * DAY
@@ -105,13 +105,28 @@ def test_a_recent_two_day_interval_is_served_a_day_after_its_rating():
     assert not recent.served_early(due, T0 + DAY, due)   # at the due itself it is simply due
 
 
-def test_a_seven_day_interval_and_an_old_state_are_served_at_their_due():
-    assert recent.serviceable_due(T0 + 7 * DAY, T0, T0, T0) == T0 + 7 * DAY
-    assert recent.serviceable_due(T0 + 3 * DAY, T0, T0, T0) == T0 + DAY          # three days: still short
-    assert recent.serviceable_due(T0 + 2 * DAY, T0, T0 - 20 * DAY, T0) == T0 + 2 * DAY   # not recent
-    # a same-day step keeps its own due (it is earlier than a day)
+def test_recent_review_steps_cap_multi_day_intervals_until_day_ten_then_fsrs_takes_over():
+    assert recent.RECENT_REVIEW_STEPS == (
+        (timedelta(days=1), timedelta(days=1)),
+        (timedelta(days=3), timedelta(days=2)),
+        (timedelta(days=6), timedelta(days=3)),
+        (timedelta(days=10), timedelta(days=4)),
+    )
+    # Day 0 -> Day 1 (+1d), Day 1 -> Day 3 (+2d), Day 3 -> Day 6 (+3d), Day 6 -> Day 10 (+4d)
+    assert recent.serviceable_due(T0 + 7 * DAY, T0, T0, T0) == T0 + DAY
+    assert recent.serviceable_due(T0 + 8 * DAY, T0 + DAY, T0, T0 + DAY) == T0 + 3 * DAY
+    assert recent.serviceable_due(T0 + 19 * DAY, T0 + 3 * DAY, T0, T0 + 3 * DAY) == T0 + 6 * DAY
+    assert recent.serviceable_due(T0 + 34 * DAY, T0 + 6 * DAY, T0, T0 + 6 * DAY) == T0 + 10 * DAY
+    # Day 10+: cap ends; long FSRS intervals are served at their stored due, short lapses still at +1d
+    assert recent.serviceable_due(T0 + 53 * DAY, T0 + 10 * DAY, T0, T0 + 10 * DAY) == T0 + 53 * DAY
+    assert recent.serviceable_due(T0 + 13 * DAY, T0 + 11 * DAY, T0, T0 + 11 * DAY) == T0 + 12 * DAY
+    # Old states (past 14 days) always keep their stored due
+    assert recent.serviceable_due(T0 + 2 * DAY, T0, T0 - 20 * DAY, T0) == T0 + 2 * DAY
+    # Short same-day steps keep their own due (earlier than any cap)
     assert recent.serviceable_due(T0 + timedelta(minutes=10), T0, T0, T0) == T0 + timedelta(minutes=10)
     assert recent.serviceable_due(None, T0, T0, T0) is None
+    assert recent.recent_max_gap(None, T0) is None
+    assert recent.recent_max_gap(T0, T0 - timedelta(seconds=1)) is None
 
 
 def test_an_answer_due_only_by_the_short_interval_reading_is_an_early_formal_rating():
@@ -125,43 +140,86 @@ def test_an_answer_due_only_by_the_short_interval_reading_is_an_early_formal_rat
 
 def facts(**values):
     base = dict(ref=StateRef.course("lesson:a", "understanding"), taught_at=T0, last_rated=at(60),
-                due=T0 + 2 * DAY, in_step=False, repeats=0, last_exposure=at(60))
+                due=T0 + 2 * DAY, in_step=False, repeats=0, last_exposure=at(60),
+                correct_count=0, formal_correct=1, correct_kinds=frozenset({"grammar_meaning"}), available_kinds=1)
     base.update(values)
     return ConsolidationFacts(**base)
 
 
-def test_the_repeats_are_ready_ten_minutes_thirty_minutes_and_three_hours_after_the_last_exposure():
-    assert consolidation.PRACTICE_REPEATS == 3
-    assert consolidation.REPEAT_GAPS == (timedelta(minutes=10), timedelta(minutes=30), timedelta(hours=3))
+def test_the_repeats_follow_the_shortened_gaps_until_the_pass_gate_is_met():
+    assert consolidation.MIN_CONSOLIDATION_CORRECT == 4
+    assert consolidation.DAY_ZERO_PASS_CORRECT == 5
+    assert consolidation.PASS_DISTINCT_KINDS == 3
+    assert consolidation.REPEAT_GAPS == (
+        timedelta(minutes=2), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=30))
     first = facts()
-    assert consolidation.ready_at(first, at(61)) == at(60) + timedelta(minutes=10)
-    assert not consolidation.is_ready(first, at(60 + 599)) and consolidation.is_ready(first, at(660))
-    second = facts(repeats=1, last_exposure=at(700))
-    assert consolidation.ready_at(second, at(800)) == at(700) + timedelta(minutes=30)
-    third = facts(repeats=2, last_exposure=at(3000))
-    assert consolidation.ready_at(third, at(3001)) == at(3000) + timedelta(hours=3)
-    assert consolidation.ready_at(facts(repeats=3, last_exposure=at(3000)), at(30000)) is None
+    assert consolidation.ready_at(first, at(61)) == at(60) + timedelta(minutes=2)
+    assert not consolidation.is_ready(first, at(60 + 119)) and consolidation.is_ready(first, at(180))
+    second = facts(repeats=1, correct_count=1, last_exposure=at(300))
+    assert consolidation.ready_at(second, at(400)) == at(300) + timedelta(minutes=5)
+    third = facts(repeats=2, correct_count=2, last_exposure=at(1000))
+    assert consolidation.ready_at(third, at(1001)) == at(1000) + timedelta(minutes=15)
+    fourth = facts(repeats=3, correct_count=3, last_exposure=at(2000))
+    assert consolidation.ready_at(fourth, at(2001)) == at(2000) + timedelta(minutes=30)
+    # Wrong attempts do not pass; further repeats reuse the last gap until passed or capped
+    unpassed_fifth = facts(repeats=4, correct_count=2, last_exposure=at(4000))
+    assert consolidation.ready_at(unpassed_fifth, at(4001)) == at(4000) + timedelta(minutes=30)
+    # Once passed (4 consolidation right, 5 total right, required kinds covered), no more consolidation
+    passed = facts(repeats=4, correct_count=4, formal_correct=1, last_exposure=at(4000))
+    assert consolidation.passed(passed) and consolidation.ready_at(passed, at(30000)) is None
 
 
-def test_no_consolidation_for_a_passed_probe_inside_a_step_when_due_or_after_twenty_four_hours():
-    now = at(4000)
+def test_passing_requires_unassisted_correct_answers_across_distinct_kinds_and_has_a_safety_cap():
+    # Three available kinds: 4 consolidation right + 2 formal right with only 2 kinds still does not pass
+    two_kinds = facts(repeats=4, correct_count=4, formal_correct=2,
+                      correct_kinds=frozenset({"k1", "k2"}), available_kinds=3)
+    assert not consolidation.passed(two_kinds)
+    three_kinds = facts(repeats=4, correct_count=4, formal_correct=2,
+                        correct_kinds=frozenset({"k1", "k2", "k3"}), available_kinds=3)
+    assert consolidation.passed(three_kinds)
+    # Total Day-0 correct must reach DAY_ZERO_PASS_CORRECT (if formal_correct == 0, needs 5 consolidation correct)
+    no_formal_four = facts(repeats=4, correct_count=4, formal_correct=0,
+                           correct_kinds=frozenset({"k1"}), available_kinds=1)
+    assert not consolidation.passed(no_formal_four)
+    no_formal_five = facts(repeats=5, correct_count=5, formal_correct=0,
+                           correct_kinds=frozenset({"k1"}), available_kinds=1)
+    assert consolidation.passed(no_formal_five)
+    # Zero buildable kinds or reaching the safety cap passes immediately
+    assert consolidation.passed(facts(available_kinds=0))
+    assert consolidation.passed(facts(repeats=consolidation.MAX_CONSOLIDATION_ATTEMPTS, correct_count=0))
+
+
+def test_consolidation_runs_during_long_learning_steps_but_leaves_imminent_steps_and_ineligible_states_alone():
+    now = at(300)
     assert consolidation.ready_at(facts(taught_at=None), now) is None                  # never taught
     assert consolidation.ready_at(facts(taught_at=at(100)), now) is None               # rated before the teaching
-    assert consolidation.ready_at(facts(in_step=True), now) is None                     # inside a step
-    assert consolidation.ready_at(facts(due=at(3000)), now) is None                     # due: formal work
+    # Inside a 10-minute learning step (> STEP_GUARD away): eligible for consolidation
+    in_long_step = facts(in_step=True, due=at(660))
+    assert consolidation.eligible(in_long_step, at(300))
+    assert consolidation.ready_at(in_long_step, at(300)) == at(60) + timedelta(minutes=2)
+    # Within STEP_GUARD (60 s) of the formal step (or a 60 s relearning step): left alone
+    assert not consolidation.eligible(in_long_step, at(600))
+    assert consolidation.ready_at(in_long_step, at(600)) is None
+    assert consolidation.ready_at(facts(in_step=True, due=at(120)), at(61)) is None    # 60 s step
+    assert consolidation.ready_at(facts(due=at(200)), now) is None                     # due: formal work
     assert consolidation.ready_at(facts(), T0 + DAY) is None                            # taught 24 h ago
     assert consolidation.ready_at(facts(), T0 + DAY - timedelta(seconds=1)) is not None
 
 
-def test_a_deck_is_due_with_three_ready_or_one_ready_for_ten_minutes_or_nothing_else():
+def test_nothing_else_makes_unpassed_states_ready_immediately_and_deck_due_uses_ready_wait():
     now = at(10000)
     assert not consolidation.deck_due([], now, nothing_else=True)
     assert not consolidation.deck_due([now, now], now)
     assert consolidation.deck_due([now, now, now], now)
-    assert consolidation.deck_due([now - timedelta(minutes=10)], now)
-    assert not consolidation.deck_due([now - timedelta(minutes=9)], now)
+    assert consolidation.deck_due([now - consolidation.READY_WAIT], now)
+    assert not consolidation.deck_due([now - consolidation.READY_WAIT + timedelta(seconds=1)], now)
     assert consolidation.deck_due([now], now, nothing_else=True)
     assert not consolidation.deck_due([now + timedelta(seconds=1)], now, nothing_else=True)
+    # Freshly answered state (only 10 s ago): not ready mid-round, ready immediately with nothing_else=True
+    fresh = facts(last_exposure=at(100), last_rated=at(100))
+    assert not consolidation.is_ready(fresh, at(110))
+    assert consolidation.is_ready(fresh, at(110), nothing_else=True)
+    assert consolidation.ready_at(fresh, at(110), nothing_else=True) == at(100)
 
 
 def test_a_deck_holds_at_most_eight_items_with_the_lessons_interleaved():

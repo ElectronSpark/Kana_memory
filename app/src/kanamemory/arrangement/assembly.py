@@ -126,6 +126,11 @@ class StoreArrangement:
         self.probe_memo.rearranged(identities)
         _restart_main_round(self.store)
 
+    def round_id(self):
+        """The active main round's identity (practice_round.round_id), or None."""
+        from ..practice_round import round_id
+        return round_id(self.store)
+
     def line_turn(self, now):
         """The dispatcher's LineTurn for one dispatch at ``now`` (design 12 LS5-LS7) with this store's probe
         memo and current round, so that a line read that found nothing is not repeated within RETRY_AFTER."""
@@ -226,7 +231,8 @@ def practice_deck(store, items: Iterable[DeckItem], *, sitting: PracticeSitting 
     questions = StoreDeckQuestions(KanaDeckLane(store, repository),
                                    CourseDeckLane(store, states.learning if course_kinds else learning, course_kinds,
                                                   system_japanese_input=system_japanese_input,
-                                                  avoid_last=consolidation or avoid_last))
+                                                  avoid_last=consolidation or avoid_last,
+                                                  prefer_unseen_kinds=consolidation))
     exposure = StorePracticeExposure(store, learning)
     return PracticeDeck(items, credit=PracticeCredit(states), sitting=sitting, questions=questions,
                         exposure=ConsolidationExposure(exposure) if consolidation else exposure)
@@ -279,7 +285,7 @@ def consolidation(store, *, repository: Callable[[], object] | None = None,
     ``serve(now)``: the review filter of the moment (design 12 H10); a deck holds only what it allows."""
     course_kinds = course_kinds or (lambda: _stored_course_kinds(store))
     japanese_input = japanese_input or (lambda: False)
-    source = StoreConsolidation(store)
+    source = StoreConsolidation(store, course_kinds=course_kinds, japanese_input=japanese_input)
 
     def new_deck(items: Sequence[DeckItem]) -> PracticeDeck:
         return practice_deck(store, items, repository=repository, course_kinds=course_kinds(),
