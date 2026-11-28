@@ -19,6 +19,7 @@ from kanamemory.learning_ui import LEARNING_PAGES, LearningUIMixin
 from kanamemory.navigation import PageState, page_view
 from kanamemory.retention_session_ui import DIAGNOSTIC_PAGES
 from kanamemory.tutor_ui import TutorUIMixin
+from support import kana_support as _ks
 
 SAVED_FOCUSED_PAGES = {"session_wait", "session_done", "kana_intro_wait", "dependency_wait", "learning_wait", "learning_done", "ai_practice_done", "retention_done", "retention_wait", "tutor_center", "tutor_wait", "tutor_profile"}
 
@@ -36,10 +37,10 @@ def test_feedback_system_back_confirms_exit_without_restoring_unanswered_questio
     assert all(state.name != "question" for state in app.back_stack.pages)
     assert app.go_back() is True
     assert app.page == "feedback" and app.content_slot.children[0] is feedback
-    assert app.question is question and app.answer_correct
+    assert _ks.question(app) is question and _ks.answer_correct(app)
     resolve_confirmation(app, False)
     assert app.page == "feedback" and app.content_slot.children[0] is feedback
-    assert app.answered_text == "ka" and not app.answer_revealed
+    assert _ks.answered_text(app) == "ka" and not _ks.answer_revealed(app)
     assert "记住了" in text_of(feedback)
     app.store.record_review.assert_not_called()
 
@@ -49,15 +50,15 @@ def test_feedback_system_back_confirms_exit_without_restoring_unanswered_questio
 def test_cancel_then_confirm_preserves_real_saved_draft_and_does_not_grade(focused_app, tmp_path, kind, draft_field, draft):
     app = focused_app
     question, _ = render(app, kind)
-    setattr(app, draft_field, draft)
+    getattr(_ks, f"set_{draft_field}")(app, draft)
     if kind == "kana_romaji":
         app.romaji_input.value = draft
     with StudyStore(tmp_path / "learner", time_zone="UTC") as store:
         app.store = store
-        app.session_id = store.start_session([question])
+        _ks.set_session_id(app, store.start_session([question]))
         # The frozen snapshot owns the queue, as it does for a real fresh session.
-        app.question = store.get_session_questions(app.session_id)[0]
-        app.questions = [app.question]
+        _ks.set_question(app, store.get_session_questions(_ks.session_id(app))[0])
+        _ks.set_questions(app, [_ks.question(app)])
         app._checkpoint = MethodType(KanaMemory._checkpoint, app)
         app._checkpoint()
         before = store.load_session_progress()
@@ -66,7 +67,7 @@ def test_cancel_then_confirm_preserves_real_saved_draft_and_does_not_grade(focus
         app.go_back()
         resolve_confirmation(app, False)
         assert app.content_slot.children[0] is current_view
-        assert getattr(app, draft_field) == draft
+        assert getattr(_ks, draft_field)(app) == draft
         assert store.load_session_progress()["state"] == before["state"]
         assert store.stats()["total_reviews"] == 0
         app.go_back()
@@ -84,14 +85,14 @@ def test_confirmed_feedback_exit_clears_history_without_changing_answer_or_revie
     question, values = render(app)
     app.choose_practice_answer(values[1], question)
     app.back_stack.pages.append(PageState(("show_words", None), "words", "词库", View()))
-    answer = app.answered_text
+    answer = _ks.answered_text(app)
     app.go_back()
     resolve_confirmation(app, True)
     assert app.page == "home" and app._view_key == ("show_home", None)
     assert not app.back_stack.pages and not app._practice_context
-    assert app.answered_text == answer and not app.answer_correct
-    assert app.question_index == 0 and app.session_right == 0
-    assert app._attempt_key() in app._answered_attempts
+    assert _ks.answered_text(app) == answer and not _ks.answer_correct(app)
+    assert _ks.question_index(app) == 0 and _ks.session_right(app) == 0
+    assert app._attempt_key() in _ks.answered_attempts(app)
     app.store.record_review.assert_not_called()
     assert not app._leave_confirmation_active and not app._returning_home
 
@@ -212,16 +213,17 @@ def test_completed_session_returns_home_directly_without_altering_saved_reviews(
     question, _ = render(app)
     with StudyStore(tmp_path / "learner", time_zone="UTC") as store:
         app.store = store
-        app.session_id = store.start_session([question])
-        store.save_session_progress(app.session_id, 0)
+        _ks.set_session_id(app, store.start_session([question]))
+        store.save_session_progress(_ks.session_id(app), 0)
         store.record_review(question.content_id, question.kind, question.script, 4,
-                            session_id=app.session_id, question_index=0,
+                            session_id=_ks.session_id(app), question_index=0,
                             outcome="correct", answered_text=question.answer)
-        app.question_index, app.session_right = 1, 1
+        _ks.set_question_index(app, 1)
+        _ks.set_session_right(app, 1)
         app._checkpoint = MethodType(KanaMemory._checkpoint, app)
         app.screen(page, "本批完成", View(text="完成 1 题"))
         assert store.load_session_progress() is None
-        assert store.get_session_summary(app.session_id)["answered"] == 1
+        assert store.get_session_summary(_ks.session_id(app))["answered"] == 1
         before = tuple(store._db.iterdump())
         assert app.navigation not in app.root.children
         assert app.header_back_slot.children == [app.header_back_button]
@@ -249,9 +251,10 @@ def test_saved_waiting_pages_return_directly_and_retain_pending_queue(focused_ap
     question, _ = render(app)
     with StudyStore(tmp_path / "waiting-learner", time_zone="UTC") as store:
         app.store = store
-        app.session_id = store.start_session([question])
-        store.save_session_progress(app.session_id, 0, state={"romaji_answer": "saved-draft"})
-        app.question_index, app.session_right = 0, 0
+        _ks.set_session_id(app, store.start_session([question]))
+        store.save_session_progress(_ks.session_id(app), 0, state={"romaji_answer": "saved-draft"})
+        _ks.set_question_index(app, 0)
+        _ks.set_session_right(app, 0)
         app.screen(page, "稍后继续", View(text="进度已经保存"))
         before = tuple(store._db.iterdump())
         app.back_stack.pages.append(PageState(("show_words", None), "words", "词库", View()))
@@ -288,7 +291,7 @@ def test_detail_back_restores_current_feedback_and_keeps_navigation_hidden(focus
         app.header_back_button.on_press(None)
     assert app.page == "feedback" and app.content_slot.children[0] is feedback
     assert app.practice_preview_slot is preview
-    assert app.question is question and app.answer_correct and app.answered_text == "ka"
+    assert _ks.question(app) is question and _ks.answer_correct(app) and _ks.answered_text(app) == "ka"
     assert app.navigation not in app.root.children
     assert app.header_back_slot.children == [app.header_back_button]
     assert not app.pending_confirmation

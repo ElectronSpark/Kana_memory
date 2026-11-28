@@ -12,6 +12,7 @@ from kanamemory import app as app_module
 from kanamemory.app import KanaMemory
 from kanamemory.navigation import BackStack
 from support.fake_ui import View, ScrollView
+from support import kana_support as _ks
 
 CHOICE = "看假名选读音"
 
@@ -55,25 +56,8 @@ def setup_app(monkeypatch):
     monkeypatch.setattr(app_module.toga, "ActivityIndicator", activity_indicator)
     monkeypatch.setattr(app_module, "kana_scope_inventory", lambda *args, scopes, **kw:
         {title: {"total": 0, "learned": 0, "queued": 0, "not_included": 0} for title in scopes})
-    app = SimpleNamespace(
-        page="home", _page_token=8, _starting_practice=False, loop=Mock(),
-        # These legacy configuration cases exercise fixed-round practice;
-        # interval-review defaults are covered in test_joint_practice_ui.
-        _practice_preferences={"kind": CHOICE, "script": "平假名", "word_table": PARTIAL,
-                               "research": False, "schedule": "多轮强化"},
-        model_state="not_downloaded", model_message="", _model_request=0, _model_checking=False,
-        _model_downloading=False, research_enabled=False, script="hiragana", use_full_keyboard=False,
-        platform=SimpleNamespace(tts_ready=False, model_status=AsyncMock(return_value="ready"), stop=Mock()),
-        heading=lambda text: View(text=text), note=lambda text: View(text=text),
-        entry_card=lambda *children, **kw: View(*children, **kw),
-        go_back=Mock(), show_settings=Mock(), show_tutor_center=Mock(), show_retention_check_center=Mock(), alert=Mock(), repo=Mock(), store=Mock(),
-        back_stack=BackStack(), _assisted_attempts=set(), _answered_attempts=set(),
-        show_question=Mock(), _checkpoint=Mock(), refresh_home_actions=Mock(), refresh_shared_material_notice=Mock(),
-        practice_plan_summary=Mock(return_value={"total": 10, "due": 0, "new": 10}),
-        # The production app always offers study-path next steps on completion/wait pages.
-        study_path_service=lambda: SimpleNamespace(overview=lambda: {}),
-        _path_next_controls=Mock(return_value=[]),
-    )
+    app = _ks.init_evidence(_ks.init_session(SimpleNamespace(page="home", _page_token=8, _starting_practice=False, loop=Mock(), _practice_preferences={"kind": CHOICE, "script": "平假名", "word_table": PARTIAL,
+                               "research": False, "schedule": "多轮强化"}, model_state="not_downloaded", model_message="", _model_request=0, _model_checking=False, _model_downloading=False, platform=SimpleNamespace(tts_ready=False, model_status=AsyncMock(return_value="ready"), stop=Mock()), heading=lambda text: View(text=text), note=lambda text: View(text=text), entry_card=lambda *children, **kw: View(*children, **kw), go_back=Mock(), show_settings=Mock(), show_tutor_center=Mock(), show_retention_check_center=Mock(), alert=Mock(), repo=Mock(), store=Mock(), back_stack=BackStack(), show_question=Mock(), _checkpoint=Mock(), refresh_home_actions=Mock(), refresh_shared_material_notice=Mock(), practice_plan_summary=Mock(return_value={"total": 10, "due": 0, "new": 10}), study_path_service=lambda: SimpleNamespace(overview=lambda: {}), _path_next_controls=Mock(return_value=[])), research_enabled=False, script="hiragana", use_full_keyboard=False), assisted_attempts=set(), answered_attempts=set())
     app.store.daily_new_limit = 10
     # App-run plans are an explicit startup opt-in (practice_round.enable);
     # a bare Mock would answer that flag with a truthy Mock.
@@ -117,10 +101,13 @@ def question_app(setup_app, monkeypatch):
     app = setup_app
     monkeypatch.setattr(app_module.toga, "ScrollContainer", ScrollView)
     app.main_window = SimpleNamespace(size=SimpleNamespace(width=440))
-    app.session_id, app.question_index, app.session_right = "session", 0, 0
+    _ks.set_session_id(app, "session")
+    _ks.set_question_index(app, 0)
+    _ks.set_session_right(app, 0)
     # Some focused feedback tests begin at an already displayed question.
-    app._question_started = app_module.time.monotonic()
-    app._answer_submitted_at, app._answer_duration_ms = None, None
+    _ks.set_question_started(app, app_module.time.monotonic())
+    _ks.set_answer_submitted_at(app, None)
+    _ks.set_answer_duration_ms(app, None)
     app.content_label = lambda text, **kw: View(text=text, **kw)
     app.mixed_label = lambda *parts, **kw: View(text="".join(str(getattr(part, "text", part)) for part in parts), **kw)
     app.show_ink_page = Mock()
@@ -166,7 +153,7 @@ def kana_route_handoff(app):
 
 def render_question(app, kind):
     from kanamemory.domain import Question
-    app.questions = [Question("kana-test" if not kind.startswith("word_") else "word-test", kind,
+    _ks.set_questions(app, [Question("kana-test" if not kind.startswith("word_") else "word-test", kind,
         "hiragana", "", "shi" if kind == "kana_romaji" else "し",
-        options=["し", "き", "い"], metadata={"kana_symbol":"し", "romaji":"shi", "meaning_hint":"poem", "content_version":"test"})]
+        options=["し", "き", "い"], metadata={"kana_symbol":"し", "romaji":"shi", "meaning_hint":"poem", "content_version":"test"})])
     app.show_question()

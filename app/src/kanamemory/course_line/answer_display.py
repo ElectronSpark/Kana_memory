@@ -24,6 +24,7 @@ BUSY_SUBMIT = "数据库正忙，答案尚未提交，请稍后再点提交。"
 BUSY_RATING = "数据库正忙，评级尚未保存。请稍后再点一次。"
 # 作答结果
 NEEDS_TEACHING = "先补学这项内容，再安排独立练习。"
+PROBE_REDUCED_NOTE = "还有待测项，暂不展开讲解。"
 STRUCTURE_WORD = "句末词块后还有内容；本次不调整单词复习。"
 STRUCTURE_OTHER = "句末词块后还有内容；本次不调整复习。"
 SPELLING_UNRESOLVED = "本次不调整读音复习。"
@@ -74,7 +75,8 @@ class FeedbackModel:
     unresolved: str | None          # why this answer does not count
     ratings: tuple[AnswerButton, ...] | None   # 再学一次, 有些困难, 记住了, 很轻松 — or None: only ``save``
     save: AnswerButton | None       # 保存并继续
-    reduced: bool = False           # probe-first reduced result page: verdict and four ratings only
+    reduced: bool = False           # probe-first reduced word result page: verdict, own answer, note and ratings
+    reduced_note: str | None = None  # why the full explanation is withheld while another probe remains
 
 
 @dataclass(frozen=True)

@@ -846,10 +846,11 @@ def test_g_the_answer_is_played_once_per_question_in_a_process(learning_app, mon
 
 # --- h. main-specific result page blocks (probe-first reduced page, option notes, known-wrong, near-miss) ---
 
-def test_h_a_right_answer_with_reduced_probe_result_shows_only_verdict_and_ratings_without_audio(
+def test_h_a_right_answer_with_reduced_probe_result_shows_verdict_answer_note_and_ratings_without_audio(
         learning_app, monkeypatch):
-    """Probe first: when another ability of the lesson can still be probed, a right unassisted result page
-    shows only the ✓ verdict and the four ratings — no answer, explanation, option notes, help row or audio."""
+    """Probe first (word): when another ability of the lesson can still be probed, a right unassisted result page
+    shows the ✓ verdict, the question's own plain answer, the one-line waiting note and the four ratings —
+    no explanation, option notes, help row or audio."""
     app = learning_app
     plays = course_line.record_answer_autoplay(monkeypatch)
     monkeypatch.setattr(app.learning_store, "probe_result_reduced", lambda qid, enabled_kinds=None: True)
@@ -858,6 +859,8 @@ def test_h_a_right_answer_with_reduced_probe_result_shows_only_verdict_and_ratin
         ("row", "", {"align_items": "center", "background_color": "#E1F3E6", "padding": 4, "margin_bottom": 4}),
         ("label", "✓", {"size": 30, "color": "#176B3A", "bold": True, "text_align": "center", "margin_bottom": 0,
                         "flex": 1}),
+        ("label", RIGHT, {"size": 22, "bold": True, "text_role": "ui"}),
+        ("label", "还有待测项，暂不展开讲解。", {"size": 13, "color": MUTED}),
         *RATING_ROWS]
     assert plays == [] and app.platform.play.await_count == 0
 

@@ -101,6 +101,7 @@ def test_every_fixed_text_of_the_result_pages():
     assert display.BUSY_SUBMIT == "数据库正忙，答案尚未提交，请稍后再点提交。"
     assert display.BUSY_RATING == "数据库正忙，评级尚未保存。请稍后再点一次。"
     assert display.NEEDS_TEACHING == "先补学这项内容，再安排独立练习。"
+    assert display.PROBE_REDUCED_NOTE == "还有待测项，暂不展开讲解。"
     assert (display.STRUCTURE_WORD, display.STRUCTURE_OTHER) == (
         "句末词块后还有内容；本次不调整单词复习。", "句末词块后还有内容；本次不调整复习。")
     assert display.SPELLING_UNRESOLVED == "本次不调整读音复习。"
@@ -146,12 +147,18 @@ def test_a_right_answer_with_its_speaker_and_the_four_ratings(fake_ui):
                        *[(button.action, control) for button, control in zip(RATINGS, buttons(children)[2:])]]
 
 
-def test_a_reduced_probe_result_draws_only_verdict_and_ratings(fake_ui):
+def test_a_reduced_probe_result_draws_verdict_answer_note_and_ratings(fake_ui):
     pressed, on_action = recorder()
-    children = answer_pages.feedback_page(page_model(reduced=True, explanation="隐藏说明", option_notes="隐藏选项"),
-                                          answer=None, speaker=None, near_miss=None, notes=[View(text="隐藏笔记")],
-                                          on_action=on_action)
-    assert drawn(children) == [("verdict", "判定", {"result": RESULT, "structure_error": None}), *RATING_ROWS]
+    children = answer_pages.feedback_page(
+        page_model(reduced=True, answer_text="正在读书", reduced_note=display.PROBE_REDUCED_NOTE,
+                   explanation="隐藏说明", option_notes="隐藏选项"),
+        answer=None, speaker=None, near_miss=None, notes=[View(text="隐藏笔记")],
+        on_action=on_action)
+    assert drawn(children) == [
+        ("verdict", "判定", {"result": RESULT, "structure_error": None}),
+        ("label", "正在读书", {"size": 22, "bold": True, "text_role": "ui"}),
+        ("label", display.PROBE_REDUCED_NOTE, {"size": 13, "color": MUTED}),
+        *RATING_ROWS]
     for control in buttons(children):
         control.on_press(control)
     assert pressed == [(button.action, control) for button, control in zip(RATINGS, buttons(children))]

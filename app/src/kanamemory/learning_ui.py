@@ -182,7 +182,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         teaching returns before that screen exists. Never use the current UI's
         input bindings here: they may still contain a previous question's draft.
         """
-        sid, index = self.session_id, self.question_index
+        from .kana_practice_runtime import kana_session, session_assisted
+        session = kana_session(self)
+        sid, index = session.session_id, session.question_index
         pending = self.store.load_session_progress()
         if pending is not None:
             if (pending["session_id"] != sid or pending["question_index"] != index
@@ -191,17 +193,18 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             # Existing drafts and assistance state are owned by their checkpoint.
             return
         questions = self.store.get_session_questions(sid)
-        if (index != 0 or self.session_right != 0 or not questions or questions[0] != question
+        if (index != 0 or session.session_right != 0 or not questions or questions[0] != question
                 or self.store._session_lane(sid) != self.store.practice_lane):
             raise ValueError("The introduction does not match a newly started queue")
-        assisted = [i for session, i in self._assisted_attempts if session == sid]
-        self.store.save_session_progress(sid, index, self.session_right, assisted, {})
+        assisted = session_assisted(self, sid)
+        self.store.save_session_progress(sid, index, session.session_right, assisted, {})
         pending = self.store.load_session_progress()
         if pending is None or pending["session_id"] != sid or pending["question_index"] != index:
             raise ValueError("The introduction no longer belongs to the active question")
 
     def show_kana_introduction(self, question):
         from .kana_learning_intro import initial_familiarity, intro_content
+        from .kana_practice_runtime import kana_session
         try:
             self._ensure_kana_introduction_checkpoint(question)
         except ValueError as exc:
@@ -209,7 +212,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return
         data = intro_content(self.repo, question)
         self._kana_intro_question = question
-        context = (self.session_id, self.question_index, question)
+        session = kana_session(self)
+        context = (session.session_id, session.question_index, question)
         familiarity = initial_familiarity(self.store, question)
         if familiarity is None:
             # Reuse only this question's cue: do not reveal a reverse question's
@@ -255,7 +259,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def select_kana_familiarity(self, level, *, expected=None):
         from .kana_learning_intro import select_initial_familiarity
-        current = (self.session_id, self.question_index, self._kana_intro_question)
+        from .kana_practice_runtime import kana_session
+        session = kana_session(self)
+        current = (session.session_id, session.question_index, self._kana_intro_question)
         if self.page != "kana_introduction" or (expected is not None and expected != current):
             return
         try:
@@ -277,7 +283,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def finish_kana_introduction(self, widget=None, *, expected=None, **kwargs):
         from .kana_learning_intro import finish_introduction
-        current = (self.session_id, self.question_index, self._kana_intro_question)
+        from .kana_practice_runtime import kana_session
+        session = kana_session(self)
+        current = (session.session_id, session.question_index, self._kana_intro_question)
         if self.page != "kana_introduction" or (expected is not None and expected != current):
             return
         from .new_dispatch import enabled

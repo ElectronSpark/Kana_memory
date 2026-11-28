@@ -312,7 +312,9 @@ def full_page(app):
 def assert_reduced_page(app):
     shown = text_of(app.body)
     assert app.page == "learning_feedback" and "记住了" in shown
+    assert "词一" in shown and "还有待测项，暂不展开讲解。" in shown
     assert "词一的说明" not in shown and "ごいち" not in shown
+    assert "详细" not in shown and "问 AI" not in shown
 
 
 # Before 2026-11-22 the page was reduced only for a probe: a due review's full page gave the
@@ -386,11 +388,75 @@ def test_a_taught_lesson_never_gets_the_reduced_page(learning_app):
 
 def test_pure_reduced_result_needs_both_conditions():
     assert probe_rules.reduced_result(lesson_probing=True, next_probe_available=True)
+    assert probe_rules.reduced_result(lesson_probing=True, next_probe_available=True, track_name="word")
+    assert not probe_rules.reduced_result(lesson_probing=True, next_probe_available=True, track_name="grammar")
+    assert not probe_rules.reduced_result(lesson_probing=True, next_probe_available=True, track_name="pronunciation")
     assert not probe_rules.reduced_result(lesson_probing=True, next_probe_available=False)
     assert not probe_rules.reduced_result(lesson_probing=False, next_probe_available=True)
     abilities = {"understanding": {"rated": False}, "reading": {"rated": False}, "use": {"rated": True}}
     assert probe_rules.other_probe_candidates("word", abilities, "understanding", probing_now=True) == ("reading",)
     assert probe_rules.other_probe_candidates("word", abilities, "understanding", probing_now=False) == ()
+
+
+def test_grammar_and_pronunciation_probes_get_full_result_page_even_when_another_probe_remains(learning_app):
+    app = learning_app
+    two_ability_grammar = {
+        "id": GID, "content_id": GID, "family": "grammar", "title": "が：标明主语", "revision": "1",
+        "abilities": ["understanding", "application"], "source_ids": ["test"],
+        "instruction": {"summary": "主语", "rule": "用が提示主语。", "steps": [], "example": "猫がいます。",
+                        "translation": "有猫。", "prerequisite": "", "contrast": ""},
+        "question_templates": {
+            "grammar_meaning": [choice("猫がいます。", "有猫", "没猫", feedback="が提示主语猫。",
+                                       option_notes={"有猫": "います表示有。", "没猫": "这是肯定句。"})],
+            "grammar_cloze": [choice("猫（　）います。", "が", "を", feedback="主语用が。")],
+        },
+    }
+    start(app, two_ability_grammar)
+    q = answer(app, "有猫")
+    assert q["kind"] == "grammar_meaning"
+    assert not app.learning_store.probe_result_reduced(q["id"], enabled_kinds=KINDS)
+    shown = text_of(app.body)
+    assert app.page == "learning_feedback" and "が提示主语猫。" in shown and "详细" in shown
+    assert "还有待测项，暂不展开讲解。" not in shown
+
+    pid = "pronunciation:synthetic:probe"
+    pron = {
+        "id": pid, "content_id": pid, "family": "grammar", "domain": "pronunciation", "title": "长音规则",
+        "revision": "1", "abilities": ["understanding", "application"], "source_ids": ["test"],
+        "instruction": {"summary": "长音", "rule": "え段后い多读长音。", "steps": [], "example": "先生",
+                        "translation": "老师", "prerequisite": "", "contrast": ""},
+        "question_templates": {
+            "pronunciation_rule": [choice("え段后い怎么读？", "长音", "短音", feedback="多数按长音读。",
+                                          text_roles={"prompt": "ui", "answer": "ui"})],
+            "pronunciation_application": [choice("せんせい", "长音", "短音", feedback="せ后面是い。",
+                                                 text_roles={"prompt": "study", "answer": "ui"})],
+        },
+    }
+    p_kinds = ["pronunciation_rule", "pronunciation_application"]
+    app.store.set_setting(LEARNING_PREFS, {"enabled": p_kinds, SOUND_PREFERENCE_VERSION: PREFERENCE_VERSION})
+    app.learning_store.enroll([pron])
+    app.learning_store.finalize(q["id"], 3, now=app._test_clock[0])
+    app.continue_learning()
+    pq = _cs.course_question(app)
+    if pq["target_id"] == pid:
+        answer(app, "长音")
+        assert not app.learning_store.probe_result_reduced(pq["id"], enabled_kinds=p_kinds)
+        assert "多数按长音读。" in text_of(app.body)
+
+
+def test_word_reduced_result_shows_plain_answer_without_leaking_reading_furigana(learning_app, monkeypatch):
+    from kanamemory import result_readings
+    app = learning_app
+    # Even if a kanji answer has readings registered in result_readings, the reduced word result page
+    # renders the raw answer text without rule-9 inline furigana so the unprobed reading probe never leaks.
+    monkeypatch.setattr(result_readings, "annotate", lambda q, text: f"{text}（ごいち）")
+    item = word()
+    item["question_templates"]["vocab_meaning"] = [choice("词一", "語一", "語二")]
+    start(app, item)
+    answer(app, "語一")
+    shown = text_of(app.body)
+    assert app.page == "learning_feedback" and "語一" in shown and "还有待测项，暂不展开讲解。" in shown
+    assert "ごいち" not in shown and "词一的说明" not in shown
 
 
 def test_nothing_to_probe_teaches_the_lesson(learning_app):

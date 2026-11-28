@@ -13,6 +13,7 @@ from support.app_fixtures import question_app, setup_app, kana_route_handoff
 from kanamemory import domain
 from kanamemory.app import KanaMemory
 from kanamemory.domain import StudyStore
+from support import kana_support as _ks
 
 
 START = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
@@ -62,23 +63,23 @@ def test_reenable_preserves_survivor_draft_or_feedback_and_restores_only_saved_s
         configure(app, store, TYPED)
         sid, repeat = seed_learned_repeat(store)
         app.resume_practice()  # Applying the disabled kind skips its old rows.
-        assert app.question.content_id == "survivor"
+        assert _ks.question(app).content_id == "survivor"
         state = {"page": "feedback" if feedback else "question",
             "feedback_pending": feedback, "answer_revealed": False,
             "question_audio_ok": True, "answered_text": "a" if feedback else "",
             "romaji_answer": "a" if feedback else "unfinished"}
-        store.save_session_progress(sid, app.question_index, 1, state=state)
+        store.save_session_progress(sid, _ks.question_index(app), 1, state=state)
         unchanged = evidence(store)
-        survivor_index = app.question_index
+        survivor_index = _ks.question_index(app)
         set_regular(app, TYPED, AUDIO)
         for _ in range(3):
             app.page = "home"
             app.resume_practice()
-            assert app.question.content_id == "survivor"
-            assert app.question_index == survivor_index
+            assert _ks.question(app).content_id == "survivor"
+            assert _ks.question_index(app) == survivor_index
             assert app.page == ("feedback" if feedback else "question")
-            assert app.romaji_answer == state["romaji_answer"]
-            assert app.answered_text == ("a" if feedback else None)
+            assert _ks.romaji_answer(app) == state["romaji_answer"]
+            assert _ks.answered_text(app) == ("a" if feedback else None)
             assert_one_saved_repeat(store, repeat)
             assert evidence(store) == unchanged
         app.show_ink_page.assert_not_called()
@@ -106,11 +107,11 @@ def test_reenabled_step_waits_until_original_due_then_uses_same_review_record(
         app.resume_practice()
         assert_one_saved_repeat(store, repeat)
         store.record_review("survivor", TYPED, "hiragana", 4,
-            session_id=sid, question_index=app.question_index, outcome="correct", now=START)
+            session_id=sid, question_index=_ks.question_index(app), outcome="correct", now=START)
         unchanged = evidence(store)
         app.resume_practice()
         assert app.page == "session_wait"
-        assert app._review_wait_until == datetime.fromisoformat(repeat.metadata["not_before_utc"])
+        assert _ks.review_wait_until(app) == datetime.fromisoformat(repeat.metadata["not_before_utc"])
         for seconds_before in (30, 1):
             clock[0] = datetime.fromisoformat(repeat.metadata["not_before_utc"]) - timedelta(seconds=seconds_before)
             app.continue_spaced_practice()
@@ -119,10 +120,10 @@ def test_reenabled_step_waits_until_original_due_then_uses_same_review_record(
             assert evidence(store) == unchanged
         clock[0] = datetime.fromisoformat(repeat.metadata["not_before_utc"])
         app.continue_spaced_practice()
-        assert app.page == "ink_question" and app.question == repeat
+        assert app.page == "ink_question" and _ks.question(app) == repeat
         assert evidence(store) == unchanged
         result = store.record_review("learned-audio", AUDIO, "hiragana", 4,
-            session_id=sid, question_index=app.question_index, outcome="correct", now=clock[0])
+            session_id=sid, question_index=_ks.question_index(app), outcome="correct", now=clock[0])
         assert result["card"]["review_count"] == 2
         assert result["card"]["introduced_at_utc"] == START.isoformat()
         assert store.load_session_progress() is None
@@ -142,13 +143,13 @@ def test_repeated_off_on_cycles_never_duplicate_the_saved_repeat(question_app, t
             app.page = "home"
             app.resume_practice()
             assert all(item.kind != AUDIO for item in pending_questions(store))
-            assert app.question.content_id == "survivor"
-            store.save_session_progress(sid, app.question_index, 1,
+            assert _ks.question(app).content_id == "survivor"
+            store.save_session_progress(sid, _ks.question_index(app), 1,
                 state={"page": "question", "romaji_answer": "draft"})
             set_regular(app, TYPED, AUDIO)
             app.page = "home"
             app.resume_practice()
-            assert app.question.content_id == "survivor" and app.romaji_answer == "draft"
+            assert _ks.question(app).content_id == "survivor" and _ks.romaji_answer(app) == "draft"
             assert_one_saved_repeat(store, repeat)
             assert evidence(store) == unchanged
         app.alert.assert_not_called()
@@ -166,17 +167,17 @@ def test_reenable_while_waiting_uses_earliest_original_due_without_changing_othe
         app.resume_practice()
         clock[0] = START + timedelta(seconds=20)
         typed_review = store.record_review("survivor", TYPED, "hiragana", 1,
-            session_id=sid, question_index=app.question_index, outcome="correct", now=clock[0])
+            session_id=sid, question_index=_ks.question_index(app), outcome="correct", now=clock[0])
         app.resume_practice()
         assert app.page == "session_wait"
-        assert app._review_wait_until == datetime.fromisoformat(typed_review["due_at_utc"])
+        assert _ks.review_wait_until(app) == datetime.fromisoformat(typed_review["due_at_utc"])
         typed_repeat = deepcopy(pending_questions(store)[0])
         unchanged = evidence(store)
         set_regular(app, TYPED, AUDIO)
         for _ in range(2):
             app.resume_practice()
             assert app.page == "session_wait"
-            assert app._review_wait_until == datetime.fromisoformat(repeat.metadata["not_before_utc"])
+            assert _ks.review_wait_until(app) == datetime.fromisoformat(repeat.metadata["not_before_utc"])
             assert pending_questions(store) == [repeat, typed_repeat]
             assert evidence(store) == unchanged
         app.show_ink_page.assert_not_called()
@@ -191,7 +192,7 @@ def test_temporary_reenable_policy_restores_once_after_reopening_store(question_
         configure(app, store, TYPED)
         sid, repeat = seed_learned_repeat(store)
         app.resume_practice()
-        store.save_session_progress(sid, app.question_index, 1,
+        store.save_session_progress(sid, _ks.question_index(app), 1,
             state={"page": "question", "romaji_answer": "before restart"})
         # Equivalent to explicitly enabling the type in a temporary due form.
         KanaMemory._set_queue_kind_policy(app, sid, (TYPED, AUDIO))
@@ -200,8 +201,8 @@ def test_temporary_reenable_policy_restores_once_after_reopening_store(question_
         with StudyStore(data, time_zone="UTC") as reopened:
             configure(app, reopened, TYPED)
             app.resume_practice()
-            assert app.question.content_id == "survivor"
-            assert app.romaji_answer == "before restart"
+            assert _ks.question(app).content_id == "survivor"
+            assert _ks.romaji_answer(app) == "before restart"
             assert_one_saved_repeat(reopened, repeat)
             assert evidence(reopened) == unchanged
             assert app._practice_preferences["mixed_kinds"] == [TYPED]

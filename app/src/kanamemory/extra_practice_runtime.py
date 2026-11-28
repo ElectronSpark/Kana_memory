@@ -128,10 +128,8 @@ def extra_inputs(app):
 def _hold_batch(app, session_id):
     """The app's queue in memory becomes the new early batch, as after the practice-setup page started one:
     a checkpoint of the replaced session can then never be written over the new one."""
-    app.questions, app.session_id = app.store.get_session_questions(session_id), session_id
-    app.question_index, app.session_right = 0, 0
-    for name in ("_assisted_attempts", "_answered_attempts"):
-        getattr(app, name, set()).clear()
+    from .kana_practice_runtime import hold_early_batch
+    hold_early_batch(app, session_id)
 
 
 def _queue_missing(app, ref):
@@ -152,10 +150,9 @@ def _queue_missing(app, ref):
 def _forget_batch(app, session_id):
     """An ended early batch leaves the app's memory too when it is the queue held there, so no later
     checkpoint can write it back."""
-    if session_id is None or getattr(app, "session_id", None) != session_id:
+    from .kana_practice_runtime import forget_early_batch
+    if not forget_early_batch(app, session_id):
         return
-    app.questions, app.session_id = [], None
-    app.question_index, app.session_right = 0, 0
     back_stack = getattr(app, "back_stack", None)
     if back_stack is not None:
         back_stack.discard(PRACTICE_PAGES)

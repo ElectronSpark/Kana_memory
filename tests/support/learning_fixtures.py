@@ -20,6 +20,7 @@ from kanamemory.learning_ui import LearningUIMixin, LEARNING_PREFS
 from kanamemory import learning_store as store_module
 from kanamemory.app_clock import SystemClock, install_clock, restore_clock
 from support import course_support as _cs
+from support import kana_support as _ks
 
 NOW = datetime(2026, 10, 25, 18, tzinfo=timezone.utc)
 
@@ -97,7 +98,7 @@ def use_real_detail_back(app):
     app._page_scroll = None
     app._paint_handle = None
     app._ink_revision = app._audio_serial = 0
-    app.question = None
+    _ks.set_question(app, None)
     app.content_slot, app.title_label, app.subtitle_label = View(), View(), View()
     app.platform.set_back_enabled = Mock()
     app.loop.call_soon = lambda callback, *args: callback(*args)

@@ -585,7 +585,7 @@ def test_the_result_carries_option_notes_and_known_wrong_note(stores, monkeypatc
     assert page.option_notes == "「已经结束」（所选）：对应完成态。"
 
 
-def test_probe_first_reduced_result_omits_answer_and_explanation(stores, monkeypatch):
+def test_probe_first_reduced_result_shows_plain_answer_and_note_but_omits_explanation(stores, monkeypatch):
     service, _, session, result, _ = answered(stores, RIGHT, enabled_kinds=lambda: list(KINDS),
                                               option_notes={RIGHT: "不会显示"})
     asked = []
@@ -594,8 +594,8 @@ def test_probe_first_reduced_result_omits_answer_and_explanation(stores, monkeyp
     shown, page = service.feedback(session, result)
     assert asked == [("q1", list(KINDS))]
     assert page.reduced is True
-    assert (page.answer_text, page.explanation, page.option_notes, page.known_wrong, page.save) == (
-        None, None, None, None, None)
+    assert page.answer_text == RIGHT and page.reduced_note == "还有待测项，暂不展开讲解。"
+    assert (page.explanation, page.option_notes, page.known_wrong, page.save) == (None, None, None, None)
     assert len(page.ratings) == 4 and shown.feedback_view == ("q1", result)
 
 

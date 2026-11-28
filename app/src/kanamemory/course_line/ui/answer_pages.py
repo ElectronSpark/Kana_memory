@@ -36,9 +36,15 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     notes, 问 AI and 详细 at the right, why the answer does not count, and the rating buttons in two rows — or
     保存并继续 alone. When ``model.reduced`` is True (probe-first), only the verdict and the four ratings."""
     if model.reduced:
-        return [build_answer_feedback(model.result),
-                u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[:2]]),
-                u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[2:]])]
+        children = [build_answer_feedback(model.result)]
+        if model.answer_text:
+            children.append(u.label(model.answer_text, size=22, bold=True, text_role=model.answer_role))
+        if model.reduced_note:
+            children.append(u.label(model.reduced_note, size=13, color=u.MUTED))
+        children.extend([
+            u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[:2]]),
+            u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[2:]])])
+        return children
     children = [build_answer_feedback(model.result, structure_error=model.structure_error),
                 u.row(answer, speaker) if speaker else answer]
     if model.asked:

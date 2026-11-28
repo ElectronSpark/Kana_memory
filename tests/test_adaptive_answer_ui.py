@@ -13,6 +13,7 @@ from support.optimization_ui_support import learner
 from support.optimization_ui_support import session_app
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question, StudyStore
+from support import kana_support as _ks
 
 
 def q(kind, script="hiragana", compound=False):
@@ -30,34 +31,34 @@ def button(app, text):
 @pytest.mark.parametrize("script", ["hiragana", "katakana"])
 def test_full_table_has_visual_cue_single_script_and_composes_groups(question_app, script):
     app = question_app
-    app.questions = [q("romaji_kana_full", script, compound=True)]
-    app.script = "katakana" if script == "hiragana" else "hiragana"
+    _ks.set_questions(app, [q("romaji_kana_full", script, compound=True)])
+    _ks.set_script(app, "katakana" if script == "hiragana" else "hiragana")
     app.show_question()
-    assert app.script == script and app.page == "word_question" and app.question_audio_ok
+    assert _ks.script(app) == script and app.page == "word_question" and _ks.question_audio_ok(app)
     text = text_of(app.body)
     # The romaji stimulus and the table keys are the cue; the instruction sentence
     # "从完整假名表选出..." was dropped as redundant (0.28.9, c7ac715).
-    assert "kya" in text and all(option in text for option in app.question.options)
+    assert "kya" in text and all(option in text for option in _ks.question(app).options)
     assert "词义" not in text and "播放" not in text and "基础词" not in text
     assert ("平假名" if script == "hiragana" else "片假名") in text
-    for char in app.question.answer:
+    for char in _ks.question(app).answer:
         button(app, char).on_press(None)
-    assert app.word_answer == app.question.answer
-    stale_key = button(app, app.question.answer[0])
+    assert _ks.word_answer(app) == _ks.question(app).answer
+    stale_key = button(app, _ks.question(app).answer[0])
     button(app, "提交答案").on_press(None)
-    assert app.page == "feedback" and app.answer_correct and "很轻松" in text_of(app.body)
+    assert app.page == "feedback" and _ks.answer_correct(app) and "很轻松" in text_of(app.body)
     stale_key.on_press(None)
-    assert app.word_answer == app.question.answer
+    assert _ks.word_answer(app) == _ks.question(app).answer
     app.play_question_audio.assert_not_called()
     app.store.record_review.assert_not_called()
 
 
 def test_full_table_reveal_allows_only_again_and_feedback_links_to_kana(preview_app):
     app = preview_app
-    app.questions = [q("romaji_kana_full", "katakana")]
+    _ks.set_questions(app, [q("romaji_kana_full", "katakana")])
     app.show_question()
     app.reveal_answer()
-    assert app.page == "feedback" and not app.answer_correct
+    assert app.page == "feedback" and not _ks.answer_correct(app)
     assert "再学一次" in text_of(app.body) and "记住了" not in text_of(app.body)
     preview = text_of(app.practice_preview_slot)
     # Kana-answer feedback already displays its single-script answer above the
@@ -80,16 +81,16 @@ def test_visual_handwriting_recognition_and_confirmation_work_without_audio(ques
     app.platform.recognize = AsyncMock(return_value=["か" if script == "hiragana" else "カ"])
     for method in ("show_ink_page", "recognize_ink", "confirm_ink"):
         setattr(app, method, MethodType(getattr(KanaMemory, method), app))
-    app.questions = [q("romaji_handwriting", script)]
+    _ks.set_questions(app, [q("romaji_handwriting", script)])
     app.show_question()
-    assert app.page == "ink_question" and app.question_audio_ok
+    assert app.page == "ink_question" and _ks.question_audio_ok(app)
     assert "ka" in text_of(app.body) and "播放声音" not in text_of(app.body)
     assert ("请写平假名" if script == "hiragana" else "请写片假名") in text_of(app.body)
     app.strokes = [[(10, 20, 0), (40, 60, 100)]]
     asyncio.run(app.recognize_ink())
-    candidate = next(v for v in descendants(app.ink_result_box) if v.text == app.question.answer and v.on_press)
+    candidate = next(v for v in descendants(app.ink_result_box) if v.text == _ks.question(app).answer and v.on_press)
     candidate.on_press(None)
-    assert app.page == "feedback" and app.answer_correct
+    assert app.page == "feedback" and _ks.answer_correct(app)
     assert "记住了" in text_of(app.body)
     app.play_question_audio.assert_not_called()
     app.alert.assert_not_called()
@@ -111,23 +112,23 @@ def test_new_production_modes_checkpoint_backup_resume_keep_input_without_tts(le
         app.check_answer = Mock()
         app._redraw_ink = Mock()
         def show_question():
-            app.question = app.questions[app.question_index]
+            _ks.set_question(app, _ks.questions(app)[_ks.question_index(app)])
             app.page = "word_question" if kind == "romaji_kana_full" else "ink_question"
-            app.question_audio_ok = True
-            app.answer_revealed = app._attempt_key() in app._assisted_attempts
+            _ks.set_question_audio_ok(app, True)
+            _ks.set_answer_revealed(app, app._attempt_key() in _ks.assisted_attempts(app))
             app.word_answer_label = SimpleNamespace(text="")
             app.question_notice = SimpleNamespace(text="")
         app.show_question = show_question
         app.resume_practice()
-        assert app.session_id == original.session_id and app.question_audio_ok
+        assert _ks.session_id(app) == _ks.session_id(original) and _ks.question_audio_ok(app)
         if kind == "romaji_kana_full":
-            assert app.word_answer == app.word_answer_label.text == "あ"
+            assert _ks.word_answer(app) == app.word_answer_label.text == "あ"
         else:
             assert [[p[:2] for p in stroke] for stroke in app.strokes] == [[(10, 20), (20, 30)]]
             assert app.strokes[0][1][2] - app.strokes[0][0][2] == 20
         if feedback:
             app.check_answer.assert_called_once_with("あ")
-            assert app.answer_revealed
+            assert _ks.answer_revealed(app)
         else:
             app.check_answer.assert_not_called()
         assert restored.stats()["total_reviews"] == 0

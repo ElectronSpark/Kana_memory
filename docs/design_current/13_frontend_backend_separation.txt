@@ -295,6 +295,25 @@ S5 课程答题。课程答题会话服务：取当前步骤的模型、保存�
    tools/check_python.py 与 S4／S5 全部相关回归套件通过。未做：桌面实跑、安卓模拟器与真机手测。
 S6 假名练习。假名练习会话对象收回主程序对象上的约 40 个属性。分三小步，每一小步里一组属性要么全搬、要么不动：
    先计时与防泄题的证据，再会话位置，最后评分调用的组装。
+   [I 2026-11-28] S6（S6.1 计时与防泄题证据、S6.2 会话位置／队列／检查点恢复／草稿与等待、S6.3 判分／16 参评分组装与
+   反馈／状态 C4 页面）已在现行主线落地（fake UI、不经界面的服务测试与只用手写模型的页面测试，原生未验）。
+   结构：子包 kana_practice——evidence／model（S6.1：不可变替换的 AttemptEvidence 与 KanaSession〔取代 PRACTICE_BINDINGS
+   中的 17 项业务属性，由 _kana_session 一项承接保留页快照〕，以及不随 BackStack 回滚的可变 AttemptFacts〔_kana_attempts〕
+   与 KanaRuntimeState〔_kana_runtime〕）；session（S6.2：KanaPracticeSession 承接题型策略、reconcile、收集轮首写、
+   带修订号去重的检查点与离开页合并、show_question 11 种 KanaStep 决定、resume 装载与恢复态解析、替换退役题与内容可用判断）；
+   display／answering／ui.feedback_pages／ui.status_pages（S6.3：KanaAnswering 承接单词拼写分析与补练计划、判分与冻结计时、
+   答案朗读文本、16 参 record_review 组装、数据库锁重提交与仅练习继续；两个 C4 页面模块只收显示模型与回调，已加入
+   check_architecture.PAGE_PACKAGES）。外层薄运行时 kana_practice_runtime 不导入 Toga、控件组件与主程序模块；app.py、
+   backup_ui、extra_practice_runtime、feedback_context（保留裸 mock 兼容回退）、feedback_exposure、feedback_lifecycle、
+   learning_ui、romaji_input_ui 统一经 kana_practice_runtime 读写会话与证据。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 330 → 284（S6.2）→ 280（S6.3，共 -50），app_state 378 → 368（S6.1）→
+   345（S6.2–S6.3，共 -33），私有存储成员保持 3（learning_ui 1、example_ui 2）。其中 app.py 的 store_access 94 → 48 → 44
+   （-50）、app_state 180 → 170 → 152（-28）；backup_ui.py 的 app_state 18 → 13（-5）。
+   A1／A3／A4／A5／A6：三小步均先建统一测试入口 tests/support/kana_support.py 与特征测试（tests/test_kana_evidence_characterisation.py、
+   test_kana_session_characterisation.py、test_kana_answering_characterisation.py），并将受影响的既有测试迁经 kana_support
+   在未改代码上全过后迁移，迁移后仅改入口内部、特征断言一字未改全部通过；另增无界面服务与页面契约测试（test_kana_evidence.py、
+   test_kana_session_service.py、test_kana_answering.py、test_kana_practice_pages.py）；新纯模块与 C4 页面均登记 pure_imports，
+   全部新源码与测试文件已列入公开清单，tools/check_python.py 与 S6 全部相关回归套件通过。未做：桌面实跑、安卓模拟器与真机手测。
 S7 其余页面。按使用频率与体量依次：批量引入、掌握检查、例句、材料、模型出题、导师、设置与备份等，同一做法。
 S8 （另行决定）原生页面试点。选一页——按 1.4 是添加学习内容页——用安卓原生控件重画，数据仍由 Python 交过去，在设备上实测
    前后差别。除 S2 之外还要先解决：原生页面怎样嵌在现有的单个窗口里、返回键与 C7 的进出合同怎样接、桌面上保留哪一份页面。

@@ -86,6 +86,5 @@ def expose(app, record, bindings):
     # course drafts. Do not route its reserved question through save_draft.
     app._mark_visible_tutor_help(set(by_target), abilities_by_target=by_target, sources={'ai', 'tutor'})
     keys = mark_legacy_heads(app.store, origins)
-    if keys: app._assisted_attempts.update(keys)
-    if (getattr(app, 'session_id', None), getattr(app, 'question_index', None)) in keys:
-        app.answer_revealed = True
+    from .kana_practice_runtime import apply_exposure
+    apply_exposure(app, keys)

@@ -18,6 +18,7 @@ from support.app_fixtures import setup_app, question_app
 from support.learning_fixtures import learning_app
 from support.study_path_runtime_support import path_app, home
 from support import course_support as _cs
+from support import kana_support as _ks
 
 NOW = START + timedelta(minutes=10)
 
@@ -238,11 +239,15 @@ def test_native_feedback_is_durable_before_navigation_and_lanes_restart_independ
                     metadata={'word_romaji_drill': True})
     word_sid = store.start_session([word], now=now)
     store.save_session_progress(word_sid, 0, state={'word_answer': 'み'})
-    app.session_id, app.questions = sid, store.get_session_questions(sid)
-    app.question_index, app.session_right = 0, 0
-    app.question = app.questions[0]
-    app.page, app.question_audio_ok, app.answer_revealed = 'question', True, False
-    app._answer_submitted_at = None
+    _ks.set_session_id(app, sid)
+    _ks.set_questions(app, store.get_session_questions(sid))
+    _ks.set_question_index(app, 0)
+    _ks.set_session_right(app, 0)
+    _ks.set_question(app, _ks.questions(app)[0])
+    app.page = 'question'
+    _ks.set_question_audio_ok(app, True)
+    _ks.set_answer_revealed(app, False)
+    _ks.set_answer_submitted_at(app, None)
     app._checkpoint = MethodType(KanaMemory._checkpoint, app)
     app.check_answer('wrong')
     assert app.page == 'feedback'

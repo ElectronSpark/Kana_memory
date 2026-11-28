@@ -14,15 +14,15 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 
-from ..answer_result_ui import asked_text, known_wrong_note, shown_answer, shown_explanation
+from ..answer_result_ui import answer_text, asked_text, known_wrong_note, shown_answer, shown_explanation
 from ..learning_questions import grade_learning_answer
 from ..pitch_practice import answer_label as pitch_answer_label, editor_draft as pitch_editor_draft, is_pitch_question
 from ..question_support import clean_prompt_preferences, learning_text_role, prompt_support
 from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes
 from .answer_display import (ANSWER_COMPARISON, ANSWER_LABEL, ANSWER_PITCH, ANSWER_SEQUENCE, ASK_AI, DETAIL,
                              FEEDBACK_PAGE, FEEDBACK_TITLE, NEED_ANSWER, NEED_AUDIO, NEED_COMPLETE, NEEDS_TEACHING,
-                             RATINGS, SAVE_AND_CONTINUE, SPELLING_UNRESOLVED, STRUCTURE_OTHER, STRUCTURE_WORD,
-                             AnswerButton, FeedbackModel)
+                             PROBE_REDUCED_NOTE, RATINGS, SAVE_AND_CONTINUE, SPELLING_UNRESOLVED, STRUCTURE_OTHER,
+                             STRUCTURE_WORD, AnswerButton, FeedbackModel)
 from .answer_model import (AnswerAction, AnswerActionKind, AnswerSession, Busy, EditFailed, EditKept, EditLeft,
                            Edited, Graded, OpenAnswered, OpenAsk, OpenCancelled, Rated, Recorded, Refused)
 
@@ -237,18 +237,19 @@ class CourseAnswering:
 
         if (rated and self._enabled_kinds is not None
                 and self.learning_store.probe_result_reduced(question["id"], enabled_kinds=self._enabled_kinds())):
-            # Probe first (2026-11-21): a right answer to any question of a lesson, while another ability
-            # of it has a probe open or can be probed now, shows only the verdict and the ratings.
+            # Probe first (word lessons only): a right answer while another ability still has a probe open
+            # or available shows the verdict, the question's own raw answer (no added reading furigana),
+            # a one-line waiting note, and the four ratings — keeping unprobed reading/meaning hidden.
             return session, FeedbackModel(
                 page=FEEDBACK_PAGE, title=FEEDBACK_TITLE, question=question, result=result,
-                structure_error=None, answer_kind=ANSWER_LABEL, answer_text=None,
+                structure_error=None, answer_kind=ANSWER_LABEL, answer_text=answer_text(question) or None,
                 answer_role=learning_text_role(question, "answer"), entered="",
                 asked=None, asked_role=None, needs_teaching=None, entered_shown=None, diagnosis=None,
                 known_wrong=None, explanation=None, option_notes=None,
                 tutor=AnswerButton(ASK_AI, AnswerAction(AnswerActionKind.TUTOR, question_id=question["id"])),
                 detail=AnswerButton(DETAIL, AnswerAction(AnswerActionKind.DETAIL)),
                 unresolved=None, ratings=tuple(rating(caption, name) for caption, name in RATINGS),
-                save=None, reduced=True)
+                save=None, reduced=True, reduced_note=PROBE_REDUCED_NOTE)
 
         entered = result.get("answered_text", result.get("answer", ""))
         structure_error = (structure_diagnostic(question, entered)

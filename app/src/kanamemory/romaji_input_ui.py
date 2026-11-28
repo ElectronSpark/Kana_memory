@@ -66,10 +66,9 @@ class RomajiComposer:
 
 
 def word_converter(app, u, question):
+    from .kana_practice_runtime import kana_session, replace_session, set_word_conversion
     app._word_converter = None
-    app.word_conversion_source = ""
-    app.word_conversion_convention = "reading"
-    app.word_used_conversion = False
+    set_word_conversion(app, source="", convention="reading", used=False)
     # A romaji-to-kana prompt tests this conversion itself. Keep its answer
     # control in kana; copying the displayed romaji is not a response mode.
     if question.kind != 'word_kana' or question.metadata.get('word_romaji_drill'):
@@ -77,29 +76,30 @@ def word_converter(app, u, question):
     notice = u.label("", size=12, color=u.MUTED)
 
     def active():
-        return app.page == "word_question" and app.question is question and getattr(app, "_word_converter", None) is composer
+        return app.page == "word_question" and kana_session(app).question is question and getattr(app, "_word_converter", None) is composer
 
     def changed(source, convention, exposed):
         if not active():
             return False
-        app.word_conversion_source, app.word_conversion_convention = source[:10000], convention
-        app.word_used_conversion = bool(app.word_used_conversion or exposed)
-        notice.text = "转换辅助 · 本题不调整假名间隔" if app.word_used_conversion else ""
+        used = bool(kana_session(app).word_used_conversion or exposed)
+        set_word_conversion(app, source=source[:10000], convention=convention, used=used)
+        notice.text = "转换辅助 · 本题不调整假名间隔" if used else ""
         return app._checkpoint()
 
     def apply(text):
         # Persist the append and consumption of its source as one checkpoint.
         # A restart must see either the original draft or the consumed draft,
         # never an appended answer with the same source still ready to apply.
-        old_answer, old_source = app.word_answer, app.word_conversion_source
-        app.word_answer = old_answer + text
-        app.word_conversion_source = ""
+        session = kana_session(app)
+        old_answer, old_source = session.word_answer, session.word_conversion_source
+        new_answer = old_answer + text
+        replace_session(app, word_answer=new_answer, word_conversion_source="")
         if app._checkpoint() is False:
-            app.word_answer, app.word_conversion_source = old_answer, old_source
+            replace_session(app, word_answer=old_answer, word_conversion_source=old_source)
             composer.status.text = "答案未保存，请重试。"
             return False
-        app.word_answer_label.text = u.wrapped(app.word_answer, columns=18)
-        composer.restore("", app.word_conversion_convention)
+        app.word_answer_label.text = u.wrapped(new_answer, columns=18)
+        composer.restore("", kana_session(app).word_conversion_convention)
         return True
 
     composer = RomajiComposer(u, active, changed, apply, script=question.script, convention="reading", caption="加入答案")
@@ -109,19 +109,21 @@ def word_converter(app, u, question):
 
 
 def restore_word_converter(app, state):
+    from .kana_practice_runtime import kana_session, set_word_conversion
     composer = getattr(app, "_word_converter", None)
-    app.word_conversion_source = state.get("word_conversion_source", "")
-    app.word_conversion_convention = state.get("word_conversion_convention", "reading")
+    source = state.get("word_conversion_source", "")
+    convention = state.get("word_conversion_convention", "reading")
     # Retain old drafts and the help already seen even when this question no
     # longer offers a converter. Never append its source during restoration.
-    preview = convert_romaji(app.word_conversion_source, script=app.question.script,
-                             convention=app.word_conversion_convention)['text']
-    app.word_used_conversion = state.get("word_used_conversion") is True or bool(preview)
+    question = kana_session(app).question
+    preview = convert_romaji(source, script=question.script, convention=convention)['text']
+    used = state.get("word_used_conversion") is True or bool(preview)
+    set_word_conversion(app, source=source, convention=convention, used=used)
     if composer is None:
         return
-    composer.restore(app.word_conversion_source, app.word_conversion_convention)
-    composer.notice.text = "转换辅助 · 本题不调整假名间隔" if app.word_used_conversion else ""
-    if app.word_used_conversion and not state.get("word_used_conversion"):
+    composer.restore(source, convention)
+    composer.notice.text = "转换辅助 · 本题不调整假名间隔" if used else ""
+    if used and not state.get("word_used_conversion"):
         app._checkpoint()
 
 
@@ -136,9 +138,9 @@ def show_romaji_tool(app, u):
         if not exposed:
             return True
         try:
+            from .kana_practice_runtime import mark_word_conversion_used
             affected = app.store.mark_pending_word_conversion()
-            if (getattr(app, "session_id", None), getattr(app, "question_index", None)) in affected:
-                app.word_used_conversion = True
+            mark_word_conversion_used(app, affected)
             if affected:
                 status.text = "未完成的单词题将按转换辅助作答处理。"
             return True

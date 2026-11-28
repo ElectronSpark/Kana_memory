@@ -202,10 +202,8 @@ async def restore(app):
         result = await _stage(app, 'restore', '正在恢复学习记录…', data)
         if not result.committed:
             raise RuntimeError('学习记录未替换。')
-        app.session_id, app.questions, app.question = None, [], None
-        app.question_index = app.session_right = 0
-        app._assisted_attempts.clear()
-        app._answered_attempts.clear()
+        from .kana_practice_runtime import clear_session
+        clear_session(app)
         app.back_stack.pages.clear()
         app._practice_preferences = app._clean_preferences(app.store.get_setting('practice_preferences', {}))
         app.show_home()

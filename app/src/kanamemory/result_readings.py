@@ -314,6 +314,9 @@ def sentence_line_spans(line, segments):
 def annotate_explanation(question, text, line_record=None):
     """The explanation under a result: kana only where a known word is visibly Japanese (module text).
 
+    Quoted option text ``「<option>」`` prefers the option's own spans from ``question_entry(question)["options"]``
+    over single-kanji fallback entries in ``known_pairs``, so wrong-option quotes (e.g. 「母」/「一つ」/「行く」)
+    keep their own contextual readings instead of the prompt/answer's reading.
     line_record: the caller's lookup of a whole line (line -> reading segments with offsets in that line, or
     None). On a line it answers the record's readings (sentence_line_spans) are added where the rules here
     give none: every reading the line shows without the record stays. The lookup stays with the caller:
@@ -321,6 +324,8 @@ def annotate_explanation(question, text, line_record=None):
     """
     if not isinstance(text, str) or not _KANJI.search(text):
         return text
+    entry = question_entry(question) if isinstance(question, Mapping) else None
+    options = entry["options"] if entry is not None else {}
     pairs = known_pairs(question)
     lines = []
     for line in text.split("\n"):
@@ -332,12 +337,28 @@ def annotate_explanation(question, text, line_record=None):
         japanese = (not _CHINESE_MARKS.search(line)
                     and 2 * len(_KANA.findall(line)) >= len(_KANJI.findall(line)) > 0)
         quoted = [match.span() for match in _QUOTED.finditer(line)]
+        option_spans, option_quoted = [], []
+        if options:
+            for first, last in quoted:
+                inner = line[first + 1:last - 1]
+                dedicated = options.get(inner)
+                if not dedicated:
+                    continue
+                option_quoted.append((first + 1, last - 1))
+                for start, end, reading, _ in dedicated:
+                    abs_start, abs_end = first + 1 + start, first + 1 + end
+                    if 0 <= start < end <= len(inner) and not _NOTED.match(line, abs_end):
+                        option_spans.append((abs_start, abs_end, reading))
 
-        def allowed(start, end, line=line, japanese=japanese, quoted=quoted):
+        def allowed(start, end, line=line, japanese=japanese, quoted=quoted, option_quoted=option_quoted):
+            if any(opt_start < end and start < opt_end for opt_start, opt_end in option_quoted):
+                return False
             return (japanese or any(first < start and end < last for first, last in quoted)
                     or start > 0 and bool(_KANA.match(line[start - 1]))
                     or end < len(line) and bool(_KANA.match(line[end])))
         spans = _spans(line, pairs, allowed, tails=True)
+        if option_spans:
+            spans = sorted([*option_spans, *spans])
         segments = line_record(line) if callable(line_record) else None
         if segments:
             spans = sorted([*spans, *(added for added in sentence_line_spans(line, segments)

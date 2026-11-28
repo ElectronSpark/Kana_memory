@@ -17,6 +17,7 @@ from support.paused_word_questions_support import evidence
 from support.word_context_memory_support import word_question
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question, StudyStore, word_romaji_unit_plan
+from support import kana_support as _ks
 
 
 @pytest.fixture
@@ -69,11 +70,11 @@ def test_sole_disabled_word_shows_pause_then_restores_widgets_without_new_review
     app.resume_practice()
     assert app.page == state["page"]
     if state is DRAFT:
-        assert app.word_answer == app.word_answer_label.text == "か"
+        assert _ks.word_answer(app) == app.word_answer_label.text == "か"
     else:
-        assert app.answered_text == "かき"
-        assert app._answer_submitted_at == state["submitted_at_utc"]
-        assert app._answer_duration_ms == 2500
+        assert _ks.answered_text(app) == "かき"
+        assert _ks.answer_submitted_at(app) == state["submitted_at_utc"]
+        assert _ks.answer_duration_ms(app) == 2500
     assert evidence(app.store) == before
     app.alert.assert_not_called()
 
@@ -117,20 +118,20 @@ def test_reverse_word_lane_recovers_exact_parts_and_plan_after_other_word(paused
     app.store.save_session_progress(sid, 0, state=state)
     app.store.set_setting("word_drill_preferences", {"direction": "罗马音 → 假名"})
     app.resume_practice()
-    assert app.question.kind == "word_meaning_kana"
+    assert _ks.question(app).kind == "word_meaning_kana"
     app.store.set_setting("word_drill_preferences", {"direction": "双向混合"})
     app.resume_practice()
     app.store.record_review(other.content_id, other.kind, other.script, None,
-        session_id=sid, question_index=app.question_index, answered_text="かき",
+        session_id=sid, question_index=_ks.question_index(app), answered_text="かき",
         outcome="correct", now=NOW)
     before = evidence(app.store)
     app.show_question()
     assert app.page == ("feedback" if feedback else "question")
-    assert app.word_romaji_parts == parts and app.word_romaji_plan == plan
+    assert _ks.word_romaji_parts(app) == parts and _ks.word_romaji_plan(app) == plan
     assert app.store.load_session_progress()["state"]["word_romaji_parts"] == parts
     if feedback:
-        assert app.answered_text == "kaki"
-        assert app._answer_submitted_at == FEEDBACK["submitted_at_utc"]
+        assert _ks.answered_text(app) == "kaki"
+        assert _ks.answer_submitted_at(app) == FEEDBACK["submitted_at_utc"]
     else:
         assert app.word_romaji_answer_label.text == "ka"
     assert evidence(app.store) == before
@@ -146,14 +147,14 @@ def test_rating_other_question_restores_parked_word_with_screen_checkpoint(pause
     sid = begin(app, state, tail=[other])
     set_kinds(app, ["kana_romaji"])
     app.resume_practice()
-    assert app.page == "question" and app.question.content_id == other.content_id
-    app.romaji_answer = "k"
+    assert app.page == "question" and _ks.question(app).content_id == other.content_id
+    _ks.set_romaji_answer(app, "k")
     app._checkpoint()
     set_kinds(app, [*KINDS, "kana_romaji"])
     app.resume_practice()
-    assert app.romaji_answer == "k"
+    assert _ks.romaji_answer(app) == "k"
     app.store.record_review(other.content_id, other.kind, other.script, 4,
-        session_id=sid, question_index=app.question_index, outcome="correct", now=NOW)
+        session_id=sid, question_index=_ks.question_index(app), outcome="correct", now=NOW)
     before = evidence(app.store)
     # The ordinary rating path directly dispatches the next head. The alternate
     # path reopens while dispatch still has to activate the parked state.
@@ -164,9 +165,9 @@ def test_rating_other_question_restores_parked_word_with_screen_checkpoint(pause
     assert app.page == state["page"]
     saved = app.store.load_session_progress()["state"]
     if state is DRAFT:
-        assert app.word_answer == app.word_answer_label.text == saved["word_answer"] == "か"
+        assert _ks.word_answer(app) == app.word_answer_label.text == saved["word_answer"] == "か"
     else:
-        assert app.answered_text == saved["answered_text"] == "かき"
+        assert _ks.answered_text(app) == saved["answered_text"] == "かき"
         assert saved["feedback_pending"]
         assert saved["submitted_at_utc"] == state["submitted_at_utc"]
     assert evidence(app.store) == before

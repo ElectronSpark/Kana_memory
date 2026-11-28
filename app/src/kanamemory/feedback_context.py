@@ -443,10 +443,13 @@ def _capture_content(c, app, page, key):
 
 def _capture_practice(c, app, page):
     result = {}
+    kana_session = c.attr(app, "_kana_session", "practice/session_state", _MISSING)
+    ks = kana_session if kana_session is not _MISSING and kana_session is not None else None
     if page in _SESSION_PAGES:
         for name in ("session_id", "question_index", "session_right", "script", "use_full_keyboard"):
-            result[name] = c.copy(c.attr(app, name, "practice/" + name), "practice/" + name)
-        queue = c.attr(app, "questions", "practice/queue", ())
+            raw_val = getattr(ks, name) if ks is not None else c.attr(app, name, "practice/" + name)
+            result[name] = c.copy(raw_val, "practice/" + name)
+        queue = ks.questions if ks is not None else c.attr(app, "questions", "practice/queue", ())
         from .domain import _QuestionSequence
         if isinstance(queue, (list, tuple, _QuestionSequence)):
             result["queue_length"] = len(queue)
@@ -463,18 +466,47 @@ def _capture_practice(c, app, page):
             except Exception as exc:
                 c.warn("practice/session", "session_read_failed", error_type=type(exc).__name__)
     if page in _QUESTION_PAGES:
-        result.update(_question_capture(c, c.attr(app, "question", "practice/question"), "practice"))
-        for name in ("answer_revealed", "answered_text", "answer_correct", "question_audio_ok",
-                     "word_answer", "romaji_answer", "word_romaji_parts", "word_romaji_position",
-                     "word_romaji_choices", "word_romaji_current", "word_romaji_plan", "word_romaji_unit_mode"):
+        cur_question = ks.question if ks is not None else c.attr(app, "question", "practice/question")
+        result.update(_question_capture(c, cur_question, "practice"))
+        ev = getattr(ks, "evidence", None) if ks is not None else None
+        for name in ("answer_revealed", "answered_text", "answer_correct", "question_audio_ok"):
+            if ev is not None:
+                value = getattr(ev, name)
+                if name == "answer_correct" and value is None:
+                    continue
+            else:
+                value = c.attr(app, name, "practice/draft/" + name, _MISSING)
+            if value is not _MISSING:
+                result.setdefault("draft", {})[name] = c.copy(value, "practice/draft/" + name)
+        for name in ("word_answer", "romaji_answer", "word_romaji_parts", "word_romaji_plan", "word_romaji_unit_mode"):
+            if ks is not None:
+                value = getattr(ks, name)
+                if name == "word_romaji_parts":
+                    value = list(value)
+                if name == "word_answer" and page != "word_question" and not value:
+                    continue
+                if name == "romaji_answer" and page != "question" and not value:
+                    continue
+                if name in ("word_romaji_parts", "word_romaji_plan", "word_romaji_unit_mode"):
+                    if ks.word_romaji_plan is None and not ks.word_romaji_unit_mode and not ks.word_romaji_parts:
+                        continue
+            else:
+                value = c.attr(app, name, "practice/draft/" + name, _MISSING)
+            if value is not _MISSING:
+                result.setdefault("draft", {})[name] = c.copy(value, "practice/draft/" + name)
+        for name in ("word_romaji_position", "word_romaji_choices", "word_romaji_current"):
             value = c.attr(app, name, "practice/draft/" + name, _MISSING)
             if value is not _MISSING:
                 result.setdefault("draft", {})[name] = c.copy(value, "practice/draft/" + name)
-        index = c.attr(app, "question_index", "practice/index")
-        for name in ("_assisted_attempts", "_answered_attempts"):
-            indices = c.attr(app, name, "practice/" + name, ())
+        index = ks.question_index if ks is not None else c.attr(app, "question_index", "practice/index")
+        attempts = c.attr(app, "_kana_attempts", "practice/attempts", _MISSING)
+        session_id = ks.session_id if ks is not None else c.attr(app, "session_id", "practice/session_id")
+        for name, field_name in (("_assisted_attempts", "assisted"), ("_answered_attempts", "answered")):
+            if attempts is not _MISSING and hasattr(attempts, field_name):
+                indices = getattr(attempts, field_name)
+            else:
+                indices = c.attr(app, name, "practice/" + name, ())
             if isinstance(indices, (set, list, tuple)):
-                session_id = c.attr(app, "session_id", "practice/session_id")
                 result[name.removeprefix("_")] = index in indices or (session_id, index) in indices
     if page in _LEARNING_QUESTION_PAGES:
         session = c.attr(app, "_course_answer", "practice/question")

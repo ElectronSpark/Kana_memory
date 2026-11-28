@@ -12,6 +12,7 @@ from support.word_spelling_ui_support import start
 from support.word_spelling_ui_support import word_question
 from support.word_spelling_ui_support import buttons
 from kanamemory.answer_feedback import build_answer_feedback
+from support import kana_support as _ks
 
 
 @pytest.mark.parametrize("expected,answer,category,caption", [
@@ -28,9 +29,9 @@ def test_word_error_category_is_compact_and_persisted(spelling_app, expected, an
     # nonstandard spelling after upgrade; the snapshot itself stays unchanged.
     question = replace(question, accepted_answers=(answer,) if category == "spelling" else ())
     start(app, question)
-    original = deepcopy(app.store.get_session_questions(app.session_id))
+    original = deepcopy(app.store.get_session_questions(_ks.session_id(app)))
     app.check_answer(answer)
-    assert not app.answer_correct and caption in text_of(app.body)
+    assert not _ks.answer_correct(app) and caption in text_of(app.body)
     assert "保存并继续" in buttons(app)
     assert "有些困难" not in buttons(app)
     assert not app.store._db.execute("SELECT 1 FROM word_spelling_attempt").fetchone()
@@ -38,7 +39,7 @@ def test_word_error_category_is_compact_and_persisted(spelling_app, expected, an
     entry = app.store._db.execute("SELECT correct,evidence_json FROM word_spelling_attempt").fetchone()
     proof = json.loads(entry[1])
     assert entry[0] == 0 and proof["error_category"] == category
-    assert app.store.get_session_questions(app.session_id) == original
+    assert app.store.get_session_questions(_ks.session_id(app)) == original
     app.alert.assert_not_called()
 
 
@@ -50,9 +51,9 @@ def test_permitted_word_variant_has_one_answer_and_keeps_unfinished_tail(spellin
     tail = word_question("がっこう")
     tail.metadata["word_romaji_drill"] = True
     start(app, question, extra=[tail])
-    original = deepcopy(app.store.get_session_questions(app.session_id))
+    original = deepcopy(app.store.get_session_questions(_ks.session_id(app)))
     app.check_answer("せかいぢゅう")
-    assert app.answer_correct
+    assert _ks.answer_correct(app)
     assert "允许的写法" in text_of(app.body)
     # Only the canonical answer is rendered; no duplicate input block.
     assert text_of(app.body).count("せかいじゅう") == 1
@@ -62,8 +63,8 @@ def test_permitted_word_variant_has_one_answer_and_keeps_unfinished_tail(spellin
     assert proof["correct"] and proof["accepted_alternative"]
     assert not proof["units"] and not proof["schedule_adjustments"]
     # The frozen snapshot owns the queue; loading it normalizes the word keyboard.
-    assert app.question == original[1] and app.question.answer == tail.answer
-    assert app.store.get_session_questions(app.session_id) == original
+    assert _ks.question(app) == original[1] and _ks.question(app).answer == tail.answer
+    assert app.store.get_session_questions(_ks.session_id(app)) == original
     app.alert.assert_not_called()
 
 

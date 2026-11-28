@@ -1500,11 +1500,11 @@ class LearningStore:
         if unit is None:
             return False
         view = LessonView(self, unit["content_id"])
-        if not view.probing:
+        if not view.probing or view.track != "word":
             return False
         return reduced_result(lesson_probing=True, next_probe_available=next_probe_available(
             self, view, unit["ability"], enabled_kinds=list(enabled_kinds), known=known_ids(self.queries),
-            system_japanese=system_japanese_enabled(self.store)))
+            system_japanese=system_japanese_enabled(self.store)), track_name=view.track)
 
     def ensure_prerequisites(self, catalogue=None, now=None):
         """Append missing prerequisites of already enrolled, untouched lessons.

@@ -85,6 +85,13 @@
   "app/src/kanamemory/course_line/ui/batch_pages.py": ["__future__", "collections.abc", "dataclasses", "kanamemory.ui_components", "kanamemory.answer_feedback", "kanamemory.question_instruction_ui", "..batch_display", "..batch_model"],
   "app/src/kanamemory/course_line/ui/answer_pages.py": ["__future__", "collections.abc", "kanamemory.ui_components", "kanamemory.answer_feedback", "kanamemory.answer_result_ui", "..answer_display", "..answer_model"],
   "app/src/kanamemory/course_line/ui/teaching_pages.py": ["__future__", "collections.abc", "dataclasses", "kanamemory.ui_components", "..teaching_display", "..teaching_model"],
+  "app/src/kanamemory/kana_practice/__init__.py": [],
+  "app/src/kanamemory/kana_practice/evidence.py": ["__future__", "collections.abc", "dataclasses"],
+  "app/src/kanamemory/kana_practice/model.py": ["__future__", "dataclasses", "datetime", "enum", "typing", ".evidence"],
+  "app/src/kanamemory/kana_practice/display.py": ["__future__", "dataclasses", "datetime", ".model"],
+  "app/src/kanamemory/kana_practice/ui/__init__.py": [],
+  "app/src/kanamemory/kana_practice/ui/feedback_pages.py": ["__future__", "collections.abc", "kanamemory.ui_components", "kanamemory.answer_feedback", "..display"],
+  "app/src/kanamemory/kana_practice/ui/status_pages.py": ["__future__", "collections.abc", "dataclasses", "kanamemory.ui_components", "..display"],
   "app/src/kanamemory/study_routes.py": ["__future__", "copy", "hashlib", "re", ".study_path_catalog", "json", "datetime", "uuid", ".learning_dependencies", ".content_caches"],
   "app/src/kanamemory/ui_theme.py": [],
   "app/src/kanamemory/request_outcome.py": [
@@ -249,7 +256,7 @@
     "store_access": {
       "app/src/kanamemory/ai_service_ui.py": 13,
       "app/src/kanamemory/ai_ui.py": 43,
-      "app/src/kanamemory/app.py": 94,
+      "app/src/kanamemory/app.py": 44,
       "app/src/kanamemory/backup_ui.py": 2,
       "app/src/kanamemory/content_library_ui.py": 1,
       "app/src/kanamemory/example_ui.py": 18,
@@ -271,8 +278,8 @@
     "app_state": {
       "app/src/kanamemory/ai_service_ui.py": 19,
       "app/src/kanamemory/ai_ui.py": 24,
-      "app/src/kanamemory/app.py": 180,
-      "app/src/kanamemory/backup_ui.py": 18,
+      "app/src/kanamemory/app.py": 152,
+      "app/src/kanamemory/backup_ui.py": 13,
       "app/src/kanamemory/content_library_ui.py": 6,
       "app/src/kanamemory/example_ui.py": 19,
       "app/src/kanamemory/feedback_analysis_ui.py": 2,

@@ -10,6 +10,7 @@ from support.feedback_context_support import Widget
 from support.session_snapshots import unrouted
 from kanamemory import domain, feedback_context
 from kanamemory.app import KanaMemory
+from support import kana_support as _ks
 
 
 def test_resume_keeps_history_lazy_and_preserves_live_typing_draft(path_app, monkeypatch):
@@ -28,9 +29,9 @@ def test_resume_keeps_history_lazy_and_preserves_live_typing_draft(path_app, mon
         return original(item, **kwargs)
     monkeypatch.setattr(domain, '_question_from_snapshot', observe)
     app.resume_practice()
-    assert isinstance(app.questions, domain._QuestionSequence)
-    assert app.page == 'question' and unrouted(app.question) == current
-    assert app.question_index == 1000 and app.romaji_input.value == 'draft'
+    assert isinstance(_ks.questions(app), domain._QuestionSequence)
+    assert app.page == 'question' and unrouted(_ks.question(app)) == current
+    assert _ks.question_index(app) == 1000 and app.romaji_input.value == 'draft'
     assert len(copies) < 20
     after = app.store.load_session_progress(lazy_questions=True)
     assert after['state'] == before['state'] and after['session_id'] == sid

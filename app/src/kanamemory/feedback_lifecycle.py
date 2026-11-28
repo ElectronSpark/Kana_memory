@@ -70,8 +70,9 @@ class FeedbackLifecycleMixin:
             return
         extra = {name: getattr(self, name) for name in REPORT_BINDINGS.get(self.page, ()) if hasattr(self, name)}
         extra["_active_stroke"] = getattr(self, "_active_stroke", None)
+        from .kana_practice_runtime import kana_evidence
         frame = {"page": previous, "stack": list(self.back_stack.pages), "bindings": extra,
-                 "entered": time.monotonic(), "question_started": getattr(self, "_question_started", None)}
+                 "entered": time.monotonic(), "question_started": kana_evidence(self).question_started}
         self._feedback_return_stack.append(frame)
         self._audio_serial += 1
         self._ink_revision += 1
@@ -127,7 +128,8 @@ class FeedbackLifecycleMixin:
                 self._feedback_manager_controls[key].value = value
         started = frame["question_started"]
         if started is not None:
-            self._question_started = started + time.monotonic() - frame["entered"]
+            from .kana_practice_runtime import restore_question_started
+            restore_question_started(self, started + time.monotonic() - frame["entered"])
 
     def return_from_feedback_detail(self):
         state = dict(getattr(self, "_feedback_manager_state", {}))
