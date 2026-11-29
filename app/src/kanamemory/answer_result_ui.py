@@ -33,7 +33,16 @@ def known_wrong_note(question, result):
     if not isinstance(result, dict) or result.get("correct") is not False:
         return ""
     from .answer_policy.source import known_wrong_feedback
-    return known_wrong_feedback(question, result.get("answered_text", ""))
+    entered = result.get("answered_text", "")
+    note = known_wrong_feedback(question, entered)
+    if note:
+        return note
+    if question.get("kind") == "targeted_correction":
+        from .question_kinds.grammar_production import correction_slot
+        slot = correction_slot(question)
+        if slot is not None and isinstance(entered, str) and entered.strip():
+            return known_wrong_feedback(question, f"{slot[0]}{entered}{slot[2]}")
+    return ""
 
 
 def shown_explanation(question, explanation):

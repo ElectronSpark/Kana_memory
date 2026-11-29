@@ -1875,6 +1875,76 @@ def _reading_form_match(question, answer):
     return any(reading_form_answers.walk(plain, pieces) for pieces in _reading_forms(question))
 
 
+def _targeted_correction_match(question, answer, value, normal, accepted, known_wrong, *, typed, reading_forms):
+    """For aligned targeted_correction cards (C2), splice a local-only entry into its prompt slot.
+
+    Returns ``(status, matched_value)`` where ``status`` is ``"correct"``, ``"known_wrong"`` or ``None``.
+    Explicit raw ``known_wrong`` entries are never overridden; only entries that did not already match
+    as a full sentence are spliced.
+    """
+    from .question_kinds.grammar_production import correction_slot
+    if question.get("kind") != "targeted_correction" or value in known_wrong:
+        return None, ""
+    slot = correction_slot(question, normal=normal)
+    if slot is None:
+        return None, ""
+    spliced_raw = f"{slot[0]}{answer}{slot[2]}"
+    spliced_value = normal(spliced_raw)
+    if not spliced_value or spliced_value == value:
+        return None, ""
+    if spliced_value in known_wrong:
+        return "known_wrong", spliced_value
+    script_fold = (typed and "targeted_correction" in answer_overlay.SCRIPT_FOLD_KINDS
+                   and answer_overlay.fold_katakana(spliced_value)
+                   in {answer_overlay.fold_katakana(x) for x in accepted})
+    if spliced_value in accepted or script_fold or (
+            reading_forms and reading_form_answers.applies(question)
+            and _reading_form_match(question, spliced_raw)):
+        return "correct", spliced_value
+    return None, ""
+
+
+def correction_partial_refusal(question: dict, answer, *, policy=None) -> str | None:
+    """Pre-submit refusal guard (C1) for non-aligned targeted_correction cards given a short fragment.
+
+    When a targeted_correction card cannot accept local-only input (no single aligned slot) and has a
+    sentence-length canonical answer, an obvious short partial entry that matches neither accepted nor
+    known-wrong answers is refused before grading so the learner is asked to write the full sentence
+    rather than silently penalized.
+    """
+    from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
+    if not isinstance(question, dict) or question.get("kind") != "targeted_correction":
+        return None
+    if question.get("input_mode") != "text":
+        return None
+    if question.get("personal_rubric", {}).get("method") == "reviewed-exact-rubric-v1":
+        return None
+    if question.get("assessment_blocked_reason"):
+        return None
+    if isinstance(answer, (list, tuple)):
+        answer = "".join(map(str, answer))
+    from .material_review import reviewed_question
+    question = reviewed_question(question)
+    policy = policy if policy is not None else answer_source.policy_for(question)
+    if policy is not None:
+        question = answer_overlay.view(question, policy)
+    normal = typed_answer_normal(question)
+    if correction_slot(question, normal=normal) is not None:
+        return None
+    value = normal(answer)
+    target = normal(question.get("answer", ""))
+    if not value or len(target) < 6 or len(value) * 2 > len(target):
+        return None
+    accepted = {normal(x) for x in question.get("accepted_answers", [question.get("answer", "")])}
+    known_wrong = {normal(x) for x in question.get("known_wrong", [])}
+    if value in known_wrong or value in accepted:
+        return None
+    if (answer_overlay.fold_katakana(value) in {answer_overlay.fold_katakana(x) for x in accepted}
+            or (reading_form_answers.applies(question) and _reading_form_match(question, answer))):
+        return None
+    return PARTIAL_CORRECTION_REFUSAL
+
+
 def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True, policy=None) -> dict:
     """Judge a typed or chosen answer of a question snapshot.
 
@@ -1952,9 +2022,14 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
             reading_forms and value not in known_wrong and reading_form_answers.applies(question)
             and _reading_form_match(question, answer)):
         return {"status": "correct", "correct": True, "message": question.get("feedback", "正确。"), "scorable": True}
-    if question.get("strict") or value in known_wrong:
+    spliced_status, spliced_value = _targeted_correction_match(
+        question, answer, value, normal, accepted, known_wrong, typed=typed, reading_forms=reading_forms)
+    if spliced_status == "correct":
+        return {"status": "correct", "correct": True, "message": question.get("feedback", "正确。"), "scorable": True}
+    if question.get("strict") or value in known_wrong or spliced_status == "known_wrong":
         message = question.get("feedback", "请核对答案。")
-        own = answer_overlay.row_feedback(policy, value, normal) if policy is not None else ""
+        lookup = spliced_value if spliced_status == "known_wrong" else value
+        own = answer_overlay.row_feedback(policy, lookup, normal) if policy is not None else ""
         if own:
             # The row's feedback for this very wrong answer comes before the template's own.
             message = own + ("\n" + message if isinstance(message, str) and message.strip() else "")

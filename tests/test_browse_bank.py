@@ -31,20 +31,15 @@ def _button_by_text(node, needle: str):
 
 
 def _first_lesson_with_questions(family: str | None = None):
+    from kanamemory.browse_bank.service import _active_templates_for_item
+
     for item in learning_content.learning_items():
         if family is not None and item.get("family") != family:
             continue
-        tpls = learning_questions.practice_templates(item)
-        retired = learning_questions.retired_practice_variants(item, tpls)
-        active = [
-            (k, i)
-            for k, rows in tpls.items()
-            for i in range(len(rows))
-            if (k, i) not in retired
-        ]
+        active = [(k, i) for k, i, _ in _active_templates_for_item(item)]
         if active:
             return item, active
-    raise AssertionError("No lesson with active practice templates found")
+    raise AssertionError("No lesson with active questions found")
 
 
 # ------------------------------------------------------------------ Service tests

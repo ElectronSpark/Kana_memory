@@ -112,21 +112,24 @@ def test_targeted_correction_prominent_cue_overlay_known_wrong_and_keypad_toggle
         q,
         extras,
         surface="course",
-        answers=("にほんごを", "watashihanihongowobenkyoushimasu", "@reveal", "@empty"),
+        answers=("日本語を", "にほんごを", "watashihanihongowobenkyoushimasu", "@reveal", "@empty"),
         compare_expanded=True,
         known_mode="all",
     )
     q_collapsed, q_expanded = [f for f in frames if f.screen_kind == "question"]
     instr = next(n for n in q_collapsed.nodes if n.kind == "instruction")
-    assert instr.text == "改错 · 写出完整句子"
+    assert instr.text == "改错 · 修正高亮处或写完整句子"
     assert instr.bold is True and instr.font_size == 15.0
     inp = next(n for n in q_collapsed.nodes if n.kind == "text_input")
-    assert "完整句子" in inp.extra["placeholder"]
+    assert "高亮部分或完整句子" in inp.extra["placeholder"]
     assert q_expanded.metrics["content_height_dp"] > q_collapsed.metrics["content_height_dp"] + 30
     kana_frames = preview.simulate_card_suite(
         q, extras, surface="course", answers=(), compare_expanded=True, known_mode="all", draft_text="わたし"
     )
     assert kana_frames[1].metrics["content_height_dp"] > kana_frames[0].metrics["content_height_dp"] + 200
+
+    local_ok_res = next(f for f in frames if f.screen_kind == "result" and f.scenario == "日本語を")
+    assert local_ok_res.grading["correct"] is True
 
     partial_res = next(f for f in frames if f.screen_kind == "result" and f.scenario == "にほんごを")
     assert partial_res.grading["correct"] is False
@@ -137,6 +140,25 @@ def test_targeted_correction_prominent_cue_overlay_known_wrong_and_keypad_toggle
 
     empty_res = next(f for f in frames if f.screen_kind == "result" and "refused" in f.scenario)
     assert empty_res.grading["outcome"] == "refused"
+
+
+def test_resolve_known_ids_before_mode_uses_built_main_route():
+    from kanamemory.study_path_catalog import build_study_path, flatten_sections
+    from kanamemory import learning_content
+
+    items = learning_content.learning_items()
+    route_ids = [
+        e["content_id"] if isinstance(e, dict) else e
+        for sec in flatten_sections(build_study_path([], items))
+        for e in sec.get("entries", sec.get("items", ()))
+        if isinstance(e["content_id"] if isinstance(e, dict) else e, str)
+        and not (e["content_id"] if isinstance(e, dict) else e).startswith("kana:")
+    ]
+    assert len(route_ids) >= 3
+    target = route_ids[2]
+    known = preview.resolve_known_ids(target, mode="before")
+    assert route_ids[0] in known and route_ids[1] in known
+    assert target not in known
 
 
 def test_deck_self_check_expand_and_viewport_font_scale_sensitivity():
@@ -225,9 +247,11 @@ def test_installed_item_lookup_and_probe_reduced_word_result():
     # Works identically on both full content packs and public demo content.
     word_item = next(
         it for it in learning_content.learning_items()
-        if it.get("family") == "word" and learning_questions.practice_templates(it)
+        if it.get("family") == "word"
+        and (learning_questions.practice_templates(it) or learning_questions.question_kinds(it))
     )
-    kind = next(iter(learning_questions.practice_templates(word_item)))
+    tpls = learning_questions.practice_templates(word_item)
+    kind = next(iter(tpls)) if tpls else learning_questions.question_kinds(word_item)[0]
     q, extras = preview.load_installed_question(word_item["id"], kind, variant=0)
     frames = preview.simulate_card_suite(
         q, extras, surface="course", answers=("@correct",), probe=True, include_detail=True, known_mode="before"
@@ -265,4 +289,4 @@ def test_authored_needs_merges_into_requirements_reader_and_toga_free_placeholde
     )
     d_frame = next(f for f in frames if f.screen_kind == "detail")
     assert any(n.kind == "section_heading" and "本题涉及的其他知识点" in n.text for n in d_frame.nodes)
-    assert preview._safe_input_placeholder(q, native=True, romaji=True, group="罗马音") == "输入修改后的完整句子（罗马音）"
+    assert preview._safe_input_placeholder(q, native=True, romaji=True, group="罗马音") == "输入修正后的高亮部分或完整句子（罗马音）"

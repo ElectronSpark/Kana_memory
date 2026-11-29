@@ -172,6 +172,9 @@
     ],
     "app/src/kanamemory/question_kinds/grammar_production.py": [
       "__future__",
+      "collections.abc",
+      "re",
+      "unicodedata",
       "..question_kind_registry"
     ],
     "app/src/kanamemory/question_kinds/pronunciation.py": [
@@ -272,7 +275,8 @@
       ".result_readings",
       ".answer_furigana",
       ".furigana_ui",
-      ".answer_policy.source"
+      ".answer_policy.source",
+      ".question_kinds.grammar_production"
     ],
     "app/src/kanamemory/result_explanations.py": [
       "__future__",

@@ -1,6 +1,7 @@
 """One answer composer for course, guides, tutoring and retention checks."""
 from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana, public_characters, japanese_text
 from .answer_input import TEXT_MODES, has_latin, romaji_reading_input, reading_input_conversion
+from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
 from .typography import configure_text_role
 from .ui_components import dismiss_keyboard
@@ -10,7 +11,7 @@ INCOMPLETE_ROMAJI = "请补全罗马音，或切换假名按键修改。"
 # romaji composition: refused, never graded as a wrong kana answer.
 KANA_ONLY = "请用假名作答（可切到罗马音输入）"
 KANA_ONLY_PLAIN = "请用假名作答"
-REFUSALS = frozenset({INCOMPLETE_ROMAJI, KANA_ONLY, KANA_ONLY_PLAIN})
+REFUSALS = frozenset({INCOMPLETE_ROMAJI, KANA_ONLY, KANA_ONLY_PLAIN, PARTIAL_CORRECTION_REFUSAL})
 SYSTEM_KEYBOARD = "系统键盘 · 直接输入假名或汉字"
 
 
@@ -31,6 +32,17 @@ def _refuse(message, status, field, *, near_field=False):
         dismiss_keyboard(field)
 
 
+def _check_partial_correction(question, prepared, status, field, *, revealed):
+    if revealed or not isinstance(question, dict) or question.get("kind") != "targeted_correction":
+        return True
+    from .learning_questions import correction_partial_refusal
+    refusal = correction_partial_refusal(question, prepared)
+    if refusal:
+        _refuse(refusal, status, field, near_field=True)
+        return False
+    return True
+
+
 def prepare_submission(question, answer, status, *, revealed=False, field=None):
     """Resolve current UI input only; never reinterpret stored past answers.
 
@@ -46,18 +58,30 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
                 and question.get("input_mode", question.get("response", "choice")) in TEXT_MODES and has_latin(answer)):
             _refuse(kana_only_message(question), status, field, near_field=True)
             return False, answer
+        if not _check_partial_correction(question, answer, status, field, revealed=revealed):
+            return False, answer
         return True, answer
     if not result["complete"]:
         _refuse(INCOMPLETE_ROMAJI, status, field)
         return False, answer
-    if getattr(field, "kana_script", None) == "katakana":
-        return True, katakana(result["text"])
-    return True, result["text"]
+    prepared = katakana(result["text"]) if getattr(field, "kana_script", None) == "katakana" else result["text"]
+    if not _check_partial_correction(question, prepared, status, field, revealed=revealed):
+        return False, answer
+    return True, prepared
 
 
 def _input_placeholder(question, *, native: bool, romaji: bool = False, group: str | None = None) -> str:
-    """Placeholder text for the answer field; targeted_correction reminds learners to enter a full sentence."""
+    """Placeholder text for the answer field; targeted_correction reflects local-or-full vs full-only rules."""
     if isinstance(question, dict) and question.get("kind") == "targeted_correction":
+        local_ok = correction_slot(question) is not None
+        if local_ok:
+            if group == "罗马音":
+                return "输入修正后的高亮部分或完整句子（罗马音）"
+            if group == "ABC":
+                return "用系统键盘输入修正后的高亮部分或完整句子"
+            if native:
+                return "用下方按键输入修正后的高亮部分或完整句子"
+            return "输入修正后的高亮部分或完整句子（罗马音或假名）" if romaji else "输入修正后的高亮部分或完整句子"
         if group == "罗马音":
             return "输入修改后的完整句子（罗马音）"
         if group == "ABC":

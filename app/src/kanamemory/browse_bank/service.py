@@ -86,7 +86,11 @@ def _matches_lesson_query(item: Mapping[str, Any], needle: str) -> bool:
 
 
 def _active_templates_for_item(item: Mapping[str, Any]) -> list[tuple[str, int, Mapping[str, Any]]]:
-    """Return all non-retired (kind, variant_index, raw_template) tuples for one lesson (read-only)."""
+    """Return all non-retired (kind, variant_index, raw_template) tuples for one lesson (read-only).
+
+    Falls back to legacy question builders (variant 0 per supported kind) when an item has no
+    reviewed practice templates (for example, legacy or public demo word lessons).
+    """
     item_dict = dict(item)
     templates = learning_questions.practice_templates(item_dict)
     retired = learning_questions.retired_practice_variants(item_dict, templates)
@@ -99,6 +103,14 @@ def _active_templates_for_item(item: Mapping[str, Any]) -> list[tuple[str, int, 
                 continue
             if isinstance(raw, Mapping):
                 active.append((str(kind), variant, raw))
+    if not active:
+        for kind in learning_questions.question_kinds(item_dict):
+            try:
+                built = learning_questions.build_learning_question(item_dict, kind, variant=0)
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(built, Mapping):
+                active.append((str(kind), 0, built))
     return active
 
 
@@ -143,10 +155,13 @@ class QuestionBankService:
             matched: list[dict[str, Any]] = []
             for item in filtered:
                 templates = learning_questions.practice_templates(item)
-                if not templates.get(target_kind):
-                    continue
-                retired = learning_questions.retired_practice_variants(item, templates)
-                if any((target_kind, i) not in retired for i in range(len(templates[target_kind]))):
+                if templates:
+                    if not templates.get(target_kind):
+                        continue
+                    retired = learning_questions.retired_practice_variants(item, templates)
+                    if any((target_kind, i) not in retired for i in range(len(templates[target_kind]))):
+                        matched.append(item)
+                elif target_kind in learning_questions.question_kinds(item):
                     matched.append(item)
             filtered = matched
 

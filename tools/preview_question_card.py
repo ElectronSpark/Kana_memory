@@ -514,6 +514,36 @@ def load_input_cards(
 # ------------------------------------------------------------------ Known-ID resolution & helpers
 
 
+_ROUTE_ORDER_CACHE: tuple[list[str], frozenset[str]] | None = None
+
+
+def _route_order_and_kana() -> tuple[list[str], frozenset[str]]:
+    """Return ``(course_ids_in_main_route_order, kana_entry_ids)`` from study_path_catalog (cached)."""
+    global _ROUTE_ORDER_CACHE
+    if _ROUTE_ORDER_CACHE is not None:
+        return _ROUTE_ORDER_CACHE
+    from kanamemory import learning_content
+    from kanamemory.study_path_catalog import build_study_path, flatten_sections
+
+    items = learning_content.learning_items()
+    path = build_study_path([], items)
+    order: list[str] = []
+    seen: set[str] = set()
+    kana_ids: set[str] = set()
+    for section in flatten_sections(path):
+        for entry in section.get("entries", section.get("items", ())):
+            cid = entry.get("content_id") if isinstance(entry, Mapping) else entry
+            if not isinstance(cid, str):
+                continue
+            if cid.startswith("kana:"):
+                kana_ids.add(cid)
+            elif cid not in seen:
+                seen.add(cid)
+                order.append(cid)
+    _ROUTE_ORDER_CACHE = (order, frozenset(kana_ids))
+    return _ROUTE_ORDER_CACHE
+
+
 def resolve_known_ids(
     target_id: str,
     *,
@@ -525,17 +555,16 @@ def resolve_known_ids(
         return frozenset(explicit)
     if mode == "none":
         return frozenset()
-    from kanamemory import learning_content, main_route_order
+    from kanamemory import learning_content
 
     all_ids = [item["id"] for item in learning_content.learning_items()]
+    order, kana_ids = _route_order_and_kana()
     if mode == "all":
-        return frozenset(all_ids)
-    # mode == "before": everything strictly earlier on the route (and sound intro items).
-    order = list(getattr(main_route_order, "MAIN_ROUTE_ORDER", ()))
+        return frozenset(all_ids) | kana_ids
+    # mode == "before": everything strictly earlier on the main route plus kana & sound intro items.
     if target_id in order:
         pos = order.index(target_id)
-        known = set(order[:pos])
-        # Also include kana/pronunciation lessons preceding main route.
+        known = set(order[:pos]) | set(kana_ids)
         for item in learning_content.learning_items():
             if item.get("domain") == "pronunciation" and item["id"] not in order:
                 known.add(item["id"])
@@ -631,6 +660,16 @@ def _safe_input_placeholder(
     except ImportError:
         pass
     if isinstance(question, Mapping) and question.get("kind") == "targeted_correction":
+        from kanamemory.question_kinds.grammar_production import correction_slot
+
+        if correction_slot(question) is not None:
+            if group == "罗马音":
+                return "输入修正后的高亮部分或完整句子（罗马音）"
+            if group == "ABC":
+                return "用系统键盘输入修正后的高亮部分或完整句子"
+            if native:
+                return "用下方按键输入修正后的高亮部分或完整句子"
+            return "输入修正后的高亮部分或完整句子（罗马音或假名）" if romaji else "输入修正后的高亮部分或完整句子"
         if group == "罗马音":
             return "输入修改后的完整句子（罗马音）"
         if group == "ABC":
@@ -826,6 +865,22 @@ def _grade_hypothetical(
         policy = overlay_mod.effective(eval_q, ov, normal=_norm_answer)
         eval_q = dict(overlay_mod.view(eval_q, policy))
 
+    if not revealed:
+        from kanamemory.learning_questions import correction_partial_refusal
+
+        partial_refusal = correction_partial_refusal(eval_q, prepared)
+        if partial_refusal:
+            return label, {
+                "status": "refused",
+                "correct": None,
+                "answered_text": prepared,
+                "raw_input": entered,
+                "outcome": "refused",
+                "refusal": partial_refusal,
+                "assisted": assisted,
+                "revealed": False,
+            }
+
     graded = grade_learning_answer(eval_q, prepared)
     outcome = "revealed" if revealed else graded["status"]
     correct = None if outcome == "unresolved" else (graded["status"] == "correct")
@@ -843,18 +898,23 @@ def _grade_hypothetical(
 
 def _extract_partial_correction(question: Mapping[str, Any]) -> str:
     """Derive the local corrected fragment when simulating partial input on targeted_correction."""
-    prompt = str(question.get("prompt", "")).rstrip(_TRAILING_PUNCT)
+    from kanamemory.learning_questions import typed_answer_normal
+    from kanamemory.question_kinds.grammar_production import correction_slot
+
     answer = str(question.get("answer", "")).rstrip(_TRAILING_PUNCT)
-    spans = (question.get("practice") or {}).get("target_spans") or []
-    if len(spans) == 1:
-        sp = spans[0]
-        start, end = sp.get("start"), sp.get("end")
-        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(prompt):
-            prefix, suffix = prompt[:start], prompt[end:]
-            if answer.startswith(prefix) and (not suffix or answer.endswith(suffix)):
-                right = len(answer) - len(suffix) if suffix else len(answer)
-                if right > len(prefix):
-                    return answer[len(prefix) : right]
+    normal = typed_answer_normal(question) if isinstance(question, dict) else None
+    slot = correction_slot(question, normal=normal)
+    if slot is not None:
+        prefix, _wrong, suffix = slot
+        if normal is not None:
+            np, ns, na = normal(prefix), normal(suffix), normal(answer)
+            right = len(na) - len(ns) if ns else len(na)
+            if na.startswith(np) and na.endswith(ns) and right > len(np):
+                return na[len(np) : right]
+        if answer.startswith(prefix) and (not suffix or answer.endswith(suffix)):
+            right = len(answer) - len(suffix) if suffix else len(answer)
+            if right > len(prefix):
+                return answer[len(prefix) : right]
     return answer[: max(1, len(answer) // 3)]
 
 
@@ -1716,17 +1776,6 @@ def simulate_course_detail(
             )
             if is_open:
                 builder.add_label("explanation", ot_text, size=13.0, color=PALETTE["MUTED"])
-        try:
-            reqs = _requirements_reader(question, extras)() or ()
-            req_ids = [cid for cid in sorted(reqs) if cid != item["id"]][:6]
-        except Exception:
-            req_ids = []
-        if req_ids:
-            builder.add_label("section_heading", "本题涉及的其他知识点", size=14.0, bold=True, color=PALETTE["MUTED"], margin_bottom=4.0)
-            for rid in req_ids:
-                rel = learning_content.get_learning_item(rid)
-                cap = rel.get("title", rid) if rel else rid
-                builder.add_button("button", cap, compact=True)
         prereqs = [pid for pid in (item.get("depends_on") or ()) if pid != item["id"]][:6]
         if prereqs:
             builder.add_label("section_heading", "本课前置知识", size=14.0, bold=True, color=PALETTE["MUTED"], margin_bottom=4.0)
@@ -1736,6 +1785,19 @@ def simulate_course_detail(
                 builder.add_button("button", cap, compact=True)
     else:
         builder.add_label("status_line", "（未匹配到目录课程，仅展示题内信息）", size=13.0, color=PALETTE["MUTED"])
+
+    target_self = item["id"] if item else question.get("target_id")
+    try:
+        reqs = _requirements_reader(question, extras)() or ()
+        req_ids = [cid for cid in sorted(reqs) if cid != target_self][:6]
+    except Exception:
+        req_ids = []
+    if req_ids:
+        builder.add_label("section_heading", "本题涉及的其他知识点", size=14.0, bold=True, color=PALETTE["MUTED"], margin_bottom=4.0)
+        for rid in req_ids:
+            rel = learning_content.get_learning_item(rid)
+            cap = rel.get("title", rid) if rel else rid
+            builder.add_button("button", cap, compact=True)
 
     builder.add_button("button", "返回结果", primary=True)
     metrics, flags = _compute_metrics_and_flags(

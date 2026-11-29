@@ -15,7 +15,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 from ..answer_result_ui import answer_text, asked_text, known_wrong_note, shown_answer, shown_explanation
-from ..learning_questions import grade_learning_answer
+from ..learning_questions import correction_partial_refusal, grade_learning_answer
 from ..pitch_practice import answer_label as pitch_answer_label, editor_draft as pitch_editor_draft, is_pitch_question
 from ..question_support import clean_prompt_preferences, learning_text_role, prompt_support
 from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes
@@ -179,6 +179,10 @@ class CourseAnswering:
             return Refused(NEED_AUDIO)
         if not str(answer).strip() and not revealed:
             return Refused(NEED_ANSWER)
+        if not revealed:
+            partial_refusal = correction_partial_refusal(question, answer)
+            if partial_refusal:
+                return Refused(partial_refusal)
         result = grade_learning_answer(question, answer)
         if is_pitch_question(question) and result.get("status") in {"empty", "invalid"} and not revealed:
             return Refused(result.get("message", NEED_COMPLETE))
