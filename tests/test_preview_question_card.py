@@ -142,23 +142,54 @@ def test_targeted_correction_prominent_cue_overlay_known_wrong_and_keypad_toggle
     assert empty_res.grading["outcome"] == "refused"
 
 
-def test_resolve_known_ids_before_mode_uses_built_main_route():
-    from kanamemory.study_path_catalog import build_study_path, flatten_sections
-    from kanamemory import learning_content
+def test_resolve_known_ids_before_mode_uses_built_main_route(monkeypatch):
+    from kanamemory import learning_content, study_path_catalog
 
     items = learning_content.learning_items()
     route_ids = [
         e["content_id"] if isinstance(e, dict) else e
-        for sec in flatten_sections(build_study_path([], items))
+        for sec in study_path_catalog.flatten_sections(study_path_catalog.build_study_path([], items))
         for e in sec.get("entries", sec.get("items", ()))
         if isinstance(e["content_id"] if isinstance(e, dict) else e, str)
         and not (e["content_id"] if isinstance(e, dict) else e).startswith("kana:")
     ]
-    assert len(route_ids) >= 3
-    target = route_ids[2]
-    known = preview.resolve_known_ids(target, mode="before")
-    assert route_ids[0] in known and route_ids[1] in known
-    assert target not in known
+    assert len(route_ids) >= 1
+    if len(route_ids) >= 3:
+        target = route_ids[2]
+        known = preview.resolve_known_ids(target, mode="before")
+        assert route_ids[0] in known and route_ids[1] in known
+        assert target not in known
+
+    # Deterministic multi-lesson check that works identically on single-lesson demo packs.
+    synthetic_path = {
+        "stages": [
+            {
+                "id": "stage:s0",
+                "units": [
+                    {
+                        "id": "unit:u0",
+                        "sections": [
+                            {
+                                "id": "sec:0",
+                                "entries": [
+                                    {"content_id": "kana:a:hiragana"},
+                                    {"content_id": "word:first"},
+                                    {"content_id": "word:second"},
+                                    {"content_id": "grammar:third"},
+                                    {"content_id": "word:fourth"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    monkeypatch.setattr(preview, "_ROUTE_ORDER_CACHE", None)
+    monkeypatch.setattr(study_path_catalog, "build_study_path", lambda _kana, _items: synthetic_path)
+    known = preview.resolve_known_ids("grammar:third", mode="before")
+    assert {"kana:a:hiragana", "word:first", "word:second"} <= known
+    assert "grammar:third" not in known and "word:fourth" not in known
 
 
 def test_deck_self_check_expand_and_viewport_font_scale_sensitivity():
@@ -244,25 +275,59 @@ def test_compiled_variants_and_fields_json_cli_text_json_and_png(tmp_path: Path,
 def test_installed_item_lookup_and_probe_reduced_word_result():
     from kanamemory import learning_content, learning_questions
 
-    # Works identically on both full content packs and public demo content.
-    word_item = next(
-        it for it in learning_content.learning_items()
-        if it.get("family") == "word"
-        and (learning_questions.practice_templates(it) or learning_questions.question_kinds(it))
+    # Works identically on both full content packs (words + grammar) and public demo (grammar only).
+    items = learning_content.learning_items()
+    installed_item = next(
+        (
+            it for it in items
+            if it.get("family") == "word"
+            and (learning_questions.practice_templates(it) or learning_questions.question_kinds(it))
+        ),
+        None,
+    ) or next(
+        it for it in items
+        if learning_questions.practice_templates(it) or learning_questions.question_kinds(it)
     )
-    tpls = learning_questions.practice_templates(word_item)
-    kind = next(iter(tpls)) if tpls else learning_questions.question_kinds(word_item)[0]
-    q, extras = preview.load_installed_question(word_item["id"], kind, variant=0)
+    tpls = learning_questions.practice_templates(installed_item)
+    kind = next(iter(tpls)) if tpls else learning_questions.question_kinds(installed_item)[0]
+    q, extras = preview.load_installed_question(installed_item["id"], kind, variant=0)
     frames = preview.simulate_card_suite(
         q, extras, surface="course", answers=("@correct",), probe=True, include_detail=True, known_mode="before"
     )
-    assert len(frames) == 3  # question, probe-reduced result, detail
-    q_frame, r_frame, d_frame = frames
+    assert len(frames) == 3  # question, result, detail
+    q_frame, _r_frame, d_frame = frames
     assert any("还不会" in n.text for n in q_frame.nodes if n.kind == "action_row")
-    assert any("暂不展开讲解" in n.text for n in r_frame.nodes)
     assert d_frame.screen_kind == "detail"
     rendered = preview.render_text_frame(q_frame)
     assert "┌" in rendered and "指标:" in rendered
+
+    # Probe-reduced word result page (0.36.34 rule): deterministic even when demo has 0 word lessons.
+    word_q = {
+        "id": "preview-word-probe",
+        "target_id": "word:synthetic:probe",
+        "family": "word",
+        "ability": "comprehension",
+        "kind": "vocab_meaning",
+        "input_mode": "choice",
+        "prompt": "テスト",
+        "choices": ["测试", "学习"],
+        "answer": "测试",
+        "feedback": "テスト：测试。",
+    }
+    w_frames = preview.simulate_card_suite(
+        word_q,
+        {"family": "word", "title": "テスト"},
+        surface="course",
+        answers=("@correct",),
+        probe=True,
+        include_detail=True,
+        known_mode="none",
+    )
+    assert len(w_frames) == 3
+    wq_frame, wr_frame, wd_frame = w_frames
+    assert any("还不会" in n.text for n in wq_frame.nodes if n.kind == "action_row")
+    assert any("暂不展开讲解" in n.text for n in wr_frame.nodes)
+    assert wd_frame.screen_kind == "detail"
 
 
 def test_authored_needs_merges_into_requirements_reader_and_toga_free_placeholder():

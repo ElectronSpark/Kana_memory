@@ -144,11 +144,22 @@ def test_question_bank_and_records_ui_flows_never_mutate_progress(learning_app):
         app.note = lambda text: u.label(text)
         app.mixed_label = lambda *args, **kwargs: u.label(" ".join(str(a) for a in args))
         t0 = app._test_clock[0] - timedelta(hours=1)
-        enrolled_item, _ = _first_lesson_with_questions("word")
+        # Works identically on both full packs (word + grammar) and demo (single grammar lesson).
+        enrolled_item, _ = _first_lesson_with_questions()
         unenrolled_item = next(
-            it for it in learning_content.learning_items()
-            if it["id"] != enrolled_item["id"] and learning_questions.practice_templates(it)
+            (
+                it for it in learning_content.learning_items()
+                if it["id"] != enrolled_item["id"] and learning_questions.practice_templates(it)
+            ),
+            enrolled_item,
         )
+
+        # 0. Open an UNENROLLED lesson's question bank BEFORE enrolling it, verifying zero DB writes!
+        rev_before_unenrolled = app.store.read_revision()
+        app.show_question_bank_item(unenrolled_item["id"])
+        assert app.page == "question_bank_item"
+        assert app.store.read_revision() == rev_before_unenrolled
+        assert app.learning_store.get_item(unenrolled_item["id"]) is None
 
         app.learning_store.enroll(enrolled_item, now=t0)
         kana_item = app.repo.kana_list()[0]

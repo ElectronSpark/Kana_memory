@@ -131,7 +131,18 @@ def test_c2_dialogue_line_and_punctuation_differences_align_and_grade():
     assert grade_learning_answer(q_comma, "最近どんどん暑くなってきました")["correct"] is True
 
 
-def test_c2_kana_local_fix_for_kanji_span_grades_correct_via_reading_forms():
+def test_c2_kana_local_fix_for_kanji_span_grades_correct_via_reading_forms(monkeypatch):
+    from kanamemory import learning_questions as lq
+    from kanamemory import result_readings
+
+    # Demo content packs have no "財布" dictionary entry; supply deterministic spans so the
+    # reading_form_answers splice path is verified identically on demo and full packs.
+    monkeypatch.setattr(lq, "_READING_FORMS", {})
+    monkeypatch.setattr(
+        result_readings,
+        "annotation_reader",
+        lambda _q: (lambda text: [(0, 2, "さいふ"), (3, 4, "お")] if text == "財布が落ちました" else []),
+    )
     q = _aligned_question(
         prompt="A：何か落ちましたよ。\nB：財布を落ちました。",
         span_text="財布を",
