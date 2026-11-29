@@ -179,3 +179,126 @@ def test_missing_dialog_screenshot_does_not_substitute_underlying_page(app):
     state.begin_page_feedback(overlay={"kind": "ConfirmDialog"})
     state.platform.capture_feedback_screenshot.assert_not_called()
     assert state._report_editor["screenshot"] is None
+
+
+def test_practice_deck_controls_remain_live_after_returning_from_feedback(monkeypatch):
+    from kanamemory import ui_components as component_ui
+    from kanamemory.arrangement.model import DeckAnswerMode, DeckCard, DeckItem, DeckOutcome, DeckTexts, PracticeEffect, StateRef
+    from kanamemory.arrangement.services.consolidation import Consolidation
+    from support.fake_ui import descendants
+
+    monkeypatch.setattr(component_ui, "label", lambda text, **style: View(text=text, style=style))
+    monkeypatch.setattr(component_ui, "button", lambda text, handler, **style: View(text=text, on_press=handler, style=style))
+    monkeypatch.setattr(component_ui, "col", lambda *children, **style: View(*children, style=style))
+    monkeypatch.setattr(component_ui, "row", lambda *children, **style: View(*children, style=style))
+    monkeypatch.setattr(component_ui, "speaker_button", lambda handler, label="", **style: View(text=label, on_press=handler, style=style))
+    monkeypatch.setattr(module, "capture_feedback_context", lambda *a, **k: {
+        "page": {"name": "practice_deck", "title": "巩固"},
+        "completeness": {"complete": True, "warnings": []},
+    })
+    monkeypatch.setattr(KanaMemory, "_update_chrome", lambda self: None)
+
+    ref = StateRef.course("grammar:syn:demo", "understanding")
+    item = DeckItem(ref)
+    card = DeckCard(item, {"prompt": "p"}, DeckAnswerMode.CHOICE, DeckTexts("p", options=("对", "错"), answer="对"), 1)
+    outcome = DeckOutcome(card, True, PracticeEffect.NONE)
+
+    class SingleCardDeck:
+        served, correct = 1, 1
+
+        def __init__(self):
+            self.pending = 1
+
+        def next(self, now):
+            if self.pending:
+                self.pending = 0
+                return card
+            return None
+
+        def answer(self, text, now, revealed=False):
+            return outcome
+
+    for action_kind in ("continue", "leave", "back"):
+        state = _ks.init_evidence(_ks.init_session(SimpleNamespace(
+            page="home",
+            _view_key=("continue_study_path", None),
+            _page_token=1,
+            _audio_serial=0,
+            _ink_revision=0,
+            _feedback_return_stack=[],
+            _page_scroll=None,
+            platform=SimpleNamespace(capture_feedback_screenshot=lambda: b"png", stop=Mock()),
+            _checkpoint=Mock(),
+            _sync_back_handler=Mock(),
+            back_stack=BackStack(),
+            content_slot=View(),
+            title_label=View(text=""),
+            _review_wait_handle=None,
+            loop=SimpleNamespace(call_soon=lambda fn, *args: fn(*args)),
+            alert=Mock(),
+            speak_text=Mock(),
+        )))
+        for name, value in vars(FeedbackLifecycleMixin).items():
+            if callable(value):
+                setattr(state, name, MethodType(value, state))
+
+        def screen(name, title, *children, _state=state, **kwargs):
+            _state._page_token += 1
+            _state.page = name
+            _state.title_label.text = title
+            body = View(*children)
+            scroll = View(body)
+            scroll.content = body
+            _state._page_scroll = scroll
+            _state.content_slot.clear()
+            _state.content_slot.add(scroll)
+            return body
+
+        state.screen = screen
+        state._capture_page = lambda _state=state: PageState(
+            _state._view_key, _state.page, _state.title_label.text,
+            _state.content_slot.children[0], {}, _state._page_scroll, (0, 0),
+        )
+        state.render_feedback_editor = lambda ctx, shot, _state=state: _state.screen("report_editor", "记录反馈", View(text="editor"))
+        finished, left = Mock(), Mock()
+
+        def finish(_finished=finished, _state=state):
+            _finished()
+            _state.screen("learning_done", "完成", View(text="done"))
+
+        def leave(_left=left, _state=state):
+            _left()
+            _state.screen("home", "今日", View(text="home"))
+
+        KanaMemory.show_practice_deck(
+            state, SingleCardDeck(), presenter=Consolidation.presenter(), finish=finish, leave=leave,
+        )
+        # Answer the question to reach the 巩固 result page ("继续学习" / "先到这里").
+        opt = next(node for node in descendants(state.content_slot) if node.text == "对" and node.on_press)
+        opt.on_press(opt)
+        assert state.page == "practice_deck"
+        continue_btn = next(node for node in descendants(state.content_slot) if node.text == "继续学习" and node.on_press)
+        leave_btn = next(node for node in descendants(state.content_slot) if node.text == "先到这里" and node.on_press)
+
+        # Open feedback: buttons on the hidden deck page must stay inert while editor is shown.
+        token_before = state._page_token
+        state.begin_page_feedback()
+        assert state.page == "report_editor"
+        continue_btn.on_press(continue_btn)
+        assert not finished.called
+
+        # Return from feedback: _page_token advances, but the retained deck page is remounted and live again.
+        state.return_from_feedback()
+        assert state.page == "practice_deck" and state._page_token > token_before
+        if action_kind == "continue":
+            continue_btn.on_press(continue_btn)
+            finished.assert_called_once_with()
+            # After leaving the deck page, a stale press on the old button must do nothing.
+            continue_btn.on_press(continue_btn)
+            finished.assert_called_once_with()
+        elif action_kind == "leave":
+            leave_btn.on_press(leave_btn)
+            left.assert_called_once_with()
+        else:
+            assert KanaMemory._go_back_navigate(state) is True
+            left.assert_called_once_with()

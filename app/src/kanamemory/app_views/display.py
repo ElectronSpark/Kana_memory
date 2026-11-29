@@ -187,6 +187,7 @@ def build_card_detail_model(
     item: Mapping[str, Any],
     *,
     format_due: Callable[[str | None], str],
+    content_id: str = "",
 ) -> CardDetailModel:
     titles = {value: title for title, value in PRACTICE_KINDS.items()}
     status_line = (
@@ -228,7 +229,7 @@ def build_card_detail_model(
         for event in (item.get("history") or ())[:8]
     )
     return CardDetailModel(
-        content_id=item["content_id"],
+        content_id=str(item.get("content_id") or content_id),
         kind=item["kind"],
         title=item["title"],
         subtitle=item["subtitle"],

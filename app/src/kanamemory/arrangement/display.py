@@ -91,8 +91,12 @@ PAUSED_RESTORE = "恢复"
 PAUSED_ADD = "添加…"
 PAUSED_FULL = "最多 {count} 个部分；先恢复一个再添加。"
 PAUSE_CHOOSER_TEXT = "选一个部分暂不复习："
+PAUSE_CHOOSER_HINT = "也可以在学习路线的阶段、单元、小节或内容库页面直接点“暂不复习”。"
 PAUSE_PICK = "暂不复习这一部分"
 PAUSE_BACK = "返回"
+PAUSE_SCOPE = "暂不复习"
+RESTORE_SCOPE = "恢复复习"
+SCOPE_PAUSED_TEXT = "这部分已设暂不复习：复习、新课和加练都不出，学习记录与到期时间不变。"
 # H8's end page, H10's two apart lines and the home's 加练… entry (E9).
 SCOPE_DONE_TITLE = "范围内的都做完了"
 SCOPE_DONE_OUTSIDE = "范围外到期 {count} 题"
@@ -317,13 +321,14 @@ class PausedModel:
 
 @dataclass(frozen=True)
 class PauseChooserModel:
-    """添加… under 暂不复习: the focus scope's choices (routes, libraries, families, the stored scope) not paused yet."""
+    """添加… under 暂不复习: the focus scope's choices and enabled route stages not paused yet."""
 
     options: tuple[ScopeOption, ...]
     header: str = PAUSED_HEADING
     text: str = PAUSE_CHOOSER_TEXT
     pick: str = PAUSE_PICK
     back: str = PAUSE_BACK
+    hint: str = PAUSE_CHOOSER_HINT
 
 
 @dataclass(frozen=True)
@@ -389,20 +394,25 @@ class FocusModel:
 
 @dataclass(frozen=True)
 class FocusButtonModel:
-    """设为重点 on the page of a route, stage, unit, section or content library (UI6, H6).
+    """设为重点 / 暂不复习 on the page of a route, stage, unit, section or content library (UI6, H6, H9).
 
     ``scope`` the page's own object as a focus scope. ``current`` True when
     it is the stored focus scope: ``caption`` is then 取消重点 and ``lines``
     say so with UI6's sentence (范围内的先做……); otherwise ``caption`` is
-    设为重点 and ``lines`` is empty. The page calls its set callback with
-    ``scope`` or its cancel callback; the wiring maps them to the focus
-    service (with_scope), which rearranges the current round once.
+    设为重点 and ``lines`` is empty (empty ``caption`` when the scope does not
+    resolve and is shown only to restore a pause). ``paused`` (None when no
+    review filter is wired) tracks whether this scope is paused under 暂不复习,
+    with ``pause_caption`` (暂不复习 / 恢复复习), ``pause_lines`` and ``can_pause``.
     """
 
     scope: FocusScope
     current: bool
     caption: str
     lines: tuple[str, ...] = ()
+    paused: bool | None = None
+    pause_caption: str | None = None
+    pause_lines: tuple[str, ...] = ()
+    can_pause: bool = True
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,13 @@ def service(app: Any) -> LearningViewService:
     )
 
 
+def feedback_related_items(app: Any, question: Any, item: Any, *, get_catalogue_item: Any) -> tuple[tuple, tuple]:
+    """Resolve read-only related knowledge points when the app carries both stores."""
+    if getattr(app, "store", None) is None or getattr(app, "learning_store", None) is None:
+        return (), ()
+    return service(app).feedback_related_items(question, item, get_catalogue_item=get_catalogue_item)
+
+
 # --- Pitch editor context binding (PageState-backed via _learning_pitch_binding) ---
 
 

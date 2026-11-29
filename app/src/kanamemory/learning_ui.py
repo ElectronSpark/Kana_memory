@@ -1871,6 +1871,20 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 explicit=reference,
                 title='本题语序参考译文（实验）', show_source=True)
         from .course_line.ui import answer_pages
+        question_items, prerequisite_items = _learning_rt.feedback_related_items(
+            self, q, item, get_catalogue_item=get_learning_item
+        )
+        open_related = getattr(self, "learning_feedback_related_detail", None)
+        related_rows = (
+            _detail_pages.build_feedback_related_rows(
+                question_items,
+                prerequisite_items,
+                caption_fn=_learning_display.related_item_caption,
+                on_open=open_related,
+            )
+            if callable(open_related)
+            else []
+        )
         model = detail_model(item)
         self.screen(model.page, model.title, *answer_pages.feedback_detail_page(model, rows=[
             *self.learning_reading_rows(item),
@@ -1880,7 +1894,45 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             teaching_block(u, item, speak=self.speak_text),
             self._learning_instruction_example(instruction),
             self.natural_translation_label(instruction.get('example', ''), instruction.get('translation', '')),
-            *teaching_reference],
+            *teaching_reference,
+            *related_rows],
+            on_action=lambda action, widget=None: course_answer_runtime.run_answer_action(self, action, widget)))
+
+    @page_view(detail=True)
+    def learning_feedback_related_detail(self, item):
+        """Read-only reference card for another knowledge point opened from 详细; never enrolls or leaves result."""
+        from dataclasses import replace
+        from .course_line.answer_display import AnswerButton
+        from .course_line.answer_model import AnswerAction, AnswerActionKind
+        from .course_line.ui import answer_pages
+
+        if self._unverified_learning_reference(item, "返回上一页",
+                page="learning_feedback_detail", on_return=self.go_back):
+            return
+        instruction = item["instruction"]
+        teaching_reference = self.order_translation_rows(instruction.get('example', ''),
+            instruction.get('translation', ''), explicit=instruction.get('order_translation'))
+        _, prerequisite_items = _learning_rt.feedback_related_items(
+            self, None, item, get_catalogue_item=get_learning_item
+        )
+        related_rows = _detail_pages.build_feedback_related_rows(
+            (),
+            prerequisite_items,
+            caption_fn=_learning_display.related_item_caption,
+            on_open=self.learning_feedback_related_detail,
+        )
+        model = replace(
+            detail_model(item),
+            back=AnswerButton("返回上一页", AnswerAction(AnswerActionKind.BACK)),
+        )
+        self.screen(model.page, model.title, *answer_pages.feedback_detail_page(model, rows=[
+            *self.learning_reading_rows(item),
+            *origin_labels(item),
+            teaching_block(u, item, speak=self.speak_text),
+            self._learning_instruction_example(instruction),
+            self.natural_translation_label(instruction.get('example', ''), instruction.get('translation', '')),
+            *teaching_reference,
+            *related_rows],
             on_action=lambda action, widget=None: course_answer_runtime.run_answer_action(self, action, widget)))
 
     def finish_learning_question(self, rating, *, question_id=None):

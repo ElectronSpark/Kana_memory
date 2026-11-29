@@ -3169,6 +3169,18 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if body is not None:   # the back key acts through the page's own leave button (_go_back_navigate)
                 body._back_action = back
             token = self._page_token
+
+            def current_body():
+                slot = getattr(self, "content_slot", None)
+                children = getattr(slot, "children", None)
+                content = children[0] if children else None
+                return getattr(content, "content", content) if content is not None else None
+
+            if body is not None and current_body() is body:
+                # Feedback capture/restore increments _page_token while remounting the same retained body;
+                # checking the mounted body keeps deck controls active after returning from feedback while
+                # still ignoring stale buttons from any replaced or left deck page.
+                return lambda: self.page == "practice_deck" and current_body() is body
             return lambda: self.page == "practice_deck" and self._page_token == token
 
         def failed(exc):

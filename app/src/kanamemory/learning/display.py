@@ -371,6 +371,15 @@ def build_word_sense_picker_model(word: Mapping[str, Any], sense_items: Sequence
     return WordSensePickerModel(form=word["form"], sense_items=tuple(sense_items))
 
 
+def related_item_caption(item: Mapping[str, Any]) -> str:
+    """Concise caption for a related knowledge-point link on a result detail page."""
+    title = str(item.get("title") or "").strip()
+    reading = str(item.get("reading") or "").strip()
+    if item.get("family") == "word" and reading and reading != title:
+        return f"{title}（{reading}）"
+    return title
+
+
 def build_unverified_reference_model(
     item: Mapping[str, Any],
     return_caption: str,

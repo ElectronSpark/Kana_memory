@@ -27,5 +27,7 @@ def pause_chooser_page(model: PauseChooserModel, *, on_pick: Callable[[FocusScop
             if scope is not None:
                 on_pick(scope)
         rows += [choice, u.button(model.pick, pick, primary=True)]
+    if model.hint:
+        rows.append(u.label(model.hint, size=13, color=u.MUTED))
     rows.append(u.button(model.back, lambda widget: on_back()))
     return rows

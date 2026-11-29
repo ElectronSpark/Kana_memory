@@ -610,7 +610,7 @@ def build_card_detail_page(app: Any, content_id: str, *, card_manager_cls: Any) 
         return None
     from .app_views.ui import cards_pages
 
-    model = _display.build_card_detail_model(item, format_due=format_local_due)
+    model = _display.build_card_detail_model(item, format_due=format_local_due, content_id=content_id)
     return cards_pages.build_card_detail_page(
         model,
         note_builder=app.note,

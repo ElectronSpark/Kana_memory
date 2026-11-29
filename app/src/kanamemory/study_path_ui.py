@@ -78,7 +78,7 @@ def focus_models(app, *scopes):
 
 
 def focus_controls(app, model, redraw):
-    """设为重点 / 取消重点 of a page's own object (design 12 UI6, H6) from its display model."""
+    """设为重点 / 取消重点 and 暂不复习 / 恢复复习 of a page's own object (design 12 UI6, H6, H9)."""
     from .arrangement.ui.focus_button import focus_button
     from .study_path_runtime import StudyPathRuntimeMixin
 
@@ -86,7 +86,19 @@ def focus_controls(app, model, redraw):
         StudyPathRuntimeMixin.study_arrangement(app).focus.with_scope(scope)
         redraw()
 
-    return focus_button(model, on_set=change, on_cancel=lambda: change(None))
+    def pause(scope):
+        try:
+            StudyPathRuntimeMixin.study_arrangement(app).review_filter.pause(scope)
+        except ValueError as exc:
+            app.alert(str(exc))
+            return
+        redraw()
+
+    def restore(scope):
+        StudyPathRuntimeMixin.study_arrangement(app).review_filter.restore(scope)
+        redraw()
+
+    return focus_button(model, on_set=change, on_cancel=lambda: change(None), on_pause=pause, on_restore=restore)
 
 
 def node_focus_scope(route_id, node_id):

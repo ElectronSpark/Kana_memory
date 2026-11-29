@@ -133,3 +133,24 @@ class StoreScopeCatalog:
                 found.append(ScopeChoice(scope, title))
         found.extend(ScopeChoice(FocusScope("family", family), FamilyScope.TITLES[family]) for family in FAMILIES)
         return tuple(found)
+
+    def stage_choices(self) -> tuple[ScopeChoice, ...]:
+        """Top-level stages of each enabled route, in route order (for 暂不复习 -> 添加…)."""
+        reads = self._state()
+        service = reads.routes()
+        if not callable(getattr(service, "route_set", None)):
+            return ()
+        from .scope_kinds import RouteScope
+        found = []
+        for route_id in service.route_set().route_ids():
+            tree = RouteScope.tree(route_id, reads)
+            if tree is None:
+                continue
+            for stage in tree.get("stages", ()):
+                stage_id = stage.get("id")
+                if not isinstance(stage_id, str) or not stage_id:
+                    continue
+                scope = FocusScope.node(route_id, stage_id)
+                title = str(stage.get("title") or stage_id)
+                found.append(ScopeChoice(scope, title))
+        return tuple(found)

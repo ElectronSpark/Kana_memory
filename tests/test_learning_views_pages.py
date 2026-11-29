@@ -72,3 +72,18 @@ def test_learning_settings_and_kana_intro_page_builders(monkeypatch):
     handles.system_input.on_change(handles.system_input)
     assert toggled == [True]
     assert "组一" in handles.group_switches
+
+    monkeypatch.setattr(detail_pages, "u", fake_u)
+    assert detail_pages.build_feedback_related_rows((), (), caption_fn=display.related_item_caption, on_open=lambda _x: None) == []
+    opened = []
+    rows = detail_pages.build_feedback_related_rows(
+        ({"id": "word:syn:a", "family": "word", "title": "本", "reading": "ほん"},),
+        ({"id": "grammar:syn:b", "family": "grammar", "title": "前置"},),
+        caption_fn=display.related_item_caption,
+        on_open=lambda item: opened.append(item["id"]),
+    )
+    texts = [node.text for node in rows]
+    assert texts == ["本题涉及的其他知识点", "本（ほん）", "本课前置知识", "前置"]
+    rows[1].on_press(None)
+    rows[3].on_press(None)
+    assert opened == ["word:syn:a", "grammar:syn:b"]

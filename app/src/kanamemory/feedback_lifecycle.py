@@ -111,6 +111,8 @@ class FeedbackLifecycleMixin:
             self.refresh_word_drill_setup()
         if self.page == "session_wait":
             self._review_wait_handle = self.loop.call_soon(KanaMemory._tick_review_wait, self, token)
+        elif self.page in {"learning_wait", "kana_intro_wait"} and callable(getattr(self, "arm_learning_wait", None)):
+            self.arm_learning_wait(getattr(self, "_learning_wait_due", None))
         elif self.page == "home":
             KanaMemory._arm_home_review_refresh(self)
 

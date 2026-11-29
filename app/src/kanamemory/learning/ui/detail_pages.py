@@ -1,7 +1,7 @@
 """Pure widget builders for learning detail, references, dependencies, sense picker & opt-in (Design 13 C4, S7.7b)."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import kanamemory.ui_components as u
@@ -132,6 +132,35 @@ def build_word_sense_picker_page(
             )
         )
     return tuple(children)
+
+
+def build_feedback_related_rows(
+    question_items: Sequence[Mapping[str, Any]],
+    prerequisite_items: Sequence[Mapping[str, Any]],
+    *,
+    caption_fn: Callable[[Mapping[str, Any]], str],
+    on_open: Callable[[dict[str, Any]], Any],
+) -> list[Any]:
+    """Clickable read-only knowledge-point links shown under 详细 for an answered question."""
+    rows: list[Any] = []
+    for heading, group in (
+        ("本题涉及的其他知识点", question_items),
+        ("本课前置知识", prerequisite_items),
+    ):
+        if not group:
+            continue
+        rows.append(u.label(heading, size=14, bold=True, color=u.MUTED, margin_top=10, margin_bottom=4))
+        for entry in group:
+            item_dict = dict(entry)
+            rows.append(
+                u.button(
+                    caption_fn(item_dict),
+                    lambda _w, target=item_dict: on_open(target),
+                    compact=True,
+                    multiline=True,
+                )
+            )
+    return rows
 
 
 def build_unverified_reference_page(

@@ -65,3 +65,88 @@ def test_learning_view_service_preferences_roundtrip(stores):
     assert sizes["word"] == 6 and sizes["grammar"] == 2
     svc.set_prompt_preferences(furigana=False, number=True)
     assert svc.prompt_preferences() == {"furigana": False, "number": True}
+
+
+def test_feedback_related_items_collects_question_dependencies_and_prerequisites(stores, monkeypatch):
+    from kanamemory import learning_questions, question_support
+
+    store, learning = stores
+    svc = LearningViewService(store, learning)
+    items = {
+        "grammar:syn:base": {
+            "id": "grammar:syn:base",
+            "revision": "r1",
+            "family": "grammar",
+            "title": "基础规则",
+            "depends_on": [],
+            "instruction": {"summary": "基础", "rule": "基础规则说明"},
+        },
+        "grammar:syn:mid": {
+            "id": "grammar:syn:mid",
+            "revision": "r1",
+            "family": "grammar",
+            "title": "中间规则",
+            "depends_on": ["grammar:syn:base"],
+            "instruction": {"summary": "中间", "rule": "中间规则说明"},
+        },
+        "grammar:syn:target": {
+            "id": "grammar:syn:target",
+            "revision": "r1",
+            "family": "grammar",
+            "title": "目标规则",
+            "depends_on": ["grammar:syn:mid"],
+            "instruction": {"summary": "目标", "rule": "目标规则说明"},
+        },
+        "grammar:syn:topic": {
+            "id": "grammar:syn:topic",
+            "revision": "r1",
+            "family": "grammar",
+            "title": "话题助词",
+            "depends_on": [],
+            "instruction": {"summary": "话题", "rule": "话题助词说明"},
+        },
+        "word:syn:pronoun": {
+            "id": "word:syn:pronoun",
+            "revision": "r1",
+            "family": "word",
+            "title": "彼",
+            "reading": "かれ",
+            "meaning": "他",
+            "depends_on": [],
+            "instruction": {"summary": "他", "rule": "代词"},
+        },
+        "word:syn:unverified": {
+            "id": "word:syn:unverified",
+            "revision": "r1",
+            "family": "word",
+            "title": "未核验词",
+            "reading": "みけんしょう",
+            "meaning": "未核验",
+            "depends_on": [],
+            "instruction": {"summary": "未核验", "rule": "草稿"},
+        },
+    }
+    monkeypatch.setattr(svc, "teaching_allowed", lambda item: item["id"] != "word:syn:unverified")
+    monkeypatch.setattr(
+        learning_questions,
+        "question_requires",
+        lambda _target, _q: frozenset({
+            "grammar:syn:topic",
+            "word:syn:pronoun",
+            "word:syn:unverified",
+            "kana:kana-3042:hiragana",
+            "grammar:syn:target",
+        }),
+    )
+    monkeypatch.setattr(
+        question_support,
+        "learning_question_display",
+        lambda q: {**q, "background_glosses": [{"target_id": "word:syn:pronoun"}]},
+    )
+
+    q = {"id": "q-1", "target_id": "grammar:syn:target", "kind": "grammar_cloze"}
+    q_items, prereqs = svc.feedback_related_items(q, items["grammar:syn:target"], get_catalogue_item=items.get)
+    assert [entry["id"] for entry in q_items] == ["grammar:syn:topic", "word:syn:pronoun"]
+    assert [entry["id"] for entry in prereqs] == ["grammar:syn:mid", "grammar:syn:base"]
+    assert display.related_item_caption(items["word:syn:pronoun"]) == "彼（かれ）"
+    assert display.related_item_caption(items["grammar:syn:topic"]) == "话题助词"

@@ -260,3 +260,99 @@ class LearningViewService:
         )
         updated["enabled"] = list(dict.fromkeys([*enabled, *PRONUNCIATION_KINDS]))
         self._store.set_setting(LEARNING_PREFS, updated)
+
+    def feedback_related_items(
+        self,
+        question: Mapping[str, Any] | None,
+        target_item: Mapping[str, Any],
+        *,
+        get_catalogue_item: Callable[[str], dict[str, Any] | None],
+        max_prerequisites: int = 6,
+    ) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+        """Read-only knowledge points involved in an answered question and the target's prerequisites.
+
+        Returns ``(question_items, prerequisite_items)`` deduplicated and excluding
+        ``target_item["id"]``. Never writes to the store or fabricates dictionary senses.
+        """
+        from ..learning_questions import question_requires
+        from ..question_support import learning_question_display
+
+        target_id = target_item.get("id")
+        if not isinstance(target_id, str) or not target_id:
+            return (), ()
+        seen: set[str] = {target_id}
+
+        def resolve(cid: str) -> dict[str, Any] | None:
+            if not isinstance(cid, str) or not cid.startswith(("grammar:", "word:")):
+                return None
+            found = self._learning_store.get_item(cid)
+            if found is None:
+                found = get_catalogue_item(cid)
+            if (
+                not isinstance(found, Mapping)
+                or not isinstance(found.get("title"), str)
+                or not found["title"].strip()
+                or not isinstance(found.get("instruction"), Mapping)
+                or not found["instruction"]
+                or not self.teaching_allowed(found)
+            ):
+                return None
+            return dict(found)
+
+        question_ids: list[str] = []
+        if isinstance(question, Mapping):
+            catalogue_target = get_catalogue_item(target_id) or target_item
+            try:
+                required = question_requires(catalogue_target, question) or ()
+            except (ValueError, KeyError, TypeError):
+                required = ()
+            ordered_required = sorted(
+                (cid for cid in required if isinstance(cid, str) and cid.startswith(("grammar:", "word:"))),
+                key=lambda cid: (0 if cid.startswith("grammar:") else 1, cid),
+            )
+            question_ids.extend(ordered_required)
+            try:
+                display_q = learning_question_display(question)
+            except (ValueError, KeyError, TypeError):
+                display_q = {}
+            if isinstance(display_q, Mapping):
+                for part in display_q.get("background_glosses") or ():
+                    if isinstance(part, Mapping):
+                        cid = part.get("target_id")
+                        if isinstance(cid, str) and cid.startswith(("grammar:", "word:")):
+                            question_ids.append(cid)
+
+        question_items: list[dict[str, Any]] = []
+        for cid in question_ids:
+            if cid in seen:
+                continue
+            resolved = resolve(cid)
+            if resolved is not None:
+                seen.add(cid)
+                question_items.append(resolved)
+
+        def deps_of(entry: Mapping[str, Any]) -> tuple[str, ...]:
+            cid = entry.get("id")
+            direct = [d for d in (entry.get("depends_on") or ()) if isinstance(d, str)]
+            bundled = list(learning_dependencies.bundled_dependencies(cid)) if isinstance(cid, str) else []
+            return tuple(dict.fromkeys([*direct, *bundled]))
+
+        prerequisite_items: list[dict[str, Any]] = []
+        visited_deps: set[str] = {target_id}
+        frontier: list[str] = list(deps_of(target_item))
+        while frontier and len(prerequisite_items) < max_prerequisites:
+            cid = frontier.pop(0)
+            if cid in visited_deps:
+                continue
+            visited_deps.add(cid)
+            resolved = resolve(cid)
+            if resolved is None:
+                continue
+            if cid not in seen:
+                seen.add(cid)
+                prerequisite_items.append(resolved)
+            for nxt in deps_of(resolved):
+                if nxt not in visited_deps:
+                    frontier.append(nxt)
+
+        return tuple(question_items), tuple(prerequisite_items)

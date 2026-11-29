@@ -38,7 +38,7 @@ from ..display import (ANSWERED_TODAY_TEXT, RECENT_UNITS_NOTE, BREADTH_TEXT, CHA
                        FocusModel, FocusRowModel, HomeRowsModel, KanaTiltOption, OrientationModel, OrientationOption,
                        ProgressModel, ReviewFigures, ScopeOption, SectionNote, TiltOption,
                        EXTRA_DUE_FIRST, EXTRA_HEADER, EXTRA_INTRO_AFTER_DUE, EXTRA_INTRO_TEXT, PART_COUNT, PART_EMPTY,
-                       PART_TITLES, PAUSED_LINE, PAUSED_FULL,
+                       PART_TITLES, PAUSE_SCOPE, PAUSED_LINE, PAUSED_FULL, RESTORE_SCOPE, SCOPE_PAUSED_TEXT,
                        SCOPE_DONE_EXTRA, SCOPE_DONE_OUTSIDE, ExtraPartsModel, OnlySwitchModel, PartOption,
                        PauseChooserModel, PausedModel, PausedRow, ScopeDoneModel)
 from ..model import (KANA_DIRECTION_KINDS, Focus, FocusScope, KanaDirection, KanaTilt, LineTilt, Orientation,
@@ -374,10 +374,27 @@ class ArrangementPresenter:
         return ExtraPartsModel(tuple(options), header=EXTRA_HEADER, text=EXTRA_INTRO_TEXT)
 
     def pause_chooser(self) -> PauseChooserModel:
-        """添加… under 暂不复习: the focus scope's chooser (its scopes, the stored one first) minus the paused ones."""
+        """添加… under 暂不复习: the focus scope's chooser plus enabled route stages, minus the paused ones."""
         paused = set(self._filter.setting().excluded) if self._filter is not None else set()
-        options = [option for option in self.focus_model().scopes if option.scope is not None
-                   and option.scope not in paused]
+        base = [option for option in self.focus_model().scopes if option.scope is not None]
+        seen = {option.scope for option in base}
+        taken = {NO_SCOPE_TITLE, *(option.title for option in base)}
+        options = [option for option in base if option.scope not in paused]
+        stage_reader = getattr(self._focus.catalog, "stage_choices", None) if self._focus is not None else None
+        if callable(stage_reader):
+            for choice in stage_reader():
+                if choice.scope in seen or choice.scope in paused:
+                    continue
+                seen.add(choice.scope)
+                shown = choice.title
+                if shown in taken:
+                    kind, number = SCOPE_KIND_TITLES[choice.scope.kind], 1
+                    shown = f"{choice.title}（{kind}）"
+                    while shown in taken:
+                        number += 1
+                        shown = f"{choice.title}（{kind} {number}）"
+                taken.add(shown)
+                options.append(ScopeOption(choice.scope, shown))
         return PauseChooserModel(tuple(options))
 
     def _paused_model(self) -> PausedModel | None:
@@ -442,24 +459,42 @@ class ArrangementPresenter:
                           scope_line=line, scope_resolves=resolves, only_switch=switch, paused=self._paused_model())
 
     def focus_buttons(self, scopes: Iterable[FocusScope]) -> tuple[FocusButtonModel | None, ...]:
-        """设为重点 / 取消重点 for pages that show these objects (UI6, H6), one settings read for all.
+        """设为重点 / 取消重点 and 暂不复习 / 恢复复习 for pages that show these objects (UI6, H6, H9).
 
-        One model per scope, in order: ``current`` when it is the stored
-        focus scope. None (no button) when it is not the focus and does not
-        resolve (a disabled route or library: setting it would act as no
-        scope); the titles are read from the catalogue, cached per revision.
+        One settings read each for focus and review filter for the whole page.
+        One model per scope, in order: ``current`` when it is the stored focus
+        scope; ``paused`` when a review filter is wired (None otherwise). None
+        (no controls) when it is neither focused nor paused and does not
+        resolve; the titles are read from the catalogue, cached per revision.
         """
         if self._focus is None:
             return tuple(None for _ in scopes)
         stored = self._focus.focus().scope
+        paused_set = set(self._filter.setting().excluded) if self._filter is not None else None
+        at_limit = paused_set is not None and len(paused_set) >= MAX_EXCLUDED
         models = []
         for scope in scopes:
-            if scope == stored:
-                models.append(FocusButtonModel(scope, True, CANCEL_FOCUS, (FOCUS_SET_TEXT, SCOPE_TEXT)))
-            elif self._focus.catalog.title(scope) is not None:
-                models.append(FocusButtonModel(scope, False, SET_FOCUS))
-            else:
+            is_focused = scope == stored
+            is_paused = paused_set is not None and scope in paused_set
+            resolves = True if is_focused else (self._focus.catalog.title(scope) is not None)
+            if not is_focused and not is_paused and not resolves:
                 models.append(None)
+                continue
+            caption = CANCEL_FOCUS if is_focused else (SET_FOCUS if resolves else "")
+            lines = (FOCUS_SET_TEXT, SCOPE_TEXT) if is_focused else ()
+            if paused_set is None:
+                models.append(FocusButtonModel(scope, is_focused, caption, lines))
+                continue
+            can_pause = is_paused or not at_limit
+            pause_lines = ((SCOPE_PAUSED_TEXT,) if is_paused
+                           else (() if can_pause else (PAUSED_FULL.format(count=MAX_EXCLUDED),)))
+            models.append(FocusButtonModel(
+                scope, is_focused, caption, lines,
+                paused=is_paused,
+                pause_caption=RESTORE_SCOPE if is_paused else PAUSE_SCOPE,
+                pause_lines=pause_lines,
+                can_pause=can_pause,
+            ))
         return tuple(models)
 
     def continue_prompt(self, route: RouteFacts, *, no_new_content: bool) -> SectionNote | None:
