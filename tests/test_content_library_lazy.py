@@ -262,12 +262,17 @@ def test_a_superseded_folder_this_process_still_reads_waits_for_a_later_start(wo
                                                   fingerprints=fingerprints), "lazy2.zip")
     entry = service.install(inspection)
     assert entry["path"] != world["entry"]["path"]
+    # Multi-version rule: installing a newer version retains the previous version until explicitly deleted.
+    assert world["directory"].is_dir() and len(rules.library_versions(entry)) == 2
     service._remove_superseded(entry)
-    assert world["directory"].is_dir()  # still read on demand here
+    assert world["directory"].is_dir()
+    # Explicitly deleting the version this process still reads keeps it readable until the next start (B-03).
+    service.delete_versions(LIBRARY, [world["entry"]["path"]])
+    assert world["directory"].is_dir() and world["entry"]["path"] in service.registry().get("pending_delete", [])
     lessons = content_pack.load_namespace("lesson")["_ITEMS"]
     assert len(lessons[WORDS[5]]["question_templates"]["vocab_meaning"]) == 6
     content_pack.clear_cache()  # "restart": the new version is the one being read
-    service._remove_superseded(entry)
+    service.startup_sync()
     assert not world["directory"].exists() and (world["root"] / entry["path"]).is_dir()
 
 

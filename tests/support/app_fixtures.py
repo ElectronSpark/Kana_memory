@@ -44,10 +44,11 @@ def setup_app(monkeypatch):
         node._diagram_spec = diagram
         return node
     monkeypatch.setattr(lesson_diagram_ui, "lesson_canvas", fake_diagram)
-    # Real labels expose a mutable style when their semantic text role changes.
+    # Real labels and buttons expose a mutable style (e.g. text roles, multi-cloze slot tabs).
     monkeypatch.setattr(component_ui, "label", lambda text, **kw:
         View(text=text, **{"style": SimpleNamespace(), **kw}))
-    monkeypatch.setattr(component_ui, "button", lambda text, handler, **kw: View(text=text, on_press=handler, **kw))
+    monkeypatch.setattr(component_ui, "button", lambda text, handler, **kw:
+        View(text=text, on_press=handler, **{"style": SimpleNamespace(), **kw}))
     monkeypatch.setattr(component_ui, "col", lambda *children, **kw: View(*children, **kw))
     monkeypatch.setattr(component_ui, "row", lambda *children, **kw: View(*children, **kw))
     monkeypatch.setattr(app_module.toga, "Selection", lambda **kw: View(**kw))

@@ -109,6 +109,9 @@ TOO_MANY_MEMBERS = f"内容库文件里的文件超过 {MAX_PACK_MEMBERS} 个，
 MAX_TEACHING_BYTES = 64 * _MIB  # one namespace document; same bound as content_pack._MAX_PAYLOAD_BYTES
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_LIBRARIES = 64
+MAX_VERSIONS_PER_LIBRARY = 64
+BUNDLED_VERSION_KEY = "__bundled__"
+VERSION_SORT_MODES = frozenset({"import_time", "version", "version_grouped"})
 CONTENT_ID_LIMIT = 10000
 LIBRARY_ID = re.compile(r"[a-z][a-z0-9_.-]{2,63}\Z")
 NAMESPACE_NAME = re.compile(r"[a-z][a-z0-9_]{0,79}\Z")
@@ -303,19 +306,7 @@ def _summary(value):
     return result
 
 
-def validate_entry(entry):
-    required = {"library_id", "library_version", "profile", "content_sha256", "enabled", "installed_at_utc",
-                "source", "path", "state"}
-    if not isinstance(entry, dict) or not required <= set(entry) or set(entry) - required - {"summary"}:
-        raise ContentLibraryError("Invalid library registry entry")
-    library_id = _text(entry["library_id"], "library_id", limit=64)
-    if not LIBRARY_ID.fullmatch(library_id):
-        raise ContentLibraryError("Invalid library_id")
-    if not VERSION_TEXT.fullmatch(_text(entry["library_version"], "library_version", limit=64)):
-        raise ContentLibraryError("Invalid library_version")
-    if entry["profile"] not in PROFILES or type(entry["enabled"]) is not bool or entry["state"] not in STATES:
-        raise ContentLibraryError("Invalid library registry entry")
-    source = entry["source"]
+def _validate_source(source):
     if (not isinstance(source, dict) or not SOURCE_KEYS <= set(source) or set(source) - SOURCE_KEYS - SOURCE_SIGNATURE_KEYS
             or source["kind"] not in SOURCE_KINDS or source["signature_status"] not in SIGNATURE_STATUSES):
         raise ContentLibraryError("Invalid library source")
@@ -328,6 +319,57 @@ def validate_entry(entry):
     if (set(source) & SOURCE_SIGNATURE_KEYS) and source["signature_status"] not in {"valid", "untrusted_key"}:
         raise ContentLibraryError("Only a signed source records its key")
     _text(source["name"], "source name", allow_empty=True, limit=512)
+    return dict(source)
+
+
+def _validate_version_record(record, library_id):
+    required = {"library_version", "content_sha256", "installed_at_utc", "source", "path"}
+    optional = {"version_scheme", "summary", "state"}
+    if not isinstance(record, dict) or not required <= set(record) or set(record) - required - optional:
+        raise ContentLibraryError("Invalid library version record")
+    if not VERSION_TEXT.fullmatch(_text(record["library_version"], "library_version", limit=64)):
+        raise ContentLibraryError("Invalid library_version")
+    if "version_scheme" in record and record["version_scheme"] not in VERSION_SCHEMES:
+        raise ContentLibraryError("Invalid version_scheme")
+    if "state" in record and record["state"] not in STATES:
+        raise ContentLibraryError("Invalid library version state")
+    source = _validate_source(record["source"])
+    if source["kind"] != "file":
+        raise ContentLibraryError("Retained version record must come from a file")
+    for key, value in (("content_sha256", record["content_sha256"]), ("source sha256", source["sha256"])):
+        if not isinstance(value, str) or not SHA256.fullmatch(value):
+            raise ContentLibraryError("Invalid " + key)
+    _utc_text(record["installed_at_utc"], "installed_at_utc")
+    path = relative_path(record["path"], "version path")
+    if not path.startswith(library_id + "/"):
+        raise ContentLibraryError("Version path must stay inside its library folder")
+    result = {"library_version": record["library_version"], "content_sha256": record["content_sha256"],
+              "installed_at_utc": record["installed_at_utc"], "source": source, "path": path}
+    if "version_scheme" in record:
+        result["version_scheme"] = record["version_scheme"]
+    if "summary" in record:
+        result["summary"] = _summary(record["summary"])
+    if "state" in record:
+        result["state"] = record["state"]
+    return result
+
+
+def validate_entry(entry):
+    required = {"library_id", "library_version", "profile", "content_sha256", "enabled", "installed_at_utc",
+                "source", "path", "state"}
+    optional = {"summary", "versions", "version_scheme"}
+    if not isinstance(entry, dict) or not required <= set(entry) or set(entry) - required - optional:
+        raise ContentLibraryError("Invalid library registry entry")
+    library_id = _text(entry["library_id"], "library_id", limit=64)
+    if not LIBRARY_ID.fullmatch(library_id):
+        raise ContentLibraryError("Invalid library_id")
+    if not VERSION_TEXT.fullmatch(_text(entry["library_version"], "library_version", limit=64)):
+        raise ContentLibraryError("Invalid library_version")
+    if "version_scheme" in entry and entry["version_scheme"] not in VERSION_SCHEMES:
+        raise ContentLibraryError("Invalid version_scheme")
+    if entry["profile"] not in PROFILES or type(entry["enabled"]) is not bool or entry["state"] not in STATES:
+        raise ContentLibraryError("Invalid library registry entry")
+    source = _validate_source(entry["source"])
     bundled = source["kind"] == "bundled"
     for key, value in (("content_sha256", entry["content_sha256"]), ("source sha256", source["sha256"])):
         if value is None:
@@ -347,16 +389,48 @@ def validate_entry(entry):
     if library_id == CORE_LIBRARY_ID and (not entry["enabled"] or entry["profile"] != "core"):
         raise ContentLibraryError("The core library stays enabled")
     result = {key: entry[key] for key in required}
-    result["source"] = dict(source)
+    result["source"] = source
+    if "version_scheme" in entry:
+        result["version_scheme"] = entry["version_scheme"]
     if "summary" in entry:
         result["summary"] = _summary(entry["summary"])
+    if "versions" in entry:
+        raw_versions = entry["versions"]
+        if not isinstance(raw_versions, list) or len(raw_versions) > MAX_VERSIONS_PER_LIBRARY:
+            raise ContentLibraryError("Invalid library versions list")
+        versions = [_validate_version_record(item, library_id) for item in raw_versions]
+        paths = [item["path"] for item in versions]
+        if len(set(paths)) != len(paths):
+            raise ContentLibraryError("Duplicate library version path")
+        if not bundled:
+            active = next((item for item in versions if item["path"] == path), None)
+            if (active is None or active["library_version"] != entry["library_version"]
+                    or active["content_sha256"] != entry["content_sha256"]):
+                raise ContentLibraryError("Active library version must be listed in versions")
+        if versions:
+            result["versions"] = versions
     return result
+
+
+def _validate_app_core_marker(value):
+    keys = {"app_version", "bundled_version", "bundled_sha256"}
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ContentLibraryError("Invalid app_core_marker")
+    app_version = _text(value["app_version"], "app_version", limit=64)
+    bundled_version = _text(value["bundled_version"], "bundled_version", limit=64)
+    if not VERSION_TEXT.fullmatch(bundled_version):
+        raise ContentLibraryError("Invalid app_core_marker bundled_version")
+    sha = value["bundled_sha256"]
+    if sha is not None and (not isinstance(sha, str) or not SHA256.fullmatch(sha)):
+        raise ContentLibraryError("Invalid app_core_marker bundled_sha256")
+    return {"app_version": app_version, "bundled_version": bundled_version, "bundled_sha256": sha}
 
 
 def validate_registry(value):
     """Return a normalized copy of content_libraries_v1 or raise."""
     base = {"version", "libraries", "priority", "trusted_keys"}
-    if (not isinstance(value, dict) or not base <= set(value) or set(value) - base - {"overrides_accepted", "pending_delete"}
+    optional = {"overrides_accepted", "pending_delete", "app_core_marker"}
+    if (not isinstance(value, dict) or not base <= set(value) or set(value) - base - optional
             or value["version"] != REGISTRY_VERSION or not isinstance(value["libraries"], list)
             or not isinstance(value["priority"], list) or not isinstance(value["trusted_keys"], list)
             or not value["libraries"] or len(value["libraries"]) > MAX_LIBRARIES):
@@ -379,6 +453,8 @@ def validate_registry(value):
         result["overrides_accepted"] = _overrides_accepted(value["overrides_accepted"], ids)
     if "pending_delete" in value:
         result["pending_delete"] = _pending_delete(value["pending_delete"])
+    if "app_core_marker" in value:
+        result["app_core_marker"] = _validate_app_core_marker(value["app_core_marker"])
     return result
 
 
@@ -511,25 +587,161 @@ _BUNDLED_STAMP_KEYS = frozenset({"format", "version", "library_id", "library_ver
                                  "teaching_content_sha256"})
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _DATE_VERSION = re.compile(r"\d+(?:\.\d+)*\Z")
+_SEMVER_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\Z")
+_NATURAL_TOKEN = re.compile(r"(\d+)")
+
+
+def _infer_scheme(version, hint=None):
+    if hint in VERSION_SCHEMES:
+        return hint
+    if isinstance(version, str):
+        if _SEMVER_VERSION.fullmatch(version):
+            return "semver"
+        if _DATE_VERSION.fullmatch(version):
+            return "date"
+    return None
 
 
 def library_version_key(version, scheme):
-    """Sort key of a library version, or None when it cannot be compared.
+    """Sort key of a date-scheme library version, or None when it cannot be compared.
 
-    Scheme "date": the dot-separated digit groups as integers ("20261119.3" -> (20261119, 3), "20261121" ->
-    (20261121,)), so 20261119.3 < 20261121 < 20261121.1. Any other scheme or shape is not comparable.
+    Scheme "date": dot-separated digit groups as integers ("20261119.3" -> (20261119, 3), "20261121" ->
+    (20261121,)), so 20261119.3 < 20261121 < 20261121.1.
     """
     if scheme != "date" or not isinstance(version, str) or not _DATE_VERSION.fullmatch(version):
         return None
     return tuple(int(part) for part in version.split("."))
 
 
+def _semver_version_key(version):
+    if not isinstance(version, str):
+        return None
+    match = _SEMVER_VERSION.fullmatch(version)
+    if not match:
+        return None
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    pre = match.group(4)
+    if not pre:
+        return ((major, minor, patch), 1, ())
+    parts = tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in pre.split("."))
+    return ((major, minor, patch), 0, parts)
+
+
 def compare_library_versions(left, left_scheme, right, right_scheme):
     """-1, 0 or 1 for left against right; None when either is not comparable."""
-    a, b = library_version_key(left, left_scheme), library_version_key(right, right_scheme)
+    scheme_a = left_scheme if left_scheme in VERSION_SCHEMES else (
+        right_scheme if right_scheme in VERSION_SCHEMES else None
+    )
+    scheme_b = right_scheme if right_scheme in VERSION_SCHEMES else (
+        left_scheme if left_scheme in VERSION_SCHEMES else None
+    )
+    if scheme_a is None or scheme_a != scheme_b:
+        return None
+    if scheme_a == "date":
+        a, b = library_version_key(left, "date"), library_version_key(right, "date")
+    elif scheme_a == "semver":
+        a, b = _semver_version_key(left), _semver_version_key(right)
+    else:
+        return None
     if a is None or b is None:
         return None
     return (a > b) - (a < b)
+
+
+def version_sort_key(version, scheme=None):
+    """Deterministic total-order sort key for version lists (higher means newer)."""
+    if not isinstance(version, str) or version == BUNDLED_VERSION:
+        return (0, (), str(version or ""))
+    resolved = _infer_scheme(version, scheme)
+    if resolved == "date":
+        parsed = library_version_key(version, "date")
+        if parsed is not None:
+            return (2, (0, parsed), version)
+    elif resolved == "semver":
+        parsed = _semver_version_key(version)
+        if parsed is not None:
+            return (2, (1, parsed[0], parsed[1], parsed[2]), version)
+    tokens = tuple((1, int(part)) if part.isdigit() else (0, part.lower())
+                   for part in _NATURAL_TOKEN.split(version) if part)
+    return (1, tokens, version)
+
+
+def library_versions(entry):
+    """Normalized list of retained imported file version records for ``entry``."""
+    if not isinstance(entry, dict):
+        return []
+    if "versions" in entry:
+        return [json.loads(json.dumps(item)) for item in entry["versions"]]
+    if entry.get("source", {}).get("kind") == "file":
+        record = {
+            "library_version": entry["library_version"],
+            "content_sha256": entry["content_sha256"],
+            "installed_at_utc": entry["installed_at_utc"],
+            "source": dict(entry["source"]),
+            "path": entry["path"],
+        }
+        if entry.get("state") == "damaged":
+            record["state"] = "damaged"
+        if "version_scheme" in entry:
+            record["version_scheme"] = entry["version_scheme"]
+        if "summary" in entry:
+            record["summary"] = json.loads(json.dumps(entry["summary"]))
+        return [record]
+    return []
+
+
+def sort_library_versions(records, *, mode="import_time", descending=True):
+    """Sort version records for the version list UI.
+
+    mode="import_time": newest/oldest installed_at_utc first (bundled core pinned first).
+    mode="version": highest/lowest version number first (ties broken by import time).
+    """
+    if mode not in VERSION_SORT_MODES:
+        raise ContentLibraryError("Invalid version sort mode")
+    items = list(records)
+    if mode == "import_time":
+        bundled = [item for item in items if item.get("is_bundled")]
+        imported = [item for item in items if not item.get("is_bundled")]
+        imported.sort(
+            key=lambda item: (
+                item.get("installed_at_utc") or "",
+                version_sort_key(item.get("library_version"), item.get("version_scheme")),
+                item.get("path") or "",
+            ),
+            reverse=bool(descending),
+        )
+        return tuple(bundled + imported)
+    items.sort(
+        key=lambda item: (
+            version_sort_key(item.get("library_version"), item.get("version_scheme")),
+            item.get("installed_at_utc") or "",
+            1 if item.get("is_bundled") else 0,
+            item.get("path") or "",
+        ),
+        reverse=bool(descending),
+    )
+    return tuple(items)
+
+
+def group_library_versions(records, *, descending=True):
+    """Group version records by library_version, ordering groups by version and members by import time."""
+    groups = {}
+    schemes = {}
+    for item in records:
+        ver = str(item.get("library_version") or BUNDLED_VERSION)
+        groups.setdefault(ver, []).append(item)
+        if item.get("version_scheme") in VERSION_SCHEMES and ver not in schemes:
+            schemes[ver] = item["version_scheme"]
+    ordered_versions = sorted(
+        groups,
+        key=lambda ver: (version_sort_key(ver, schemes.get(ver)), ver),
+        reverse=bool(descending),
+    )
+    result = []
+    for ver in ordered_versions:
+        members = sort_library_versions(groups[ver], mode="import_time", descending=descending)
+        result.append((ver, members))
+    return tuple(result)
 
 
 def make_bundled_stamp(library_version, version_scheme, teaching_content_sha256):
@@ -555,15 +767,135 @@ def bundled_stamp(value, teaching_content_sha256):
     return dict(value)
 
 
-def core_reverted_to_bundled(registry, stamp, core_scheme):
-    """Start-up rule: the registry with an imported core pack replaced by the bundled content, and the notice
-    {"replaced_version", "bundled_version"}; None when nothing changes.
+def app_core_marker(app_version, stamp):
+    """Marker identifying this App build + bundled core content for App-update auto-selection."""
+    return {
+        "app_version": str(app_version),
+        "bundled_version": bundled_core_version(stamp),
+        "bundled_sha256": stamp["teaching_content_sha256"] if stamp else None,
+    }
 
-    It changes only when the core entry is an imported pack, ``stamp`` is a valid bundled stamp and the
-    stamp's version is the same as or newer than the pack's (``core_scheme``: the pack manifest's
-    version_scheme). The steps are a removal's (the pack's folder is listed in pending_delete), except that the
-    bundled entry is ready: nothing was loaded yet. Extension libraries are never touched.
+
+def _apply_version_to_entry(entry, record, *, state):
+    updated = {
+        "library_id": entry["library_id"],
+        "library_version": record["library_version"],
+        "profile": entry["profile"],
+        "content_sha256": record["content_sha256"],
+        "enabled": entry["enabled"],
+        "installed_at_utc": record["installed_at_utc"],
+        "source": dict(record["source"]),
+        "path": record["path"],
+        "state": state,
+    }
+    if "version_scheme" in record:
+        updated["version_scheme"] = record["version_scheme"]
+    if "summary" in record:
+        updated["summary"] = json.loads(json.dumps(record["summary"]))
+    elif "summary" in entry:
+        updated["summary"] = json.loads(json.dumps(entry["summary"]))
+    return updated
+
+
+def core_selected_on_app_update(registry, stamp, app_version, *, scheme_lookup=None):
+    """On an App update (or first launch with marker), select the highest-version core library
+    among the bundled core and all retained imported core versions — never deleting any version
+    and never touching extension libraries.
+
+    On an ordinary restart of the same App build + bundled content, respects whatever core
+    version the user manually selected (returns None unless the bundled label alone needs sync).
     """
+    core_existing = registry_entry(registry, CORE_LIBRARY_ID)
+    if core_existing is None:
+        return None
+    existing_versions = library_versions(core_existing)
+    if stamp is None and not existing_versions and "app_core_marker" not in registry:
+        synced = with_bundled_version(registry, stamp)
+        return (synced, None) if synced is not None else None
+    marker = app_core_marker(app_version, stamp)
+    if registry.get("app_core_marker") == marker:
+        synced = with_bundled_version(registry, stamp)
+        return (synced, None) if synced is not None else None
+    updated = json.loads(json.dumps(registry))
+    updated["app_core_marker"] = marker
+    core = registry_entry(updated, CORE_LIBRARY_ID)
+    versions = library_versions(core)
+    prev_kind = core["source"]["kind"]
+    prev_version = core["library_version"]
+    prev_path = core["path"]
+    prev_sha = core["content_sha256"]
+
+    if stamp is not None:
+        active_record = (
+            next((r for r in versions if r["path"] == prev_path), None)
+            if prev_kind == "file"
+            else None
+        )
+        active_damaged = core["state"] == "damaged" or (active_record is not None and active_record.get("state") == "damaged")
+        active_incomparable = False
+        if active_record is not None and not active_damaged:
+            active_scheme = active_record.get("version_scheme") or (scheme_lookup(active_record) if scheme_lookup else None)
+            if compare_library_versions(
+                active_record["library_version"], active_scheme, stamp["library_version"], stamp["version_scheme"]
+            ) is None:
+                active_incomparable = True
+
+        if active_incomparable:
+            new_core = core
+        else:
+            best_record, best_scheme = None, None
+            for record in versions:
+                if record.get("state") == "damaged" or (core["state"] == "damaged" and record["path"] == prev_path):
+                    continue
+                scheme = record.get("version_scheme") or (scheme_lookup(record) if scheme_lookup else None)
+                if best_record is None:
+                    order = compare_library_versions(
+                        record["library_version"], scheme, stamp["library_version"], stamp["version_scheme"]
+                    )
+                    if order is not None and order > 0:
+                        best_record, best_scheme = record, scheme
+                else:
+                    order = compare_library_versions(
+                        record["library_version"], scheme, best_record["library_version"], best_scheme
+                    )
+                    if order is not None and (
+                        order > 0
+                        or (order == 0 and (record["installed_at_utc"], record["path"]) > (best_record["installed_at_utc"], best_record["path"]))
+                    ):
+                        best_record, best_scheme = record, scheme
+            if best_record is None:
+                new_core = core_entry(stamp)
+                if versions:
+                    new_core["versions"] = versions
+            else:
+                new_core = _apply_version_to_entry(core, best_record, state="ready")
+                new_core["versions"] = versions
+            updated["libraries"][updated["libraries"].index(core)] = new_core
+    else:
+        if prev_kind == "bundled" and core["library_version"] != BUNDLED_VERSION:
+            core["library_version"] = BUNDLED_VERSION
+        new_core = core
+
+    changed_selection = (
+        new_core["source"]["kind"] != prev_kind
+        or new_core["path"] != prev_path
+        or new_core["content_sha256"] != prev_sha
+    )
+    notice = None
+    if changed_selection:
+        notice = {
+            "replaced_version": prev_version,
+            "bundled_version": new_core["library_version"],
+            "selected_version": new_core["library_version"],
+            "selected_kind": new_core["source"]["kind"],
+            "previous_kind": prev_kind,
+        }
+    return validate_registry(updated), notice
+
+
+def core_reverted_to_bundled(registry, stamp, core_scheme):
+    """Legacy entry point retained for tests: switches core to bundled when stamp >= imported core,
+    preserving retained imported versions instead of deleting them."""
     entry = registry_entry(registry, CORE_LIBRARY_ID)
     if entry is None or entry["source"]["kind"] != "file" or stamp is None:
         return None
@@ -572,13 +904,80 @@ def core_reverted_to_bundled(registry, stamp, core_scheme):
     if order is None or order < 0:
         return None
     registry = json.loads(json.dumps(registry))
-    registry["libraries"][registry["libraries"].index(entry)] = core_entry(stamp)
-    registry = with_pending_delete(registry, add=(CORE_LIBRARY_ID,))
-    return registry, {"replaced_version": entry["library_version"], "bundled_version": stamp["library_version"]}
+    core = registry_entry(registry, CORE_LIBRARY_ID)
+    versions = library_versions(core)
+    replacement = core_entry(stamp)
+    if versions:
+        replacement["versions"] = versions
+    registry["libraries"][registry["libraries"].index(core)] = replacement
+    return validate_registry(registry), {"replaced_version": entry["library_version"],
+                                         "bundled_version": stamp["library_version"],
+                                         "selected_version": stamp["library_version"],
+                                         "selected_kind": "bundled",
+                                         "previous_kind": "file"}
+
+
+def duplicate_version_warning(manifest, existing_entry, bundled_stamp=None):
+    """Check whether importing ``manifest`` duplicates an already-present version.
+
+    Returns ``(warning_sentence, exact_content)`` when extra user confirmation is required,
+    else ``(None, False)``. Never a hard refusal: users may keep multiple versions or re-import
+    an identical copy after explicit confirmation.
+    """
+    versions = library_versions(existing_entry) if existing_entry is not None else []
+    active_damaged_path = (
+        existing_entry["path"]
+        if (existing_entry is not None and existing_entry.get("source", {}).get("kind") == "file"
+            and existing_entry.get("state") == "damaged")
+        else None
+    )
+    healthy = [
+        record for record in reversed(versions)
+        if record.get("state") != "damaged" and record["path"] != active_damaged_path
+    ]
+    for record in healthy:
+        if (record["library_version"] == manifest["library_version"]
+                and record["content_sha256"] == manifest["content_sha256"]):
+            return (
+                f"已存在完全相同的导入版本（版本 {record['library_version']}，内容一致），"
+                "再次导入需要额外确认并会保留另一份副本",
+                True,
+            )
+    for record in healthy:
+        if record["library_version"] == manifest["library_version"]:
+            return (
+                f"已存在相同版本号 {manifest['library_version']} 的导入版本（内容不同），"
+                "再次导入需要额外确认并会额外保留一份副本",
+                False,
+            )
+    if (manifest["profile"] == "core" and bundled_stamp is not None
+            and manifest["library_version"] == bundled_stamp["library_version"]):
+        return (
+            f"此核心库的版本号 {manifest['library_version']} 与当前应用内建核心库相同，"
+            "再次导入需要额外确认并会保留一份导入副本",
+            True,
+        )
+    return None, False
+
+
+def older_core_note(manifest, bundled_stamp):
+    """Informational note when importing a core pack older than bundled core (still installable)."""
+    if bundled_stamp is None or manifest["profile"] != "core":
+        return None
+    order = compare_library_versions(
+        manifest["library_version"], manifest.get("version_scheme"),
+        bundled_stamp["library_version"], bundled_stamp["version_scheme"],
+    )
+    if order is not None and order < 0:
+        return (
+            f"提示：此核心库版本（{manifest['library_version']}）旧于当前应用内建核心库（{bundled_stamp['library_version']}）；"
+            "导入后将默认选中最新导入的此版本，可随时一键切换回内建核心库。"
+        )
+    return None
 
 
 def bundled_precheck_error(manifest, stamp):
-    """A core pack that is not newer than the bundled content is not installable: the sentence why, else None."""
+    """Deprecated hard refusal (kept for legacy helper callers; multi-version flow uses duplicate_version_warning)."""
     if stamp is None or manifest["profile"] != "core":
         return None
     order = compare_library_versions(manifest["library_version"], manifest.get("version_scheme"),
@@ -592,13 +991,199 @@ def bundled_precheck_error(manifest, stamp):
 
 
 def same_version_error(manifest, installed):
-    """A pack whose version is the one already installed from a file (``installed``: its registry entry, or
-    None) is not installed again: the sentence why, else None. A damaged installed library may be installed
-    again; the bundled core is bundled_precheck_error's."""
+    """Deprecated hard refusal (kept for legacy helper callers; multi-version flow uses duplicate_version_warning)."""
     if (installed is None or installed["source"]["kind"] != "file" or installed["state"] == "damaged"
             or installed["library_version"] != manifest["library_version"]):
         return None
     return f"这个内容库的版本 {manifest['library_version']} 已经安装，不需要再安装"
+
+
+def with_installed_version(registry, entry_record, *, profile, library_id, enabled=None):
+    """Register a newly imported version, retaining all previous versions and selecting the newly
+    imported one as active (most recently imported default)."""
+    registry = validate_registry(registry)
+    existing = registry_entry(registry, library_id)
+    versions = library_versions(existing) if existing is not None else []
+    if len(versions) >= MAX_VERSIONS_PER_LIBRARY:
+        raise ValueError(f"每个内容库最多保留 {MAX_VERSIONS_PER_LIBRARY} 个版本，请先删除不需要的旧版本。")
+    record = _validate_version_record(entry_record, library_id)
+    versions.append(record)
+    active_enabled = True if library_id == CORE_LIBRARY_ID else (
+        bool(enabled) if enabled is not None else (True if existing is None else bool(existing["enabled"]))
+    )
+    new_entry = {
+        "library_id": library_id,
+        "library_version": record["library_version"],
+        "profile": profile,
+        "content_sha256": record["content_sha256"],
+        "enabled": active_enabled,
+        "installed_at_utc": record["installed_at_utc"],
+        "source": dict(record["source"]),
+        "path": record["path"],
+        "state": "pending_restart",
+        "versions": versions,
+    }
+    if "version_scheme" in record:
+        new_entry["version_scheme"] = record["version_scheme"]
+    if "summary" in record:
+        new_entry["summary"] = json.loads(json.dumps(record["summary"]))
+    if existing is None:
+        registry["libraries"].append(new_entry)
+        registry["priority"].append(library_id)
+    else:
+        registry["libraries"][registry["libraries"].index(existing)] = new_entry
+    return validate_registry(registry), new_entry
+
+
+def _matches_loaded(loaded_registry, library_id, *, kind, path, sha256, enabled):
+    if loaded_registry is None:
+        return kind == "bundled" and library_id == CORE_LIBRARY_ID
+    mirrored = registry_entry(loaded_registry, library_id)
+    if mirrored is None:
+        return False
+    return (
+        mirrored["source"]["kind"] == kind
+        and mirrored["path"] == path
+        and mirrored["content_sha256"] == sha256
+        and bool(mirrored["enabled"]) == bool(enabled)
+    )
+
+
+def with_selected_version(registry, library_id, version_path, *, loaded_registry=None):
+    """Switch ``library_id``'s active version to an already-retained imported version ``version_path``."""
+    registry = validate_registry(registry)
+    existing = registry_entry(registry, library_id)
+    if existing is None:
+        raise ValueError("没有这个内容库。")
+    versions = library_versions(existing)
+    target = next((item for item in versions if item["path"] == version_path), None)
+    if target is None:
+        raise ValueError("没有找到这个内容库版本。")
+    same_active = (
+        existing["source"]["kind"] == "file"
+        and existing["path"] == target["path"]
+        and existing["content_sha256"] == target["content_sha256"]
+        and existing["state"] != "damaged"
+    )
+    if same_active:
+        return registry, existing, False
+    already_loaded = _matches_loaded(
+        loaded_registry, library_id,
+        kind="file", path=target["path"], sha256=target["content_sha256"], enabled=existing["enabled"],
+    )
+    new_entry = _apply_version_to_entry(existing, target, state="ready" if already_loaded else "pending_restart")
+    new_entry["versions"] = versions
+    registry["libraries"][registry["libraries"].index(existing)] = new_entry
+    return validate_registry(registry), new_entry, True
+
+
+def with_selected_bundled_core(registry, stamp, *, loaded_registry=None):
+    """Switch the core library back to the built-in bundled core while retaining all imported core versions."""
+    registry = validate_registry(registry)
+    existing = registry_entry(registry, CORE_LIBRARY_ID)
+    if existing is None:
+        raise ValueError("没有核心库记录。")
+    versions = library_versions(existing)
+    if existing["source"]["kind"] == "bundled":
+        return registry, existing, False
+    already_loaded = _matches_loaded(
+        loaded_registry, CORE_LIBRARY_ID,
+        kind="bundled", path="", sha256=None, enabled=True,
+    )
+    replacement = core_entry(stamp)
+    replacement["state"] = "ready" if already_loaded else "pending_restart"
+    if versions:
+        replacement["versions"] = versions
+    registry["libraries"][registry["libraries"].index(existing)] = replacement
+    return validate_registry(registry), replacement, True
+
+
+def with_deleted_versions(registry, library_id, version_paths, *, stamp=None, loaded_registry=None):
+    """Delete one or more retained imported versions of ``library_id`` (single or batch).
+
+    Never deletes the built-in bundled core. If the active version is among the deleted ones,
+    falls back to the most recently imported remaining version (or bundled core for core library;
+    removes the extension library entry if no versions remain).
+    """
+    registry = validate_registry(registry)
+    existing = registry_entry(registry, library_id)
+    if existing is None:
+        raise ValueError("没有这个内容库。")
+    targets = list(dict.fromkeys(version_paths))
+    if not targets:
+        raise ValueError("请先选择要删除的版本。")
+    if BUNDLED_VERSION_KEY in targets:
+        raise ValueError("内置核心库不能删除。")
+    versions = library_versions(existing)
+    by_path = {item["path"]: item for item in versions}
+    missing = [path for path in targets if path not in by_path]
+    if missing:
+        raise ValueError("包含不存在的版本记录，请刷新后重试。")
+    target_set = set(targets)
+    remaining = [item for item in versions if item["path"] not in target_set]
+    active_deleted = existing["source"]["kind"] == "file" and existing["path"] in target_set
+    library_removed = False
+    new_active_version = existing["library_version"]
+    new_active_kind = existing["source"]["kind"]
+
+    if not active_deleted:
+        updated_entry = dict(existing)
+        if remaining:
+            updated_entry["versions"] = remaining
+        else:
+            updated_entry.pop("versions", None)
+        registry["libraries"][registry["libraries"].index(existing)] = updated_entry
+    elif library_id == CORE_LIBRARY_ID:
+        if remaining:
+            fallback = max(remaining, key=lambda item: (item["installed_at_utc"], item["path"]))
+            already_loaded = _matches_loaded(
+                loaded_registry, CORE_LIBRARY_ID,
+                kind="file", path=fallback["path"], sha256=fallback["content_sha256"], enabled=True,
+            )
+            updated_entry = _apply_version_to_entry(
+                existing, fallback, state="ready" if already_loaded else "pending_restart"
+            )
+            updated_entry["versions"] = remaining
+            new_active_version, new_active_kind = updated_entry["library_version"], "file"
+        else:
+            already_loaded = _matches_loaded(
+                loaded_registry, CORE_LIBRARY_ID,
+                kind="bundled", path="", sha256=None, enabled=True,
+            )
+            updated_entry = core_entry(stamp)
+            updated_entry["state"] = "ready" if already_loaded else "pending_restart"
+            new_active_version, new_active_kind = updated_entry["library_version"], "bundled"
+        registry["libraries"][registry["libraries"].index(existing)] = updated_entry
+    else:
+        if remaining:
+            fallback = max(remaining, key=lambda item: (item["installed_at_utc"], item["path"]))
+            already_loaded = _matches_loaded(
+                loaded_registry, library_id,
+                kind="file", path=fallback["path"], sha256=fallback["content_sha256"], enabled=existing["enabled"],
+            )
+            updated_entry = _apply_version_to_entry(
+                existing, fallback, state="ready" if already_loaded else "pending_restart"
+            )
+            updated_entry["versions"] = remaining
+            registry["libraries"][registry["libraries"].index(existing)] = updated_entry
+            new_active_version, new_active_kind = updated_entry["library_version"], "file"
+        else:
+            if any(row["library_id"] == library_id for row in registry.get("overrides_accepted", ())):
+                registry = with_accepted_overrides(registry, library_id, ())
+                existing = registry_entry(registry, library_id)
+            registry["libraries"].remove(existing)
+            registry["priority"].remove(library_id)
+            library_removed = True
+            new_active_version, new_active_kind = None, None
+
+    registry = with_pending_delete(registry, add=tuple(targets))
+    return validate_registry(registry), {
+        "deleted_paths": tuple(targets),
+        "active_changed": active_deleted,
+        "library_removed": library_removed,
+        "new_active_version": new_active_version,
+        "new_active_kind": new_active_kind,
+    }
 
 
 def change_blocked_reason(*, backup_busy=False, focused=False):
@@ -1049,10 +1634,17 @@ class PackPrecheck:
     # Review B-01: a trial merge with the installed libraries (cycle, chain too
     # deep, any merge failure). Never installable, like a signature error.
     merge_errors: tuple = ()
-    # Section 5.7: a core pack not newer than the bundled content (bundled_precheck_error). Never installable.
+    # Section 5.7: kept for legacy callers; multi-version flow uses duplicate_warning + older_core_note.
     bundled_error: str | None = None
-    # Section 16.10: the version already installed from a file (same_version_error). Never installable.
     same_version_error: str | None = None
+    # Multi-version flow: non-blocking duplicate warning (requires extra confirmation) & older-core info note.
+    duplicate_warning: str | None = None
+    duplicate_exact_content: bool = False
+    older_core_note: str | None = None
+
+    @property
+    def needs_duplicate_confirmation(self):
+        return bool(self.duplicate_warning)
 
     def refusals(self):
         """The reasons this pack is never installed, whatever the learner chooses (no 安装 button)."""

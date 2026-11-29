@@ -76,7 +76,7 @@ def test_install_enable_remove_round_trip_keeps_progress_and_files(world):
     assert rows["author.n3"]["learned"] == 1 and rows["author.n3"]["families"] == {"grammar": 1}
     # The item is not yet in this process's catalogue: it counts as orphaned until restart.
     assert rows["author.n3"]["orphaned"] == 1 and len(service.availability().orphaned_ids) == 1
-    with pytest.raises(ValueError, match="已经安装"):
+    with pytest.raises(ValueError, match="需要额外确认"):
         service.install(service.inspect_bytes(pack_bytes("author.n3", extension_namespaces()), "n3.zip"))
     service.set_enabled("author.n3", False)
     assert rules.registry_entry(service.registry(), "author.n3")["enabled"] is False
@@ -87,9 +87,9 @@ def test_install_enable_remove_round_trip_keeps_progress_and_files(world):
         service.remove(rules.CORE_LIBRARY_ID)
     assert "已学项 1 个将变为孤儿" in service.removal_notice("author.n3")
     service.remove("author.n3")
-    # Review B-03: the folder stays for this process; the next start deletes it.
+    # Review B-03: libraries() loaded this layer in-process, so the folder stays until the next start.
     assert (folder / "teaching/lesson.json").is_file()
-    assert service.registry()["pending_delete"] == ["author.n3"]
+    assert service.registry()["pending_delete"] == [entry["path"]]
     assert [e["library_id"] for e in service.registry()["libraries"]] == [rules.CORE_LIBRARY_ID]
     content_pack.clear_cache()  # "restart"
     service.startup_sync()
@@ -210,12 +210,14 @@ def test_damaged_library_is_excluded_and_marked_without_touching_progress(world)
     entry = rules.registry_entry(service.registry(), "author.n3")
     assert entry["state"] == "damaged"
     assert {row["library_id"]: row["check"] for row in service.libraries()}["author.n3"].startswith("校验失败")
-    # Reinstalling the same version writes a fresh folder next to the damaged one.
+    # Reinstalling the same version writes a fresh folder next to the damaged one; old version stays until deleted.
     fresh = service.install(service.inspect_bytes(pack_bytes("author.n3", extension_namespaces()), "n3.zip"))
     assert fresh["path"] != entry["path"] and target.is_file()
     content_pack.clear_cache()
     assert content_pack.library_status()["author.n3"]["state"] == "ready"
-    service.startup_sync()  # ready: the superseded damaged folder is deleted now
+    service.startup_sync()
+    assert (root / entry["path"]).is_dir() and (root / fresh["path"]).is_dir()
+    service.delete_versions("author.n3", [entry["path"]])
     assert not (root / entry["path"]).exists() and (root / fresh["path"]).is_dir()
 
 
@@ -342,13 +344,13 @@ def test_removed_library_stays_readable_in_this_process_and_is_deleted_at_next_s
     folder = root / entry["path"]
     assert content_pack.pack_path() == folder / "teaching/teaching_content.sqlite3"
     service.remove(rules.CORE_LIBRARY_ID)
-    assert service.registry()["pending_delete"] == [rules.CORE_LIBRARY_ID]
+    assert service.registry()["pending_delete"] == [entry["path"]]
     # Same process: the v2 shards of the installed pack are still read lazily from that folder.
     assert content_pack.pack_path() == folder / "teaching/teaching_content.sqlite3"
     assert set(content_pack.load_namespace("lesson")["_ITEMS"]) == set(CORE_ITEMS)
     assert content_pack.load_namespace("route")["STAGES"] == ["intro"]
     service.startup_sync()  # this process still reads it: kept and still listed
-    assert folder.is_dir() and service.registry()["pending_delete"] == [rules.CORE_LIBRARY_ID]
+    assert folder.is_dir() and service.registry()["pending_delete"] == [entry["path"]]
     content_pack.clear_cache()  # "restart"
     service.startup_sync()
     assert not (root / rules.CORE_LIBRARY_ID).exists() and "pending_delete" not in service.registry()
@@ -379,13 +381,16 @@ def test_a_removed_library_is_a_change_pending_restart_until_the_process_restart
 def test_reinstall_after_remove_keeps_the_new_folder(world):
     service, root = world["service"], world["root"]
     first = service.install(service.inspect_bytes(pack_bytes("author.n3", extension_namespaces()), "n3.zip"))
+    content_pack.clear_cache()
+    service.startup_sync()  # this process now reads first
     service.remove("author.n3")
     second = service.install(service.inspect_bytes(pack_bytes("author.n3", extension_namespaces()), "n3.zip"))
     assert second["path"] != first["path"] and (root / first["path"]).is_dir()  # the old folder is never overwritten
-    assert "pending_delete" not in service.registry()
+    assert service.registry()["pending_delete"] == [first["path"]]
     content_pack.clear_cache()
     service.startup_sync()
     assert (root / second["path"] / "manifest.json").is_file() and not (root / first["path"]).exists()
+    assert "pending_delete" not in service.registry()
 
 
 def test_damaged_library_recovers_at_start_after_its_files_pass_again(world):
@@ -542,7 +547,7 @@ def test_a_leftover_folder_never_keeps_a_change_pending(world, tmp_path, monkeyp
         raise OSError("locked")
     monkeypatch.setattr(service_module, "_remove_tree", locked)
     service.startup_sync()
-    assert (root / entry["path"]).is_dir() and service.registry()["pending_delete"] == [rules.CORE_LIBRARY_ID]
+    assert (root / entry["path"]).is_dir() and service.registry()["pending_delete"] == [entry["path"]]
     assert not service.pending_restart()
 
 
@@ -600,11 +605,13 @@ def test_a_start_replaces_an_older_or_equal_core_pack_by_the_stamped_bundled_con
     service.startup_sync()
     registry = service.registry()
     core = rules.registry_entry(registry, rules.CORE_LIBRARY_ID)
-    # The removal's steps, ready at once; the bundled entry stores the stamp's version (section 16.10).
-    assert core == rules.core_entry(content_pack.bundled_stamp()) and core["library_version"] == bundled
+    # Multi-version rule: App update switches to highest-version core (bundled), while RETAINING the imported version.
+    assert core["source"]["kind"] == "bundled" and core["library_version"] == bundled and core["state"] == "ready"
+    assert [v["path"] for v in rules.library_versions(core)] == [entry["path"]]
     assert rules.registry_entry(registry, "author.n3")["source"]["kind"] == "file"  # extensions untouched
-    assert not (root / entry["path"]).exists() and "pending_delete" not in registry  # nothing read it: deleted
-    assert service.bundled_notice() == {"replaced_version": pack, "bundled_version": bundled}
+    assert (root / entry["path"]).is_dir() and "pending_delete" not in registry  # imported version retained
+    notice = service.bundled_notice()
+    assert notice is not None and notice["replaced_version"] == pack and notice["bundled_version"] == bundled
     assert not service.pending_restart()
     content_pack.clear_cache()
     service.startup_sync()  # the start after: the notice stays until the next library change
@@ -618,9 +625,10 @@ def test_a_folder_that_cannot_be_deleted_stays_listed_for_a_later_start(world, t
     entry = _start_on_core_pack(world, tmp_path, monkeypatch, "20261119.3")
     _stamp(world, monkeypatch, "20261121")
     content_pack.clear_cache()
+    service.startup_sync()  # App update switches to bundled, retaining the imported version
     monkeypatch.setattr(service_module, "_remove_tree", lambda root_, target: (_ for _ in ()).throw(OSError("locked")))
-    service.startup_sync()
-    assert (root / entry["path"]).is_dir() and service.registry()["pending_delete"] == [rules.CORE_LIBRARY_ID]
+    service.delete_versions(rules.CORE_LIBRARY_ID, [entry["path"]])
+    assert (root / entry["path"]).is_dir() and service.registry()["pending_delete"] == [entry["path"]]
     assert not service.pending_restart()
 
 
@@ -643,25 +651,35 @@ def test_a_start_keeps_a_newer_or_not_comparable_core_pack(world, tmp_path, monk
     before = service.registry()
     content_pack.clear_cache()
     service.startup_sync()
-    assert service.registry() == before and (root / entry["path"]).is_dir()
+    without_marker = lambda reg: {k: v for k, v in reg.items() if k != "app_core_marker"}  # noqa: E731
+    assert without_marker(service.registry()) == without_marker(before) and (root / entry["path"]).is_dir()
     assert content_pack.pack_path() == root / entry["path"] / "teaching/teaching_content.sqlite3"
     assert service.bundled_notice() is None and not service.pending_restart()
 
 
-@pytest.mark.parametrize("pack, refused", [("20261119.3", "旧"), ("20261121", "相同"), ("20261122", None)])
-def test_precheck_of_a_core_pack_against_the_stamped_bundled_content(world, tmp_path, monkeypatch, pack, refused):
+@pytest.mark.parametrize("pack, mode", [("20261119.3", "older"), ("20261121", "same"), ("20261122", "newer")])
+def test_precheck_of_a_core_pack_against_the_stamped_bundled_content(world, tmp_path, monkeypatch, pack, mode):
     service = world["service"]
     _stamp(world, monkeypatch, "20261121")
-    inspection = service.inspect_bytes(_core_pack(world, tmp_path, pack), "core.zip")
-    error = inspection.precheck.bundled_error
-    if refused is None:
-        assert error is None and inspection.precheck.blocking_reasons() == ()
+    pack_data = _core_pack(world, tmp_path, pack)
+    inspection = service.inspect_bytes(pack_data, "core.zip")
+    assert inspection.precheck.bundled_error is None and inspection.precheck.blocking_reasons() == ()
+    if mode == "newer":
+        assert inspection.precheck.duplicate_warning is None and inspection.precheck.older_core_note is None
         service.install(inspection)
-        return
-    assert refused in error and pack in error and error in inspection.precheck.blocking_reasons()
-    with pytest.raises(ValueError, match=refused):
-        service.install(inspection, accept_missing_references=True)
-    assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["source"]["kind"] == "bundled"
+        assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["source"]["kind"] == "file"
+    elif mode == "older":
+        assert inspection.precheck.duplicate_warning is None and "旧" in (inspection.precheck.older_core_note or "")
+        service.install(inspection)
+        assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["library_version"] == pack
+    else:
+        assert "相同" in (inspection.precheck.duplicate_warning or "") and inspection.precheck.needs_duplicate_confirmation
+        with pytest.raises(ValueError, match="需要额外确认"):
+            service.install(inspection, accept_missing_references=True)
+        assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["source"]["kind"] == "bundled"
+        fresh = service.inspect_bytes(pack_data, "core.zip")
+        service.install(fresh, confirm_duplicate=True)
+        assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["source"]["kind"] == "file"
 
 
 def test_the_core_row_shows_the_bundled_version_only_with_a_valid_stamp(world, monkeypatch):

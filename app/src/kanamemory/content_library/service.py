@@ -88,6 +88,25 @@ class ContentLibraryAppService:
             "replaced": service.bundled_notice(),
         }
 
+    def load_versions(self, library_id: str) -> dict[str, Any]:
+        service = self._library_service
+        return {
+            "data": service.versions_of(library_id),
+            "pending": service.pending_restart(),
+        }
+
+    def select_version(self, library_id: str, version_key: str) -> dict[str, Any]:
+        return self._library_service.select_version(library_id, version_key)
+
+    def select_bundled_core(self) -> dict[str, Any]:
+        return self._library_service.select_bundled_core()
+
+    def deletion_notice(self, library_id: str, version_keys: Iterable[str]) -> str:
+        return self._library_service.deletion_notice(library_id, tuple(version_keys))
+
+    def delete_versions(self, library_id: str, version_keys: Iterable[str]) -> dict[str, Any]:
+        return self._library_service.delete_versions(library_id, tuple(version_keys))
+
     def trust_signing_key(self, inspection: Any, signature: Any, differences: Mapping[str, Any]) -> dict[str, Any]:
         service = self._library_service
         service.trust_signing_key(signature.public_key_id, signature.public_key)

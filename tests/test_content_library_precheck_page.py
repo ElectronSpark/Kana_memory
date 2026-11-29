@@ -111,19 +111,35 @@ def _refused_page(app, name, library, version):
 # ------------------------------------------------------------------ L1: a refused pack's page
 
 
-@pytest.mark.parametrize("pack_version, reason", [("20261119.3", "比应用内置的内容（20261121）旧，不能安装。"),
-                                                  ("20261121", "与应用内置的内容相同，不需要安装。")])
+@pytest.mark.parametrize("pack_version, kind", [("20261119.3", "older"), ("20261121", "same")])
 @pytest.mark.parametrize("path", ["picker", "open"])
 def test_a_core_pack_not_newer_than_the_bundled_content_shows_only_what_it_is_and_why(
-        library_app, tmp_path, monkeypatch, pack_version, reason, path):
+        library_app, tmp_path, monkeypatch, pack_version, kind, path):
+    """Multi-version rule: older core packs are allowed with a clear note; exact-same-version core packs
+    require extra duplicate confirmation instead of a hard refusal."""
     app = library_app
     _stamped(tmp_path, monkeypatch)
     _platform_gives(app, _core_pack_bytes(tmp_path, pack_version))
     name = _open(app, path)
-    text = _refused_page(app, name, rules.CORE_LIBRARY_ID, pack_version)
-    assert f"这个核心库文件的版本 {pack_version}" in text and reason in text
-    asyncio.run(app.install_content_library())  # no button, and the service refuses as well
-    assert [e["library_id"] for e in app.store.get_setting(rules.REGISTRY_SETTING)["libraries"]] == [rules.CORE_LIBRARY_ID]
+    text = text_of(app.body)
+    assert app.page == "content_library_precheck"
+    assert f"{rules.CORE_LIBRARY_ID} · 版本 {pack_version}" in text and f"文件名：{name}" in text
+    assert "不能安装" not in text
+    if kind == "older":
+        assert "旧于当前应用内建核心库" in text and "安装" in _buttons(app)
+        click(app, "安装")
+        core = rules.registry_entry(app.store.get_setting(rules.REGISTRY_SETTING), rules.CORE_LIBRARY_ID)
+        assert core["source"]["kind"] == "file" and core["library_version"] == pack_version
+    else:
+        assert "与当前应用内建核心库相同" in text and "确认重复导入" in _buttons(app) and "安装" not in _buttons(app)
+        app.main_window.dialog = AsyncMock(return_value=False)
+        click(app, "确认重复导入")
+        core = rules.registry_entry(app.store.get_setting(rules.REGISTRY_SETTING), rules.CORE_LIBRARY_ID)
+        assert core["source"]["kind"] == "bundled"
+        app.main_window.dialog = AsyncMock(return_value=True)
+        click(app, "确认重复导入")
+        core = rules.registry_entry(app.store.get_setting(rules.REGISTRY_SETTING), rules.CORE_LIBRARY_ID)
+        assert core["source"]["kind"] == "file" and core["library_version"] == pack_version
 
 
 def test_a_pack_that_fails_the_trial_merge_is_refused_and_offers_no_install_anyway(library_app):
@@ -278,19 +294,29 @@ def test_no_pack_and_a_damaged_pack_read_differently_and_the_detail_goes_to_diag
 
 
 def test_the_installed_version_is_said_in_one_sentence_and_not_offered_again(library_app):
+    """Multi-version rule: re-importing an already-present version warns clearly and requires extra confirmation."""
     app = library_app
     _open(app, "picker")
     click(app, "安装")
     library_activity.of(app).end()  # this fake platform cannot restart: the page went back to its actions
     _open(app, "open")
-    text = _refused_page(app, OPENED, "author.n3", "20260102")
-    assert "这个内容库的版本 20260102 已经安装，不需要再安装。" in text
-    # Another build of the same version (other content) is not installed over it either.
+    text = text_of(app.body)
+    assert f"文件名：{OPENED}" in text and "已存在完全相同的导入版本" in text
+    assert "确认重复导入" in _buttons(app) and "安装" not in _buttons(app)
+    app.main_window.dialog = AsyncMock(return_value=False)
+    click(app, "确认重复导入")
+    entry = rules.registry_entry(app.store.get_setting(rules.REGISTRY_SETTING), "author.n3")
+    assert len(rules.library_versions(entry)) == 1
+    app.main_window.dialog = AsyncMock(return_value=True)
+    click(app, "确认重复导入")
+    entry = rules.registry_entry(app.store.get_setting(rules.REGISTRY_SETTING), "author.n3")
+    assert len(rules.library_versions(entry)) == 2
+    # Another build of the same version (other content) also asks for extra confirmation.
     namespaces = extension_namespaces()
     namespaces["lesson"]["SOURCES"] = [{"id": "rebuilt"}]
     _platform_gives(app, pack_bytes("author.n3", namespaces))
     _open(app, "picker")
-    assert "已经安装，不需要再安装" in text_of(app.body) and "安装" not in _buttons(app)
+    assert "已存在相同版本号 20260102" in text_of(app.body) and "确认重复导入" in _buttons(app)
 
 
 def test_a_damaged_installed_library_may_be_installed_again_with_the_same_version(library_app):

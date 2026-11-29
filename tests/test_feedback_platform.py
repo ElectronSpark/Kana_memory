@@ -357,3 +357,216 @@ def test_feedback_screenshot_copies_native_png_buffer_exactly(platform):
     raw = platform.capture_feedback_screenshot(view)
     assert type(raw) is bytes and raw == png
     assert events == [("bitmap", 400, 800), "closed", "recycled"]
+
+
+def _fake_screenshot_env(platform, png=b"\x89PNG\r\n\x1a\nfake"):
+    events = []
+    bitmaps = []
+
+    class DrawHandlerView:
+        def __init__(self, width, height, *, visible_rect=None, offset=(0, 0),
+                     visibility=0, draw_error=None):
+            self._w, self._h = width, height
+            self._visible_rect = visible_rect
+            self._offset = offset
+            self._visibility = visibility
+            self._draw_error = draw_error
+
+        def getWidth(self): return self._w
+        def getHeight(self): return self._h
+        def getVisibility(self): return self._visibility
+
+        def setVisibility(self, value):
+            events.append(("visibility", self, value))
+            self._visibility = value
+
+        def getGlobalVisibleRect(self, rect, point):
+            if self._visible_rect is None:
+                return False
+            rect.left, rect.top, rect.right, rect.bottom = self._visible_rect
+            point.x, point.y = self._offset
+            return True
+
+        def draw(self, canvas):
+            # Reproduce toga_android's Context.reset_transform() calling setMatrix(None).
+            canvas.setMatrix(None)
+            events.append(("canvas_draw", self, canvas.bitmap.width, canvas.bitmap.height, self._visibility))
+            if self._draw_error is not None:
+                raise self._draw_error
+
+    class FakeRect:
+        left = top = right = bottom = 0
+
+    class FakePoint:
+        x = y = 0
+
+    class FakePaint:
+        def __init__(self):
+            self.filtered = False
+
+        def setFilterBitmap(self, enabled):
+            self.filtered = bool(enabled)
+
+    class FakeBitmap:
+        def __init__(self, width, height):
+            self.width, self.height = width, height
+            self.recycled = False
+            bitmaps.append(self)
+
+        @staticmethod
+        def createBitmap(width, height, config):
+            events.append(("bitmap", width, height))
+            return FakeBitmap(width, height)
+
+        def compress(self, fmt, quality, out):
+            out.write(png)
+            return True
+
+        def recycle(self):
+            self.recycled = True
+            events.append(("recycled", self.width, self.height))
+
+    class FakeCanvas:
+        def __init__(self, bitmap):
+            self.bitmap = bitmap
+
+        def scale(self, x, y):
+            events.append(("scale", round(x, 4), round(y, 4)))
+
+        def save(self):
+            events.append(("save", self.bitmap.width, self.bitmap.height))
+
+        def restore(self):
+            events.append(("restore", self.bitmap.width, self.bitmap.height))
+
+        def setMatrix(self, matrix):
+            events.append(("setMatrix", self.bitmap.width, self.bitmap.height, matrix))
+
+        def clipRect(self, left, top, right, bottom):
+            events.append(("clipRect", left, top, right, bottom))
+
+        def drawBitmap(self, child_bitmap, dx, dy, paint):
+            events.append(("drawBitmap", child_bitmap.width, child_bitmap.height, dx, dy,
+                           bool(paint and paint.filtered)))
+
+    class FakeOutput:
+        def __init__(self): self.data = bytearray()
+        def write(self, raw): self.data.extend(raw)
+        def toByteArray(self): return self.data
+        def close(self): events.append("closed")
+
+    classes = {
+        "android.graphics.Bitmap": FakeBitmap,
+        "android.graphics.Bitmap$Config": SimpleNamespace(ARGB_8888="argb"),
+        "android.graphics.Bitmap$CompressFormat": SimpleNamespace(PNG="png"),
+        "android.graphics.Canvas": FakeCanvas,
+        "android.graphics.Paint": FakePaint,
+        "android.graphics.Point": FakePoint,
+        "android.graphics.Rect": FakeRect,
+        "java.io.ByteArrayOutputStream": FakeOutput,
+        "org.beeware.android.DrawHandlerView": DrawHandlerView,
+    }
+    platform._jclass = classes.__getitem__
+    return DrawHandlerView, events, bitmaps
+
+
+def test_feedback_screenshot_composites_scrolled_draw_handler_view_cleanly(platform):
+    DrawHandlerView, events, bitmaps = _fake_screenshot_env(platform)
+    # Diagram sits at y=120..420 in root coordinates, clipped at y=200 by an ancestor ScrollView;
+    # root itself has a non-zero global offset (0, 20) to verify relative subtraction.
+    diagram = DrawHandlerView(900, 300, visible_rect=(48, 220, 948, 440), offset=(48, 140))
+
+    class Container:
+        def __init__(self, children, *, visibility=0):
+            self._children = children
+            self._visibility = visibility
+        def getVisibility(self): return self._visibility
+        def getChildCount(self): return len(self._children)
+        def getChildAt(self, index): return self._children[index]
+
+    class Root(Container):
+        def getWidth(self): return 1080
+        def getHeight(self): return 3200  # triggers scale = 2560 / 3200 = 0.8
+        def getGlobalVisibleRect(self, rect, point):
+            rect.left, rect.top, rect.right, rect.bottom = (0, 20, 1080, 3220)
+            point.x, point.y = (0, 20)
+            return True
+        def draw(self, canvas):
+            # During full-window pass, the diagram must be INVISIBLE so setMatrix(None) never smears.
+            assert diagram.getVisibility() == 4
+            events.append("root_draw")
+
+    root = Root([Container([diagram])])
+    raw = platform.capture_feedback_screenshot(root)
+    assert raw == b"\x89PNG\r\n\x1a\nfake"
+    assert diagram.getVisibility() == 0
+    assert all(b.recycled for b in bitmaps)
+    assert ("bitmap", 900, 300) in events
+    assert ("canvas_draw", diagram, 900, 300, 0) in events
+    assert ("clipRect", 48, 200, 948, 420) in events
+    assert ("drawBitmap", 900, 300, 48.0, 120.0, True) in events
+    # Root draw happened before diagram was restored and composited.
+    assert events.index("root_draw") < events.index(("canvas_draw", diagram, 900, 300, 0))
+
+
+def test_feedback_screenshot_skips_hidden_and_offscreen_draw_handler_views(platform):
+    DrawHandlerView, events, bitmaps = _fake_screenshot_env(platform)
+    offscreen = DrawHandlerView(300, 200, visible_rect=None)
+    invisible = DrawHandlerView(300, 200, visible_rect=(0, 0, 300, 200), visibility=4)
+    in_hidden_parent = DrawHandlerView(300, 200, visible_rect=(0, 0, 300, 200), visibility=0)
+    oversized = DrawHandlerView(4000, 4000, visible_rect=(0, 0, 400, 400))
+
+    class Container:
+        def __init__(self, children, *, visibility=0):
+            self._children, self._visibility = children, visibility
+        def getVisibility(self): return self._visibility
+        def getChildCount(self): return len(self._children)
+        def getChildAt(self, index): return self._children[index]
+
+    class Root(Container):
+        def getWidth(self): return 400
+        def getHeight(self): return 800
+        def draw(self, canvas): events.append("root_draw")
+
+    root = Root([offscreen, invisible, Container([in_hidden_parent], visibility=8), oversized])
+    platform.capture_feedback_screenshot(root)
+    assert len(bitmaps) == 1 and bitmaps[0].recycled
+    assert not any(ev[0] == "visibility" for ev in events if isinstance(ev, tuple))
+    assert not any(ev[0] == "drawBitmap" for ev in events if isinstance(ev, tuple))
+
+
+def test_feedback_screenshot_restores_visibility_on_draw_error_and_isolates_canvas_error(platform):
+    DrawHandlerView, events, bitmaps = _fake_screenshot_env(platform)
+    diagram = DrawHandlerView(200, 100, visible_rect=(10, 20, 210, 120), offset=(10, 20))
+
+    class FailingRoot:
+        def getWidth(self): return 400
+        def getHeight(self): return 800
+        def getChildCount(self): return 1
+        def getChildAt(self, index): return diagram
+        def draw(self, canvas):
+            assert diagram.getVisibility() == 4
+            raise RuntimeError("root draw failed")
+
+    with pytest.raises(RuntimeError, match="root draw failed"):
+        platform.capture_feedback_screenshot(FailingRoot())
+    assert diagram.getVisibility() == 0
+    assert all(b.recycled for b in bitmaps)
+
+    # A failing DrawHandlerView overlay must recycle its bitmap and still return the screenshot.
+    broken = DrawHandlerView(200, 100, visible_rect=(10, 20, 210, 120), offset=(10, 20),
+                             draw_error=RuntimeError("canvas draw failed"))
+    healthy = DrawHandlerView(150, 80, visible_rect=(10, 140, 160, 220), offset=(10, 140))
+
+    class GoodRoot:
+        def getWidth(self): return 400
+        def getHeight(self): return 800
+        def getChildCount(self): return 2
+        def getChildAt(self, index): return [broken, healthy][index]
+        def draw(self, canvas): events.append("root_draw")
+
+    raw = platform.capture_feedback_screenshot(GoodRoot())
+    assert raw == b"\x89PNG\r\n\x1a\nfake"
+    assert broken.getVisibility() == 0 and healthy.getVisibility() == 0
+    assert all(b.recycled for b in bitmaps)
+    assert ("drawBitmap", 150, 80, 10.0, 140.0, False) in events

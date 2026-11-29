@@ -122,7 +122,7 @@ class ContentLibraryUIMixin:
         and the caller says what it said before."""
         state = library_activity.of(self)
         state.note = None
-        if self.page != "content_libraries":
+        if self.page not in {"content_libraries", "content_library_versions"}:
             return False  # the page was not built (a backup holds the screen)
         if not self._can_restart():
             state.note = NO_AUTO_RESTART["unsupported"]
@@ -158,6 +158,8 @@ class ContentLibraryUIMixin:
             return
         if state.end() and self.page == "content_libraries":
             self.show_content_libraries()  # the status block goes; the notice says why
+        elif self.page == "content_library_versions":
+            self.show_content_library_versions()
         elif state.slot is not None:
             self._render_restart_notice(state.slot)
 
@@ -299,6 +301,8 @@ class ContentLibraryUIMixin:
             on_add=self.add_content_library,
             on_toggle=self.toggle_content_library,
             on_remove=lambda lid: self.loop.create_task(self.remove_content_library(lid)),
+            on_manage_versions=lambda lid: self.show_content_library_versions(lid),
+            on_select_bundled=lambda _w: self.loop.create_task(self.select_bundled_core_library()),
         )
         if working:
             state.label = handles.status_label
@@ -529,6 +533,20 @@ class ContentLibraryUIMixin:
         if reason:
             self.alert(reason)
             return
+        confirm_duplicate = False
+        if inspection.precheck.needs_duplicate_confirmation:
+            token = self._page_token
+            confirmed = await self.main_window.dialog(
+                _pages.build_confirm_dialog(
+                    "确认重复导入",
+                    inspection.precheck.duplicate_warning + "。\n\n确定仍要导入并保留一份副本吗？",
+                )
+            )
+            if (not confirmed or self.page != "content_library_precheck"
+                    or self._page_token != token or _rt.inspection(self) is not inspection
+                    or self._content_library_blocked()):
+                return
+            confirm_duplicate = True
         service = self.content_library_service()
         _rt.clear_inspection(self)
         state = library_activity.of(self)
@@ -545,6 +563,7 @@ class ContentLibraryUIMixin:
                 inspection,
                 accept_missing_references=accept_missing_references,
                 accept_overrides=accept_overrides,
+                confirm_duplicate=confirm_duplicate,
             )
             reason = self._content_library_blocked()
             if reason or _backup_rt.is_closing(self):
@@ -619,3 +638,171 @@ class ContentLibraryUIMixin:
             await self._automatic_library_restart()
         else:
             self.alert("已移除，重启应用后生效。进度记录已保留。" + self._restart_hint())
+
+    # ------------------------------------------------------------ multi-version management & batch delete
+
+    @page_view(detail=True)
+    def show_content_library_versions(self, library_id=None, **kwargs):
+        state = library_activity.of(self)
+        if getattr(self, "page", None) != "content_library_versions":
+            state.note = None
+        state.slot = None
+        target_id, sort_mode, descending, batch_mode, selected = _rt.version_view(self, library_id)
+        if not target_id:
+            self.show_content_libraries()
+            return
+        try:
+            loaded = _rt.app_service(self).load_versions(target_id)
+        except Exception as error:
+            self.alert("无法读取版本列表：" + _message(error))
+            self.show_content_libraries()
+            return
+        data = loaded["data"]
+        deletable_keys = {item["version_key"] for item in data["versions"] if item["removable"]}
+        inactive_keys = {item["version_key"] for item in data["versions"] if item["removable"] and not item["is_active"]}
+        selected = selected & deletable_keys
+        if selected != _rt.version_view(self)[4]:
+            _rt.set_version_selected(self, selected)
+        model = _display.build_versions_page_model(
+            data,
+            sort_mode=sort_mode,
+            descending=descending,
+            batch_mode=batch_mode,
+            selected_keys=selected,
+            pending=loaded["pending"],
+            restart_note=state.note,
+            can_restart=self._can_restart(),
+            working=state.working,
+        )
+
+        def change_sort(mode):
+            _rt.set_version_sort(self, mode)
+            self.show_content_library_versions(target_id)
+
+        def toggle_dir(_w=None):
+            _rt.toggle_version_direction(self)
+            self.show_content_library_versions(target_id)
+
+        def toggle_batch(_w=None):
+            _rt.toggle_version_batch(self)
+            self.show_content_library_versions(target_id)
+
+        def select_all(_w=None):
+            _rt.set_version_selected(self, deletable_keys)
+            self.show_content_library_versions(target_id)
+
+        def select_inactive(_w=None):
+            _rt.set_version_selected(self, inactive_keys)
+            self.show_content_library_versions(target_id)
+
+        def clear_selection(_w=None):
+            _rt.set_version_selected(self, set())
+            self.show_content_library_versions(target_id)
+
+        def toggle_item(version_key):
+            _rt.toggle_version_selected(self, version_key)
+            self.show_content_library_versions(target_id)
+
+        children, restart_slot = _pages.build_versions_page(
+            model,
+            heading_builder=self.heading,
+            note_builder=self.note,
+            entry_card_builder=self.entry_card,
+            on_back=lambda _w: self.show_content_libraries(),
+            on_restart=lambda _w: self.loop.create_task(self.restart_for_library_change()),
+            on_select_bundled=lambda _w: self.loop.create_task(self.select_bundled_core_library()),
+            on_change_sort=change_sort,
+            on_toggle_direction=toggle_dir,
+            on_toggle_batch=toggle_batch,
+            on_select_all=select_all,
+            on_select_inactive=select_inactive,
+            on_clear_selection=clear_selection,
+            on_toggle_item=toggle_item,
+            on_select_version=lambda key: self.loop.create_task(self.select_content_library_version(target_id, key)),
+            on_delete_single=lambda key: self.loop.create_task(self.delete_content_library_versions(target_id, (key,))),
+            on_delete_batch=lambda _w: self.loop.create_task(
+                self.delete_content_library_versions(target_id, tuple(sorted(_rt.version_view(self)[4])))
+            ),
+        )
+        self.screen("content_library_versions", model.title, *children)
+        if self.page == "content_library_versions":
+            state.slot = restart_slot
+
+    async def select_bundled_core_library(self, widget=None, **kwargs):
+        reason = self._content_library_blocked()
+        if reason:
+            self.alert(reason)
+            return
+        origin = getattr(self, "page", "content_libraries")
+        try:
+            result = _rt.app_service(self).select_bundled_core()
+        except Exception as error:
+            self.alert("未能切换至内建核心库：" + _message(error))
+            return
+        if not result["changed"]:
+            self.alert("当前已使用内建核心库。")
+            return
+        if origin == "content_library_versions":
+            self.show_content_library_versions(rules.CORE_LIBRARY_ID)
+        else:
+            self.show_content_libraries()
+        if result["needs_restart"] and self._begin_library_restart():
+            await self._automatic_library_restart()
+        elif result["needs_restart"]:
+            self.alert("已切换为内建核心库（原有导入版本均保留），重启应用后生效。" + self._restart_hint())
+        else:
+            self.alert("已切回当前已载入的内建核心库。")
+
+    async def select_content_library_version(self, library_id, version_key):
+        reason = self._content_library_blocked()
+        if reason:
+            self.alert(reason)
+            return
+        try:
+            result = _rt.app_service(self).select_version(library_id, version_key)
+        except Exception as error:
+            self.alert("未能切换版本：" + _message(error))
+            return
+        if not result["changed"]:
+            self.alert("该版本已是当前选中版本。")
+            return
+        self.show_content_library_versions(library_id)
+        if result["needs_restart"] and self._begin_library_restart():
+            await self._automatic_library_restart()
+        elif result["needs_restart"]:
+            self.alert("已切换内容库版本，重启应用后生效。" + self._restart_hint())
+        else:
+            self.alert("已切回本次启动已载入的版本，无需重启。")
+
+    async def delete_content_library_versions(self, library_id, version_keys):
+        reason = self._content_library_blocked()
+        if reason:
+            self.alert(reason)
+            return
+        keys = tuple(dict.fromkeys(version_keys))
+        if not keys:
+            self.alert("请先选择要删除的版本。")
+            return
+        token, origin = self._page_token, self.page
+        app_svc = _rt.app_service(self)
+        try:
+            notice = app_svc.deletion_notice(library_id, keys)
+            title = "批量删除版本" if len(keys) > 1 else "删除版本"
+            confirmed = await self.main_window.dialog(_pages.build_confirm_dialog(title, notice))
+            if not confirmed or self.page != origin or self._page_token != token or self._content_library_blocked():
+                return
+            result = app_svc.delete_versions(library_id, keys)
+        except Exception as error:
+            self.alert("未能删除版本：" + _message(error))
+            return
+        _rt.clear_version_batch(self)
+        if result["library_removed"]:
+            self.show_content_libraries()
+        else:
+            self.show_content_library_versions(library_id)
+        if result["needs_restart"] and self._begin_library_restart():
+            await self._automatic_library_restart()
+        elif result["needs_restart"]:
+            self.alert("已删除所选版本，重启应用后生效。进度记录已保留。" + self._restart_hint())
+        else:
+            self.alert(f"已删除 {len(result['deleted_paths'])} 个非当前版本并释放存储空间，无需重启。")

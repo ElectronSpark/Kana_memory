@@ -33,6 +33,7 @@ CACHES = {
     "read_only_lessons.py::_MEMO": REGISTERED,  # per connection; dropped with the catalogue it compared against
     "result_readings.py::_TITLES": REGISTERED,
     "learning_questions.py::_word_pool": REGISTERED,
+    "learning_questions.py::_word_option_index": REGISTERED,
     "learning_questions.py::_READING_FORMS": REGISTERED,
     "learning_questions.py::_source_task": REGISTERED,
     "learning_questions.py::_TABLES": REGISTERED,  # keyed by the lesson's value and the namespaces' identity

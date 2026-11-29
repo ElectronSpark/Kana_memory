@@ -42,6 +42,99 @@ _BACKUP_BLOCK_BYTES = 64 * 1024
 _BACKUP_IMPORT_READY = 'kana-backup-import-stream-v1'
 _BACKUP_EXPORT_READY = 'kana-backup-export-stream-v1'
 _CLIPBOARD_MAX_UTF16_BYTES = 256 * 1024
+_MAX_CANVAS_OVERLAY_PIXELS = 12_000_000
+_MAX_VIEW_TREE_DEPTH = 64
+
+
+def _visible_draw_handler_views(c, root):
+    """Find visible Toga DrawHandlerView leaves and their root-relative clip and offset.
+
+    toga_android's Canvas resets Android's Canvas transform via setMatrix(None) on every draw,
+    which shifts its vector output to (0, 0) when a parent ViewGroup draws the full window
+    into a software Bitmap. Capturing each visible leaf into its own local Bitmap and
+    compositing it back keeps diagrams, pitch curves, and ink strokes intact.
+    """
+    if not hasattr(root, "getChildCount"):
+        return []
+    try:
+        draw_handler_cls = c("org.beeware.android.DrawHandlerView")
+        rect_cls = c("android.graphics.Rect")
+        point_cls = c("android.graphics.Point")
+    except Exception:  # noqa: BLE001 - optional Android/Toga classes absent in minimal doubles
+        return []
+
+    root_x = root_y = 0
+    if hasattr(root, "getGlobalVisibleRect"):
+        root_rect, root_offset = rect_cls(), point_cls()
+        try:
+            if root.getGlobalVisibleRect(root_rect, root_offset):
+                root_x, root_y = int(root_offset.x), int(root_offset.y)
+        except Exception:  # noqa: BLE001 - detached root defaults to (0, 0)
+            root_x = root_y = 0
+
+    found = []
+
+    def walk(node, depth):
+        if node is None or depth > _MAX_VIEW_TREE_DEPTH:
+            return
+        if hasattr(node, "getVisibility") and int(node.getVisibility()) != 0:
+            return
+        if isinstance(node, draw_handler_cls):
+            try:
+                cw, ch = int(node.getWidth()), int(node.getHeight())
+                if cw <= 0 or ch <= 0 or cw * ch > _MAX_CANVAS_OVERLAY_PIXELS:
+                    return
+                rect, offset = rect_cls(), point_cls()
+                if not node.getGlobalVisibleRect(rect, offset):
+                    return
+                clip_left = int(rect.left) - root_x
+                clip_top = int(rect.top) - root_y
+                clip_right = int(rect.right) - root_x
+                clip_bottom = int(rect.bottom) - root_y
+                if clip_right <= clip_left or clip_bottom <= clip_top:
+                    return
+                dx = int(offset.x) - root_x
+                dy = int(offset.y) - root_y
+                found.append((node, cw, ch, dx, dy, clip_left, clip_top, clip_right, clip_bottom))
+            except Exception as exc:  # noqa: BLE001 - never abort the screenshot on one leaf
+                record_error("feedback_screenshot", "read", exc)
+            return
+        if hasattr(node, "getChildCount"):
+            for index in range(int(node.getChildCount())):
+                walk(node.getChildAt(index), depth + 1)
+
+    for index in range(int(root.getChildCount())):
+        walk(root.getChildAt(index), 1)
+    return found
+
+
+def _composite_draw_handler_views(c, canvas, canvases, scale):
+    bitmap_cls = c("android.graphics.Bitmap")
+    argb = c("android.graphics.Bitmap$Config").ARGB_8888
+    canvas_cls = c("android.graphics.Canvas")
+    paint = None
+    if scale < 1.0:
+        try:
+            paint = c("android.graphics.Paint")()
+            paint.setFilterBitmap(True)
+        except Exception:  # noqa: BLE001 - optional bilinear filter when downscaling
+            paint = None
+    for child, cw, ch, dx, dy, clip_left, clip_top, clip_right, clip_bottom in canvases:
+        child_bitmap = None
+        try:
+            child_bitmap = bitmap_cls.createBitmap(cw, ch, argb)
+            child.draw(canvas_cls(child_bitmap))
+            canvas.save()
+            try:
+                canvas.clipRect(clip_left, clip_top, clip_right, clip_bottom)
+                canvas.drawBitmap(child_bitmap, float(dx), float(dy), paint)
+            finally:
+                canvas.restore()
+        except Exception as exc:  # noqa: BLE001 - keep the rest of the screenshot intact
+            record_error("feedback_screenshot", "refresh", exc)
+        finally:
+            if child_bitmap is not None:
+                child_bitmap.recycle()
 
 
 def _validate_backup_export(data, archive):
@@ -530,7 +623,30 @@ class AndroidPlatform:
         try:
             canvas = c("android.graphics.Canvas")(bitmap)
             canvas.scale(scale, scale)
-            view.draw(canvas)
+            canvases = _visible_draw_handler_views(c, view)
+            hidden = []
+            try:
+                for entry in canvases:
+                    child = entry[0]
+                    if hasattr(child, "setVisibility"):
+                        child.setVisibility(4)  # View.INVISIBLE: skip shifted setMatrix(None) draw
+                        hidden.append(child)
+                if canvases:
+                    canvas.save()
+                    try:
+                        view.draw(canvas)
+                    finally:
+                        canvas.restore()
+                else:
+                    view.draw(canvas)
+            finally:
+                for child in hidden:
+                    try:
+                        child.setVisibility(0)  # View.VISIBLE
+                    except Exception as exc:  # noqa: BLE001 - never leave later views hidden
+                        record_error("feedback_screenshot", "cleanup", exc)
+            if canvases:
+                _composite_draw_handler_views(c, canvas, canvases, scale)
             if not bitmap.compress(c("android.graphics.Bitmap$CompressFormat").PNG, 100, output):
                 raise PlatformError("页面截图压缩失败。")
             # Chaquopy byte[] supports the buffer protocol: one copy, no per-byte JNI boxing.

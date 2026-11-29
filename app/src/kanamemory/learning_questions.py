@@ -799,7 +799,7 @@ def reviewed_practice_context(question):
 
 
 def reviewed_option_notes(question):
-    """{option: note} for a choice question's result page: from the snapshot or its reviewed context.
+    """{option: note} for a choice question's result page: snapshot, reviewed context, derived source, or sound catalog.
 
     Result pages only (result_explanations); {} when absent or malformed.
     """
@@ -814,13 +814,222 @@ def reviewed_option_notes(question):
             context = _reviewed_context(question)
         except (AttributeError, KeyError, TypeError):
             context = None
+        if context is None and question.get("kind") in DERIVED_KINDS:
+            try:
+                context = _reviewed_derived_context(question)
+            except (AttributeError, KeyError, TypeError):
+                context = None
         raw = context.get(OPTION_NOTES_KEY) if isinstance(context, dict) else None
+    if not isinstance(raw, dict) and question.get("kind") in SOUND_KINDS:
+        try:
+            raw = _sound_option_notes(question, choices)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raw = None
     if not isinstance(raw, dict):
         return {}
     choice_set = set(choices)
     return {opt: note.strip() for opt, note in raw.items()
             if isinstance(opt, str) and opt in choice_set
             and isinstance(note, str) and 0 < len(note.strip()) <= MAX_OPTION_NOTE_CHARS}
+
+
+def _derived_source_sha(question, source_kind):
+    """Exact template_sha256 of the source variant when the current lesson revision matches, else None."""
+    cid = question.get("target_id")
+    variant = question.get("variant")
+    if not isinstance(cid, str) or type(variant) is not int or variant < 0:
+        return None
+    from .material_review import reviewed_item
+    item = get_learning_item(cid)
+    if not isinstance(item, dict):
+        return None
+    item = reviewed_item(item)
+    if item.get("revision") != question.get("revision"):
+        return None
+    variants = (practice_templates(item) or {}).get(source_kind) or ()
+    raw = variants[variant] if variant < len(variants) else None
+    if (not isinstance(raw, dict) or raw.get("prompt") != question.get("prompt")
+            or raw.get("answer") != question.get("answer")
+            or raw.get("practice") != question.get("practice")):
+        return None
+    return _template_fingerprint(raw)
+
+
+def _reviewed_derived_context(question):
+    """Look up the source template's reviewed context for a derived kind (e.g. grammar_audio_meaning)."""
+    source_kind = DERIVED_KINDS.get(question.get("kind"))
+    cid = question.get("target_id")
+    if not source_kind or not isinstance(cid, str) or question.get("content_id") != cid:
+        return None
+    source_pack = _kind_source(source_kind)
+    item_record = (_PRACTICE if source_pack is None else source_pack).get("items", {}).get(cid)
+    if not isinstance(item_record, dict):
+        return None
+    records = [item_record]
+    history = item_record.get("history")
+    if isinstance(history, dict):
+        records.extend(rec for rec in history.values() if isinstance(rec, dict))
+    revision = question.get("revision")
+    choices = question.get("choices")
+    options = question.get("options")
+    if (not isinstance(choices, list) or not isinstance(options, list)
+            or any(not isinstance(v, str) for v in choices) or any(not isinstance(v, str) for v in options)):
+        return None
+    sorted_choices = sorted(choices)
+    if sorted(options) != sorted_choices:
+        return None
+    exact_sha = _derived_source_sha(question, source_kind)
+    family = "word" if source_kind in WORD_KINDS else "grammar"
+    for rec in records:
+        if rec.get("item_revision") != revision:
+            continue
+        contexts = rec.get("contexts")
+        if not isinstance(contexts, dict):
+            continue
+        if exact_sha and isinstance(contexts.get(exact_sha), dict):
+            if any(isinstance(r, dict) and _template_fingerprint(r) == exact_sha
+                   for r in rec.get("templates", {}).get(source_kind, ())):
+                return deepcopy(contexts[exact_sha])
+        matches = []
+        for raw in rec.get("templates", {}).get(source_kind, ()):
+            if not isinstance(raw, dict):
+                continue
+            mode = raw.get("input_mode", "choice")
+            expected = {"prompt": raw.get("prompt"), "answer": raw.get("answer"),
+                        "input_mode": mode, "family": family,
+                        "ability": KIND_ABILITIES[source_kind], "practice": raw.get("practice"),
+                        "feedback": raw.get("feedback"),
+                        "strict": raw.get("strict", mode in {"choice", "reorder"})}
+            if any(question.get(key) != value for key, value in expected.items()):
+                continue
+            if sorted(raw.get("choices", [])) != sorted_choices:
+                continue
+            accepted = list(dict.fromkeys([raw["answer"], *raw.get("accepted_answers", [])]))
+            if (question.get("accepted_answers") != accepted
+                    or question.get("alternative_answers", []) != raw.get("alternative_answers", [])):
+                continue
+            sha = _template_fingerprint(raw)
+            ctx = contexts.get(sha)
+            if isinstance(ctx, dict):
+                matches.append((raw, ctx))
+        if not matches:
+            continue
+        if len(matches) == 1:
+            return deepcopy(matches[0][1])
+        source_task = _source_task(cid, str(revision), question.get("variant"),
+                                   source_kind, question.get("prompt"), question.get("answer"))
+        if source_task is not _NO_SOURCE:
+            narrowed = [ctx for raw, ctx in matches if raw.get("task") == source_task]
+            if len(narrowed) == 1:
+                return deepcopy(narrowed[0])
+    return None
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def _word_option_index():
+    """Bundled word lookup tables for dynamic SOUND_KINDS result option_notes, built once per catalogue."""
+    from .learning_content import learning_item_views
+    by_title = {}
+    by_reading = {}
+    for item in learning_item_views("word"):
+        cid = item.get("id")
+        title = str(item.get("title") or "").strip()
+        reading = str(item.get("reading") or "").strip()
+        meaning = str(item.get("meaning") or "").strip()
+        if not isinstance(cid, str) or not title or not meaning:
+            continue
+        by_title.setdefault(title, []).append((cid, reading, meaning))
+        if reading:
+            norm = sound_questions.normal_reading(reading)
+            if norm:
+                by_reading.setdefault(norm, []).append((cid, title, meaning))
+    return (
+        {key: tuple(rows) for key, rows in by_title.items()},
+        {key: tuple(rows) for key, rows in by_reading.items()},
+    )
+
+
+def _clip_option_note(text):
+    text = str(text or "").strip()
+    if len(text) <= MAX_OPTION_NOTE_CHARS:
+        return text
+    return text[:MAX_OPTION_NOTE_CHARS - 1].rstrip("；、，。 ") + "…"
+
+
+def _sound_option_notes(question, choices):
+    """Dynamic per-option notes for SOUND_KINDS (vocab_audio_word / vocab_reading_choice) from the word catalog."""
+    if question.get("input_mode", "choice") != "choice":
+        return {}
+    kind = question.get("kind")
+    cid = question.get("target_id")
+    if kind not in SOUND_KINDS or not isinstance(cid, str):
+        return {}
+    target = get_learning_item(cid)
+    if not isinstance(target, dict) or target.get("family") != "word":
+        return {}
+    target_title = str(target.get("title") or "").strip()
+    target_reading = str(target.get("reading") or "").strip()
+    target_meaning = str(target.get("meaning") or "").strip()
+    if not target_title or not target_reading:
+        return {}
+    answer = question.get("answer")
+    variant = question.get("variant")
+    is_kana_reading_mode = (
+        kind == sound_questions.READING_CHOICE
+        or question.get("task") == sound_questions.AUDIO_KANA_TASK
+        or (type(variant) is int and variant >= sound_questions.KANA_VARIANT_BASE)
+    )
+    by_title, by_reading = _word_option_index()
+    notes = {}
+    if not is_kana_reading_mode:
+        # vocab_audio_word: options are written words from the catalog.
+        for opt in choices:
+            if not isinstance(opt, str):
+                continue
+            if opt == answer:
+                if target_meaning:
+                    notes[opt] = _clip_option_note(f"{target_meaning}。")
+                continue
+            entries = list(dict.fromkeys(
+                (reading, meaning) for item_id, reading, meaning in by_title.get(opt, ())
+                if item_id != cid
+            ))
+            if not entries:
+                continue
+            distinct_readings = {r for r, _ in entries if r}
+            if len(distinct_readings) > 1:
+                body = "；".join(f"读作 {r}：{m}" for r, m in entries[:3])
+            else:
+                body = "；".join(dict.fromkeys(m for _, m in entries[:3]))
+            notes[opt] = _clip_option_note(body.rstrip("。") + "。")
+        return notes
+    # vocab_reading_choice (and legacy withdrawn kana-spelling variants): options are kana readings.
+    target_attested = sound_questions.word_readings(target)
+    for opt in choices:
+        if not isinstance(opt, str):
+            continue
+        if opt == answer:
+            notes[opt] = _clip_option_note(
+                f"本题正确读音（{target_meaning}）。" if target_meaning else "本题正确读音。"
+            )
+            continue
+        reason = sound_questions.near_miss_reason(target_reading, opt)
+        if reason:
+            notes[opt] = _clip_option_note(f"{reason}，非本题读音。")
+            continue
+        norm = sound_questions.normal_reading(opt)
+        if not norm or norm in target_attested:
+            continue
+        matched = list(dict.fromkeys(
+            (title, meaning) for item_id, title, meaning in by_reading.get(norm, ())
+            if item_id != cid
+        ))
+        if matched:
+            parts = [f"「{t}」" if m == t else f"「{t}」（{m}）" for t, m in matched[:2]]
+            suffix = "等词的读音，非本题读音。" if len(matched) > 2 else "的读音，非本题读音。"
+            notes[opt] = _clip_option_note("这是" + "、".join(parts) + suffix)
+    return notes
 
 
 def reviewed_answer_form(question):

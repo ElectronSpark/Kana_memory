@@ -511,9 +511,12 @@ def test_the_page_shows_the_bundled_version_and_which_pack_it_replaced(library_a
     assert library_ui.PENDING_NOTE not in text
 
 
-@pytest.mark.parametrize("version, sentence", [("20261119.3", "旧，不能安装"), ("20261121", "与应用内置的内容相同")])
+@pytest.mark.parametrize("version, sentence, button", [
+    ("20261119.3", "旧于当前应用内建核心库", "安装"),
+    ("20261121", "与当前应用内建核心库相同", "确认重复导入"),
+])
 def test_a_core_pack_not_newer_than_the_bundled_content_cannot_be_installed(library_app, tmp_path, monkeypatch,
-                                                                            version, sentence):
+                                                                            version, sentence, button):
     app = library_app
     _stamped(app, tmp_path, monkeypatch)
     app.platform.import_library_pack = AsyncMock(return_value=_core_pack_bytes(tmp_path, version))
@@ -522,7 +525,7 @@ def test_a_core_pack_not_newer_than_the_bundled_content_cannot_be_installed(libr
     assert app.page == "content_library_precheck"
     text = text_of(app.body)
     assert sentence in text and version in text
-    assert "安装" not in _buttons(app) and not any(name.startswith("仍然安装") for name in _buttons(app))
+    assert button in _buttons(app)
 
 
 def test_after_a_core_pack_was_removed_and_the_app_started_again_no_change_is_pending(restart_app, tmp_path,

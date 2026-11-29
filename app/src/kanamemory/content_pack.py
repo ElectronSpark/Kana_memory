@@ -426,6 +426,32 @@ def _mirror(path, modified_ns, size):
 _frozen = []  # [registry or None] once read; a process keeps one effective catalogue
 
 
+def loaded_registry():
+    """The registry this process already froze, or None if not yet frozen (never reads disk)."""
+    return _frozen[0] if _frozen else None
+
+
+def loaded_layer_directories():
+    """Resolved directories of library layers currently served by this process (never reads disk)."""
+    if not _frozen or _frozen[0] is None:
+        return frozenset()
+    root = library_root()
+    if root is None:
+        return frozenset()
+    if _layers_for.cache_info().currsize > 0:
+        key = json.dumps(_frozen[0], sort_keys=True, ensure_ascii=False)
+        return frozenset(
+            Path(layer.directory).resolve()
+            for layer in _layers_for(str(root), key)
+            if getattr(layer, "directory", None) is not None
+        )
+    return frozenset(
+        (Path(root) / entry["path"]).resolve()
+        for entry in library_rules.effective_entries(_frozen[0])
+        if entry["source"]["kind"] == "file" and entry["path"]
+    )
+
+
 def active_registry():
     """The validated registry mirror this process started with (None: core only).
 
@@ -444,11 +470,12 @@ def active_registry():
         except OSError:
             registry = None
     if registry is not None:
-        # Section 5.7: newer bundled content wins over an older imported core pack before anything is loaded;
-        # the service's startup_sync then saves the same change (bundled_core_replacement).
-        replaced = bundled_core_replacement(registry, root)
-        if replaced is not None:
-            registry = replaced[0]
+        # Multi-version core rule: on an App update select the highest-version core library among
+        # bundled + retained imported versions without deleting any imported version or touching
+        # extension libraries; on an ordinary restart respect the user's manual selection.
+        selected = core_app_update_selection(registry, root)
+        if selected is not None:
+            registry = selected[0]
         # The bundled core entry stores the stamp's version (an older mirror: "bundled"); the service's
         # startup_sync saves the same, so the two agree without a restart.
         current = library_rules.with_bundled_version(registry, bundled_stamp())
@@ -508,15 +535,18 @@ def installed_version_scheme(entry, root):
     return manifest.get("version_scheme")
 
 
-def bundled_core_replacement(registry, root):
-    """content_library_rules.core_reverted_to_bundled for this app's bundled stamp and the installed core pack."""
-    entry = library_rules.registry_entry(registry, library_rules.CORE_LIBRARY_ID)
-    if entry is None or entry["source"]["kind"] != "file" or root is None:
-        return None
+def core_app_update_selection(registry, root, *, app_version=None):
+    """Select the highest-version core library on an App update, preserving all imported versions."""
+    from .build_info import VERSION as CURRENT_APP_VERSION
+    version = CURRENT_APP_VERSION if app_version is None else app_version
     stamp = bundled_stamp()
-    if stamp is None:
-        return None
-    return library_rules.core_reverted_to_bundled(registry, stamp, installed_version_scheme(entry, root))
+    lookup = (lambda record: installed_version_scheme(record, root)) if root is not None else None
+    return library_rules.core_selected_on_app_update(registry, stamp, version, scheme_lookup=lookup)
+
+
+def bundled_core_replacement(registry, root):
+    """Legacy wrapper delegating to core_app_update_selection (non-destructive)."""
+    return core_app_update_selection(registry, root)
 
 
 class LibraryLayer:

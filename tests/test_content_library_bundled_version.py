@@ -129,13 +129,23 @@ def test_removing_an_imported_core_pack_restores_the_entry_with_the_stamped_vers
     service = world["service"]
     _stamp(world)
     service.startup_sync()
-    service.install(service.inspect_bytes(_core_pack(world, "20261122"), "core.kmlib"))
+    pack = _core_pack(world, "20261122")
+    service.install(service.inspect_bytes(pack, "core.kmlib"))
     assert _core(service.registry())["source"]["kind"] == "file"
+    # Before a restart, this process still serves bundled core, so removing settles to ready immediately.
+    service.remove(rules.CORE_LIBRARY_ID)
+    core = _core(service.registry())
+    assert core["source"]["kind"] == "bundled" and core["library_version"] == STAMPED
+    assert core["state"] == "ready" and not service.pending_restart()
+    # After a restart that loads the imported core pack, removing leaves pending_restart until the next start.
+    service.install(service.inspect_bytes(pack, "core.kmlib"))
+    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
+    content_pack.clear_cache()
+    service.startup_sync()
     service.remove(rules.CORE_LIBRARY_ID)
     core = _core(service.registry())
     assert core["source"]["kind"] == "bundled" and core["library_version"] == STAMPED
     assert core["state"] == "pending_restart"
-    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
     content_pack.clear_cache()  # the restart
     service.startup_sync()
     assert _core(service.registry()) == dict(rules.core_entry(content_pack.bundled_stamp()))

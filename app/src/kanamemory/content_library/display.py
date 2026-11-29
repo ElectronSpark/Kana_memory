@@ -11,6 +11,7 @@ from ..library_file_open import FILE_CHOICE, NO_NAME, with_name
 from .model import (
     BUNDLED_REPLACED_NOTE,
     FAMILY_TITLES,
+    IMPORTED_CORE_SELECTED_NOTE,
     LISTED,
     PENDING_NOTE,
     REGISTRY_SIGNATURE_TEXT,
@@ -20,6 +21,7 @@ from .model import (
     SOURCE_WARNINGS,
     LibrariesPageModel,
     LibraryRowModel,
+    LibraryVersionsPageModel,
     PrecheckDiffSectionModel,
     PrecheckIdentityModel,
     PrecheckOriginBlockModel,
@@ -28,6 +30,8 @@ from .model import (
     RestartNoticeModel,
     StatusBlockModel,
     StyledLine,
+    VersionGroupModel,
+    VersionItemModel,
 )
 
 
@@ -90,6 +94,20 @@ def _row_origin_lines(row: Mapping[str, Any]) -> tuple[StyledLine, ...]:
     return tuple(lines)
 
 
+def format_replaced_note(replaced: Mapping[str, Any] | None) -> str | None:
+    if not replaced:
+        return None
+    if replaced.get("selected_kind") == "file" and replaced.get("selected_version"):
+        return IMPORTED_CORE_SELECTED_NOTE.format(
+            selected_version=replaced["selected_version"],
+            replaced_version=replaced["replaced_version"],
+        )
+    return BUNDLED_REPLACED_NOTE.format(
+        bundled_version=replaced.get("selected_version") or replaced["bundled_version"],
+        replaced_version=replaced["replaced_version"],
+    )
+
+
 def build_libraries_page_model(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -124,8 +142,8 @@ def build_libraries_page_model(
         )
     restart_notice = build_restart_notice_model(restart_note, can_restart=can_restart) if (pending and not working) else None
     mismatch_note = "内容库目录与本次启动载入的目录不一致，导入的库暂未载入；请重启应用。" if mismatch else None
-    replaced_note = BUNDLED_REPLACED_NOTE.format(**replaced) if replaced else None
-    has_imported = any(row["source_kind"] == "file" for row in rows)
+    replaced_note = format_replaced_note(replaced)
+    has_imported = any(row["source_kind"] == "file" or row.get("has_imported_versions") for row in rows)
     row_models: list[LibraryRowModel] = []
     for index, row in enumerate(rows):
         ignored_reasons = tuple(
@@ -134,11 +152,21 @@ def build_libraries_page_model(
         stats_line = f"已学 {row['learned']} 项 · 暂不可用的已学项 {row['orphaned']} 项" + (
             f" · {row['status_text']}" if row.get("status_text") else ""
         )
+        version_count = int(row.get("version_count", 0 if row["source_kind"] == "bundled" else 1))
         core_note = (
-            "核心库始终启用" + ("，不可移除" if not row["removable"] else "")
+            ("核心库始终启用，内建版本不可删除" if version_count else "核心库始终启用，不可移除")
             if row["is_core"]
             else None
         )
+        if row["is_core"]:
+            version_count_line = (
+                f"已保留 {version_count} 个导入版本（含内建核心库共 {version_count + 1} 个可选）"
+                if version_count
+                else "当前仅含内建核心库"
+            )
+        else:
+            version_count_line = f"已保留 {version_count} 个版本" if version_count else None
+        can_select_bundled = bool(row.get("can_select_bundled", row["is_core"] and row["source_kind"] != "bundled"))
         row_models.append(
             LibraryRowModel(
                 index=index,
@@ -155,6 +183,11 @@ def build_libraries_page_model(
                 show_switch=bool(not row["is_core"] and not working),
                 enabled=bool(row["enabled"]),
                 show_remove=bool(row["removable"] and not working),
+                version_count_line=version_count_line,
+                show_versions_button=bool(not working and (version_count > 0 or row["is_core"])),
+                show_quick_bundled_button=bool(row["is_core"] and not working),
+                quick_bundled_enabled=can_select_bundled,
+                quick_bundled_label="快速选择内建核心库" if can_select_bundled else "当前已使用内建核心库",
             )
         )
     return LibrariesPageModel(
@@ -167,9 +200,153 @@ def build_libraries_page_model(
         has_imported=has_imported,
         empty_intro_text="导入" + FILE_CHOICE + "后，其课程会与内置内容合并；进度与内容分开保存。",
         rows=tuple(row_models),
-        footer_note="库文件只含数据，不含代码；安装与移除在重启后生效，"
+        footer_note="库文件只含数据，不含代码；版本切换、安装与移除在重启后生效，"
         + LIBRARY_CHANGE_NOTE
         + "。已学内容的记录、到期与草稿不随库变化。",
+    )
+
+
+def _version_item_model(
+    item: Mapping[str, Any],
+    *,
+    batch_mode: bool,
+    selected_keys: set[str],
+    working: bool,
+) -> VersionItemModel:
+    is_bundled = bool(item.get("is_bundled"))
+    is_active = bool(item.get("is_active"))
+    is_loaded = bool(item.get("is_loaded"))
+    removable = bool(item.get("removable", not is_bundled))
+    state = item.get("state", "ready")
+    badges: list[str] = []
+    if is_bundled:
+        badges.append("内建")
+    if is_active:
+        badges.append("当前使用" if is_loaded or state != "pending_restart" else "已选 · 重启后生效")
+    elif is_loaded:
+        badges.append("本次启动已载入")
+    if state == "damaged":
+        badges.append("校验失败")
+    prefix = "内建核心库 · " if is_bundled else ""
+    title_line = f"{prefix}版本 {item['library_version']}" + (" · " + " · ".join(badges) if badges else "")
+    meta_lines: list[StyledLine] = []
+    if is_bundled:
+        meta_lines.append(StyledLine("来源：应用随附内建资源（不可删除）", size=12, muted=True))
+    else:
+        meta_lines.append(
+            StyledLine(
+                f"导入时间：{time_text(item.get('installed_at_utc'))} · 文件：{item.get('source_name') or '（无文件名）'}",
+                size=12,
+                muted=True,
+            )
+        )
+        sig_status = item.get("signature_status", "unsigned")
+        meta_lines.append(
+            StyledLine(
+                f"内容 sha256 {short_sha(item.get('content_sha256'))} · 签名：{REGISTRY_SIGNATURE_TEXT.get(sig_status, sig_status)}",
+                size=12,
+                muted=True,
+            )
+        )
+        if item.get("families"):
+            meta_lines.append(StyledLine(family_line(item["families"]), size=12, muted=True))
+    key = item["version_key"]
+    return VersionItemModel(
+        version_key=key,
+        title_line=title_line,
+        meta_lines=tuple(meta_lines),
+        is_bundled=is_bundled,
+        is_active=is_active,
+        removable=removable,
+        selected_for_delete=key in selected_keys,
+        show_select_button=bool(not is_active and not batch_mode and not working),
+        show_delete_button=bool(removable and not batch_mode and not working),
+        show_batch_toggle=bool(removable and batch_mode and not working),
+        non_deletable_note="内建核心库不可删除" if is_bundled else None,
+    )
+
+
+def build_versions_page_model(
+    data: Mapping[str, Any],
+    *,
+    sort_mode: str,
+    descending: bool,
+    batch_mode: bool,
+    selected_keys: set[str],
+    pending: bool,
+    restart_note: str | None,
+    can_restart: bool,
+    working: bool = False,
+) -> LibraryVersionsPageModel:
+    mode = sort_mode if sort_mode in rules.VERSION_SORT_MODES else "import_time"
+    raw_versions = list(data.get("versions") or ())
+    deletable_keys = {item["version_key"] for item in raw_versions if item.get("removable", not item.get("is_bundled"))}
+    inactive_deletable = {
+        item["version_key"]
+        for item in raw_versions
+        if item.get("removable", not item.get("is_bundled")) and not item.get("is_active")
+    }
+    valid_selected = selected_keys & deletable_keys
+    if mode == "version_grouped":
+        grouped = rules.group_library_versions(raw_versions, descending=descending)
+        groups = tuple(
+            VersionGroupModel(
+                heading=f"版本 {group_ver}（共 {len(members)} 份）",
+                items=tuple(
+                    _version_item_model(item, batch_mode=batch_mode, selected_keys=valid_selected, working=working)
+                    for item in members
+                ),
+            )
+            for group_ver, members in grouped
+        )
+    else:
+        ordered = rules.sort_library_versions(raw_versions, mode=mode, descending=descending)
+        groups = (
+            VersionGroupModel(
+                heading=None,
+                items=tuple(
+                    _version_item_model(item, batch_mode=batch_mode, selected_keys=valid_selected, working=working)
+                    for item in ordered
+                ),
+            ),
+        )
+    is_core = bool(data.get("is_core"))
+    on_bundled = is_core and data.get("active_kind") == "bundled"
+    if mode == "import_time":
+        direction_label = "最新导入优先 ↓" if descending else "最早导入优先 ↑"
+    elif mode == "version":
+        direction_label = "版本号降序 ↓" if descending else "版本号升序 ↑"
+    else:
+        direction_label = "新版本与新导入优先 ↓" if descending else "旧版本与早导入优先 ↑"
+    restart_notice = build_restart_notice_model(restart_note, can_restart=can_restart) if (pending and not working) else None
+    imported_count = sum(1 for item in raw_versions if not item.get("is_bundled"))
+    subtitle = (
+        f"{data['library_id']} · 当前版本 {data['active_version']} · 已导入 {imported_count} 个版本"
+        + ("（另含不可删除的内建核心库）" if is_core else "")
+    )
+    footer_note = (
+        "所有库默认选中最晚导入的版本；应用更新时核心库自动选择版本号最新的版本，所有已导入版本均保留直到手动删除。"
+        if is_core
+        else "导入新版本时默认选中最晚导入的版本；删除非当前版本会立即释放空间，切换或删除当前版本在重启后生效。"
+    )
+    return LibraryVersionsPageModel(
+        library_id=data["library_id"],
+        title=f"{data['title']} · 版本管理",
+        subtitle=subtitle,
+        is_core=is_core,
+        restart_notice=restart_notice,
+        show_quick_bundled=is_core,
+        quick_bundled_label="快速选择内建核心库" if not on_bundled else "当前已使用内建核心库",
+        quick_bundled_enabled=bool(is_core and not on_bundled and not working),
+        sort_mode=mode,
+        descending=bool(descending),
+        sort_direction_label=direction_label,
+        batch_mode=bool(batch_mode and bool(deletable_keys)),
+        has_deletable=bool(deletable_keys),
+        has_inactive_deletable=bool(inactive_deletable),
+        selected_count=len(valid_selected),
+        groups=groups,
+        footer_note=footer_note,
     )
 
 
@@ -316,11 +493,18 @@ def build_precheck_page_model(
         return PrecheckPageModel(identity=identity, refusal=refusal)
     blocking = check.blocking_reasons()
     replaceable = replaceable_ids(check, differences)
-    notes: list[str] = ["安装后重启应用生效；重启前仍按当前内容出题。进度记录不会改动。"]
+    duplicate_warning = getattr(check, "duplicate_warning", None)
+    older_core_note = getattr(check, "older_core_note", None)
+    notes: list[str] = [
+        "安装后重启应用生效；重启前仍按当前内容出题。进度记录不会改动。",
+        "导入后默认选中本次导入的版本，原有已导入版本均保留，可在版本管理中切换或删除。",
+    ]
     if differences.get("stays_disabled"):
         notes.append("这个内容库目前已停用：更新后仍保持停用，需要时请在内容库页重新启用。")
     if check.replaces_core:
-        notes.append("这是核心库文件：安装后其教学数据与词典将替换内置内容；移除即恢复内置库。")
+        notes.append("这是核心库文件：导入后默认切换为本次导入版本，原有版本与内建核心库均保留，可随时一键切回内建核心库。")
+    if older_core_note:
+        notes.append(older_core_note)
     origin_lines: list[StyledLine] = [
         StyledLine(f"导入时间：{time_text(differences.get('checked_at'))}（检查时间；安装时另行记录）", size=13),
         StyledLine(f"文件 sha256：{short_sha(source_sha256)}（前 12 位）", size=13),
@@ -332,6 +516,12 @@ def build_precheck_page_model(
         lines=tuple(origin_lines),
         show_trust_button=bool(signature.trust is not None and signature.trust.can_confirm and can_trust),
     )
+    if blocking:
+        install_label = "仍然安装（相关项标为依赖缺失、不可加入）"
+    elif duplicate_warning:
+        install_label = "确认重复导入"
+    else:
+        install_label = "安装"
     return PrecheckPageModel(
         identity=identity,
         refusal=None,
@@ -339,9 +529,9 @@ def build_precheck_page_model(
         + f" · 新增内容 {check.new_item_count} 项",
         signature_status_line="签名状态：" + signature.status_text(),
         blocking_line=("默认不安装：" + "；".join(blocking)) if blocking else None,
-        install_label="仍然安装（相关项标为依赖缺失、不可加入）" if blocking else "安装",
-        install_primary=not bool(blocking),
-        install_multiline=bool(blocking),
+        install_label=install_label,
+        install_primary=not bool(blocking) and not bool(duplicate_warning),
+        install_multiline=bool(blocking) or bool(duplicate_warning),
         install_accept_missing=bool(blocking),
         override_button_label=(
             f"安装并接受本库声明的替代（{len(replaceable)} 项，以本库版本为准）"
@@ -361,6 +551,9 @@ def build_precheck_page_model(
         warning_lines=tuple("提示：" + warning for warning in check.warnings),
         origin_block=origin_block,
         difference_sections=_difference_sections(check, differences),
+        duplicate_warning=duplicate_warning,
+        requires_duplicate_confirmation=bool(duplicate_warning),
+        older_core_note=older_core_note,
     )
 
 

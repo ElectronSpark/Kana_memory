@@ -1091,6 +1091,7 @@ tests/test_library_activity.py
 tests/test_content_library_precheck_page.py
 tests/test_content_library_streaming.py
 tests/test_content_library_bundled_version.py
+tests/test_content_library_versions.py
 app/icons/README.txt
 app/icons/kanamemory-adaptive-108.png
 app/icons/kanamemory-adaptive-162.png
@@ -1321,3 +1322,4 @@ app/src/kanamemory/kana_practice/ui/ink_pages.py
 app/src/kanamemory/ink_runtime.py
 tests/support/ink_support.py
 tests/test_ink_pages.py
+tests/test_option_notes.py

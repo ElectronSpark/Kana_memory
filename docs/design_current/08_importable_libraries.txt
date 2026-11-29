@@ -1257,3 +1257,35 @@ tools/public_source_files.txt（wiring 与 candidates 两个文件只用合成�
   test_library_file_open（打开时多传 sink、文字）、test_content_library_ui（包错误页、停用库的重装）、test_content_library_signing
   （签名无效页）、test_content_library_service（移除后的内置条目带标记版本）、test_package_library_pack（合计上限的名字）。
 - 未验：原生（选择器与打开文件的块流写入暂存、displayName、手机屏幕上“安装”的位置、重启前页面不给操作）；Android 上的真实耗时与内存。
+
+
+16.11 多版本保留、版本管理与批量删除（2026-11-29） [I，桌面测试、fake UI 与源码核对；原生未验]
+
+- 规则概览（取代 5.7/16.10 的“覆盖删除旧版本”和“旧/同版本硬拒绝”）：
+  1) 每个已导入的内容库保留全部导入过的版本（每库上限 rules.MAX_VERSIONS_PER_LIBRARY = 64），注册表 content_libraries_v1
+     保持 version=1 向后兼容：条目顶层字段仍表示当前选中的活动版本，新增可选字段 versions 列表记录该库全部已导入文件版本
+     （每条以相对路径 path 为键，含 library_version、version_scheme、content_sha256、installed_at_utc、source、summary，
+     仅校验失败时记录 state="damaged"），无导入版本时省略。注册表新增可选字段 app_core_marker（app_version、bundled_version、
+     bundled_sha256）以区分“应用更新”与“同一应用内的普通重启”。
+  2) 导入新版本时，所有库（核心库与扩展库）默认选中最晚导入的版本，原有导入版本目录均保留在 libraries/<library_id>/ 下。
+     导入与已有健康版本（或与核心库内置版本）完全相同的版本不再硬拒绝，而是展示重复版本提醒与“确认重复导入”按钮，
+     并在 UI 弹出二次确认框（ConfirmDialog("确认重复导入", …)）且服务层要求 confirm_duplicate=True；确认后落盘为
+     不冲突的新目录（<version>.<sha8>-N）并保留多份副本。导入旧于内置核心库的核心包同样允许（附带提示）。
+  3) 应用更新时的核心库选择（rules.core_selected_on_app_update / content_pack.core_app_update_selection）：
+     仅当 app_core_marker 发生变化（应用版本或内置核心库标记变更）时，在“内置核心库”与该库全部未损坏的已导入版本中
+     自动选择版本号最新的版本（版本号相同则内置优先；若当前活动核心库版本与内置标记不可比较则保持不变）；
+     绝不删除任何已导入的核心库版本，也绝不触碰任何扩展库。同一应用内的普通重启严格尊重用户手动选择的版本。
+  4) 核心库的内建版本（rules.BUNDLED_VERSION_KEY = "__bundled__"）不可删除（规则、服务与 UI 三层均禁止），用户可在内建核心库与
+     全部已导入核心库版本之间自由切换；内容库页的核心库卡片与版本管理页顶部均提供专门的“快速选择内建核心库”按钮，一键切回内建核心库
+     同时保留所有已导入版本。
+  5) 版本管理页（content_library_versions，纯模型/显示放 content_library/{model,display}.py，C4 页面放 content_library/ui/pages.py，
+     运行态放 content_library_runtime.py，不新增模块，不增页面耦合计数）：支持三种排序与分组方式——按导入时间（import_time）、
+     按版本号（version，支持 date 与 semver 自然排序）、按版本号分组且组内按导入时间排序（version_grouped）——并支持升降序切换。
+  6) 单个删除与批量管理：支持逐条删除以及进入“批量管理”模式（“全选可删”、“仅选非当前”、“清空选择”、逐项勾选与“删除所选”）。
+     删除未被本进程载入读取的非当前版本会立即释放磁盘空间（无需重启）；删除本进程仍在读取的目录仍走 pending_delete（审校 B-03）
+     于下次启动由 startup_sync 清理，并在最后一份版本删除后自动移除空父目录。删除当前版本时自动回退至最晚导入的剩余版本
+     （核心库无剩余导入版本时回退为内建核心库；扩展库无剩余版本时移除该扩展库，进度保留不变）。
+- 测试（合成数据，公开）：新增 tests/test_content_library_versions.py（列入 tools/public_source_files.txt），覆盖多版本保留与最晚导入默认、
+  重复版本二次确认、应用更新自动选最高版本核心库且不删旧版本不碰扩展库、普通重启尊重手动选择、快速选择内建核心库按钮与不可删除保护、
+  三种排序/分组及升降序、单删与批量管理、旧注册表向后兼容与备份校验；同步更新 test_content_library_{bundled_version,lazy,precheck_page,service,ui}.py。
+- 未验：原生 Android 端版本管理页的触控布局与批量删除体验。

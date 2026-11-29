@@ -117,3 +117,53 @@ def reverting(app: Any) -> bool:
 
 def set_reverting(app: Any, value: bool) -> None:
     state(app).reverting = bool(value)
+
+
+def version_view(app: Any, library_id: str | None = None) -> tuple[str | None, str, bool, bool, set[str]]:
+    current = state(app)
+    if library_id is not None and library_id != current.version_library_id:
+        current.version_library_id = library_id
+        current.version_batch_mode = False
+        current.version_selected = set()
+    return (
+        current.version_library_id,
+        current.version_sort_mode,
+        current.version_descending,
+        current.version_batch_mode,
+        set(current.version_selected),
+    )
+
+
+def set_version_sort(app: Any, mode: str) -> None:
+    if mode in rules.VERSION_SORT_MODES:
+        state(app).version_sort_mode = mode
+
+
+def toggle_version_direction(app: Any) -> None:
+    current = state(app)
+    current.version_descending = not current.version_descending
+
+
+def toggle_version_batch(app: Any) -> None:
+    current = state(app)
+    current.version_batch_mode = not current.version_batch_mode
+    if not current.version_batch_mode:
+        current.version_selected = set()
+
+
+def set_version_selected(app: Any, keys: set[str]) -> None:
+    state(app).version_selected = set(keys)
+
+
+def toggle_version_selected(app: Any, version_key: str) -> None:
+    current = state(app)
+    if version_key in current.version_selected:
+        current.version_selected.remove(version_key)
+    else:
+        current.version_selected.add(version_key)
+
+
+def clear_version_batch(app: Any) -> None:
+    current = state(app)
+    current.version_batch_mode = False
+    current.version_selected = set()

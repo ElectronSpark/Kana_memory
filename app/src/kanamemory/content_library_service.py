@@ -327,15 +327,23 @@ class ContentLibraryService:
             pass
 
     def bundled_notice(self):
-        """{"replaced_version", "bundled_version"} after a start replaced an imported core pack by newer bundled
-        content, until the next library change (install, enable/disable, remove); else None."""
+        """Notice written after an App update switched the active core version, until the next library
+        change (install, switch, enable/disable, delete, remove); else None."""
         try:
             value = json.loads(self._bundled_notice_path().read_text("utf-8"))
         except (OSError, ValueError, UnicodeDecodeError):
             return None
-        if (not isinstance(value, dict) or set(value) != {"replaced_version", "bundled_version"}
-                or not all(isinstance(text, str) and rules.VERSION_TEXT.fullmatch(text) for text in value.values())):
+        if not isinstance(value, dict):
             return None
+        allowed = {"replaced_version", "bundled_version", "selected_version", "selected_kind", "previous_kind"}
+        if not {"replaced_version", "bundled_version"} <= set(value) or set(value) - allowed:
+            return None
+        for key in ("replaced_version", "bundled_version", "selected_version"):
+            if key in value and (not isinstance(value[key], str) or not rules.VERSION_TEXT.fullmatch(value[key])):
+                return None
+        for key in ("selected_kind", "previous_kind"):
+            if key in value and value[key] not in rules.SOURCE_KINDS:
+                return None
         return value
 
     def root_mismatch(self):
@@ -372,41 +380,60 @@ class ContentLibraryService:
             registry, changed = current, True
         serves_bundled = loaded is None or (rules.registry_entry(loaded, rules.CORE_LIBRARY_ID) or {}).get(
             "source", {}).get("kind") != "file"
-        # Section 5.7: newer bundled content replaces an older imported core pack. content_pack made the same
-        # change to the registry it loaded, so nothing waits for a restart (unless this process serves the pack).
-        replaced = content_pack.bundled_core_replacement(registry, self.root)
-        if replaced is not None:
-            registry, notice = replaced
-            if not serves_bundled:
-                rules.registry_entry(registry, rules.CORE_LIBRARY_ID)["state"] = "pending_restart"
-            self._write_bundled_notice(notice)
+        # Multi-version App-update rule: when the App or bundled content updated, choose the highest-version
+        # core among bundled + retained imported versions, keeping all imported versions intact.
+        selected = content_pack.core_app_update_selection(registry, self.root)
+        if selected is not None:
+            registry, notice = selected
+            core_entry = rules.registry_entry(registry, rules.CORE_LIBRARY_ID)
+            loaded_core = rules.registry_entry(loaded, rules.CORE_LIBRARY_ID) if loaded is not None else None
+            loaded_matches_core = (
+                (core_entry["source"]["kind"] == "bundled" and serves_bundled)
+                or (
+                    core_entry["source"]["kind"] == "file"
+                    and loaded_core is not None
+                    and loaded_core["source"]["kind"] == "file"
+                    and loaded_core["path"] == core_entry["path"]
+                    and loaded_core["content_sha256"] == core_entry["content_sha256"]
+                )
+            )
+            if not loaded_matches_core:
+                core_entry["state"] = "pending_restart"
+            if notice is not None:
+                self._write_bundled_notice(notice)
             changed = True
         for entry in registry["libraries"]:
             if entry["source"]["kind"] != "file":
-                # The bundled core after a removal of an imported one: settled once this process serves it.
+                # The bundled core after switching back to bundled: settled once this process serves it.
                 if entry["state"] == "pending_restart" and serves_bundled:
                     entry["state"], changed = "ready", True
+                self._remove_superseded(entry)
                 continue
             seen = status.get(entry["library_id"])
             if seen is not None and seen["state"] == "damaged":
                 if entry["state"] != "damaged":
                     entry["state"], changed = "damaged", True
+                    self._sync_active_version_state(entry, "damaged")
                 continue
             if entry["state"] == "damaged" and entry["enabled"] and seen is None:
                 if self._passes_recheck(entry):
                     entry["state"], changed = "ready", True  # loaded from the next start on
+                    self._sync_active_version_state(entry, "ready")
                 continue
             if entry["state"] == "pending_restart" and loaded is not None and entry["enabled"]:
                 # This process started with this version switched on: the change is applied, loaded or not
                 # (a library left out of this start is "ready" and its row says why it was not loaded).
                 mirrored = rules.registry_entry(loaded, entry["library_id"])
-                if (mirrored is not None and mirrored["content_sha256"] == entry["content_sha256"]
+                if (mirrored is not None and mirrored["path"] == entry["path"]
+                        and mirrored["content_sha256"] == entry["content_sha256"]
                         and mirrored["enabled"]):
                     entry["state"], changed = "ready", True
+                    self._sync_active_version_state(entry, "ready")
             if entry["state"] == "pending_restart" and not entry["enabled"] and loaded is not None:
                 mirrored = rules.registry_entry(loaded, entry["library_id"])
                 if mirrored is not None and not mirrored["enabled"]:
                     entry["state"], changed = "ready", True
+                    self._sync_active_version_state(entry, "ready")
             if entry["state"] == "ready":
                 self._remove_superseded(entry)
         finished = self._delete_pending(registry)
@@ -471,19 +498,33 @@ class ContentLibraryService:
             return False
         return True
 
+    @staticmethod
+    def _sync_active_version_state(entry, new_state):
+        if entry["source"]["kind"] != "file" or "versions" not in entry:
+            return
+        for item in entry["versions"]:
+            if item["path"] == entry["path"]:
+                if new_state == "damaged":
+                    item["state"] = "damaged"
+                else:
+                    item.pop("state", None)
+
     def _delete_pending(self, registry):
         """Delete pending_delete folders nothing uses any more; return the rows that are done.
 
-        A folder the registry still points into (a reinstalled library) is
-        left to _remove_superseded; one a library layer of this process reads
-        stays listed for a later start; so does one whose deletion failed
-        (a locked file).
+        A folder any retained version in the registry still points into is kept;
+        one a library layer of this process reads stays listed for a later start;
+        so does one whose deletion failed (a locked file).
         """
         done = []
         if not registry.get("pending_delete"):
             return done
-        used = [entry["path"] for entry in registry["libraries"] if entry["source"]["kind"] == "file"]
-        reading = [layer.directory.resolve() for layer in content_pack.library_layers()]
+        used = [
+            record["path"]
+            for entry in registry["libraries"]
+            for record in rules.library_versions(entry)
+        ]
+        reading = list(content_pack.loaded_layer_directories())
         for path in registry.get("pending_delete", ()):
             if any(row == path or row.startswith(path + "/") for row in used):
                 done.append(path)
@@ -494,24 +535,36 @@ class ContentLibraryService:
                 if any(folder == resolved or folder.is_relative_to(resolved) for folder in reading):
                     continue
                 _remove_tree(self.root, target)
+                if "/" in path:
+                    parent = target.parent
+                    if (parent.is_dir() and not parent.is_symlink()
+                            and parent.resolve().parent == self.root.resolve()
+                            and not any(parent.iterdir())):
+                        parent.rmdir()
             except (OSError, ValueError):
                 continue
             done.append(path)
         return done
 
     def _remove_superseded(self, entry):
+        """Clean up unregistered crash-orphan folders under <root>/<library_id>/;
+        NEVER deletes any version registered in ``entry['versions']`` or read by this process."""
         parent = self.root / entry["library_id"]
         if not parent.is_dir() or parent.is_symlink():
             return
-        keep = (self.root / entry["path"]).resolve()
-        # A folder this process still reads (parts of its documents are read on demand) waits for a later start.
+        keep = {
+            (self.root / record["path"]).resolve()
+            for record in rules.library_versions(entry)
+        }
+        if entry["source"]["kind"] == "file" and entry["path"]:
+            keep.add((self.root / entry["path"]).resolve())
         reading = {
             Path(directory).resolve()
             for layer in content_pack.library_layers()
             if (directory := getattr(layer, "directory", None)) is not None
         }
         for child in parent.iterdir():
-            if (child.is_dir() and not child.is_symlink() and child.resolve() != keep
+            if (child.is_dir() and not child.is_symlink() and child.resolve() not in keep
                     and child.resolve() not in reading and not child.name.startswith(".")):
                 try:
                     _remove_tree(self.root, child)
@@ -648,9 +701,12 @@ class ContentLibraryService:
                 check = "校验通过"
             families = summary.get("families") if summary.get("families") else rules.count_families(provided)
             source = entry["source"]
+            is_core = entry["library_id"] == rules.CORE_LIBRARY_ID
             bundled_version = stamp["library_version"] if bundled and stamp else None
+            retained = rules.library_versions(entry)
             rows.append({"library_id": entry["library_id"], "title": summary.get("title") or entry["library_id"],
                          "version": bundled_version or entry["library_version"], "bundled_version": bundled_version,
+                         "core_bundled_version": stamp["library_version"] if is_core and stamp else (rules.BUNDLED_VERSION if is_core else None),
                          "profile": entry["profile"], "enabled": entry["enabled"],
                          "state": entry["state"], "source_kind": source["kind"],
                          "source_name": source["name"], "signature_status": source["signature_status"],
@@ -659,19 +715,105 @@ class ContentLibraryService:
                          "check": check, "families": families, "item_count": summary.get("item_count", len(provided)),
                          "learned": len(provided & learned), "orphaned": orphaned,
                          "status_text": None if bundled else library_state_text(registry, entry["library_id"]),
-                         "is_core": entry["library_id"] == rules.CORE_LIBRARY_ID, "removable": not bundled,
+                         "is_core": is_core, "removable": not bundled,
+                         "version_count": len(retained),
+                         "total_versions": len(retained) + (1 if is_core else 0),
+                         "has_imported_versions": bool(retained),
+                         "can_select_bundled": is_core and not bundled,
+                         "active_version_key": rules.BUNDLED_VERSION_KEY if bundled else entry["path"],
                          "priority": registry["priority"].index(entry["library_id"]),
                          "route_count": self._route_count(entry),
                          "routes_ignored": len(ignored.get(entry["library_id"], ())),
                          "routes_ignored_reasons": ignored.get(entry["library_id"], ())})
         return rows
 
+    def versions_of(self, library_id):
+        """Detailed version inventory for one library (built-in bundled row + all retained imported versions)."""
+        registry = self.registry()
+        entry = rules.registry_entry(registry, library_id)
+        if entry is None:
+            raise ValueError("没有这个内容库。")
+        loaded = content_pack.loaded_registry()
+        loaded_entry = rules.registry_entry(loaded, library_id) if loaded is not None else None
+        stamp = content_pack.bundled_stamp()
+        is_core = library_id == rules.CORE_LIBRARY_ID
+        records = []
+        if is_core:
+            bundled_active = entry["source"]["kind"] == "bundled"
+            bundled_loaded = loaded_entry is None or loaded_entry["source"]["kind"] == "bundled"
+            records.append({
+                "version_key": rules.BUNDLED_VERSION_KEY,
+                "path": "",
+                "library_version": rules.bundled_core_version(stamp),
+                "version_scheme": stamp["version_scheme"] if stamp else None,
+                "is_bundled": True,
+                "is_active": bundled_active,
+                "is_loaded": bundled_loaded,
+                "removable": False,
+                "installed_at_utc": None,
+                "source_kind": "bundled",
+                "source_name": "内置资源",
+                "source_sha256": None,
+                "content_sha256": stamp["teaching_content_sha256"] if stamp else None,
+                "signature_status": "unsigned",
+                "key_fingerprint": None,
+                "public_key_id": None,
+                "state": entry["state"] if bundled_active else "ready",
+                "item_count": None,
+                "families": {},
+                "title": "内置核心库",
+            })
+        for record in rules.library_versions(entry):
+            active = entry["source"]["kind"] == "file" and entry["path"] == record["path"]
+            is_loaded = (
+                loaded_entry is not None
+                and loaded_entry["source"]["kind"] == "file"
+                and loaded_entry["path"] == record["path"]
+                and loaded_entry["content_sha256"] == record["content_sha256"]
+            )
+            scheme = record.get("version_scheme") or content_pack.installed_version_scheme(record, self.root)
+            summary = record.get("summary") or {}
+            source = record["source"]
+            records.append({
+                "version_key": record["path"],
+                "path": record["path"],
+                "library_version": record["library_version"],
+                "version_scheme": scheme,
+                "is_bundled": False,
+                "is_active": active,
+                "is_loaded": is_loaded,
+                "removable": True,
+                "installed_at_utc": record["installed_at_utc"],
+                "source_kind": "file",
+                "source_name": source.get("name") or "",
+                "source_sha256": source.get("sha256"),
+                "content_sha256": record["content_sha256"],
+                "signature_status": source.get("signature_status", "unsigned"),
+                "key_fingerprint": source.get("key_fingerprint"),
+                "public_key_id": source.get("public_key_id"),
+                "state": entry["state"] if active else record.get("state", "ready"),
+                "item_count": summary.get("item_count"),
+                "families": summary.get("families") or {},
+                "title": summary.get("title") or entry.get("summary", {}).get("title") or library_id,
+            })
+        return {
+            "library_id": library_id,
+            "title": entry.get("summary", {}).get("title") or library_id,
+            "is_core": is_core,
+            "enabled": entry["enabled"],
+            "active_version_key": rules.BUNDLED_VERSION_KEY if entry["source"]["kind"] == "bundled" else entry["path"],
+            "active_version": entry["library_version"],
+            "active_kind": entry["source"]["kind"],
+            "bundled_version": rules.bundled_core_version(stamp) if is_core else None,
+            "versions": records,
+        }
+
     def pending_restart(self):
         """A saved change this process does not serve yet (it keeps the content it started with).
 
-        A library installed, enabled or disabled is marked pending_restart; a library removed, or
-        overrides accepted or withdrawn, leave no such mark, so the registry this process loaded
-        (content_pack.active_registry) is compared with the saved one for those.
+        A library installed, switched, enabled or disabled is marked pending_restart; a library
+        removed, or overrides accepted or withdrawn, leave no such mark, so the registry this
+        process loaded (content_pack.active_registry) is compared with the saved one for those.
         """
         registry = self.registry()
         if rules.pending_restart(registry):
@@ -680,8 +822,19 @@ class ContentLibraryService:
         if loaded is None:
             return False
         kept = {entry["library_id"] for entry in registry["libraries"]}
-        return (any(entry["library_id"] not in kept for entry in rules.effective_entries(loaded))
-                or rules.accepted_overrides(loaded) != rules.accepted_overrides(registry))
+        if any(entry["library_id"] not in kept for entry in rules.effective_entries(loaded)):
+            return True
+        if rules.accepted_overrides(loaded) != rules.accepted_overrides(registry):
+            return True
+        for entry in rules.effective_entries(registry):
+            mirrored = rules.registry_entry(loaded, entry["library_id"])
+            if mirrored is None:
+                return True
+            if (mirrored["source"]["kind"] != entry["source"]["kind"]
+                    or mirrored["path"] != entry["path"]
+                    or mirrored["content_sha256"] != entry["content_sha256"]):
+                return True
+        return False
 
     # ------------------------------------------------------------ install
 
@@ -855,12 +1008,16 @@ class ContentLibraryService:
                                     installed_revisions=revisions, signature=report.signature,
                                     routes=report.study_routes, kana_identities=self.kana_identities(),
                                     merge_errors=merge_errors, previous_ids=previous)
-        bundled_error = rules.bundled_precheck_error(manifest, content_pack.bundled_stamp())
-        if bundled_error:
-            check = replace(check, bundled_error=bundled_error)
-        same_version = rules.same_version_error(manifest, existing)
-        if same_version:
-            check = replace(check, same_version_error=same_version)
+        stamp = content_pack.bundled_stamp()
+        dup_warning, dup_exact = rules.duplicate_version_warning(manifest, existing, stamp)
+        older_note = rules.older_core_note(manifest, stamp)
+        if dup_warning or older_note:
+            check = replace(
+                check,
+                duplicate_warning=dup_warning,
+                duplicate_exact_content=dup_exact,
+                older_core_note=older_note,
+            )
         if previous:
             # Rule c against the version being replaced, loaded or not: an item whose content changed keeps its
             # revision only by a package error (saved lessons and their questions are matched by revision).
@@ -954,25 +1111,20 @@ class ContentLibraryService:
     def discard(self, inspection):
         shutil.rmtree(inspection.staging, ignore_errors=True)
 
-    def install(self, inspection, *, accept_missing_references=False, accept_overrides=False, now=None):
+    def install(self, inspection, *, accept_missing_references=False, accept_overrides=False,
+                confirm_duplicate=False, now=None):
         """Copy the staged pack into the library root and register it pending restart.
 
-        The staged bytes and the precheck are re-read against the latest
-        registry. An invalid signature (install_refusal) or a rule-c package
-        error is always refused; accept_missing_references only skips the
-        missing-required-reference block. accept_overrides (True: every
-        override the manifest declares, or an iterable of declared ids)
-        records them in overrides_accepted; without it the rows already
-        accepted for this library are kept for the ids it still declares.
-        A new version of an installed library keeps that library's switch:
-        a library the learner turned off stays off after the update.
+        All previously imported versions of this library are retained; this newly imported
+        version becomes the active version by default (most recently imported). Importing
+        an exact duplicate version requires ``confirm_duplicate=True``.
 
         prepare_install (files; on a worker with snapshot()) and commit_install
         (the registry write, on the store's thread) are its two halves.
         """
         return self.commit_install(self.prepare_install(
             inspection, accept_missing_references=accept_missing_references, accept_overrides=accept_overrides,
-            now=now))
+            confirm_duplicate=confirm_duplicate, now=now))
 
     def commit_install(self, prepared):
         """Write the registry prepare_install made (store thread). Refused, and the new folder removed, when the
@@ -995,7 +1147,8 @@ class ContentLibraryService:
         _remove_tree(self.root, prepared.target)
         self.discard(prepared.inspection)
 
-    def prepare_install(self, inspection, *, accept_missing_references=False, accept_overrides=False, now=None):
+    def prepare_install(self, inspection, *, accept_missing_references=False, accept_overrides=False,
+                        confirm_duplicate=False, now=None):
         """install() without its registry write: the re-check and the move of the unpacked members into a fresh
         folder; reads only files on a snapshot(). Returns a PreparedInstall for commit_install; the staging goes
         on failure, and the installed libraries are untouched until commit_install writes the registry."""
@@ -1010,15 +1163,14 @@ class ContentLibraryService:
             blocking = precheck.blocking_reasons()
             if blocking and (precheck.refusals() or not accept_missing_references):
                 raise ValueError("；".join(blocking))
+            if precheck.needs_duplicate_confirmation and not confirm_duplicate:
+                raise ValueError("检测到相同版本的内容库，需要额外确认后才能重复导入。")
             manifest = report.manifest
             accepted = self._accepted_override_ids(manifest, registry, accept_overrides)
             existing = rules.registry_entry(registry, manifest["library_id"])
-            if (existing is not None and existing["source"]["kind"] == "file" and existing["state"] != "damaged"
-                    and existing["content_sha256"] == manifest["content_sha256"]):
-                raise ValueError("这个版本的内容库已经安装。")
             # Review B-03: never delete or overwrite a folder this process may
-            # still read; a fresh <version>.<sha 8> folder is written and the
-            # one it supersedes is deleted by a later startup_sync.
+            # still read; each import gets a fresh <version>.<sha 8>[-N] folder
+            # and all previous versions remain retained until explicitly deleted.
             relative = self._fresh_path(manifest)
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1034,22 +1186,25 @@ class ContentLibraryService:
                 raise
             # An update keeps the learner's switch: a library that was turned off stays off (native8).
             enabled = existing is None or bool(existing["enabled"])
-            entry = {"library_id": manifest["library_id"], "library_version": manifest["library_version"],
-                     "profile": manifest["profile"], "content_sha256": manifest["content_sha256"], "enabled": enabled,
-                     "installed_at_utc": rules.now_utc_text(now or utc_now()),
-                     "source": {"kind": "file", "name": inspection.source_name, "sha256": inspection.source_sha256,
-                                **rules.source_signature_fields(report, registry)},
-                     "path": relative, "state": "pending_restart", "summary": rules.manifest_summary(manifest)}
-            if existing is None:
-                registry["libraries"].append(entry)
-                registry["priority"].append(entry["library_id"])
-            else:
-                registry["libraries"][registry["libraries"].index(existing)] = entry
+            version_record = {
+                "library_version": manifest["library_version"],
+                "version_scheme": manifest["version_scheme"],
+                "content_sha256": manifest["content_sha256"],
+                "installed_at_utc": rules.now_utc_text(now or utc_now()),
+                "source": {"kind": "file", "name": inspection.source_name, "sha256": inspection.source_sha256,
+                           **rules.source_signature_fields(report, registry)},
+                "path": relative,
+                "summary": rules.manifest_summary(manifest),
+            }
+            registry, entry = rules.with_installed_version(
+                registry, version_record,
+                profile=manifest["profile"], library_id=manifest["library_id"], enabled=enabled,
+            )
             if accepted is not None:
                 registry = rules.with_accepted_overrides(registry, entry["library_id"], accepted)
-            if entry["library_id"] in registry.get("pending_delete", ()):
-                # Reinstalled after a removal: superseded folders go with _remove_superseded.
-                registry = rules.with_pending_delete(registry, drop=(entry["library_id"],))
+            drop_pending = tuple(p for p in (entry["library_id"], relative) if p in registry.get("pending_delete", ()))
+            if drop_pending:
+                registry = rules.with_pending_delete(registry, drop=drop_pending)
             return PreparedInstall(inspection=inspection, base=base, registry=rules.validate_registry(registry),
                                    entry=entry, target=target)
         except BaseException:
@@ -1130,40 +1285,140 @@ class ContentLibraryService:
         self._clear_bundled_notice()
         return entry
 
+    # ------------------------------------------------------------ version selection / deletion
+
+    def select_bundled_core(self):
+        """Switch kanamemory.core to the built-in bundled core, retaining all imported core versions."""
+        registry = self.registry()
+        updated, entry, changed = rules.with_selected_bundled_core(
+            registry, content_pack.bundled_stamp(), loaded_registry=content_pack.loaded_registry(),
+        )
+        if changed:
+            self._write(updated)
+            self._clear_bundled_notice()
+        return {"entry": entry, "changed": changed, "needs_restart": self.pending_restart()}
+
+    def select_version(self, library_id, version_key):
+        """Switch ``library_id`` to a retained version (or bundled core for CORE_LIBRARY_ID)."""
+        if version_key == rules.BUNDLED_VERSION_KEY:
+            if library_id != rules.CORE_LIBRARY_ID:
+                raise ValueError("只有核心库有内置版本。")
+            return self.select_bundled_core()
+        registry = self.registry()
+        updated, entry, changed = rules.with_selected_version(
+            registry, library_id, version_key, loaded_registry=content_pack.loaded_registry(),
+        )
+        if changed:
+            self._write(updated)
+            self._clear_bundled_notice()
+        return {"entry": entry, "changed": changed, "needs_restart": self.pending_restart()}
+
+    def deletion_notice(self, library_id, version_keys):
+        """Confirmation message for deleting one or more imported versions."""
+        registry = self.registry()
+        entry = rules.registry_entry(registry, library_id)
+        if entry is None:
+            raise ValueError("没有这个内容库。")
+        targets = list(dict.fromkeys(version_keys))
+        if not targets:
+            raise ValueError("请先选择要删除的版本。")
+        if rules.BUNDLED_VERSION_KEY in targets:
+            raise ValueError("内置核心库不能删除。")
+        versions = rules.library_versions(entry)
+        by_path = {item["path"]: item for item in versions}
+        if any(path not in by_path for path in targets):
+            raise ValueError("包含不存在的版本记录，请刷新后重试。")
+        remaining = [item for item in versions if item["path"] not in set(targets)]
+        active_deleted = entry["source"]["kind"] == "file" and entry["path"] in set(targets)
+        count = len(targets)
+        if not active_deleted:
+            return f"将删除所选的 {count} 个非当前版本，释放存储空间；当前使用版本与学习进度不受影响。"
+        if library_id == rules.CORE_LIBRARY_ID:
+            if remaining:
+                fallback = max(remaining, key=lambda item: (item["installed_at_utc"], item["path"]))
+                return (
+                    f"将删除所选的 {count} 个核心库版本（含当前版本）；删除后自动切换为最近导入的 "
+                    f"{fallback['library_version']}，学习进度保留，重启后生效。"
+                )
+            return (
+                f"将删除所选的 {count} 个核心库版本（含当前版本）；删除后自动恢复为内置核心库，"
+                "学习进度保留，重启后生效。"
+            )
+        if remaining:
+            fallback = max(remaining, key=lambda item: (item["installed_at_utc"], item["path"]))
+            return (
+                f"将删除所选的 {count} 个版本（含当前版本）；删除后自动切换为最近导入的 "
+                f"{fallback['library_version']}，学习进度保留，重启后生效。"
+            )
+        learned = len(self._provided_ids(entry) & self.learned_ids())
+        return (
+            f"将删除该库的全部 {count} 个版本并移除此内容库；已学项 {learned} 个将变为孤儿，进度保留；"
+            "再次导入相同 library_id 即恢复。重启后生效。"
+        )
+
+    def delete_versions(self, library_id, version_keys):
+        """Delete one or more retained imported versions (single or batch).
+
+        Folders not currently read by this process are deleted immediately; folders still read
+        stay safely in pending_delete until the next startup_sync.
+        """
+        registry = self.registry()
+        updated, info = rules.with_deleted_versions(
+            registry, library_id, version_keys,
+            stamp=content_pack.bundled_stamp(),
+            loaded_registry=content_pack.loaded_registry(),
+        )
+        finished = self._delete_pending(updated)
+        if finished:
+            updated = rules.with_pending_delete(updated, drop=finished)
+        self._write(updated)
+        if info["active_changed"]:
+            self._clear_bundled_notice()
+        for key in [k for k in self._manifests if k[0] == library_id]:
+            self._manifests.pop(key, None)
+        return {**info, "needs_restart": self.pending_restart()}
+
     def removal_notice(self, library_id):
         """Text for the confirmation page: learned items that become orphans."""
         registry = self.registry()
         entry = rules.registry_entry(registry, library_id)
         if entry is None:
             raise ValueError("没有这个内容库。")
+        versions = rules.library_versions(entry)
         learned = len(self._provided_ids(entry) & self.learned_ids())
-        if entry["source"]["kind"] == "bundled":
-            raise ValueError("内置核心库不能移除。")
         if library_id == rules.CORE_LIBRARY_ID:
-            return (f"将移除导入的核心库，恢复为内置核心库；已学项 {learned} 个的内容以内置库为准，进度保留。"
-                    "重启后生效。")
-        return (f"已学项 {learned} 个将变为孤儿，进度保留；再次导入相同 library_id 即恢复。"
-                "重启后生效。")
+            if not versions:
+                raise ValueError("内置核心库不能移除。")
+            return (
+                f"将删除已导入的 {len(versions)} 个核心库版本并恢复为内置核心库；"
+                f"已学项 {learned} 个的内容以内置库为准，进度保留。重启后生效。"
+            )
+        return (
+            f"将移除此内容库及其全部 {len(versions)} 个版本；已学项 {learned} 个将变为孤儿，进度保留；"
+            "再次导入相同 library_id 即恢复。重启后生效。"
+        )
 
     def remove(self, library_id):
         registry = self.registry()
         entry = rules.registry_entry(registry, library_id)
         if entry is None:
             raise ValueError("没有这个内容库。")
-        if entry["source"]["kind"] == "bundled":
+        versions = rules.library_versions(entry)
+        if entry["source"]["kind"] == "bundled" and not versions:
             raise ValueError("内置核心库不能移除。")
+        if versions:
+            self.delete_versions(library_id, [item["path"] for item in versions])
+            return self.registry()
         if library_id == rules.CORE_LIBRARY_ID:
             replacement = rules.core_entry(content_pack.bundled_stamp())
             replacement["state"] = "pending_restart"
             registry["libraries"][registry["libraries"].index(entry)] = replacement
         else:
             if any(row["library_id"] == library_id for row in registry.get("overrides_accepted", ())):
-                registry = rules.with_accepted_overrides(registry, library_id, ())  # rows must name a registered library
+                registry = rules.with_accepted_overrides(registry, library_id, ())
                 entry = rules.registry_entry(registry, library_id)
             registry["libraries"].remove(entry)
             registry["priority"].remove(library_id)
-        # Review B-03: this process may still read the folder (lazy v2 shards,
-        # the lexicon); the next startup_sync deletes it once nothing uses it.
         registry = rules.with_pending_delete(registry, add=(entry["library_id"],))
         self._write(registry)
         self._clear_bundled_notice()
