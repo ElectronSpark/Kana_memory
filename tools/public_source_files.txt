@@ -1326,6 +1326,8 @@ tests/test_option_notes.py
 tools/preview_question_card.py
 tests/test_preview_question_card.py
 tests/test_targeted_correction_c2.py
+app/src/kanamemory/arrangement/rules/verb_contrast.py
+tests/test_verb_contrast_deck.py
 app/src/kanamemory/browse_bank/__init__.py
 app/src/kanamemory/browse_bank/model.py
 app/src/kanamemory/browse_bank/display.py

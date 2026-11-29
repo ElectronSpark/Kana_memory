@@ -644,7 +644,8 @@ class ExtraButtonModel:
     caption: str = EXTRA_BUTTON
 
 
-PART_TITLES = {"today": "今天新学的", "recent": "最近 14 天新学的", "scope": "学习重点范围内", "all": "全部"}
+PART_TITLES = {"today": "今天新学的", "recent": "最近 14 天新学的", "scope": "学习重点范围内",
+               "verb_contrast": "动词三类活用对比（隔天）", "all": "全部"}
 PART_COUNT = "{title} · 现在可练 {count} 个"
 PART_EMPTY = "{title} · 现在没有可练的"
 

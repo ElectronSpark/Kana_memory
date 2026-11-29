@@ -625,10 +625,11 @@ class RouteFacts:
 class Part(str, Enum):
     """What extra practice may be limited to (design 12 E9): one part per start, memory only."""
 
-    TODAY = "today"      # lessons with a course state first formally rated on this study day
-    RECENT = "recent"    # lessons with a recent course state (rules/recent.is_recent)
-    SCOPE = "scope"      # the focus scope (only while it resolves)
-    ALL = "all"          # everything extra practice may serve (as before E9)
+    TODAY = "today"                  # lessons with a course state first formally rated on this study day
+    RECENT = "recent"                # lessons with a recent course state (rules/recent.is_recent)
+    SCOPE = "scope"                  # the focus scope (only while it resolves)
+    VERB_CONTRAST = "verb_contrast"  # prior-day cross-class verb conjugation contrast deck (Plan A1)
+    ALL = "all"                      # everything extra practice may serve (as before E9)
 
 
 @dataclass(frozen=True)

@@ -925,7 +925,15 @@
       "datetime",
       "..model",
       ".focus",
-      ".recent"
+      ".recent",
+      ".verb_contrast"
+    ],
+    "app/src/kanamemory/arrangement/rules/verb_contrast.py": [
+      "__future__",
+      "collections",
+      "collections.abc",
+      "datetime",
+      "typing"
     ],
     "app/src/kanamemory/arrangement/rules/depth.py": [
       "__future__",
@@ -1062,6 +1070,7 @@
       "..model",
       "..ports",
       "..rules.extra",
+      "..rules.verb_contrast",
       ".practice_deck",
       ".practice_sitting"
     ],

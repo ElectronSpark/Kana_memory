@@ -48,6 +48,7 @@ from ..model import (Arranged, DeckItem, EarlyCourse, EarlyKana, ExtraEntry, Ext
                      PracticeMark, StateRef, StateView)
 from ..ports import ExtraStates
 from ..rules.extra import eligible, first_segment, practice_run
+from ..rules.verb_contrast import VERB_CONJUGATION_LESSONS, interleave_verb_classes
 from .practice_deck import PracticeDeck
 from .practice_sitting import PracticeSitting
 
@@ -348,7 +349,12 @@ class ExtraSession:
         groups = {entry.ref.key: entry.carrier for entry in usable}
         run = practice_run(views, now, self._group_marks(groups), self._sitting.position, DECK_SIZE, groups=groups)
         if run:
-            return Practice(tuple(DeckItem(self._pool[view.key].ref) for view in run))
+            items = [DeckItem(self._pool[view.key].ref) for view in run]
+            if (len({item.ref.content_id for item in items}) >= 2
+                    and all(item.ref.lane is Lane.COURSE and item.ref.content_id in VERB_CONJUGATION_LESSONS
+                            for item in items)):
+                items = interleave_verb_classes(items, lambda item: item.ref.content_id)
+            return Practice(tuple(items))
         return Nothing()
 
     def _group_marks(self, groups: dict[str, str]) -> dict[str, PracticeMark]:

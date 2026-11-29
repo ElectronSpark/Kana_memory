@@ -67,11 +67,13 @@ class ExtraParts:
         practicable = [entry for entry in entries if entry.ref.key in open_keys]
         firsts = list(self._firsts())
         found = []
-        for part in (Part.TODAY, Part.RECENT, Part.SCOPE, Part.ALL):
+        for part in (Part.TODAY, Part.RECENT, Part.SCOPE, Part.VERB_CONTRAST, Part.ALL):
             if part is Part.SCOPE and self._scope() is None:
                 continue
             members = self.members(part, now, firsts=firsts)
             count = (len(practicable) if members is None
                      else sum(_member(entry) in members for entry in practicable))
+            if part is Part.VERB_CONTRAST and count == 0:
+                continue
             found.append(PartCount(part, count))
         return tuple(found)

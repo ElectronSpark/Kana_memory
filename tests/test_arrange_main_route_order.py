@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from arrange_main_route_order import arrange_order, read_wished, write_outputs
+from arrange_main_route_order import arrange_order, read_wished, read_wished_groups, write_outputs
 from check_main_route_order import check
 from kanamemory import study_path_catalog as catalog
 from kanamemory.route_mix.params import MixParams
@@ -186,3 +186,54 @@ def test_two_runs_give_the_same_bytes(fixture_rules, tmp_path):
     assert all((tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes() for name in files)
     assert json.loads((tmp_path / "a" / "order.json").read_text(encoding="utf-8")) == outcome.result.order
     assert passes(outcome.result.order, CHAIN)
+
+
+def test_structured_output_preserves_clusters_from_json_tsv_and_group_spec(fixture_rules, tmp_path):
+    # 1) Structured JSON input with structured=True preserves units/sections and passes checker with 0 errors.
+    outcome = arranged(STRUCTURED, Readiness({}), structured=True)
+    assert outcome.errors == 0 and not outcome.failed
+    out_json = tmp_path / "structured.json"
+    lines = write_outputs(outcome, out_json, tmp_path / "rep_json")
+    assert lines[0] == "structured output: 2 units, 4 sections"
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert loaded == STRUCTURED
+    assert passes(loaded, Readiness({}))
+
+    # 2) TSV with optional unit/section columns clusters consecutive grammar lessons inside one unit (R-C3).
+    tsv = tmp_path / "rc3.tsv"
+    tsv.write_text(
+        "pos\tid\tunit\tsection\n"
+        "0\tword:駅\t\t\n"
+        "1\tgrammar:copula:plain\t基础判断簇\t判断基础\n"
+        "2\tgrammar:copula:polite\t基础判断簇\t判断礼貌\n"
+        "3\tword:本\t\t\n"
+        "4\tword:犬\t\t\n",
+        encoding="utf-8",
+    )
+    value, ranks = read_wished(tsv)
+    groups = read_wished_groups(tsv)
+    outcome_tsv = arranged(value, Readiness({}), ranks=ranks, structured=True, groups=groups)
+    assert outcome_tsv.errors == 0 and not outcome_tsv.failed
+    units = outcome_tsv.result.structured_order
+    cluster_unit = next(u for u in units if u["title"] == "基础判断簇")
+    assert [s["title"] for s in cluster_unit["sections"]] == ["判断基础", "判断礼貌"]
+    assert [s["entries"] for s in cluster_unit["sections"]] == [["grammar:copula:plain"], ["grammar:copula:polite"]]
+    assert passes(units, Readiness({}))
+
+    # 3) Explicit group_spec with mixed families in the same section auto-splits to prevent mixed_family errors.
+    spec = tmp_path / "clusters.json"
+    spec.write_text(
+        json.dumps({"clusters": [{"unit": "混合簇", "section": "同节", "entries": [
+            "grammar:copula:plain", "word:駅", "word:学校", "grammar:copula:polite"]}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    outcome_mix = arranged(
+        ["grammar:copula:plain", "word:駅", "word:学校", "grammar:copula:polite"],
+        Readiness({}),
+        structured=True,
+        groups=read_wished_groups(spec),
+    )
+    assert outcome_mix.errors == 0 and not outcome_mix.failed
+    assert len(outcome_mix.result.structured_order) == 1
+    assert len(outcome_mix.result.structured_order[0]["sections"]) == 3
+    assert passes(outcome_mix.result.structured_order, Readiness({}))

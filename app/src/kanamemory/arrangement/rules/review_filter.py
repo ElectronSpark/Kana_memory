@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from ..model import Part
 from .focus import FIRST_SCOPED_TIER
 from .recent import is_recent
+from .verb_contrast import verb_contrast_lessons
 
 
 @dataclass(frozen=True)
@@ -191,4 +192,6 @@ def part_lessons(firsts: Iterable[tuple[str, datetime | None]], part: Part, now:
                          if first is not None and first <= now and study_day(first) == today)
     if part is Part.RECENT:
         return frozenset(lesson for lesson, first in firsts if is_recent(first, now))
+    if part is Part.VERB_CONTRAST:
+        return verb_contrast_lessons(firsts, now, study_day=study_day)
     return None

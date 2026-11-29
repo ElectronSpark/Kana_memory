@@ -35,16 +35,19 @@ helps: some key has fewer gated questions than its floor even with every lesson 
 
 Options: --add-blockers N adds the first N of that ranking (each with its prerequisites just before the
 first lesson it unlocks, itself subject to the readiness rule) and arranges again; --limit N keeps the
-first N lessons of the result and lists the rest; --out FILE writes the result as a flat JSON list;
---report DIR writes order.tsv, left_out.tsv, blockers.tsv and summary.txt. The result is checked with
-check_main_route_order.evaluate before the tool ends: any error (a floor row, a prerequisite, anything
-order_problems counts) or a listed library lesson makes the exit status 1. The check's run lengths are
-reported, not acted on. Deterministic: the same input gives the same bytes.
+first N lessons of the result and lists the rest; --structured writes a structured MAIN_ROUTE_ORDER
+(list of units with sections) instead of a flat JSON list, honouring unit/section titles from a
+structured JSON input, TSV ``unit``/``section`` columns, or --group-spec FILE while enforcing family
+purity and size limits; --out FILE writes the result as JSON; --report DIR writes order.tsv,
+left_out.tsv, blockers.tsv and summary.txt. The result is checked with check_main_route_order.evaluate
+before the tool ends: any error (a floor row, a prerequisite, anything order_problems counts) or a
+listed library lesson makes the exit status 1. The check's run lengths are reported, not acted on.
+Deterministic: the same input gives the same bytes.
 """
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 import csv
 from dataclasses import dataclass, field
 import heapq
@@ -92,6 +95,174 @@ def read_wished(path) -> tuple:
     for number, cid in enumerate(order_ids(value)):
         ranks.setdefault(cid, str(number))
     return value, ranks
+
+
+def extract_groups(value) -> dict[str, tuple[str, str]]:
+    """Extract ``{content_id: (unit_title, section_title)}`` from a structured order or cluster spec.
+
+    Accepts either:
+    - structured MAIN_ROUTE_ORDER: ``[{"title": unit, "sections": [{"title": sec, "entries": [...]}]}]``
+    - cluster spec dict ``{"clusters": [{"unit": unit, "section": sec, "entries": [...]}]}`` or list of
+      cluster dicts ``[{"unit": unit, "section": sec, "entries": [...]}]``.
+    """
+    groups: dict[str, tuple[str, str]] = {}
+    if isinstance(value, Mapping):
+        clusters = value.get("clusters")
+        if isinstance(clusters, list):
+            value = clusters
+        else:
+            return groups
+    if not isinstance(value, list):
+        return groups
+    for unit in value:
+        if not isinstance(unit, Mapping):
+            continue
+        if isinstance(unit.get("sections"), list):
+            u_title = str(unit.get("title") or "").strip()
+            for section in unit["sections"]:
+                if not isinstance(section, Mapping):
+                    continue
+                s_title = str(section.get("title") or "").strip()
+                for cid in section.get("entries") or ():
+                    if isinstance(cid, str) and cid and (u_title or s_title):
+                        groups.setdefault(cid, (u_title, s_title))
+        elif isinstance(unit.get("entries"), list):
+            u_title = str(unit.get("unit") or unit.get("title") or "").strip()
+            s_title = str(unit.get("section") or "").strip()
+            for cid in unit["entries"]:
+                if isinstance(cid, str) and cid and (u_title or s_title):
+                    groups.setdefault(cid, (u_title, s_title))
+    return groups
+
+
+def read_wished_groups(path) -> dict[str, tuple[str, str]]:
+    """Read optional ``{content_id: (unit_title, section_title)}`` hints from a TSV or JSON file."""
+    path = Path(path)
+    if path.suffix.lower() == ".tsv":
+        groups: dict[str, tuple[str, str]] = {}
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            fields = set(reader.fieldnames or ())
+            if not (fields & {"unit", "section"}):
+                return groups
+            for row in reader:
+                cid = (row.get("id") or "").strip()
+                u_title = (row.get("unit") or "").strip()
+                s_title = (row.get("section") or "").strip()
+                if cid and (u_title or s_title):
+                    groups.setdefault(cid, (u_title, s_title))
+        return groups
+    return extract_groups(json.loads(path.read_text(encoding="utf-8")))
+
+
+def build_structured_order(
+    order: Sequence[str],
+    base: Base,
+    *,
+    groups: Mapping[str, tuple[str, str]] | None = None,
+    words_title: str = "词汇补充",
+    opening_title: str = "基础第 {} 单元",
+) -> list[dict]:
+    """Pack a verified flat ``order`` into a structured MAIN_ROUTE_ORDER list of units and sections.
+
+    Preserves lesson order exactly, keeps consecutive lessons sharing an explicit unit/section title
+    grouped together (e.g. R-C3 verb conjugation clusters), and enforces family purity and section/unit
+    size limits (WORD_LIMIT / OTHER_LIMIT / UNIT_SECTIONS) so ``order_problems`` is always empty.
+    """
+    from kanamemory.main_route_order import OTHER_LIMIT, UNIT_SECTIONS, WORD_LIMIT
+
+    group_map = dict(groups or {})
+    units: list[dict] = []
+
+    def _new_unit(unit_key: tuple, explicit_title: str) -> dict:
+        unit = {"key": unit_key, "title": explicit_title, "sections": []}
+        units.append(unit)
+        return unit
+
+    for cid in order:
+        if cid not in base.lessons:
+            continue
+        record = base.lessons[cid]
+        entry = record[5]
+        family = entry.get("family")
+        is_grammar = family == "grammar" and entry.get("domain") != "pronunciation"
+        limit = WORD_LIMIT if family == "word" else OTHER_LIMIT
+        topic = str(record[3] or "").strip()
+        raw_u, raw_s = group_map.get(cid, ("", ""))
+        g_unit, g_section = str(raw_u or "").strip(), str(raw_s or "").strip()
+
+        if not units:
+            unit = _new_unit(("explicit", g_unit) if g_unit else ("auto", None), g_unit)
+        else:
+            unit = units[-1]
+            if g_unit:
+                if unit["key"] != ("explicit", g_unit):
+                    unit = _new_unit(("explicit", g_unit), g_unit)
+            elif unit["key"][0] == "explicit" or is_grammar:
+                unit = _new_unit(("auto", None), "")
+
+        sections = unit["sections"]
+        can_append = False
+        if sections:
+            last = sections[-1]
+            if last["family"] == family and len(last["entries"]) < limit:
+                if g_section:
+                    can_append = last["key"] == ("explicit", g_section)
+                elif last["key"][0] == "auto":
+                    if family == "word":
+                        can_append = True
+                    elif not is_grammar and last["topic"] == topic:
+                        can_append = True
+        if can_append:
+            sections[-1]["entries"].append(cid)
+            continue
+
+        if len(sections) >= UNIT_SECTIONS:
+            unit = _new_unit(("explicit", g_unit) if g_unit else ("auto", None), g_unit)
+            sections = unit["sections"]
+        sections.append({
+            "key": ("explicit", g_section) if g_section else ("auto", topic),
+            "title": g_section,
+            "family": family,
+            "topic": topic,
+            "entries": [cid],
+        })
+
+    output: list[dict] = []
+    auto_number = 0
+    for unit in units:
+        if not unit["sections"]:
+            continue
+        built_sections = []
+        unit_ids = []
+        for sec in unit["sections"]:
+            ids = sec["entries"]
+            unit_ids.extend(ids)
+            s_title = sec["title"]
+            if not s_title:
+                topics = {str(base.lessons[i][3] or "").strip() for i in ids if str(base.lessons[i][3] or "").strip()}
+                if len(topics) == 1:
+                    s_title = next(iter(topics))
+                elif sec["family"] == "word":
+                    s_title = words_title
+                else:
+                    s_title = str(base.lessons[ids[0]][3] or base.title(ids[0]) or ids[0]).strip()
+            built_sections.append({"title": s_title, "entries": list(ids)})
+
+        u_title = unit["title"]
+        if not u_title:
+            first_grammar = next(
+                (i for i in unit_ids
+                 if base.lessons[i][5].get("family") == "grammar" and base.lessons[i][5].get("domain") != "pronunciation"),
+                None,
+            )
+            if first_grammar is not None:
+                u_title = str(base.lessons[first_grammar][2] or base.title(first_grammar) or first_grammar).strip()
+            else:
+                u_title = opening_title.format(auto_number + 1)
+                auto_number += 1
+        output.append({"title": u_title, "sections": built_sections})
+    return output
 
 
 # --- the catalogue the arrangement reads ---------------------------------------------------------
@@ -393,7 +564,8 @@ class Result:
     added: list                # Blocker of --add-blockers
     state: State
     library_errors: list
-    structured: bool = False   # the input had units (the result is flat)
+    structured: bool = False        # the input had units (the flat result drops them unless structured_order is built)
+    structured_order: list | None = None  # structured MAIN_ROUTE_ORDER output when --structured is requested
 
 
 def _listed(base: Base, value, ranks):
@@ -516,8 +688,12 @@ def summary_lines(base: Base, result: Result, found, errors, left) -> list:
         reason = "extension-library lesson (an error)" if reason.startswith("extension") else reason
         reasons[reason] = reasons.get(reason, 0) + 1
     median = statistics.median(moved.values()) if moved else 0
-    lines = (["the input has units: the result is a flat list (units and titles are not kept)"]
-             if result.structured else [])
+    if result.structured_order is not None:
+        sec_count = sum(len(unit["sections"]) for unit in result.structured_order)
+        lines = [f"structured output: {len(result.structured_order)} units, {sec_count} sections"]
+    else:
+        lines = (["the input has units: the result is a flat list (units and titles are not kept)"]
+                 if result.structured else [])
     lines += [f"wished lessons usable: {listed} listed + {lifted} unlisted prerequisites put in"
               + (f" + {added} added ({len(result.added)} blockers with their unlisted prerequisites)"
                  if result.added else ""),
@@ -612,7 +788,8 @@ def verify(result: Result, items, kana, library_of, params, readiness=None):
     from kanamemory import main_route_order as given
     if not result.order:
         return 0, None
-    found = checker.evaluate(result.order, items, kana=kana, readiness=readiness, library_of=library_of,
+    target = result.structured_order if result.structured_order is not None else result.order
+    found = checker.evaluate(target, items, kana=kana, readiness=readiness, library_of=library_of,
                              params=params)
     short = sum(1 for row in found.rows if row.short)
     return given.problem_count(found.problems) + short, found
@@ -631,12 +808,14 @@ class Outcome:
 
 
 def arrange_order(value, ranks=None, items=None, *, kana=None, readiness=None, library_of: Callable | None = None,
-                  params=None, add_blockers=0, limit=None) -> Outcome:
+                  params=None, add_blockers=0, limit=None, structured: bool = False,
+                  groups: Mapping[str, tuple[str, str]] | None = None) -> Outcome:
     """Arrange a MAIN_ROUTE_ORDER value over a catalogue (default: the installed one; arguments as in
     check_main_route_order.check) and check the result. ranks: id -> wished rank label (default: the
-    place in the value)."""
+    place in the value). ``structured=True`` packs the arranged order into a structured list of units
+    and sections (using ``groups`` or any unit/section structure in ``value``) and verifies that form."""
     from kanamemory.learning_content import learning_items
-    from kanamemory.main_route_order import order_ids
+    from kanamemory.main_route_order import is_structured, order_ids
     if items is None:
         items = learning_items()
         kana = checker._installed_kana() if kana is None else kana
@@ -650,16 +829,22 @@ def arrange_order(value, ranks=None, items=None, *, kana=None, readiness=None, l
     base = load_base(items, kana=kana, library_of=library_of, params=params, readiness=readiness,
                      wanted=order_ids(value))
     result = run(base, value, ranks, add_blockers=add_blockers, limit=limit)
+    if structured or groups is not None:
+        merged_groups = extract_groups(value) if is_structured(value) else {}
+        if groups:
+            merged_groups.update(groups)
+        result.structured_order = build_structured_order(result.order, base, groups=merged_groups)
     errors, found = verify(result, items, kana, library_of, params, readiness)
     return Outcome(base, result, errors, found)
 
 
 def write_outputs(outcome: Outcome, out=None, report_dir=None) -> list:
-    """Write the flat JSON order (``out``) and the report files (``report_dir``); the summary lines."""
+    """Write the JSON order (``out``: structured when built, else flat) and the report files; the summary lines."""
     base, result = outcome.base, outcome.result
     if out is not None:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_bytes((json.dumps(result.order, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+        payload = result.structured_order if result.structured_order is not None else result.order
+        Path(out).write_bytes((json.dumps(payload, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
     if report_dir is not None:
         return report(base, result, outcome.found, outcome.errors, report_dir)
     return summary_lines(base, result, outcome.found, outcome.errors, left_out_rows(base, result))
@@ -667,11 +852,15 @@ def write_outputs(outcome: Outcome, out=None, report_dir=None) -> list:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--order", type=Path, required=True, help="the wished order: .tsv (id, pos) or .json")
+    parser.add_argument("--order", type=Path, required=True, help="the wished order: .tsv (id, pos[, unit, section]) or .json")
     parser.add_argument("--add-blockers", type=int, default=0, metavar="N",
                         help="add the first N blockers from outside the list")
     parser.add_argument("--limit", type=int, default=None, metavar="N", help="keep the first N lessons")
-    parser.add_argument("--out", type=Path, help="write the result as a flat MAIN_ROUTE_ORDER JSON list")
+    parser.add_argument("--structured", action="store_true",
+                        help="write structured MAIN_ROUTE_ORDER units/sections instead of a flat id list")
+    parser.add_argument("--group-spec", type=Path, default=None, metavar="FILE",
+                        help="optional JSON/TSV unit/section cluster spec (implies --structured)")
+    parser.add_argument("--out", type=Path, help="write the result as a MAIN_ROUTE_ORDER JSON file")
     parser.add_argument("--report", type=Path, metavar="DIR",
                         help="write order.tsv, left_out.tsv, blockers.tsv and summary.txt")
     args = parser.parse_args(argv)
@@ -679,7 +868,12 @@ def main(argv=None):
         parser.error("--add-blockers and --limit take a number of lessons (0 or more)")
     started = time.perf_counter()
     value, ranks = read_wished(args.order)
-    outcome = arrange_order(value, ranks, add_blockers=args.add_blockers, limit=args.limit)
+    want_structured = bool(args.structured or args.group_spec is not None)
+    groups = read_wished_groups(args.order) if want_structured else None
+    if args.group_spec is not None:
+        groups = {**(groups or {}), **read_wished_groups(args.group_spec)}
+    outcome = arrange_order(value, ranks, add_blockers=args.add_blockers, limit=args.limit,
+                            structured=want_structured, groups=groups)
     print("\n".join(write_outputs(outcome, args.out, args.report)))
     print(f"time: {time.perf_counter() - started:.1f} s")
     return 1 if outcome.failed else 0
