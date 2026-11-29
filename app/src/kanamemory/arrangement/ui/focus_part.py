@@ -24,9 +24,11 @@ from ..model import Focus, Orientation
 class FocusPart:
     """The tilts (breadth only), the scope with the current one named, and UI6's two sentences."""
 
-    def __init__(self, model: FocusModel, mode: Orientation, *, on_only=None, on_restore=None, on_pause_add=None):
+    def __init__(self, model: FocusModel, mode: Orientation, *, on_only=None, on_restore=None, on_pause_add=None,
+                 on_restore_members=None):
         self._model = model
         self._on_only, self._on_restore, self._on_pause_add = on_only, on_restore, on_pause_add
+        self._on_restore_members = on_restore_members
         self._tilts = {option.text: option.tilt for option in model.tilts}
         self._kana = {option.text: option.kana for option in model.kana_tilts}
         self._lines = {option.text: option.lines for option in model.line_tilts}
@@ -93,12 +95,21 @@ class FocusPart:
         if paused is None or self._on_restore is None or self._on_pause_add is None:
             return []
         rows = [u.label(paused.heading, size=15, bold=True), u.label(paused.text, size=13, color=u.MUTED)]
-        if not paused.rows:
+        if not paused.rows and not paused.paused_items_count:
             rows.append(u.label(paused.none_text, size=13))
         for row in paused.rows:
             rows.append(u.row(u.label(row.title, size=14, flex=3, margin_right=8),
                               u.button(row.restore, lambda widget, scope=row.scope: self._on_restore(scope),
                                        compact=True, flex=1)))
+        if paused.paused_items_count and paused.paused_items_text:
+            if self._on_restore_members is not None:
+                rows.append(u.row(
+                    u.label(paused.paused_items_text, size=14, flex=3, margin_right=8),
+                    u.button(paused.restore_all_items, lambda widget: self._on_restore_members(),
+                             compact=True, flex=1),
+                ))
+            else:
+                rows.append(u.label(paused.paused_items_text, size=14))
         if paused.can_add:
             rows.append(u.button(paused.add, lambda widget: self._on_pause_add(), compact=True))
         elif paused.full_text:

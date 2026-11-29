@@ -180,7 +180,8 @@ PAGE_PACKAGES = (PACKAGE + "arrangement/ui/", PACKAGE + "admission/ui/", PACKAGE
                  PACKAGE + "study_path_views/ui/", PACKAGE + "backup/ui/",
                  PACKAGE + "content_library/ui/", PACKAGE + "records/ui/",
                  PACKAGE + "feedback/ui/", PACKAGE + "learning/ui/",
-                 PACKAGE + "practice_setup/ui/", PACKAGE + "app_views/ui/")
+                 PACKAGE + "practice_setup/ui/", PACKAGE + "app_views/ui/",
+                 PACKAGE + "browse_bank/ui/")
 STORES = frozenset({"store", "learning_store"})
 MEMBER_PROBES = frozenset({"getattr", "hasattr"})
 IGNORED_BUILTINS = frozenset({"id", "isinstance", "type"})   # identity and type checks read nothing

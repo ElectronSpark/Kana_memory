@@ -19,6 +19,11 @@ from .question_kinds.vocab_context import CONTEXT_CHOICE_TASK, CONTEXT_WORD_BANK
 from .question_kinds.vocab_text import READING as READING_CUE
 
 
+def prominent_instruction(text: object) -> bool:
+    """Whether a rendered task cue should stand out above controls instead of muted 13pt gray."""
+    return isinstance(text, str) and text.startswith("改错 · ")
+
+
 FILL_GAP, WORD = "穴埋め", "単語"
 # Every kind's cues are its registered presenter (question_kinds/<family>);
 # a kind without one keeps its task as written.
@@ -185,6 +190,49 @@ def hint_folds(question):
     return question_presentation(question)["fold_hint"]
 
 
+def _template_hint(question):
+    """Read-only Chinese sentence hint for reorder/cloze questions, without changing snapshots."""
+    if question.get("kind") not in {"grammar_reorder", "grammar_cloze"}:
+        return ""
+    from .learning_questions import template_hint
+    return template_hint(question if isinstance(question, dict) else dict(question))
+
+
+_GENERIC_CLOZE_HINT_TASKS = frozenset({
+    "选出填入（　）最合适的一项。",
+    "用假名补全句子。",
+})
+_KANA_CLOZE_CONSTRAINT_PREFIXES = ("用假名补全句子", "用普通体，用假名补全句子")
+
+
+def _apply_template_hint(question, result, task):
+    """Surface an authored Chinese sentence hint before answering (display only; never reads hint_policy)."""
+    kind = question.get("kind")
+    if kind == "grammar_reorder":
+        if not result["folded_hint"]:
+            hint = _template_hint(question)
+            if hint:
+                result["folded_hint"] = hint
+        return
+    if kind != "grammar_cloze":
+        return
+    hint = _template_hint(question)
+    if not hint:
+        return
+    stripped = task.strip()
+    if stripped == "选出填入（　）最合适的一项。":
+        result["instruction"] = FILL_GAP
+        result["folded_hint"] = hint
+    elif stripped == "用假名补全句子。":
+        result["instruction"] = KANA_FILL_GAP
+        result["folded_hint"] = hint
+    elif stripped.startswith(_KANA_CLOZE_CONSTRAINT_PREFIXES):
+        result["instruction"] = stripped
+        result["folded_hint"] = hint
+    elif not result["folded_hint"]:
+        result["folded_hint"] = hint
+
+
 def _finish(result, question):
     result["instruction_role"] = "study" if result["instruction"] in _JAPANESE_CUES else "ui"
     result["fold_hint"] = bool(result["folded_hint"]) and _policy_folds(question)
@@ -261,6 +309,7 @@ def question_presentation(question):
     folded = _folded_translation(question, presentation, task)
     if folded and result["instruction"] == task:
         result["instruction"], result["folded_hint"] = folded
+    _apply_template_hint(question, result, task)
     if presentation.form_cue is not None:
         cue = presentation.form_cue(question, result["instruction"])
         if cue:

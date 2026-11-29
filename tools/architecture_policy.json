@@ -1432,6 +1432,30 @@
       "typing",
       "kanamemory.ui_components",
       "..model"
+    ],
+    "app/src/kanamemory/browse_bank/__init__.py": [],
+    "app/src/kanamemory/browse_bank/model.py": [
+      "__future__",
+      "dataclasses",
+      "typing"
+    ],
+    "app/src/kanamemory/browse_bank/display.py": [
+      "__future__",
+      "collections.abc",
+      "datetime",
+      "typing",
+      "..content_availability",
+      ".model"
+    ],
+    "app/src/kanamemory/browse_bank/ui/__init__.py": [],
+    "app/src/kanamemory/browse_bank/ui/pages.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "typing",
+      "kanamemory.typography",
+      "kanamemory.ui_components",
+      "..model"
     ]
   },
   "page_coupling": {

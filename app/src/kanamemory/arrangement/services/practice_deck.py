@@ -108,7 +108,7 @@ class PracticeDeck:
             if PracticeCredit.is_formal(self._credit.classify(ref, now)):
                 # It became formal work while the card was open: nothing is recorded, the schedule serves it.
                 self._answered = True
-                return DeckOutcome(card, correct, None, message)
+                return DeckOutcome(card, correct, None, message, answered_text=answered_text)
             # A failed write (a busy database) leaves the card open for the same answer again.
             self._exposure.record(ref, question, now, correct=correct, answered_text=answered_text, assisted=assisted)
             effect = self._sitting.record(ref, correct, now, question=question,
@@ -119,4 +119,4 @@ class PracticeDeck:
         elif retries < MAX_RETRIES:
             position = min(len(self._queue), self._gap)
             self._queue.insert(position, (DeckItem(ref, card.item.question), retries + 1))
-        return DeckOutcome(card, correct, effect, message)
+        return DeckOutcome(card, correct, effect, message, answered_text=answered_text)

@@ -14,7 +14,6 @@ import re
 
 from .navigation import page_view
 from .answer_autoplay import autoplay_answer, autoplay_prompt
-from .answer_speech import clean_utterance, completed_cloze_utterance, pronunciation_utterance
 from .answer_result_ui import answer_furigana_block, answer_text, shown_answer, shown_explanation
 from .learning_content import learning_items, learning_item_views, get_learning_item, learning_item_from_word
 from .learning_questions import (build_learning_question, question_kinds, grade_learning_answer, TEXT_KINDS,
@@ -23,7 +22,8 @@ from .learning_questions import (build_learning_question, question_kinds, grade_
                                  PREFERENCE_VERSION, SOUND_PREFERENCE_VERSION,
                                  audio_ready_kinds, stored_enabled_kinds)
 from .question_instruction_ui import instruction_widgets
-from .question_support import clean_prompt_preferences, build_prompt_block, prompt_audio_text, accent_caption, learning_text_role, _plain_prompt_parts, option_labels, lesson_title_role
+from .question_support import (clean_prompt_preferences, build_prompt_block, prompt_audio_text, accent_caption,
+                               learning_text_role, option_labels, lesson_title_role, course_answer_audio_text)
 from .typography import configure_text_role, configure_study_ranges
 from .example_ui import ExampleUIMixin
 from .structured_lesson_ui import teaching_block, original_notes, block_widget
@@ -38,6 +38,7 @@ from .intro_batch_ui import IntroBatchUIMixin, INTRO_BATCH_PAGES, origin_labels
 from .content_library_ui import ContentLibraryUIMixin
 from . import course_answer_runtime
 from . import course_teaching_runtime as teaching
+from . import browse_bank_runtime as _browse_bank_rt
 from . import learning_runtime as _learning_rt
 from .learning import display as _learning_display
 from .learning.ui import detail_pages as _detail_pages
@@ -475,6 +476,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_page_move=lambda new_offset: self.show_learning_library(
                 family=family, offset=new_offset, query=query, category=model.category, library=model.library
             ),
+            on_open_question_bank=self.show_question_bank,
+            on_open_records_browse=self.show_records_browse,
         )
         _learning_rt.bind_library_page(
             self,
@@ -543,9 +546,40 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_enroll=lambda _w: self.enroll_learning(item),
             on_open_diagnostic=lambda _w: self.show_diagnostic_scope(scope_ids=[item["id"]]),
             on_open_references=lambda _w: self.show_learning_sources(item),
+            on_open_question_bank=lambda _w: self.show_question_bank_item(item["id"]),
         )
         self.screen("learning_detail", model.page_title, *children)
         self.retention_checks().expose_many([{"id": item["id"], "abilities": item.get("abilities", [])}], "instruction")
+
+    @page_view()
+    def show_question_bank(self, widget=None, *, family=None, query=None, selected_kind=None, offset=None, **kwargs):
+        _browse_bank_rt.show_question_bank_lessons(
+            self, family=family, query=query, selected_kind=selected_kind, offset=offset
+        )
+
+    @page_view(detail=True)
+    def show_question_bank_item(self, content_id, *, query=None, selected_kind=None, offset=None, **kwargs):
+        _browse_bank_rt.show_question_bank_item(
+            self, content_id, query=query, selected_kind=selected_kind, offset=offset
+        )
+
+    @page_view(detail=True)
+    def show_question_bank_detail(self, content_id, index=0, **kwargs):
+        _browse_bank_rt.show_question_bank_detail(self, content_id, index)
+
+    @page_view()
+    def show_records_browse(self, widget=None, *, active_tab=None, query=None, status_filter=None, offset=None, **kwargs):
+        _browse_bank_rt.show_records_browse(
+            self, active_tab=active_tab, query=query, status_filter=status_filter, offset=offset
+        )
+
+    @page_view(detail=True)
+    def show_records_browse_item_detail(self, content_id, **kwargs):
+        _browse_bank_rt.show_records_browse_item_detail(self, content_id)
+
+    @page_view(detail=True)
+    def show_records_browse_kana_detail(self, content_id, **kwargs):
+        _browse_bank_rt.show_records_browse_kana_detail(self, content_id)
 
     @page_view(detail=True)
     def show_learning_sources(self, item):
@@ -708,7 +742,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_choose=lambda mode: self._choose_study_orientation(mode, then),
             on_only=lambda on: self._review_filter_action(lambda service: service.set_only(on), then),
             on_restore=lambda scope: self._review_filter_action(lambda service: service.restore(scope), then),
-            on_pause_add=lambda: self.show_pause_chooser(then=then)))
+            on_pause_add=lambda: self.show_pause_chooser(then=then),
+            on_restore_members=lambda: self._review_filter_action(lambda service: service.restore_all_members(), then)))
 
     def _review_filter_action(self, change, then):
         """只做范围内 / 恢复 on the 学习重点 part (design 12 H8, H9): stored at once through the review filter
@@ -1390,6 +1425,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                           if prompt_audio_text(shown) else [])
         # One read per question: unmet-word glosses and the kana of unlearned words share it.
         known = answering.known_ids()
+        mode = q.get("input_mode", "choice")
+        # Display only: buttons may carry kana (all options or none), callbacks and drafts keep the raw option.
+        # A probe's options carry none: rule 4 of question_readings would give the target's own reading too.
+        labels = (option_labels(q, known) if mode in {"choice", "reorder"} and not is_pitch_question(q)
+                  and not probe else {})
+        from .word_blocks import reorder_cue_index, reorder_filled_prompt
+        used = list(state.get("used", [])) if mode == "reorder" else []
+        cue_idx = reorder_cue_index(q) if mode == "reorder" and not is_pitch_question(q) else None
         # A probe's cue and its inline kana come from the bare view (no meaning of the item itself, J6 R6).
         task = ([u.label(q["task"].replace("并分开助词", ""), size=13, color=u.MUTED)] if is_pitch_question(q)
                 else instruction_widgets(u, shown, known))
@@ -1401,6 +1444,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if q.get('input_mode') == 'multi_cloze':
                 from .multi_cloze_ui import prompt_view
                 prompt = prompt_view(self, u, q, state, answering.prompt_preferences(), known_ids=known)
+            elif cue_idx is not None:
+                prompt = u.label(reorder_filled_prompt(q, parts, labels=labels, used=used), size=20, text_role="study")
+                prompt._feedback_fragment = {"kind": "question_prompt", "question_id": q.get("id"),
+                                             "target_id": q.get("target_id"), "font_size": 20}
             else:
                 prompt = self._learning_prompt_block(shown, answering.prompt_preferences(), size=20, known_ids=known)
             children.append(prompt)
@@ -1413,11 +1460,6 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if shown.get("gloss"):
             children.append(u.label(shown["gloss"], size=12, color=u.MUTED))
         children.extend(self._learning_context_support(q, known, probe=probe))
-        mode = q.get("input_mode", "choice")
-        # Display only: buttons may carry kana (all options or none), callbacks and drafts keep the raw option.
-        # A probe's options carry none: rule 4 of question_readings would give the target's own reading too.
-        labels = (option_labels(q, known) if mode in {"choice", "reorder"} and not is_pitch_question(q)
-                  and not probe else {})
         if is_pitch_question(q):
             children.append(self.learning_pitch_controls(q, state))
         elif mode == 'multi_cloze':
@@ -1440,19 +1482,24 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(u.button(labels.get(choice, choice), lambda w, answer=choice, qid=q["id"]: self.submit_learning_answer(answer, question_id=qid), multiline=True,
                                      text_role=learning_text_role(q, "choice")) for choice in choices)
         elif mode == "reorder":
-            composition = u.label("".join(labels.get(part, part) for part in parts) or "点击词块组成句子", size=20,
-                                  text_role="study" if parts else "ui")
-            course_answer_runtime.set_composition(self, composition)
-            children.append(composition)
+            if cue_idx is not None and prompt is not None:
+                course_answer_runtime.set_composition(self, prompt)
+            else:
+                composition = u.label("".join(labels.get(part, part) for part in parts) or "点击词块组成句子", size=20,
+                                      text_role="study" if parts else "ui")
+                course_answer_runtime.set_composition(self, composition)
+                children.append(composition)
             # Duplicate blocks are identified by position, not just text.
-            used = list(state.get("used", []))
             course_answer_runtime.assign(self, used=used)
-            context = {"question": q, "buttons": [], "labels": labels}
+            context = {"question": q, "buttons": [], "button_indices": [], "labels": labels, "cue_index": cue_idx}
             course_answer_runtime.set_blocks_context(self, context)
             for index, choice in enumerate(q.get("choices", [])):
+                if index == cue_idx:
+                    continue
                 b = u.button(labels.get(choice, choice), lambda w, i=index, question=q: self.add_learning_part(i, expected_question=question), multiline=True, text_role="study")
                 b.enabled = index not in used
                 context["buttons"].append(b)
+                context["button_indices"].append(index)
                 children.append(b)
             context["undo"] = u.button("撤回末项", lambda w, question=q: self.delete_learning_part(expected_question=question))
             context["undo"].enabled = bool(used)
@@ -1592,9 +1639,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         parts, used = list(edited.draft.get("parts", [])), list(edited.draft.get("used", []))
         course_answer_runtime.assign(self, state=edited.draft, parts=parts, used=used)
         labels = context.get("labels", {})
-        self._learning_composition.text = "".join(labels.get(part, part) for part in parts) or "点击词块组成句子"
-        configure_text_role(self._learning_composition, "study" if parts else "ui")
-        for position, control in enumerate(context["buttons"]):
+        if context.get("cue_index") is not None:
+            from .word_blocks import reorder_filled_prompt
+            self._learning_composition.text = reorder_filled_prompt(question, parts, labels=labels, used=used)
+            configure_text_role(self._learning_composition, "study")
+        else:
+            self._learning_composition.text = "".join(labels.get(part, part) for part in parts) or "点击词块组成句子"
+            configure_text_role(self._learning_composition, "study" if parts else "ui")
+        indices = context.get("button_indices", list(range(len(context["buttons"]))))
+        for position, control in zip(indices, context["buttons"]):
             control.enabled = position not in used
         context["undo"].enabled = bool(used)
         self._learning_status.text = ""
@@ -1796,51 +1849,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     def _learning_answer_audio_text(self, question):
         """Speak the Japanese content, not a Chinese meaning or a pitch chart.
 
-        Gap answers are read in their completed Japanese context, so particles
-        such as は/へ are not incorrectly pronounced as isolated kana names.
-        This helper is used only after submission or a guided answer.
+        Delegates to the shared rule in answer_speech.course_answer_audio_text so
+        course result pages and practice-deck result pages stay identical.
         """
-        # Ordinary TTS does not certify the authored pitch contour. A result
-        # chart must not accidentally offer an incompatible reference voice.
-        if is_pitch_question(question):
-            return ""
-        from .multi_cloze import is_cloze_question
-        kind = question.get("kind")
-        answer = str(question.get("answer") or "").strip()
-        if kind in LISTENING_KINDS:  # the heard stimulus is the Japanese of the question
-            return clean_utterance(question.get("audio_text") or "")
-        if kind in {"vocab_reading", READING_CHOICE_KIND}:
-            return clean_utterance(answer)
-        if question.get("family") == "word" and kind in {
-                "vocab_meaning", "vocab_recall", "vocab_orthography", "vocab_zh_ja_contrast"}:
-            item = course_answer_runtime.service(self).item(question.get("target_id")) or {}
-            if item.get('personal_reading', {}).get('pending'):
-                return ''
-            if item.get("reading"):
-                return clean_utterance(item["reading"])
-        prompt = str(question.get("prompt") or "").strip()
-        # Reuse the existing language partition for older mixed-language
-        # snapshots; never feed their Chinese instructions into Japanese TTS.
-        parts = _plain_prompt_parts(question, prompt)
-        japanese = [text for text, role in parts if role == "study"]
-        public_text = japanese[0] if len(japanese) == 1 else ""
-        if kind in PRONUNCIATION_KINDS:
-            return pronunciation_utterance(question, public_text)
-        if is_cloze_question(question):
-            return completed_cloze_utterance(question)
-        gap = re.compile(r"（\s*）|\(\s*\)|_{2,}|＿{2,}")
-        if learning_text_role(question, "answer") == "study":
-            # Some reviewed answers list interchangeable forms (に／へ).
-            # Read one valid completion, not an impossible merged sentence.
-            spoken_answer = re.split(r"／| / ", answer, maxsplit=1)[0]
-            if public_text and len(gap.findall(public_text)) == 1:
-                return clean_utterance(gap.sub(lambda match: spoken_answer, public_text))
-            return clean_utterance(spoken_answer)
-        if public_text and not gap.search(public_text):
-            return clean_utterance(re.sub(r"／| / ", "、", public_text))
-        # Numeric/diagram-only pronunciation questions have no Japanese
-        # utterance. A silent chart must not acquire an invented TTS reference.
-        return ""
+        return course_answer_audio_text(question, lookup_item=course_answer_runtime.service(self).item)
 
     @page_view()
     def learning_feedback_detail(self):

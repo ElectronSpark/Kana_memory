@@ -112,3 +112,63 @@ def test_node_status_is_an_immutable_read_not_a_live_progress_cache():
     assert model.node_status(key).counts() == {
         "total_count": 3, "new_count": 1, "added_count": 2, "selected_count": 1,
     }
+
+
+def test_review_selection_follows_same_hierarchical_tri_state_rules_independently():
+    from kanamemory.study_path_selection import StudyPathReviewSelection
+
+    source = {
+        "stages": [
+            {
+                "id": "st1",
+                "units": [
+                    {
+                        "id": "u1",
+                        "sections": [
+                            {
+                                "id": "s1",
+                                "entries": [
+                                    {"id": "e1", "kind": "learning", "content_id": "word:a", "state": "new"},
+                                    {"id": "kana:a:hiragana", "kind": "kana", "content_id": "kana:a", "state": "added"},
+                                    {"id": "ref:1", "kind": "reference", "content_id": "ref:1", "state": "new"},
+                                ],
+                            },
+                            {
+                                "id": "s2",
+                                "entries": [
+                                    {"id": "ref:2", "kind": "reference", "content_id": "ref:2", "state": "new"},
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    review = StudyPathReviewSelection(source)
+    assert review.node_status(("stage", "st1")).state == "all"
+    assert review.node_status(("section", "s1")).counts() == {
+        "total_count": 3, "reviewable_count": 2, "reviewed_count": 2, "paused_count": 0,
+    }
+    assert not review.node_status(("entry", "ref:1")).enabled
+    assert not review.node_status(("section", "s2")).enabled
+    assert review.toggle_plan(("section", "s2")) == ((), False)
+
+    # Toggling an all-checked parent pauses all reviewable descendants (excluding references).
+    members, paused = review.toggle_plan(("stage", "st1"))
+    assert set(members) == {"word:a", "kana:a:hiragana"} and paused is True
+    review.set_paused(members)
+    assert review.state(("stage", "st1")) == "none"
+    assert review.state(("entry", "e1")) == "none"
+    assert review.state(("entry", "kana:a:hiragana")) == "none"
+
+    # Re-enabling a single leaf turns ancestors partial; toggling partial parent restores all.
+    members_one, paused_one = review.toggle_plan(("entry", "e1"))
+    assert members_one == ("word:a",) and paused_one is False
+    review.set_paused({"kana:a:hiragana"})
+    assert review.state(("entry", "e1")) == "all"
+    assert review.state(("section", "s1")) == "partial"
+    assert review.state(("unit", "u1")) == "partial"
+    assert review.state(("stage", "st1")) == "partial"
+    members_all, paused_all = review.toggle_plan(("stage", "st1"))
+    assert set(members_all) == {"word:a", "kana:a:hiragana"} and paused_all is False

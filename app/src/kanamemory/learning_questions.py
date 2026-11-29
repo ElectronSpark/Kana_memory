@@ -833,6 +833,47 @@ def reviewed_option_notes(question):
             and isinstance(note, str) and 0 < len(note.strip()) <= MAX_OPTION_NOTE_CHARS}
 
 
+def template_hint(question):
+    """Read-only Chinese sentence hint of a reorder/cloze question from the question or its installed template.
+
+    Never mutates ``question`` or changes snapshots/fingerprints; returns "" when absent or when the
+    installed template no longer matches this question's own answer and identity.
+    """
+    if not isinstance(question, dict):
+        return ""
+    direct = question.get("hint")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    if question.get("ai_generated") or question.get("kind") not in {"grammar_reorder", "grammar_cloze"}:
+        return ""
+    target_id = question.get("target_id")
+    if not isinstance(target_id, str) or not target_id:
+        return ""
+    try:
+        item = get_learning_item(target_id)
+        located = question_template(item, question) if item is not None else None
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return ""
+    if located is None or not isinstance(located[1], dict):
+        return ""
+    lesson, raw = located
+    if raw.get("answer") != question.get("answer"):
+        return ""
+    source = question.get("practice_source")
+    frozen = source.get("template_sha256") if isinstance(source, dict) else None
+    if frozen is not None:
+        try:
+            if template_fingerprint(raw) != frozen:
+                return ""
+        except (TypeError, ValueError):
+            return ""
+    elif (lesson.get("revision") != question.get("content_revision", question.get("revision"))
+          and raw.get("prompt") != question.get("prompt")):
+        return ""
+    hint = raw.get("hint")
+    return hint.strip() if isinstance(hint, str) and hint.strip() else ""
+
+
 def _derived_source_sha(question, source_kind):
     """Exact template_sha256 of the source variant when the current lesson revision matches, else None."""
     cid = question.get("target_id")

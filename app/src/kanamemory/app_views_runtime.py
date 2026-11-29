@@ -655,6 +655,7 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         event_row_builder=event_row_builder,
         on_open_course_records=app.show_learning_records,
         on_open_cards=app.show_cards,
+        on_open_records_browse=getattr(app, "show_records_browse", None),
     )
 
 

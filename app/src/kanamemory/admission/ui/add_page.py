@@ -23,11 +23,11 @@ from collections.abc import Callable, Collection, Sequence
 from typing import Protocol
 
 import kanamemory.ui_components as u
-from kanamemory.tree_checkbox import tree_checkbox, update_tree_checkbox
-from ..display import (ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE, NODE_DETAIL,
-                       ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT,
-                       SUBMIT, AddDelta, AddPageModel, LinesModel, NodeModel, PlanModel, Prerequisites,
-                       ShortcutPreview)
+from kanamemory.tree_checkbox import tree_checkbox, update_review_checkbox, update_tree_checkbox
+from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE,
+                       NODE_DETAIL, REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER,
+                       SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta, AddPageModel, LinesModel,
+                       NodeModel, PlanModel, Prerequisites, ShortcutPreview)
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
@@ -38,6 +38,7 @@ class Operations(Protocol):
 
     def rows(self, expanded: Collection[Key]) -> tuple[NodeModel, ...]: ...
     def toggle(self, key: Key) -> AddDelta: ...
+    def toggle_review(self, key: Key) -> AddDelta: ...
     def clear(self, *, replan: bool = True) -> AddDelta | None: ...
     def select_next(self, count_text: str, line: str | None = None) -> AddDelta: ...
     def select_entries(self, entry_ids) -> AddDelta: ...
@@ -70,6 +71,7 @@ class AddPage:
         self._on_route = model.on_route
         self._has_header = bool(header_widgets)
         self._has_footer = bool(footer_widgets)
+        self._has_review = bool(model.has_review) or any(row.review_status is not None for row in model.nodes)
         # Display state.
         self.expanded = set(model.expanded)
         self.shortcut_open = self.prerequisites_open = self.route_save_open = False
@@ -79,6 +81,14 @@ class AddPage:
         self.workload = u.label("", size=13, color=u.MUTED)
         self.routes = u.label("", size=13, color=u.MUTED)   # the closure line, mounted on a non-core route only
         self.action = u.button(SUBMIT, self.submit, primary=True)
+        self.tree_header = u.row(
+            u.label(ADD_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_left=4, margin_right=4),
+            u.label(REVIEW_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_right=6),
+            u.label(REVIEW_COLUMN_HINT, size=12, color=u.MUTED, flex=1),
+            align_items="center",
+            margin_top=4,
+            margin_bottom=2,
+        )
         self.tree = u.col()
         self.lines = u.col()     # each line's next section (two-line design)
         self.dependencies = u.col()
@@ -92,6 +102,7 @@ class AddPage:
         self.footer_slot = u.col(*footer_widgets)
         self.route_title = None              # the title field, once the form was opened
         self.node_controls: dict = {}        # key -> (check, description, block, NodeModel), in display order
+        self.review_controls: dict = {}      # key -> review checkbox widget (when review controls are enabled)
         # The tree is filled while detached: mounted per-row additions trigger whole-window layouts.
         self._draw_tree(model.nodes)
         self._draw_plan(model.plan, model.prerequisites)
@@ -100,11 +111,13 @@ class AddPage:
         header = [self.header_slot] if self._has_header else []
         switch = self._switch_widgets()
         routes = [self.routes] if self._on_route else []
+        tree_legend = [self.tree_header] if self._has_review else []
         footer = [self.footer_slot] if self._has_footer else []
         return [*header, *switch, self.summary, *routes, self.workload, self.action, self.lines,
                 u.row(u.button(CLEAR, self.clear, flex=1, compact=True),
                       u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, multiline=True)),
-                self.shortcut, self.dependencies, self.tree, self.route_save, self.route_save_form, *footer]
+                self.shortcut, self.dependencies, *tree_legend, self.tree, self.route_save, self.route_save_form,
+                *footer]
 
     def shown(self) -> dict:
         """The display state the service needs for a rebase or 加入并继续."""
@@ -116,6 +129,22 @@ class AddPage:
         if not self._live():
             return
         delta = self._ops.toggle(key)
+        self._draw_delta(delta)
+        if key in self.node_controls and all(row.key != key for row in delta.nodes):
+            self._draw_row(key)   # the pressed box flipped natively although its state stayed: paint it back
+
+    def tick_review(self, key: Key) -> None:
+        if not self._live():
+            return
+        toggle = getattr(self._ops, "toggle_review", None)
+        if not callable(toggle):
+            return
+        delta = toggle(key)
+        if delta.rejection:
+            self._alert(delta.rejection)
+            if key in self.node_controls:
+                self._draw_row(key)
+            return
         self._draw_delta(delta)
         if key in self.node_controls and all(row.key != key for row in delta.nodes):
             self._draw_row(key)   # the pressed box flipped natively although its state stayed: paint it back
@@ -244,12 +273,24 @@ class AddPage:
 
     def _draw_tree(self, rows: tuple[NodeModel, ...]) -> None:
         self.node_controls = {}
+        self.review_controls = {}
         blocks = [self._row_block(row) for row in rows]
         self.tree.clear()
         self.tree.add(*blocks)
 
     def _row_block(self, row: NodeModel):
-        check = tree_checkbox(u, lambda w, k=row.key: self.tick(k))
+        has_review = row.review_status is not None
+        check = tree_checkbox(
+            u,
+            lambda w, k=row.key: self.tick(k),
+            width=44 if has_review else 48,
+            margin_right=4 if has_review else 6,
+        )
+        review_check = (
+            tree_checkbox(u, lambda w, k=row.key: self.tick_review(k), width=44, margin_right=6)
+            if has_review
+            else None
+        )
         description = u.label("", size=12, color=u.MUTED, margin_bottom=3)
         if row.detail is not None:
             heading = u.button(row.title, lambda w, d=row.detail: self.open_detail(d), multiline=True,
@@ -257,7 +298,10 @@ class AddPage:
         else:
             heading = u.button(("▾ " if row.key in self.expanded else "▸ ") + row.title,
                                lambda w, k=row.key: self.expand(k), multiline=True, margin_bottom=0, start_aligned=True)
-        row_children = [check, u.col(heading, description, flex=1)]
+        row_children = [check]
+        if review_check is not None:
+            row_children.append(review_check)
+        row_children.append(u.col(heading, description, flex=1))
         if row.detail is None and self._on_node_detail is not None:
             row_children.append(
                 u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
@@ -266,11 +310,13 @@ class AddPage:
                       margin_top=4, margin_right=4, margin_left=4 + row.depth * 12, margin_bottom=5,
                       background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
         self.node_controls[row.key] = (check, description, block, row)
+        if review_check is not None:
+            self.review_controls[row.key] = review_check
         self._draw_row(row.key)
         return block
 
     def _draw_row(self, key: Key, row: NodeModel | None = None) -> None:
-        """Project one row model into its checkbox, description and feedback without redundant setters."""
+        """Project one row model into its checkbox(es), description and feedback without redundant setters."""
         check, description, block, shown = self.node_controls[key]
         if row is None:
             row = shown
@@ -282,16 +328,27 @@ class AddPage:
             update_tree_checkbox(check, u, row.state, row.counts(), row.title)
             check._study_render_status = (row.status, row.title)
         check._study_selection_key = key
+        review_check = self.review_controls.get(key)
+        if review_check is not None and row.review_status is not None:
+            if (getattr(review_check, "_study_review_render_status", None) != (row.review_status, row.title)
+                    or bool(review_check.value) != (getattr(review_check, "_study_review_state", None) == "all")
+                    or review_check.enabled != row.review_status.enabled):
+                update_review_checkbox(review_check, u, row.review_status, row.title)
+                review_check._study_review_render_status = (row.review_status, row.title)
+            review_check._study_review_key = key
         if description.text != row.description:
             description.text = row.description
         block._feedback_fragment = row.feedback(key in self.expanded)
 
     def _draw_delta(self, delta: AddDelta) -> None:
-        """Repaint only the drawn rows the delta names, then the plan."""
+        """Repaint only the drawn rows the delta names, then the plan when updated."""
         for row in delta.nodes:
             if row.key in self.node_controls:
                 self._draw_row(row.key, row)
-        self._draw_plan(delta.plan)
+        if delta.plan is not None:
+            self._draw_plan(delta.plan)
+        else:
+            self._draw_feedback()
 
     def _draw_plan(self, plan: PlanModel, prerequisites=_ASK) -> None:
         """``prerequisites``: the line a whole page model brought; a delta asks for it."""

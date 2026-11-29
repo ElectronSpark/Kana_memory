@@ -53,8 +53,9 @@ class KanaDeckLane:
 
     def texts(self, ref: StateRef, question: Mapping[str, object]) -> DeckTexts:
         options = tuple(question.get("options") or ()) if self.mode(ref, question) is DeckAnswerMode.CHOICE else ()
+        audio = str(question.get("audio_text") or "")
         return DeckTexts(prompt=str(question.get("prompt", "")), options=options,
-                         answer=str(question.get("answer", "")), audio_text=str(question.get("audio_text") or ""))
+                         answer=str(question.get("answer", "")), audio_text=audio, result_audio_text=audio)
 
     @staticmethod
     def judge(ref: StateRef, question: Mapping[str, object], answer: str) -> tuple[bool | None, str]:

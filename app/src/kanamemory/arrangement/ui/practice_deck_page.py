@@ -14,7 +14,8 @@ from collections.abc import Callable
 
 import kanamemory.ui_components as u
 from kanamemory.furigana_ui import cells_widget
-from ..display import DECK_ANSWER_PREFIX, DeckEndModel, DeckQuestionModel, DeckResultModel, PracticeResultModel
+from ..display import (DECK_ANSWER_PREFIX, DECK_REORDER_EMPTY, DeckEndModel, DeckQuestionModel, DeckResultModel,
+                       PracticeResultModel, is_prominent_cue)
 from ..model import DeckAnswerMode
 
 
@@ -40,7 +41,12 @@ def _cue_rows(view) -> list:
     N12; question_instruction_ui.instruction_layout, whose captions and sizes it keeps): the cue, then the
     hint as a line under it, or behind 中文提示 when folded. What is visible is decided by the view."""
     text, role, hint, folded = view
-    rows = [u.label(text, size=13, color=u.MUTED, text_role=role)] if text else []
+    if not text:
+        rows = []
+    elif is_prominent_cue(text):
+        rows = [u.label(text, size=15, bold=True, color=u.INK, text_role=role)]
+    else:
+        rows = [u.label(text, size=13, color=u.MUTED, text_role=role)]
     if hint and not folded:
         rows.append(u.label(hint, size=13, color=u.MUTED))
     elif hint:
@@ -79,6 +85,10 @@ class _QuestionForm:
         self._on_play, self._on_leave = on_play, on_leave
         self._self_check = u.col()
         self.field = None
+        self._used: list[int] = []
+        self._block_buttons: list[tuple[int, object]] = []
+        self._reorder_line = None
+        self._undo_button = None
 
     def widgets(self) -> list:
         model = self._model
@@ -90,16 +100,38 @@ class _QuestionForm:
             rows.extend(_cue_rows(model.cue()))
         elif model.task:
             rows.append(u.label(model.task, size=14))
-        # Design 12 N12: the prompt as the ordinary question page draws it (readings, emphasised target);
-        # a view that gives None (or none given): the prompt as a plain label.
-        drawn = model.prompt_view() if model.prompt_view is not None else None
-        rows.extend([u.label(model.prompt, size=22, text_role="study")] if drawn is None else drawn)
+        cued_reorder = model.mode is DeckAnswerMode.REORDER and callable(model.reorder_prompt)
+        if cued_reorder:
+            self._reorder_line = u.label(model.reorder_prompt(()), size=20, text_role="study")
+            rows.append(self._reorder_line)
+        else:
+            # Design 12 N12: the prompt as the ordinary question page draws it (readings, emphasised target);
+            # a view that gives None (or none given): the prompt as a plain label.
+            drawn = model.prompt_view() if model.prompt_view is not None else None
+            rows.extend([u.label(model.prompt, size=22, text_role="study")] if drawn is None else drawn)
         if model.audio_text and self._on_play is not None:
             rows.append(u.button(model.play_caption, lambda widget: self._on_play(model.audio_text)))
         if model.mode is DeckAnswerMode.CHOICE:
             rows.extend(u.button(option, lambda widget, value=option: self._on_answer(value), text_role="study")
                         for option in model.options)
             rows.append(u.button(model.reveal_caption, lambda widget: self._on_reveal()))
+        elif model.mode is DeckAnswerMode.REORDER:
+            labels = dict(model.option_labels)
+            if not cued_reorder:
+                self._reorder_line = u.label(DECK_REORDER_EMPTY, size=20, text_role="ui")
+                rows.append(self._reorder_line)
+            for index, option in enumerate(model.options):
+                if index == model.reorder_cue_index:
+                    continue
+                button = u.button(labels.get(option, option),
+                                  lambda widget, i=index: self._add_block(i), text_role="study")
+                self._block_buttons.append((index, button))
+                rows.append(button)
+            self._undo_button = u.button(model.undo_caption, lambda widget: self._undo_block())
+            self._undo_button.enabled = False
+            rows.extend([self._undo_button,
+                         u.button(model.submit_caption, lambda widget: self._submit_reorder(), primary=True),
+                         u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         elif model.mode is DeckAnswerMode.TEXT:
             self.field = u.toga.TextInput(placeholder=model.input_hint, style=u.text_style(font_size=18, margin_bottom=8))
             rows.extend([self.field,
@@ -110,6 +142,34 @@ class _QuestionForm:
             rows.append(self._self_check)
         rows.append(u.button(model.leave_caption, lambda widget: self._on_leave()))
         return rows
+
+    def _refresh_reorder(self) -> None:
+        model = self._model
+        parts = [model.options[i] for i in self._used]
+        if callable(model.reorder_prompt):
+            self._reorder_line.text = model.reorder_prompt(parts)
+        else:
+            labels = dict(model.option_labels)
+            self._reorder_line.text = "".join(labels.get(part, part) for part in parts) or DECK_REORDER_EMPTY
+        for index, button in self._block_buttons:
+            button.enabled = index not in self._used
+        if self._undo_button is not None:
+            self._undo_button.enabled = bool(self._used)
+
+    def _add_block(self, index: int) -> None:
+        if index in self._used or not 0 <= index < len(self._model.options):
+            return
+        self._used.append(index)
+        self._refresh_reorder()
+
+    def _undo_block(self) -> None:
+        if not self._used:
+            return
+        self._used.pop()
+        self._refresh_reorder()
+
+    def _submit_reorder(self) -> None:
+        self._on_answer("".join(self._model.options[i] for i in self._used))
 
     def _submit(self) -> None:
         self._on_answer(str(self.field.value or ""))
@@ -131,11 +191,17 @@ def deck_question_page(model: DeckQuestionModel, *, on_answer: Callable[[str], o
 
 
 def deck_result_page(model: DeckResultModel, *, on_next: Callable[[], object],
-                     on_leave: Callable[[], object]) -> list:
-    """The result of one deck answer: UI8 result, the answer and its explanation, 下一题 and 结束练习."""
+                     on_leave: Callable[[], object],
+                     on_play: Callable[[str], object] | None = None) -> list:
+    """The result of one deck answer: UI8 result, the answer (with speaker when audio exists) and explanation."""
     rows = practice_result_rows(model.result)
+    speaker = (u.speaker_button(lambda widget=None: on_play(model.audio_text), model.play_caption)
+               if model.audio_text and on_play is not None else None)
     if model.answer_line:
-        rows.append(_answer(model.answer_line, model.answer_cells, size=18))
+        answer = _answer(model.answer_line, model.answer_cells, size=18)
+        rows.append(u.row(answer, speaker) if speaker is not None else answer)
+    elif speaker is not None:
+        rows.append(u.row(speaker))
     if model.explanation:
         rows.append(u.label(model.explanation, size=14, color=u.MUTED))
     if model.next_caption:   # none after the last question when the mode cannot serve more (design 12 N13)

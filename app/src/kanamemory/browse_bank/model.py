@@ -1,0 +1,259 @@
+"""Pure presentation models and constants for read-only question bank & learning records browsing."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+ALL_FAMILIES = "all"
+ALL_KINDS = "全部题型"
+FAMILY_TABS: tuple[tuple[str, str], ...] = (
+    (ALL_FAMILIES, "全部"),
+    ("word", "单词"),
+    ("grammar", "语法"),
+    ("pronunciation", "读音规则"),
+)
+LESSONS_PAGE_SIZE = 20
+QUESTIONS_PAGE_SIZE = 15
+RECORDS_PAGE_SIZE = 15
+HISTORY_PAGE_SIZE = 20
+
+RECORDS_TABS: tuple[tuple[str, str], ...] = (
+    ("course", "课程记录"),
+    ("kana", "假名记录"),
+    ("history", "最近作答"),
+)
+COURSE_STATUS_CHOICES: tuple[str, ...] = ("全部状态", "学习中", "已加入复习", "有暂停", "有待练")
+KANA_STATUS_CHOICES: tuple[str, ...] = ("全部状态", "已到期", "学习中", "复习中", "已暂停", "今日暂缓")
+HISTORY_SOURCE_CHOICES: tuple[str, ...] = ("全部来源", "课程评分", "假名评分", "未评级作答")
+
+INPUT_MODE_LABELS = {
+    "choice": "选择题",
+    "reorder": "词块排序",
+    "text": "输入作答",
+    "free_text": "输入作答",
+    "sentence_production": "整句输入",
+    "multi_cloze": "多空词库",
+    "pitch": "音高作答",
+}
+
+ABILITY_LABELS = {
+    "understanding": "理解",
+    "reading": "读法",
+    "use": "提取与使用",
+    "listening": "听辨理解",
+    "application": "应用",
+}
+
+STAGE_LABELS = {
+    "intro": "初次学习",
+    "guide": "引导练习",
+    "bridge": "待独立练习",
+    "check": "学习中",
+    "done": "已加入复习",
+}
+
+RATING_LABELS = {1: "再学一次", 2: "有些困难", 3: "记住了", 4: "很轻松"}
+
+READ_ONLY_BANK_NOTICE = "只读浏览：查看题库题目、答案与解析，不改变任何学习进度。"
+READ_ONLY_RECORDS_NOTICE = "只读浏览：查看课程记录、假名卡片与作答历史，暂不支持在此修改学习进度。"
+
+
+# --- Question Bank Models ---
+
+
+@dataclass(frozen=True)
+class QuestionBankLessonRow:
+    content_id: str
+    title: str
+    subtitle: str
+    button_text: str
+    study_title_length: int
+    question_count: int
+
+
+@dataclass(frozen=True)
+class QuestionBankLessonsModel:
+    notice: str
+    family: str
+    query: str
+    selected_kind: str
+    kind_choices: tuple[str, ...]
+    count_line: str
+    rows: tuple[QuestionBankLessonRow, ...]
+    empty_text: str | None
+    offset: int
+    has_previous: bool
+    has_next: bool
+    previous_offset: int
+    next_offset: int
+    range_text: str | None
+
+
+@dataclass(frozen=True)
+class QuestionBankQuestionRow:
+    index: int  # 0-based index inside the filtered lesson question list
+    kind: str
+    variant: int
+    button_text: str
+    study_prefix_length: int
+
+
+@dataclass(frozen=True)
+class QuestionBankItemModel:
+    notice: str
+    content_id: str
+    item_title: str
+    item_subtitle: str
+    query: str
+    selected_kind: str
+    kind_choices: tuple[str, ...]
+    summary_line: str
+    rows: tuple[QuestionBankQuestionRow, ...]
+    empty_text: str | None
+    offset: int
+    has_previous: bool
+    has_next: bool
+    previous_offset: int
+    next_offset: int
+    range_text: str | None
+
+
+@dataclass(frozen=True)
+class QuestionBankDetailModel:
+    notice: str
+    content_id: str
+    item_title: str
+    position_line: str
+    meta_line: str
+    prompt_text: str
+    prompt_role: str
+    audio_text: str | None
+    cue_text: str
+    raw_task_note: str | None
+    hint_text: str | None
+    hint_folded_note: str | None
+    gloss_lines: tuple[str, ...]
+    choices: tuple[str, ...]
+    answer_text: str
+    accepted_lines: tuple[str, ...]
+    known_wrong_lines: tuple[str, ...]
+    feedback_text: str | None
+    option_notes_text: str | None
+    has_previous: bool
+    has_next: bool
+    previous_index: int
+    next_index: int
+
+
+# --- Read-Only Learning Records Models ---
+
+
+@dataclass(frozen=True)
+class RecordsBrowseCourseRow:
+    content_id: str
+    title: str
+    subtitle: str
+    summary_line: str
+    button_text: str
+
+
+@dataclass(frozen=True)
+class RecordsBrowseKanaRow:
+    content_id: str
+    title: str
+    subtitle: str
+    summary_line: str
+    button_text: str
+
+
+@dataclass(frozen=True)
+class RecordsBrowseHistoryRow:
+    source_label: str
+    title: str
+    detail_line: str
+    time_line: str
+
+
+@dataclass(frozen=True)
+class RecordsBrowseModel:
+    notice: str
+    summary_line: str
+    kana_summary_line: str
+    active_tab: str
+    query: str
+    status_filter: str
+    filter_choices: tuple[str, ...]
+    count_line: str
+    course_rows: tuple[RecordsBrowseCourseRow, ...]
+    kana_rows: tuple[RecordsBrowseKanaRow, ...]
+    history_rows: tuple[RecordsBrowseHistoryRow, ...]
+    empty_text: str | None
+    offset: int
+    has_previous: bool
+    has_next: bool
+    previous_offset: int
+    next_offset: int
+    range_text: str | None
+
+
+@dataclass(frozen=True)
+class RecordsBrowseAbilityDetail:
+    title_line: str
+    stats_line: str
+    schedule_line: str | None
+    latest_rating_line: str | None
+
+
+@dataclass(frozen=True)
+class RecordsBrowseItemDetailModel:
+    notice: str
+    content_id: str
+    title: str
+    subtitle: str
+    prerequisite_line: str
+    unavailable_note: str | None
+    abilities: tuple[RecordsBrowseAbilityDetail, ...]
+    has_question_bank: bool
+
+
+@dataclass(frozen=True)
+class RecordsBrowseKanaCard:
+    header: str
+    due_line: str
+    counts_line: str
+
+
+@dataclass(frozen=True)
+class RecordsBrowseKanaDetailModel:
+    notice: str
+    content_id: str
+    title: str
+    subtitle: str
+    status_line: str
+    cards: tuple[RecordsBrowseKanaCard, ...]
+    history_lines: tuple[str, ...]
+
+
+# --- Runtime Shell State (non-UI) ---
+
+
+@dataclass
+class QuestionBankState:
+    family: str = ALL_FAMILIES
+    query: str = ""
+    selected_kind: str = ALL_KINDS
+    offset: int = 0
+    item_id: str | None = None
+    item_query: str = ""
+    item_kind: str = ALL_KINDS
+    item_offset: int = 0
+    detail_index: int = 0
+    item_entries: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass
+class RecordsBrowseState:
+    active_tab: str = "course"
+    query: str = ""
+    status_filter: str = COURSE_STATUS_CHOICES[0]
+    offset: int = 0

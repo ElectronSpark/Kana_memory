@@ -17,6 +17,7 @@ REVIEW_FILTER_KEY = "study_review_filter_v1"
 # shape an older app validates; a missing key means 正常 (LineTilt.EVEN).
 LINES_KEY = "study_lines_v1"
 MAX_EXCLUDED = 20   # scopes 暂不复习 can hold (design 12 H9)
+MAX_EXCLUDED_MEMBERS = 20000   # individual member ids paused via study-path tree checkboxes
 VERSION = 1
 
 
@@ -105,10 +106,16 @@ def lines_value(tilt: LineTilt) -> dict:
 def validate_review_filter(value) -> dict:
     """Return a clean copy of a stored review filter (design 12 H8, H9) or raise ValueError.
 
-    {"version": 1, "only": bool, "excluded": [{"kind", "id"}, ...]}: at most
-    MAX_EXCLUDED scopes of the focus scope's kinds, no scope twice.
+    {"version": 1, "only": bool, "excluded": [{"kind", "id"}, ...]} with
+    optional "excluded_members": [str, ...] (omitted when empty for backward
+    compatibility with v1 readers): at most MAX_EXCLUDED scopes and
+    MAX_EXCLUDED_MEMBERS member ids, no duplicates.
     """
-    _version(value, {"version", "only", "excluded"}, "study review filter")
+    required = {"version", "only", "excluded"}
+    if not isinstance(value, dict) or not required.issubset(value) or not set(value).issubset(required | {"excluded_members"}):
+        raise ValueError("Invalid study review filter")
+    if type(value["version"]) is not int or value["version"] != VERSION:
+        raise ValueError("Unsupported study review filter version")
     if type(value["only"]) is not bool:
         raise ValueError("Invalid review filter switch")
     excluded = value["excluded"]
@@ -122,7 +129,22 @@ def validate_review_filter(value) -> dict:
             raise ValueError("A paused scope is listed twice")
         seen.add(identity)
         clean.append(item)
-    return {"version": VERSION, "only": value["only"], "excluded": clean}
+    result = {"version": VERSION, "only": value["only"], "excluded": clean}
+    if "excluded_members" in value:
+        raw_members = value["excluded_members"]
+        if not isinstance(raw_members, list) or len(raw_members) > MAX_EXCLUDED_MEMBERS:
+            raise ValueError("Invalid paused members")
+        members, seen_members = [], set()
+        for member in raw_members:
+            if not isinstance(member, str) or not 1 <= len(member) <= 1024:
+                raise ValueError("Invalid paused member")
+            if member in seen_members:
+                raise ValueError("A paused member is listed twice")
+            seen_members.add(member)
+            members.append(member)
+        if members:
+            result["excluded_members"] = members
+    return result
 
 
 def review_filter_of(value) -> ReviewFilterSetting:
@@ -130,9 +152,16 @@ def review_filter_of(value) -> ReviewFilterSetting:
     if value is None:
         return ReviewFilterSetting()
     clean = validate_review_filter(value)
-    return ReviewFilterSetting(clean["only"], tuple(FocusScope(item["kind"], item["id"]) for item in clean["excluded"]))
+    return ReviewFilterSetting(
+        clean["only"],
+        tuple(FocusScope(item["kind"], item["id"]) for item in clean["excluded"]),
+        tuple(clean.get("excluded_members", ())),
+    )
 
 
 def review_filter_value(setting: ReviewFilterSetting) -> dict:
-    return {"version": VERSION, "only": bool(setting.only),
-            "excluded": [{"kind": scope.kind, "id": scope.id} for scope in setting.excluded]}
+    value = {"version": VERSION, "only": bool(setting.only),
+             "excluded": [{"kind": scope.kind, "id": scope.id} for scope in setting.excluded]}
+    if setting.excluded_members:
+        value["excluded_members"] = list(setting.excluded_members)
+    return value

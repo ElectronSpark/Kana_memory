@@ -70,12 +70,12 @@ class AddShowing(NamedTuple):
     page: AddPage
 
 
-def focus_models(app, *scopes, known_resolves=None):
+def focus_models(app, *scopes, known_resolves=None, include_pause=True):
     """display.FocusButtonModel (or None) for each FocusScope a page shows, one settings read (design 12 UI6)."""
     from .study_path_runtime import StudyPathRuntimeMixin
 
     return StudyPathRuntimeMixin.study_arrangement(app).presenter.focus_buttons(
-        scopes, known_resolves=known_resolves
+        scopes, known_resolves=known_resolves, include_pause=include_pause
     )
 
 
@@ -243,34 +243,27 @@ class StudyPathUIMixin:
         from .arrangement.model import FocusScope
 
         route_list_widgets = self._path_route_list(service, shown)
-        others = other_route_rows(service, shown) if not overview.get("next_section") else ()
-        can_continue = self._unified_can_continue(overview, plan)
-        next_widgets = self._path_next_controls(
-            overview,
-            route_id=shown,
-            others=others,
-            include_open_route=False,
-            can_continue=can_continue,
-            service=service,
-        )
+        can_continue = self._unified_can_continue(overview, plan) or not overview.get("next_section")
         scope = FocusScope("route", shown)
         route_resolves = (
             callable(getattr(service, "route_set", None))
             and shown in service.route_set()
             and bool(service.route_state(shown)["enabled"])
         )
+        # Top of the unified 学习路线 page keeps only 设为重点 / 取消重点; review pausing lives in the tree checkboxes.
         focus_widgets = focus_controls(
             self,
-            focus_models(self, scope, known_resolves={scope: route_resolves})[0],
+            focus_models(self, scope, known_resolves={scope: route_resolves}, include_pause=False)[0],
             lambda: self._refresh_study_path_header(shown),
         )
         queue_widgets = self.study_queue_controls() if callable(getattr(self, "study_queue_controls", None)) else ()
         return route_list_widgets, _pages.build_route_header(
             notice=notice,
             route_list_widgets=route_list_widgets,
-            next_widgets=next_widgets,
             focus_widgets=focus_widgets,
             queue_widgets=queue_widgets,
+            can_continue=can_continue,
+            on_continue=self.continue_study_path,
         )
 
     def _refresh_study_path_header(self, shown, *, plan=None):

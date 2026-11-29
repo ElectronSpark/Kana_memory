@@ -258,7 +258,7 @@ def test_choice_and_text_kinds_have_their_family_hooks():
 
 def test_family_cues_keep_their_instruction_roles():
     from kanamemory import question_presentation as qp
-    ui_cues = {"意味 · 中文 / English"}  # Historical: a Chinese/English answer, not study text.
+    ui_cues = {"意味 · 中文 / English", "改错 · 写出完整句子"}  # Chinese/English cues, not study text.
     assert {cue for kind in REGISTRY.kinds() if REGISTRY.get(kind).presenter
             for cue in REGISTRY.get(kind).presenter.ui_cues} == ui_cues
     for kind in REGISTRY.kinds():
@@ -345,7 +345,7 @@ FROZEN_HOOKS = {
     "grammar_cloze": {"builder", "presenter", "input_mode_policy"},
     "grammar_transform": {"builder", "input_mode_policy"},
     "grammar_reorder": {"builder", "presenter", "input_mode_policy"},
-    "targeted_correction": {"builder", "input_mode_policy"},
+    "targeted_correction": {"builder", "presenter", "input_mode_policy"},
     "controlled_sentence_production": {"builder", "presenter", "input_mode_policy"},
     "pronunciation_rule": {"snapshot_finisher"}, "pronunciation_application": {"snapshot_finisher"},
     "vocab_audio_word": {"template_provider", "presenter"},

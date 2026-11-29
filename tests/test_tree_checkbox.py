@@ -115,3 +115,24 @@ def test_parent_tree_indicator_includes_enrolled_children_without_selecting_them
     assert checkbox.value is checked and checkbox.enabled is enabled
     checkbox._impl.native.setMixed.assert_called_once_with(visual == "partial")
     assert not received
+
+
+@pytest.mark.parametrize("reviewable,reviewed,visual,checked,enabled,desc", [
+    (3, 3, "all", True, True, "参与复习，测试组"),
+    (3, 1, "partial", False, True, "部分暂不复习，测试组"),
+    (3, 0, "none", False, True, "暂不复习，测试组"),
+    (0, 0, "empty", False, False, "无需复习，测试组"),
+])
+def test_review_tree_checkbox_states_do_not_trigger_callbacks(reviewable, reviewed, visual, checked, enabled, desc):
+    from kanamemory.study_path_selection import NodeReviewStatus
+    from kanamemory.tree_checkbox import update_review_checkbox
+
+    received = []
+    checkbox = EagerCheckbox(lambda widget: received.append(widget.value))
+    status = NodeReviewStatus(total_count=max(reviewable, 1), reviewable_count=reviewable, reviewed_count=reviewed)
+    update_review_checkbox(checkbox, SimpleNamespace(current_platform="android"), status, "测试组")
+    assert checkbox._study_review_state == visual
+    assert checkbox.value is checked and checkbox.enabled is enabled
+    checkbox._impl.native.setMixed.assert_called_once_with(visual == "partial")
+    checkbox._impl.native.setContentDescription.assert_called_once_with(desc)
+    assert not received

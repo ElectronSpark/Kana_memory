@@ -90,6 +90,8 @@ DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references"
                 "item_examples", "example_detail", "example_sources", "example_picker", "example_editor", "example_library", "example_exchange",
                 "lexical_example_detail", "lexical_example_sources", "lexical_example_library",
                 "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
+                "question_bank_lessons", "question_bank_item", "question_bank_detail",
+                "records_browse", "records_browse_item_detail", "records_browse_kana_detail",
                 "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_share_inbox"}
 REPORT_PAGES = {"report_editor", "report_list", "report_detail", "feedback_analysis", "feedback_batch"}
 QUESTION_PAGES = {"question", "word_question", "ink_question"}
@@ -3160,6 +3162,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         and ``flow`` (leave, finish, before_next): extra practice's own
         (extra_practice_runtime).
         """
+        from .answer_autoplay import autoplay_answer, autoplay_prompt
         from .arrangement.services import DeckPresenter
         from .arrangement.ui.practice_deck_flow import DeckFlow
         from .domain import utc_now
@@ -3190,7 +3193,28 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             from .diagnostic_events import record_error
             record_error("practice_rating", "read", exc)
 
+        def deck_autoplay_prompt(text, key):
+            platform = getattr(self, "platform", None)
+            player = getattr(platform, "play", None)
+            if not callable(player):
+                return False
+            token = self._page_token
+
+            async def play():
+                if token != self._page_token or self.page != "practice_deck":
+                    return
+                await player(text)
+
+            return autoplay_prompt(self, key, play, heard=lambda: False)
+
+        def deck_autoplay_answer(text, key):
+            if not callable(getattr(getattr(self, "platform", None), "play", None)):
+                return False
+            return autoplay_answer(self, text, key)
+
         flow.setdefault("leave", lambda: self.show_question())
+        flow.setdefault("autoplay_prompt", deck_autoplay_prompt)
+        flow.setdefault("autoplay_answer", deck_autoplay_answer)
         return DeckFlow(deck, presenter or DeckPresenter(), show=show, failed=failed, unreadable=unreadable,
                         speak=self.speak_text, now=utc_now, **flow).start()
 

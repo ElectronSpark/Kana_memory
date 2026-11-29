@@ -101,15 +101,17 @@ class _OrientationForm:
 def orientation_page(model: OrientationModel, *, on_confirm: Callable[..., object],
                      focus: FocusModel | None = None, on_choose: Callable[[Orientation], object] | None = None,
                      on_only: Callable[[bool], object] | None = None, on_restore: Callable[..., object] | None = None,
-                     on_pause_add: Callable[[], object] | None = None) -> list:
+                     on_pause_add: Callable[[], object] | None = None,
+                     on_restore_members: Callable[[], object] | None = None) -> list:
     """The screen's widgets: the two orientation cards, the depth choice with its D2 sentence, the focus part
     when ``focus`` is given, 确定.
 
     on_choose(mode): a card's button (stores the orientation at once). on_confirm(orientation, depth) without
     ``focus``; on_confirm(orientation, depth, picked_focus) with it; ``orientation`` is the stored one or None.
-    on_only(on) / on_restore(scope) / on_pause_add(): the focus part's 只做范围内 pair and 暂不复习 section (design 12
-    H8, H9), each stored at once by the caller; without them those parts are not drawn.
+    on_only(on) / on_restore(scope) / on_pause_add() / on_restore_members(): the focus part's 只做范围内 pair
+    and 暂不复习 section (design 12 H8, H9), each stored at once by the caller; without them those parts are not drawn.
     """
     actions = {name: value for name, value in (("on_only", on_only), ("on_restore", on_restore),
-                                                ("on_pause_add", on_pause_add)) if value is not None}
+                                                ("on_pause_add", on_pause_add),
+                                                ("on_restore_members", on_restore_members)) if value is not None}
     return _OrientationForm(model, on_confirm, focus, on_choose, actions).widgets()

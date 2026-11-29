@@ -92,3 +92,69 @@ def proposed_blocks(choices, draft, index=None):
         used.append(index)
     parts = [choices[i] for i in used]
     return {**deepcopy(draft), "used": used, "parts": parts, "answer": "".join(parts)}
+
+
+_REORDER_BLANK = re.compile(r"＿{2,}|_{2,}")
+
+
+def reorder_cue_index(question) -> int | None:
+    """Index in ``choices`` of the first block already printed in a cued reorder prompt, else None.
+
+    Matches learning_questions.reorder_cue without mutating the question or changing grading:
+    only when the text before the first blank is one of the blocks and there is one blank per
+    remaining block. Duplicate block text hides only one occurrence (the first).
+    """
+    if not isinstance(question, dict) or question.get("input_mode") != "reorder":
+        return None
+    prompt, choices = question.get("prompt"), question.get("choices")
+    if not isinstance(prompt, str) or not isinstance(choices, (list, tuple)):
+        return None
+    blanks = _REORDER_BLANK.findall(prompt)
+    head = _REORDER_BLANK.split(prompt, maxsplit=1)[0].strip() if blanks else ""
+    if not head or len(blanks) != len(choices) - 1:
+        return None
+    for index, block in enumerate(choices):
+        if block == head:
+            return index
+    return None
+
+
+def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:
+    """Prompt with chosen reorder blocks filled left-to-right into blank slots, or "" when non-cued.
+
+    Display only. Old drafts that already started by selecting the cued first block do not
+    duplicate that cue into the first blank slot; undo and draft restore stay consistent.
+    """
+    cue_idx = reorder_cue_index(question)
+    if cue_idx is None:
+        return ""
+    prompt = question["prompt"]
+    choices = question["choices"]
+    cue = choices[cue_idx]
+    label_map = labels if isinstance(labels, dict) else {}
+    blanks = list(_REORDER_BLANK.finditer(prompt))
+    placed = list(parts or ())
+    if used is not None and used and used[0] == cue_idx and placed:
+        placed = placed[1:]
+    elif used is None and len(placed) > len(blanks) and placed[0] == cue:
+        placed = placed[1:]
+    pieces = []
+    prefix = prompt[:blanks[0].start()]
+    shown_cue = label_map.get(cue, cue)
+    if shown_cue != cue and cue in prefix:
+        prefix = prefix.replace(cue, shown_cue, 1)
+    pieces.append(prefix)
+    pos = blanks[0].start()
+    for slot_index, match in enumerate(blanks):
+        pieces.append(prompt[pos:match.start()])
+        if slot_index < len(placed):
+            part = placed[slot_index]
+            pieces.append(label_map.get(part, part))
+        else:
+            pieces.append(match.group())
+        pos = match.end()
+    pieces.append(prompt[pos:])
+    if len(placed) > len(blanks):
+        extra = " ".join(label_map.get(part, part) for part in placed[len(blanks):])
+        pieces.append(" " + extra)
+    return "".join(pieces)

@@ -169,12 +169,15 @@ def build_progress_page(
     event_row_builder: Callable[[str, str], Any],
     on_open_course_records: Callable[..., Any],
     on_open_cards: Callable[..., Any],
+    on_open_records_browse: Callable[..., Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
     if model.has_course_store:
         children.extend(progress_rows)
         children.append(heading_builder(model.course_heading))
         children.append(u.button(model.course_button_text, on_open_course_records))
+    if on_open_records_browse is not None:
+        children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
     children.extend(
         [
             heading_builder(model.kana_heading),

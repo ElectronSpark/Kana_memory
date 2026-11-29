@@ -55,6 +55,25 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
     return True, result["text"]
 
 
+def _input_placeholder(question, *, native: bool, romaji: bool = False, group: str | None = None) -> str:
+    """Placeholder text for the answer field; targeted_correction reminds learners to enter a full sentence."""
+    if isinstance(question, dict) and question.get("kind") == "targeted_correction":
+        if group == "罗马音":
+            return "输入修改后的完整句子（罗马音）"
+        if group == "ABC":
+            return "用系统键盘输入修改后的完整句子"
+        if native:
+            return "用下方按键输入修改后的完整句子"
+        return "输入修改后的完整句子（罗马音或假名）" if romaji else "输入修改后的完整句子"
+    if group == "罗马音":
+        return "输入罗马音，例如 a・ka・sa"
+    if group == "ABC":
+        return "用系统键盘输入假名或汉字"
+    if native:
+        return "用下方按键作答"
+    return "输入罗马音或假名，例如 a・ka・sa" if romaji else "输入答案"
+
+
 def answer_controls(u, question, value, changed, active, *, system_japanese=False):
     """Return a normal value-bearing field and its small native control tree.
 
@@ -70,7 +89,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     if romaji and (not (value or "").strip() or reading_input_conversion(question, value) is not None):
         state["group"] = "罗马音"
     field = configure_text_role(u.toga.TextInput(value=value, readonly=native,
-        placeholder="用下方按键作答" if native else "输入答案",
+        placeholder=_input_placeholder(question, native=native),
         style=u.text_style(font_size=18, margin_bottom=8)), learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
@@ -121,7 +140,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     field.on_change = on_change
     if not native:
         if romaji:
-            field.placeholder = "输入罗马音或假名，例如 a・ka・sa"
+            field.placeholder = _input_placeholder(question, native=False, romaji=True)
             refresh_preview()
         return field, [field, preview, pending] if romaji else [field]
     keyboard = u.col()
@@ -144,8 +163,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         keyboard.clear()
         group = state["group"]
         field.readonly = group not in {"ABC", "罗马音"}
-        field.placeholder = {"罗马音": "输入罗马音，例如 a・ka・sa",
-                             "ABC": "用系统键盘输入假名或汉字"}.get(group, "用下方按键作答")
+        field.placeholder = _input_placeholder(question, native=True, group=group)
         refresh_preview()
         # Typing modes have no keys: a reserved key area would only push Submit
         # further from the system keyboard. Pack display="none" keeps the space.

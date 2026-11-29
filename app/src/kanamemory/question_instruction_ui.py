@@ -1,5 +1,5 @@
 """The short cue above a question's controls, with its Chinese hint under it."""
-from .question_presentation import question_presentation
+from .question_presentation import prominent_instruction, question_presentation
 
 SHOW_HINT, HIDE_HINT = "中文提示", "收起提示"
 
@@ -32,7 +32,10 @@ def instruction_layout(ui, view):
     text, role, hint, folded = view
     children = []
     if text:
-        children.append(ui.label(text, size=13, color=ui.MUTED, text_role=role))
+        if prominent_instruction(text):
+            children.append(ui.label(text, size=15, bold=True, color=ui.INK, text_role=role))
+        else:
+            children.append(ui.label(text, size=13, color=ui.MUTED, text_role=role))
     if hint and not folded:
         children.append(ui.label(hint, size=13, color=ui.MUTED))
     elif hint:

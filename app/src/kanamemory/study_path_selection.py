@@ -37,6 +37,47 @@ class NodeSelectionStatus:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class NodeReviewStatus:
+    """Immutable review-participation status for one tree node (independent of enrollment selection)."""
+
+    total_count: int
+    reviewable_count: int
+    reviewed_count: int
+
+    @property
+    def state(self) -> SelectionState:
+        if not self.reviewed_count:
+            return "none"
+        return "all" if self.reviewed_count == self.reviewable_count else "partial"
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.reviewable_count)
+
+    @property
+    def paused_count(self) -> int:
+        return self.reviewable_count - self.reviewed_count
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "total_count": self.total_count,
+            "reviewable_count": self.reviewable_count,
+            "reviewed_count": self.reviewed_count,
+            "paused_count": self.paused_count,
+        }
+
+
+def entry_review_member(entry) -> str | None:
+    """The ReviewFilter member id of a study-path entry (None for reading-only references)."""
+    kind = entry.get("kind")
+    if kind == "learning":
+        return entry.get("content_id")
+    if kind == "kana":
+        return entry.get("id")
+    return None
+
+
 _LEVELS = ("stages", "units", "sections", "entries")
 
 
@@ -190,3 +231,76 @@ class StudyPathSelection:
     def clear(self):
         self._selected.clear()
         return self.selected_entry_ids
+
+
+class StudyPathReviewSelection:
+    """Pure hierarchical review-participation view over a route overview, independent of enrollment.
+
+    Follows the same leaf-owned tri-state rules as StudyPathSelection:
+    - checked (``all``): every reviewable descendant participates in review;
+    - mixed (``partial``): some participate and some are paused;
+    - unchecked (``none``): all reviewable descendants are paused;
+    - toggling ``all`` pauses all reviewable descendants; toggling ``none`` or
+      ``partial`` restores all reviewable descendants.
+    """
+
+    def __init__(self, overview, paused_members=()):
+        self._paused: set[str] = set()
+        self._descendant_total: dict[NodeKey, int] = {}
+        self._descendant_members: dict[NodeKey, tuple[str, ...]] = {}
+        self.refresh(overview, paused_members)
+
+    def refresh(self, overview, paused_members=()):
+        totals: dict[NodeKey, int] = {}
+        members: dict[NodeKey, tuple[str, ...]] = {}
+
+        def visit(kind, value):
+            key = (kind, value["id"])
+            if kind == "entry":
+                member = entry_review_member(value)
+                totals[key] = 1
+                members[key] = (member,) if member else ()
+                return 1, members[key]
+            child_kind, field = {
+                "stage": ("unit", "units"),
+                "unit": ("section", "sections"),
+                "section": ("entry", "entries"),
+            }[kind]
+            total = 0
+            found: list[str] = []
+            for child in value[field]:
+                child_total, child_members = visit(child_kind, child)
+                total += child_total
+                found.extend(child_members)
+            totals[key] = total
+            members[key] = tuple(found)
+            return total, members[key]
+
+        for stage in overview["stages"]:
+            visit("stage", stage)
+        self._descendant_total = totals
+        self._descendant_members = members
+        self._paused = set(paused_members)
+
+    def set_paused(self, paused_members) -> None:
+        self._paused = set(paused_members)
+
+    def node_status(self, key: NodeKey) -> NodeReviewStatus:
+        members = self._descendant_members[key]
+        reviewed = sum(member not in self._paused for member in members)
+        return NodeReviewStatus(
+            total_count=self._descendant_total[key],
+            reviewable_count=len(members),
+            reviewed_count=reviewed,
+        )
+
+    def state(self, key: NodeKey) -> SelectionState:
+        return self.node_status(key).state
+
+    def toggle_plan(self, key: NodeKey) -> tuple[tuple[str, ...], bool]:
+        """Return ``(member_ids, paused)`` to apply when toggling ``key``."""
+        status = self.node_status(key)
+        if not status.reviewable_count:
+            return (), False
+        should_review = status.state != "all"
+        return tuple(dict.fromkeys(self._descendant_members[key])), not should_review

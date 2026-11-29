@@ -39,11 +39,15 @@ class DeckPresenter:
         """The question page; ``pending`` is the number of items still waiting behind it."""
         texts = card.texts
         progress = f"第 {card.number} 题" + (f" · 还有 {pending} 题" if pending else " · 最后一题")
+        with_options = card.mode in (DeckAnswerMode.CHOICE, DeckAnswerMode.REORDER)
         return DeckQuestionModel(
             header=self._header, progress=progress, prompt=texts.prompt, mode=card.mode, task=texts.task,
             cue=texts.cue, prompt_view=texts.prompt_view,
             note=self._note if card.number == 1 else "",
-            options=texts.options if card.mode is DeckAnswerMode.CHOICE else (),
+            options=texts.options if with_options else (),
+            option_labels=texts.option_labels if card.mode is DeckAnswerMode.REORDER else (),
+            reorder_cue_index=texts.reorder_cue_index if card.mode is DeckAnswerMode.REORDER else None,
+            reorder_prompt=texts.reorder_prompt if card.mode is DeckAnswerMode.REORDER else None,
             audio_text=texts.audio_text,
             answer=_answer_line(texts.answer) if card.mode is DeckAnswerMode.SELF_CHECK else "",
             answer_cells=texts.answer_cells if card.mode is DeckAnswerMode.SELF_CHECK else None,
@@ -57,17 +61,21 @@ class DeckPresenter:
         """
         texts = outcome.card.texts
         scored = outcome.correct is not None
+        picked = outcome.answered_text if outcome.correct is False and outcome.answered_text else None
+        explanation = ((texts.explanation_for(picked) if callable(texts.explanation_for) else texts.explanation)
+                       if scored else "")
+        audio_text = texts.result_audio_text if scored else ""
         if scored and last:
             return DeckResultModel(header=self._header, result=practice_result(outcome.correct, outcome.effect,
                                                                                 outcome.message),
                                    answer_line=_answer_line(texts.answer), answer_cells=texts.answer_cells,
-                                   explanation=texts.explanation, scored=True, leave_caption=self._leave,
-                                   next_caption=self._last if more else None)
+                                   explanation=explanation, audio_text=audio_text, scored=True,
+                                   leave_caption=self._leave, next_caption=self._last if more else None)
         return DeckResultModel(header=self._header, result=practice_result(outcome.correct, outcome.effect,
                                                                             outcome.message),
                                answer_line=_answer_line(texts.answer) if scored else "",
                                answer_cells=texts.answer_cells if scored else None,
-                               explanation=texts.explanation if scored else "",
+                               explanation=explanation, audio_text=audio_text,
                                scored=scored, leave_caption=self._leave,
                                **({} if scored else {"next_caption": ASK_AGAIN}))
 

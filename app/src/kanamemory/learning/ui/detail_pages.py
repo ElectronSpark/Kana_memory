@@ -32,6 +32,7 @@ def build_detail_page(
     on_enroll: Callable[[Any], Any],
     on_open_diagnostic: Callable[[Any], Any],
     on_open_references: Callable[[Any], Any],
+    on_open_question_bank: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [
         u.label(model.item["title"], size=25, bold=True, color=u.GREEN, text_role=model.title_role),
@@ -56,6 +57,8 @@ def build_detail_page(
         children.append(u.button(model.action_label, on_enroll, primary=True))
     if model.enrolled:
         children.append(u.button("检查掌握情况", on_open_diagnostic, compact=True))
+    if on_open_question_bank is not None:
+        children.append(u.button("查看本课题库（只读）", on_open_question_bank, compact=True))
     children.append(u.button("资料", on_open_references, compact=True))
     return tuple(children)
 

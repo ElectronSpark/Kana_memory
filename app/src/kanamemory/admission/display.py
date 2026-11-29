@@ -14,11 +14,15 @@ from dataclasses import dataclass, replace
 
 from ..study_lines import SUGGEST_MARK, RouteLines, counts_text
 from ..study_path_display import SECTION_STATES, path_display_snapshot
-from ..study_path_selection import NodeKey, NodeSelectionStatus
+from ..study_path_selection import NodeKey, NodeReviewStatus, NodeSelectionStatus
 
 # Fixed wording of the page.
 PAGE_TITLE = "学习路线"
 NODE_DETAIL = "详情"
+ADD_COLUMN_LABEL = "加入"
+REVIEW_COLUMN_LABEL = "复习"
+REVIEW_COLUMN_HINT = "右侧勾选参与复习，取消即暂不复习（立即生效）"
+REVIEW_SAVE_FAILED = "未能保存复习设置，请重试。"
 SUBMIT = "加入并继续"
 CLEAR = "清空选择"
 SHORTCUT = "按顺序选多节"
@@ -87,23 +91,46 @@ class NodeModel:
     snapshot: Mapping[str, object]  # the node's path_display_snapshot fields (read only), for its feedback fragment
     detail: tuple[str, str] | None = None   # an entry's detail page: ("kana" | "learning", content id)
     study_text: bool = False        # an entry title in Japanese study type (kana, reference, word)
+    review_status: NodeReviewStatus | None = None
+    base_description: str = ""
 
     @classmethod
-    def of(cls, key: NodeKey, value: Mapping, depth: int, status: NodeSelectionStatus) -> NodeModel:
+    def of(
+        cls,
+        key: NodeKey,
+        value: Mapping,
+        depth: int,
+        status: NodeSelectionStatus,
+        review_status: NodeReviewStatus | None = None,
+    ) -> NodeModel:
         title = value.get("title") or value.get("label") or UNTITLED
         detail, study_text = None, False
         if key[0] == "entry":
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
             study_text = value.get("kind") in {"kana", "reference"} or value.get("family") == "word"
+        base = node_description(key, value, status.counts())
+        description = with_review_description(key, base, review_status)
         # Not copied here: feedback() deep-copies it at every draw, so each fragment is still its own copy (as
         # before the move). The values stay the selection's overview copy's, unchanged after its refresh().
-        return cls(key, depth, title, status, node_description(key, value, status.counts()),
-                   path_display_snapshot(value, "study_path_" + key[0], copy=False), detail, study_text)
+        return cls(key, depth, title, status, description,
+                   path_display_snapshot(value, "study_path_" + key[0], copy=False), detail, study_text,
+                   review_status, base)
 
-    def with_status(self, status: NodeSelectionStatus) -> NodeModel:
-        """The same row after the selection changed (an entry's description does not depend on it)."""
-        description = self.description if self.key[0] == "entry" else group_description(status.counts())
-        return replace(self, status=status, description=description)
+    def with_status(
+        self,
+        status: NodeSelectionStatus,
+        review_status: NodeReviewStatus | None = None,
+    ) -> NodeModel:
+        """The same row after the selection or review state changed."""
+        resolved_review = self.review_status if review_status is None else review_status
+        base = (self.base_description or self.description) if self.key[0] == "entry" else group_description(status.counts())
+        return replace(
+            self,
+            status=status,
+            review_status=resolved_review,
+            base_description=base,
+            description=with_review_description(self.key, base, resolved_review),
+        )
 
     @property
     def state(self) -> str:
@@ -120,9 +147,22 @@ class NodeModel:
     def feedback(self, expanded: bool) -> dict:
         """The row's feedback fragment (kind study_path_selection_node)."""
         # A copy: the fragment hangs on a widget and must not share a dict with this model.
-        return {"kind": "study_path_selection_node", "node_key": list(self.key),
-                "path_snapshot": deepcopy(self.snapshot),
-                "selection_state": self.state, "counts": self.counts(), "expanded": expanded}
+        fragment = {"kind": "study_path_selection_node", "node_key": list(self.key),
+                    "path_snapshot": deepcopy(self.snapshot),
+                    "selection_state": self.state, "counts": self.counts(), "expanded": expanded}
+        if self.review_status is not None:
+            fragment["review_state"] = self.review_status.state if self.review_status.enabled else "empty"
+            fragment["review_counts"] = self.review_status.counts()
+        return fragment
+
+
+def with_review_description(key: NodeKey, base: str, review_status: NodeReviewStatus | None) -> str:
+    """Append a concise paused-review indicator only when at least one item under the node is paused."""
+    if review_status is None or not review_status.paused_count:
+        return base
+    if key[0] == "entry" or review_status.reviewed_count == 0:
+        return base + " · 暂不复习"
+    return base + f" · 暂不复习 {review_status.paused_count} 项"
 
 
 def node_description(key: NodeKey, value: Mapping, counts: Mapping[str, int]) -> str:
@@ -155,7 +195,7 @@ def tree_nodes(overview: Mapping) -> Iterator[tuple[NodeKey, Mapping, int]]:
                     yield ("entry", entry["id"]), entry, 3
 
 
-def visible_rows(selection, expanded) -> tuple[NodeModel, ...]:
+def visible_rows(selection, expanded, review=None) -> tuple[NodeModel, ...]:
     """The rows whose ancestors are all expanded, in tree order (``selection``: a StudyPathSelection)."""
     rows, parents = [], []
     for key, value, depth in tree_nodes(selection.overview):
@@ -163,7 +203,8 @@ def visible_rows(selection, expanded) -> tuple[NodeModel, ...]:
         visible = all(parent in expanded for parent in parents)
         parents.append(key)
         if visible:
-            rows.append(NodeModel.of(key, value, depth, selection.node_status(key)))
+            review_status = None if review is None else review.node_status(key)
+            rows.append(NodeModel.of(key, value, depth, selection.node_status(key), review_status))
     return tuple(rows)
 
 
@@ -375,3 +416,4 @@ class AddPageModel:
     # The prerequisites line of ``plan`` (None after a failed plan), read with the page: a rebase before
     # 加入并继续 reads the titles before the enrollment is written, as the page always did.
     prerequisites: Prerequisites | None = None
+    has_review: bool = False

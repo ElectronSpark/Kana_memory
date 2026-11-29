@@ -1,0 +1,452 @@
+"""Pure C4 widget builders for read-only question bank & learning records pages.
+
+Strictly read-only UI: no enroll, pause, resume, bury, reset, or rating buttons.
+Zero store access, zero app state, zero private storage access.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import kanamemory.ui_components as u
+from kanamemory.typography import configure_study_ranges
+
+from ..model import (
+    FAMILY_TABS,
+    RECORDS_TABS,
+    QuestionBankDetailModel,
+    QuestionBankItemModel,
+    QuestionBankLessonsModel,
+    RecordsBrowseItemDetailModel,
+    RecordsBrowseKanaDetailModel,
+    RecordsBrowseModel,
+)
+
+
+@dataclass(frozen=True)
+class QuestionBankFilterHandles:
+    children: tuple[Any, ...]
+    query_control: Any
+    kind_control: Any
+
+
+@dataclass(frozen=True)
+class RecordsBrowseHandles:
+    children: tuple[Any, ...]
+    query_control: Any
+    filter_control: Any
+
+
+def _pagination_rows(
+    *,
+    range_text: str | None,
+    has_previous: bool,
+    has_next: bool,
+    previous_offset: int,
+    next_offset: int,
+    on_move: Callable[[int], Any],
+) -> list[Any]:
+    if not range_text and not has_previous and not has_next:
+        return []
+    prev_btn = u.button("上一页", lambda _w, off=previous_offset: on_move(off), compact=True, flex=1, margin_right=6)
+    next_btn = u.button("下一页", lambda _w, off=next_offset: on_move(off), compact=True, flex=1)
+    prev_btn.enabled = has_previous
+    next_btn.enabled = has_next
+    rows: list[Any] = []
+    if range_text:
+        rows.append(u.label(range_text, size=12, color=u.MUTED))
+    rows.append(u.row(prev_btn, next_btn))
+    return rows
+
+
+# ------------------------------------------------------------------ Question Bank Pages
+
+
+def build_question_bank_lessons_page(
+    model: QuestionBankLessonsModel,
+    *,
+    on_select_family: Callable[[str], Any],
+    on_filter: Callable[[str, str], Any],
+    on_open_lesson: Callable[[str], Any],
+    on_page_move: Callable[[int], Any],
+) -> QuestionBankFilterHandles:
+    children: list[Any] = [u.label(model.notice, size=12, color=u.MUTED)]
+
+    tab_btns = [
+        u.button(
+            caption,
+            lambda _w, fam=fam: on_select_family(fam),
+            flex=1,
+            compact=True,
+            selected=model.family == fam,
+        )
+        for fam, caption in FAMILY_TABS
+    ]
+    children.append(u.row(*tab_btns[:2]))
+    children.append(u.row(*tab_btns[2:]))
+
+    query_input = u.toga.TextInput(
+        value=model.query,
+        placeholder="搜索课程名、读法、释义",
+        style=u.Pack(margin_bottom=6),
+    )
+    kind_picker = u.selection(
+        items=list(model.kind_choices),
+        value=model.selected_kind,
+        style=u.Pack(margin_bottom=8),
+    )
+
+    def trigger(_w: Any = None) -> None:
+        on_filter(query_input.value or "", str(kind_picker.value or model.selected_kind))
+
+    query_input.on_confirm = trigger
+    kind_picker.on_change = trigger
+
+    children.extend(
+        [
+            query_input,
+            u.button("搜索题库", trigger, compact=True),
+            kind_picker,
+            u.label(model.count_line, size=13, color=u.MUTED),
+        ]
+    )
+
+    if model.empty_text:
+        children.append(u.label(model.empty_text, color=u.MUTED))
+    else:
+        for row in model.rows:
+            btn = u.button(
+                row.button_text,
+                lambda _w, cid=row.content_id: on_open_lesson(cid),
+                multiline=True,
+                start_aligned=True,
+            )
+            if row.study_title_length > 0:
+                configure_study_ranges(btn, [(0, row.study_title_length)])
+            children.append(btn)
+
+    children.extend(
+        _pagination_rows(
+            range_text=model.range_text,
+            has_previous=model.has_previous,
+            has_next=model.has_next,
+            previous_offset=model.previous_offset,
+            next_offset=model.next_offset,
+            on_move=on_page_move,
+        )
+    )
+    return QuestionBankFilterHandles(children=tuple(children), query_control=query_input, kind_control=kind_picker)
+
+
+def build_question_bank_item_page(
+    model: QuestionBankItemModel,
+    *,
+    on_filter: Callable[[str, str], Any],
+    on_open_question: Callable[[int], Any],
+    on_page_move: Callable[[int], Any],
+) -> QuestionBankFilterHandles:
+    children: list[Any] = [
+        u.label(model.notice, size=12, color=u.MUTED),
+        u.label(model.item_title, size=22, bold=True, color=u.GREEN, text_role="study"),
+        u.label(model.item_subtitle, size=13, color=u.MUTED),
+    ]
+    query_input = u.toga.TextInput(
+        value=model.query,
+        placeholder="筛选本题库题干、答案或解析",
+        style=u.Pack(margin_bottom=6),
+    )
+    kind_picker = u.selection(
+        items=list(model.kind_choices),
+        value=model.selected_kind,
+        style=u.Pack(margin_bottom=8),
+    )
+
+    def trigger(_w: Any = None) -> None:
+        on_filter(query_input.value or "", str(kind_picker.value or model.selected_kind))
+
+    query_input.on_confirm = trigger
+    kind_picker.on_change = trigger
+
+    children.extend(
+        [
+            query_input,
+            u.button("筛选题目", trigger, compact=True),
+            kind_picker,
+            u.label(model.summary_line, size=13, color=u.MUTED),
+        ]
+    )
+
+    if model.empty_text:
+        children.append(u.label(model.empty_text, color=u.MUTED))
+    else:
+        for row in model.rows:
+            children.append(
+                u.button(
+                    row.button_text,
+                    lambda _w, idx=row.index: on_open_question(idx),
+                    multiline=True,
+                    start_aligned=True,
+                )
+            )
+
+    children.extend(
+        _pagination_rows(
+            range_text=model.range_text,
+            has_previous=model.has_previous,
+            has_next=model.has_next,
+            previous_offset=model.previous_offset,
+            next_offset=model.next_offset,
+            on_move=on_page_move,
+        )
+    )
+    return QuestionBankFilterHandles(children=tuple(children), query_control=query_input, kind_control=kind_picker)
+
+
+def build_question_bank_detail_page(
+    model: QuestionBankDetailModel,
+    *,
+    on_move_question: Callable[[int], Any],
+    on_back_to_list: Callable[[], Any],
+    on_speak: Callable[[str], Any] | None = None,
+) -> tuple[Any, ...]:
+    children: list[Any] = [
+        u.label(model.notice, size=12, color=u.MUTED),
+        u.label(f"{model.item_title} · {model.position_line}", size=18, bold=True, color=u.GREEN, text_role="study"),
+        u.label(model.meta_line, size=12, color=u.MUTED),
+        u.label("题干与提示", size=14, bold=True, color=u.MUTED),
+        u.label(model.prompt_text, size=20, text_role=model.prompt_role),
+    ]
+    if model.audio_text and on_speak is not None:
+        children.append(
+            u.button(
+                "🔊 试听题目日语（只读）",
+                lambda _w, text=model.audio_text: on_speak(text),
+                compact=True,
+            )
+        )
+    if model.cue_text:
+        children.append(u.label(f"界面提示：{model.cue_text}", size=14, bold=True))
+    if model.raw_task_note:
+        children.append(u.label(model.raw_task_note, size=12, color=u.MUTED))
+    if model.hint_text:
+        hint_line = f"中文句意：{model.hint_text}" + (model.hint_folded_note or "")
+        children.append(u.label(hint_line, size=13, color=u.MUTED))
+    for g in model.gloss_lines:
+        children.append(u.label(f"生词提示：{g}", size=13, color=u.MUTED))
+
+    if model.choices:
+        children.append(u.label("选项 / 词块", size=14, bold=True, color=u.MUTED))
+        for opt in model.choices:
+            children.append(u.label(opt, size=15, text_role="study"))
+
+    # Collapsible answer & explanation section (expanded by default, 1-tap toggle to self-check).
+    answer_box = u.col()
+
+    def fill_answer() -> None:
+        answer_box.clear()
+        answer_box.add(u.label("标准答案", size=14, bold=True, color=u.MUTED))
+        answer_box.add(u.label(model.answer_text or "（无）", size=18, bold=True, color=u.GREEN, text_role="study"))
+        if model.accepted_lines:
+            answer_box.add(u.label("其他可接受答案：" + " / ".join(model.accepted_lines), size=13, color=u.MUTED))
+        if model.known_wrong_lines:
+            answer_box.add(u.label("常见错答说明", size=14, bold=True, color=u.MUTED))
+            for kw in model.known_wrong_lines:
+                answer_box.add(u.label("· " + kw, size=13, color=u.MUTED))
+        if model.feedback_text:
+            answer_box.add(u.label("解析", size=14, bold=True, color=u.MUTED))
+            answer_box.add(u.label(model.feedback_text, size=14))
+        if model.option_notes_text:
+            answer_box.add(u.label("逐项选项说明", size=14, bold=True, color=u.MUTED))
+            answer_box.add(u.label(model.option_notes_text, size=13, color=u.MUTED))
+
+    fill_answer()
+    toggle_btn: Any = None
+
+    def toggle_answer(widget: Any = None, **kwargs: Any) -> None:
+        if answer_box.children:
+            answer_box.clear()
+            if toggle_btn is not None:
+                toggle_btn.text = "展开答案与解析"
+        else:
+            fill_answer()
+            if toggle_btn is not None:
+                toggle_btn.text = "收起答案与解析"
+
+    toggle_btn = u.button("收起答案与解析", toggle_answer, compact=True)
+    children.extend([toggle_btn, answer_box])
+
+    prev_btn = u.button("上一题", lambda _w: on_move_question(model.previous_index), compact=True, flex=1, margin_right=6)
+    next_btn = u.button("下一题", lambda _w: on_move_question(model.next_index), compact=True, flex=1)
+    prev_btn.enabled = model.has_previous
+    next_btn.enabled = model.has_next
+    children.append(u.row(prev_btn, next_btn))
+    children.append(u.button("返回题目列表", lambda _w: on_back_to_list()))
+    return tuple(children)
+
+
+# ------------------------------------------------------------------ Read-Only Learning Records Pages
+
+
+def build_records_browse_page(
+    model: RecordsBrowseModel,
+    *,
+    on_select_tab: Callable[[str], Any],
+    on_filter: Callable[[str, str], Any],
+    on_open_course_detail: Callable[[str], Any],
+    on_open_kana_detail: Callable[[str], Any],
+    on_page_move: Callable[[int], Any],
+) -> RecordsBrowseHandles:
+    children: list[Any] = [
+        u.label(model.notice, size=12, color=u.MUTED),
+        u.label(model.summary_line, size=14, bold=True),
+        u.label(model.kana_summary_line, size=13, color=u.MUTED),
+    ]
+    tab_btns = [
+        u.button(
+            caption,
+            lambda _w, tab=tab: on_select_tab(tab),
+            flex=1,
+            compact=True,
+            selected=model.active_tab == tab,
+        )
+        for tab, caption in RECORDS_TABS
+    ]
+    children.append(u.row(*tab_btns))
+
+    placeholder = {
+        "course": "搜索课程名或读音",
+        "kana": "搜索假名或罗马音",
+        "history": "搜索作答记录关键词",
+    }.get(model.active_tab, "搜索记录")
+    query_input = u.toga.TextInput(value=model.query, placeholder=placeholder, style=u.Pack(margin_bottom=6))
+    filter_picker = u.selection(
+        items=list(model.filter_choices),
+        value=model.status_filter,
+        style=u.Pack(margin_bottom=8),
+    )
+
+    def trigger(_w: Any = None) -> None:
+        on_filter(query_input.value or "", str(filter_picker.value or model.status_filter))
+
+    query_input.on_confirm = trigger
+    filter_picker.on_change = trigger
+
+    children.extend(
+        [
+            query_input,
+            u.button("筛选记录", trigger, compact=True),
+            filter_picker,
+            u.label(model.count_line, size=13, color=u.MUTED),
+        ]
+    )
+
+    if model.empty_text:
+        children.append(u.label(model.empty_text, color=u.MUTED))
+    elif model.active_tab == "course":
+        for row in model.course_rows:
+            children.append(
+                u.button(
+                    row.button_text,
+                    lambda _w, cid=row.content_id: on_open_course_detail(cid),
+                    multiline=True,
+                    start_aligned=True,
+                )
+            )
+    elif model.active_tab == "kana":
+        for row in model.kana_rows:
+            children.append(
+                u.button(
+                    row.button_text,
+                    lambda _w, cid=row.content_id: on_open_kana_detail(cid),
+                    multiline=True,
+                    start_aligned=True,
+                )
+            )
+    else:
+        for row in model.history_rows:
+            children.append(
+                u.col(
+                    u.label(f"[{row.source_label}] {row.title}", size=15, bold=True, text_role="study"),
+                    u.label(row.detail_line, size=13),
+                    u.label(row.time_line, size=12, color=u.MUTED),
+                    margin_bottom=6,
+                )
+            )
+
+    children.extend(
+        _pagination_rows(
+            range_text=model.range_text,
+            has_previous=model.has_previous,
+            has_next=model.has_next,
+            previous_offset=model.previous_offset,
+            next_offset=model.next_offset,
+            on_move=on_page_move,
+        )
+    )
+    return RecordsBrowseHandles(children=tuple(children), query_control=query_input, filter_control=filter_picker)
+
+
+def build_records_browse_item_detail_page(
+    model: RecordsBrowseItemDetailModel,
+    *,
+    on_open_question_bank: Callable[[str], Any] | None = None,
+) -> tuple[Any, ...]:
+    children: list[Any] = [
+        u.label(model.notice, size=12, color=u.MUTED),
+        u.label(model.title, size=24, bold=True, color=u.GREEN, text_role="study"),
+        u.label(model.subtitle, size=13, color=u.MUTED),
+        u.label(model.prerequisite_line, size=13, color=u.MUTED),
+    ]
+    if model.unavailable_note:
+        children.append(u.label(model.unavailable_note, size=12, color=u.MUTED))
+    children.append(u.label("各能力学习记录（只读）", size=15, bold=True))
+    if not model.abilities:
+        children.append(u.label("本课暂无能力记录。", color=u.MUTED))
+    for ab in model.abilities:
+        rows = [
+            u.label(ab.title_line, size=15, bold=True),
+            u.label(ab.stats_line, size=13, color=u.MUTED),
+        ]
+        if ab.schedule_line:
+            rows.append(u.label(ab.schedule_line, size=13, color=u.MUTED))
+        if ab.latest_rating_line:
+            rows.append(u.label(ab.latest_rating_line, size=13, color=u.MUTED))
+        children.append(u.col(*rows, margin_bottom=8))
+    if model.has_question_bank and on_open_question_bank is not None:
+        children.append(
+            u.button(
+                "查看本课题库（只读）",
+                lambda _w, cid=model.content_id: on_open_question_bank(cid),
+                compact=True,
+            )
+        )
+    return tuple(children)
+
+
+def build_records_browse_kana_detail_page(
+    model: RecordsBrowseKanaDetailModel,
+) -> tuple[Any, ...]:
+    children: list[Any] = [
+        u.label(model.notice, size=12, color=u.MUTED),
+        u.label(model.title, size=30, bold=True, color=u.GREEN, text_role="study"),
+        u.label(model.subtitle, size=14),
+        u.label(model.status_line, size=14, bold=True),
+        u.label("各题型记忆记录（只读）", size=15, bold=True),
+    ]
+    if not model.cards:
+        children.append(u.label("尚未产生记忆记录。", color=u.MUTED))
+    for card in model.cards:
+        children.append(
+            u.col(
+                u.label(card.header, size=15, bold=True),
+                u.label(card.due_line, size=13),
+                u.label(card.counts_line, size=12, color=u.MUTED),
+                margin_bottom=8,
+            )
+        )
+    if model.history_lines:
+        children.append(u.label("最近作答（只读）", size=15, bold=True))
+        for line in model.history_lines:
+            children.append(u.label(line, size=12, color=u.MUTED))
+    return tuple(children)

@@ -72,6 +72,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +83,60 @@ SOURCE_PREFIX = "scenario_20261114"
 GAP = "（　）"
 REORDER_CUE = "＿＿"
 REORDER_TASK = "排成一句话。"
+MIN_REORDER_BLOCKS = 3
+MAX_REORDER_BLOCKS = 6
+MAX_REORDER_BLOCK_CHARS = 12
 MAX_RELEASE = 40
+# Deprecated task phrasing forbidden in newly authored batches (2026-11-29 audit Gate 1).
+DEPRECATED_TASKS = frozenset({
+    "按词块排列成完整句子",
+    "依次点击词块，拼出句子。",
+    "只修正本课接续或助词的错误，写出完整正确表达。",
+    "选择最符合本题语境的答案。",
+    "选择最符合语境的答案。",
+    "选出填入（　）最合适的一项。",
+})
+_CORRECTION_DIALOGUE_IN_PARENS = re.compile(r"（[^（）]*[“”「」？?：:][^（）]*）\s*只修正标出部分")
+_OPTION_NOTE_TAG_PREFIXES = ("（正解）", "(正解)", "正解：", "正解:", "（所选）", "(所选)", "所选：", "所选:")
+_JA_KANA = re.compile(r"[ぁ-ゖァ-ヺ]")
+_TRAILING_PUNCT = "。？！?!. 　"
+# Lexical i-adjectives ending in ない (not negative predicates).
+_LEXICAL_NAI_KANJI = (
+    "危ない", "少ない", "汚い", "切ない", "幼い", "勿体ない", "仕方ない", "情けない",
+    "危なかった", "少なかった", "汚なかった",
+)
+_LEXICAL_NAI_KANA = frozenset({
+    "あぶない", "すくない", "きたない", "せつない", "おさない", "もったいない", "しかたない",
+    "しょうがない", "つまらない", "くだらない", "はかない", "あどけない", "かたじけない",
+    "なさけない", "そっけない", "あぶなかった", "すくなかった", "きたなかった",
+    "つまらなかった", "くだらなかった",
+})
+# Idiomatic constructions whose surface morphology mixes affirmative/negative words for the same meaning
+# (prohibition だめ vs いけません, obligation なければだめ vs なければならない, permission なくてもいい vs 構いません,
+# invitation ましょう vs ませんか): neutral for Gate 4 polarity conflict.
+_NEUTRAL_MODALITY_ENDINGS = (
+    "だめです", "ダメです", "だめだ", "ダメだ",
+    "いけません", "いけない", "なりません", "ならない",
+    "かまいません", "構いません", "かまわない", "構わない",
+    "ませんか", "ましょうか", "ましょう",
+    "にともない", "に伴い", "だけでなく", "だけでなくて", "だけではなくて",
+    "かねません", "かねない", "越したことはありません", "越したことはない",
+    "こしたことはありません", "こしたことはない", "に違いない", "にちがいない",
+    "くれない", "もらえない",
+)
+_NEGATIVE_ENDINGS = (
+    "ませんでした", "ではありませんでした", "じゃありませんでした", "くありませんでした",
+    "ではありません", "じゃありません", "くありません", "くなかったです", "なかったです",
+    "ではないです", "じゃないです", "くないです", "ないです", "ません",
+    "ではなかった", "じゃなかった", "くなかった", "なかった", "ではない", "じゃない",
+    "くない", "ないでください", "なくてはいけません", "なければなりません", "ないほうがいい",
+    "ないで", "なくて", "ない",
+)
+_AFFIRMATIVE_EXPLICIT_ENDINGS = (
+    "ていました", "ています", "ありました", "あります", "いました", "います",
+    "でした", "です", "ました", "ます", "だった", "だ", "あった", "ある", "いた", "いる",
+)
+_AFFIRMATIVE_PLAIN_ENDINGS = ("る", "う", "く", "ぐ", "す", "つ", "ぬ", "ぶ", "む", "た", "い")
 MAX_NEEDS = 8  # tools/practice_authoring_fields.MAX_NEEDS; the merge checks the ids against the catalogue
 GLOSS_FIELDS = ("surface", "reading", "meaning", "lesson_id", "start")
 PROXY_NOTE = "target_id / assessed_ids are a proxy: replace by the new lesson id"
@@ -210,6 +264,22 @@ def wrong_problems(key, wrong, choices, answer):
     return problems
 
 
+def option_notes_prefix_problem(option, note):
+    """Error message when an option_notes value repeats the option text or result tag that the UI prepends."""
+    if not isinstance(option, str) or not isinstance(note, str):
+        return None
+    stripped = note.strip()
+    opt = option.strip()
+    if not stripped or not opt:
+        return None
+    if any(stripped.startswith(prefix) for prefix in _OPTION_NOTE_TAG_PREFIXES):
+        return f"repeats result label prefix already added by the UI ({stripped[:16]!r})"
+    echo_prefixes = (f"「{opt}」", f"{opt}：", f"{opt}:", f"（{opt}）", f"({opt})", f"{opt}（", f"{opt} ")
+    if any(stripped.startswith(prefix) for prefix in echo_prefixes):
+        return f"repeats option prefix {opt!r} already added by the UI"
+    return None
+
+
 def option_notes_problems(key, option_notes, choices):
     """Messages for optional per-option result explanations: choice entries only, {option: short note}."""
     if choices is None:
@@ -222,7 +292,98 @@ def option_notes_problems(key, option_notes, choices):
             problems.append(f"{key}: option_notes key {option!r} is not one of the choices")
         elif not isinstance(note, str) or not note.strip() or len(note.strip()) > 240:
             problems.append(f"{key}: option_notes[{option!r}] must be a non-empty string up to 240 characters")
+        else:
+            prefix_err = option_notes_prefix_problem(option, note)
+            if prefix_err:
+                problems.append(f"{key}: option_notes[{option!r}] {prefix_err}")
     return problems
+
+
+def deprecated_task_problems(key, kind, task):
+    """Gate 1: reject deprecated task phrasing on newly authored entries."""
+    if not isinstance(task, str) or not task.strip():
+        return []
+    text = task.strip()
+    if text in DEPRECATED_TASKS:
+        return [f"{key}: deprecated task wording {text!r}"]
+    if kind == "targeted_correction" and _CORRECTION_DIALOGUE_IN_PARENS.search(text):
+        return [f"{key}: targeted_correction task embeds dialogue/quote in Chinese parentheses: {text!r}"]
+    return []
+
+
+def reorder_block_problems(key, blocks):
+    """Gate 5: reorder entries need 3..6 blocks, each at most MAX_REORDER_BLOCK_CHARS characters."""
+    problems = []
+    if not (MIN_REORDER_BLOCKS <= len(blocks) <= MAX_REORDER_BLOCKS):
+        problems.append(
+            f"{key}: reorder blocks must have {MIN_REORDER_BLOCKS}..{MAX_REORDER_BLOCKS} blocks (got {len(blocks)})"
+        )
+    for block in blocks:
+        if len(block) > MAX_REORDER_BLOCK_CHARS:
+            problems.append(
+                f"{key}: reorder block {block!r} exceeds {MAX_REORDER_BLOCK_CHARS} characters ({len(block)})"
+            )
+    return problems
+
+
+def answer_polarity(text):
+    """'negative', 'affirmative', 'plain_affirmative', or None for one Japanese accepted answer (Gate 4)."""
+    if not isinstance(text, str):
+        return None
+    cleaned = text.strip().rstrip(_TRAILING_PUNCT).strip()
+    if not cleaned or not _JA_KANA.search(cleaned):
+        return None
+    # Multi-sentence answers (e.g., two swapped sentences in a reorder) can legitimately mix clause polarities.
+    if any(sep in cleaned for sep in ("。", "？", "?", "！", "!", "\n")):
+        return None
+    if any(cleaned.endswith(ending) for ending in _NEUTRAL_MODALITY_ENDINGS):
+        return None
+    # Strip sentence-final question/emphasis particles for predicate inspection.
+    probe = cleaned.rstrip("かよねわぞさな")
+    if not probe or any(probe.endswith(ending) for ending in _NEUTRAL_MODALITY_ENDINGS):
+        return None
+    # Check lexical -ない adjectives safely (exact match, after particle/punctuation boundary, or kanji word;
+    # never false-match やすくない -> すくない!).
+    bare = probe[:-2] if probe.endswith("です") else probe
+    if (bare in _LEXICAL_NAI_KANA
+            or any(bare.endswith(sep + word) for word in _LEXICAL_NAI_KANA for sep in ("が", "は", "も", "の", "、", " "))
+            or any(bare.endswith(word) for word in _LEXICAL_NAI_KANJI)):
+        return "affirmative"
+    for ending in _NEGATIVE_ENDINGS:
+        if probe.endswith(ending):
+            return "negative"
+    for ending in _AFFIRMATIVE_EXPLICIT_ENDINGS:
+        if probe.endswith(ending):
+            return "affirmative"
+    if probe.endswith(_AFFIRMATIVE_PLAIN_ENDINGS):
+        return "plain_affirmative"
+    return None
+
+
+def polarity_conflict(answers):
+    """(affirmative_list, negative_list) when accepted answers mix affirmative and negative polarity, else None."""
+    aff, plain_aff, neg = [], [], []
+    for raw in answers or ():
+        pol = answer_polarity(raw)
+        if pol == "negative":
+            neg.append(raw)
+        elif pol == "affirmative":
+            aff.append(raw)
+        elif pol == "plain_affirmative":
+            plain_aff.append(raw)
+    if not neg:
+        return None
+    positive = aff + plain_aff
+    return (positive, neg) if positive else None
+
+
+def polarity_problems(key, answers):
+    """Gate 4: forbid affirmative and negative answers coexisting in accepted_answers."""
+    conflict = polarity_conflict(answers)
+    if conflict is None:
+        return []
+    positive, negative = conflict
+    return [f"{key}: accepted_answers mixes affirmative {positive[:2]!r} and negative {negative[:2]!r}"]
 
 
 def entry_problems(entry):
@@ -239,8 +400,10 @@ def entry_problems(entry):
         if (not isinstance(blocks, list) or not blocks
                 or any(not isinstance(b, str) or not b for b in blocks)):
             problems.append(f"{key}: reorder needs blocks, a list of non-empty strings")
-        elif "answer" in entry and entry["answer"] != "".join(blocks):
-            problems.append(f"{key}: reorder blocks {blocks!r} do not form the answer {entry['answer']!r}")
+        else:
+            problems += reorder_block_problems(key, blocks)
+            if "answer" in entry and entry["answer"] != "".join(blocks):
+                problems.append(f"{key}: reorder blocks {blocks!r} do not form the answer {entry['answer']!r}")
     else:
         required += ["prompt", "task", "answer"]
         if mode == "choice":
@@ -250,8 +413,15 @@ def entry_problems(entry):
         if "prompt" in entry and not isinstance(entry["prompt"], str):
             problems.append(f"{key}: prompt must be a string")
     problems += [f"{key}: required field {name!r} missing" for name in required if name not in entry]
+    if "task" in entry:
+        problems += deprecated_task_problems(key, kind, entry.get("task"))
     if "accepted" in entry and not isinstance(entry["accepted"], list):
         problems.append(f"{key}: accepted must be a list")
+    elif isinstance(entry.get("accepted"), list) and entry["accepted"]:
+        base_answer = "".join(entry["blocks"]) if (mode == "reorder" and isinstance(entry.get("blocks"), list)
+                                                    and all(isinstance(b, str) for b in entry["blocks"])) else entry.get("answer")
+        if isinstance(base_answer, str):
+            problems += polarity_problems(key, [base_answer, *entry["accepted"]])
     if "target_id" not in entry and not entry.get("word"):
         problems.append(f"{key}: required field 'target_id' (or 'word') missing")
     if not entry.get("scenario"):

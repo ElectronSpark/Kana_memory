@@ -39,7 +39,7 @@ from datetime import datetime
 from ..model import FocusScope, ReviewFilterSetting
 from ..rules.clock import sitting_break
 from ..rules.review_filter import Apart, ServeFilter, apart, section_offered, serve_filter
-from ..settings import MAX_EXCLUDED
+from ..settings import MAX_EXCLUDED, MAX_EXCLUDED_MEMBERS
 from .focus import FocusService
 from .preferences import ArrangementPreferences
 
@@ -109,12 +109,76 @@ class ReviewFilterService:
             return setting
         if len(setting.excluded) >= MAX_EXCLUDED:
             raise ValueError("Too many paused scopes")
-        return self._store(replace(setting, excluded=(*setting.excluded, scope)))
+        excluded_members = setting.excluded_members
+        if excluded_members:
+            covered = self._focus.catalog.members(scope) or frozenset()
+            if covered:
+                excluded_members = tuple(item for item in excluded_members if item not in covered)
+        return self._store(replace(setting, excluded=(*setting.excluded, scope), excluded_members=excluded_members))
 
     def restore(self, scope: FocusScope) -> ReviewFilterSetting:
-        """恢复: take ``scope`` off 暂不复习; its states and due times were never touched."""
+        """恢复: take ``scope`` off 暂不复习 (and any individually paused members inside it); states stay intact."""
         setting = self.setting()
-        return self._store(replace(setting, excluded=tuple(item for item in setting.excluded if item != scope)))
+        excluded = tuple(item for item in setting.excluded if item != scope)
+        excluded_members = setting.excluded_members
+        if excluded_members:
+            covered = self._focus.catalog.members(scope) or frozenset()
+            if covered:
+                excluded_members = tuple(item for item in excluded_members if item not in covered)
+        return self._store(replace(setting, excluded=excluded, excluded_members=excluded_members))
+
+    def set_members_paused(self, member_ids: Collection[str], paused: bool) -> ReviewFilterSetting:
+        """Pause or restore individual member ids (used by study-path tree review checkboxes).
+
+        Restoring members that were covered by a paused scope materializes that
+        scope's remaining members into ``excluded_members`` so the user can
+        re-enable any single unit, section, or item inside a paused group.
+        """
+        if type(paused) is not bool:
+            raise ValueError("A switch value is required")
+        targets = [member for member in dict.fromkeys(member_ids)
+                   if isinstance(member, str) and 1 <= len(member) <= 1024]
+        if not targets:
+            return self.setting()
+        target_set = frozenset(targets)
+        setting = self.setting()
+        if paused:
+            scope_covered: set[str] = set()
+            for scope in setting.excluded:
+                scope_covered |= self._focus.catalog.members(scope) or frozenset()
+            existing = set(setting.excluded_members)
+            added = [member for member in targets if member not in existing and member not in scope_covered]
+            if not added:
+                return setting
+            updated = (*setting.excluded_members, *added)
+            if len(updated) > MAX_EXCLUDED_MEMBERS:
+                raise ValueError("Too many paused items")
+            return self._store(replace(setting, excluded_members=updated))
+        kept_scopes: list[FocusScope] = []
+        materialized: list[str] = []
+        for scope in setting.excluded:
+            members = self._focus.catalog.members(scope)
+            if members is None or members.isdisjoint(target_set):
+                kept_scopes.append(scope)
+            else:
+                materialized.extend(sorted(members - target_set))
+        kept_covered: set[str] = set()
+        if materialized and kept_scopes:
+            for scope in kept_scopes:
+                kept_covered |= self._focus.catalog.members(scope) or frozenset()
+        new_members: list[str] = []
+        seen: set[str] = set()
+        for member in (*setting.excluded_members, *materialized):
+            if member not in target_set and member not in kept_covered and member not in seen:
+                seen.add(member)
+                new_members.append(member)
+        if len(new_members) > MAX_EXCLUDED_MEMBERS:
+            raise ValueError("Too many paused items")
+        return self._store(replace(setting, excluded=tuple(kept_scopes), excluded_members=tuple(new_members)))
+
+    def restore_all_members(self) -> ReviewFilterSetting:
+        """Clear all individually paused members while leaving paused scopes untouched."""
+        return self._store(replace(self.setting(), excluded_members=()))
 
     # --- memory of this launch ------------------------------------------------------------------------
 
@@ -157,9 +221,9 @@ class ReviewFilterService:
     # --- the filter -----------------------------------------------------------------------------------
 
     def paused_members(self, setting: ReviewFilterSetting | None = None) -> frozenset[str]:
-        """The members of every paused scope that resolves (one that no longer resolves pauses nothing)."""
+        """The members of every paused scope that resolves plus individually paused members."""
         setting = self.setting() if setting is None else setting
-        members: set[str] = set()
+        members: set[str] = set(setting.excluded_members)
         for scope in setting.excluded:
             members |= self._focus.catalog.members(scope) or frozenset()
         return frozenset(members)
@@ -179,7 +243,8 @@ class ReviewFilterService:
         serves all the same (ServeFilter.started). None when nothing restricts."""
         setting = self.setting()
         extra = with_part and self._extra and self._learned is not None
-        if not setting.only and not setting.excluded and (not with_part or self.part() is None) and not extra:
+        if (not setting.only and not setting.excluded and not setting.excluded_members
+                and (not with_part or self.part() is None) and not extra):
             return None
         value = serve_filter(excluded=self.paused_members(setting), only=self.only_members(setting),
                              lifted=self.lifted(now), part=self.part() if with_part else None,
@@ -215,4 +280,4 @@ class ReviewFilterService:
         setting = self.setting()
         only = self.only_members(setting) if not self.lifted(now) else None
         return apart(due_members, excluded=self.paused_members(setting), only=only,
-                     paused_parts=len(setting.excluded))
+                     paused_parts=len(setting.excluded), paused_items=len(setting.excluded_members))

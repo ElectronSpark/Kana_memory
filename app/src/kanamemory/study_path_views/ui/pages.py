@@ -151,13 +151,18 @@ def build_route_header(
     *,
     notice: str | None,
     route_list_widgets: Sequence[Any],
-    next_widgets: Sequence[Any],
+    next_widgets: Sequence[Any] = (),
     focus_widgets: Sequence[Any],
     queue_widgets: Sequence[Any],
+    can_continue: bool = False,
+    on_continue: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [u.label(notice, size=15, bold=True, color=u.GREEN)] if notice else []
     children.extend(route_list_widgets)
-    children.extend(next_widgets)
+    if next_widgets:
+        children.extend(next_widgets)
+    elif can_continue and on_continue is not None:
+        children.append(u.button("继续已加入的学习", on_continue, primary=True, multiline=True))
     children.extend(focus_widgets)
     children.extend(queue_widgets)
     return tuple(children)

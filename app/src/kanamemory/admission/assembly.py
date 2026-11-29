@@ -44,7 +44,12 @@ class StoreAdmission:
                                    repository or _missing("repository"), inputs or _missing("inputs"))
         service = AddContentService(paths=workload.paths, workload=workload,
                                     restart=lambda: _restart_main_round(store), breadth=lambda: _breadth(store),
-                                    behind=None if arrangement is None else lambda: _behind(arrangement))
+                                    behind=None if arrangement is None else lambda: _behind(arrangement),
+                                    paused_members=None if arrangement is None else lambda: _paused_members(arrangement),
+                                    set_review_paused=(
+                                        None if arrangement is None
+                                        else lambda members, paused: _set_review_paused(arrangement, members, paused)
+                                    ))
         return cls(store, learning_store, costs, workload, service)
 
     def serves(self, store, learning_store) -> bool:
@@ -75,6 +80,19 @@ def _behind(arrangement: Callable[[], Any]) -> str | None:
     when the orientation is 广度优先."""
     from ..domain import _utc
     return arrangement().dispatcher.line_behind(_utc(None), breadth=True)
+
+
+def _paused_members(arrangement: Callable[[], Any]) -> frozenset[str]:
+    review_filter = getattr(arrangement(), "review_filter", None)
+    return frozenset() if review_filter is None else review_filter.paused_members()
+
+
+def _set_review_paused(arrangement: Callable[[], Any], member_ids, paused: bool) -> frozenset[str]:
+    review_filter = getattr(arrangement(), "review_filter", None)
+    if review_filter is None:
+        return frozenset()
+    setting = review_filter.set_members_paused(member_ids, paused)
+    return review_filter.paused_members(setting)
 
 
 def _restart_main_round(store) -> None:

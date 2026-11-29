@@ -33,6 +33,8 @@ def build_learning_library_page(
     on_enroll_next: Callable[[dict[str, Any]], Any],
     on_open_detail: Callable[[dict[str, Any]], Any],
     on_page_move: Callable[[int], Any],
+    on_open_question_bank: Callable[[Any], Any] | None = None,
+    on_open_records_browse: Callable[[Any], Any] | None = None,
 ) -> LearningLibraryHandles:
     def tab_btn(caption: str, tab_family: str) -> Any:
         return u.button(
@@ -83,6 +85,10 @@ def build_learning_library_page(
     if model.show_all_words_button:
         children.append(u.button("查找全部词库", on_open_words))
     children.append(u.button("例句库", on_open_examples, compact=True))
+    if on_open_question_bank is not None:
+        children.append(u.button("学习题库（只读）", on_open_question_bank, compact=True))
+    if on_open_records_browse is not None:
+        children.append(u.button("学习记录浏览（只读）", on_open_records_browse, compact=True))
     children.append(u.button("AI 学习助手", on_open_ai, compact=True))
 
     count_line = u.label(model.count_line, size=13, color=u.MUTED)

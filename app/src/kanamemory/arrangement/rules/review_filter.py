@@ -151,18 +151,20 @@ class Apart:
     """Due work the learner's switches leave out, counted apart (H10): never inside the main numbers.
 
     ``outside`` due reviews outside the focus scope while 只做范围内 acts;
-    ``paused_parts`` the scopes listed under 暂不复习 and ``paused_due`` the
-    due reviews inside them. A due review inside a paused scope counts there
-    only (exclusion wins).
+    ``paused_parts`` the scopes listed under 暂不复习, ``paused_items`` the
+    individual member ids paused from the tree, and ``paused_due`` the due
+    reviews inside them. A due review inside a paused scope or member counts
+    there only (exclusion wins).
     """
 
     outside: int = 0
     paused_parts: int = 0
     paused_due: int = 0
+    paused_items: int = 0
 
 
 def apart(due_members: Iterable[str], *, excluded: Collection[str], only: Collection[str] | None,
-          paused_parts: int) -> Apart:
+          paused_parts: int, paused_items: int = 0) -> Apart:
     """The two "apart" counts of the home page over the due reviews' members (one entry per due review)."""
     outside = paused = 0
     for member in due_members:
@@ -170,7 +172,7 @@ def apart(due_members: Iterable[str], *, excluded: Collection[str], only: Collec
             paused += 1
         elif only is not None and member not in only:
             outside += 1
-    return Apart(outside, paused_parts, paused)
+    return Apart(outside, paused_parts, paused, paused_items)
 
 
 def part_lessons(firsts: Iterable[tuple[str, datetime | None]], part: Part, now: datetime, *,

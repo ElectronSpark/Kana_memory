@@ -1062,3 +1062,51 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
         "target_id": question.get("target_id"), "plan": deepcopy(plan), "font_size": size,
         "available_width": available_width, "font_scale": scale, "lines": deepcopy(lines)}
     return result
+
+
+_ANSWER_GAP = re.compile(r"（\s*）|\(\s*\)|_{2,}|＿{2,}")
+
+
+def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
+    """Speak the Japanese content of a course question on its result page, never a Chinese meaning or pitch chart.
+
+    Shared by course result/guide pages (learning_ui) and practice-deck result pages (deck_course):
+    gap answers are read in their completed Japanese context so particles such as は/へ are not
+    pronounced as isolated kana names. ``lookup_item(target_id)`` supplies a word lesson's reading.
+    """
+    from .answer_speech import clean_utterance, completed_cloze_utterance, pronunciation_utterance
+    from .learning_questions import LISTENING_KINDS, PRONUNCIATION_KINDS, READING_CHOICE_KIND
+    from .multi_cloze import is_cloze_question
+    from .pitch_practice import is_pitch_question
+
+    if is_pitch_question(question):
+        return ""
+    kind = question.get("kind")
+    answer = str(question.get("answer") or "").strip()
+    if kind in LISTENING_KINDS:  # the heard stimulus is the Japanese of the question
+        return clean_utterance(question.get("audio_text") or "")
+    if kind in {"vocab_reading", READING_CHOICE_KIND}:
+        return clean_utterance(answer)
+    if question.get("family") == "word" and kind in {
+            "vocab_meaning", "vocab_recall", "vocab_orthography", "vocab_zh_ja_contrast"}:
+        item = (lookup_item(question.get("target_id")) if callable(lookup_item) else None) or {}
+        if item.get("personal_reading", {}).get("pending"):
+            return ""
+        if item.get("reading"):
+            return clean_utterance(item["reading"])
+    prompt = str(question.get("prompt") or "").strip()
+    parts = _plain_prompt_parts(question, prompt)
+    japanese = [text for text, role in parts if role == "study"]
+    public_text = japanese[0] if len(japanese) == 1 else ""
+    if kind in PRONUNCIATION_KINDS:
+        return pronunciation_utterance(question, public_text)
+    if is_cloze_question(question):
+        return completed_cloze_utterance(question)
+    if learning_text_role(question, "answer") == "study":
+        spoken_answer = re.split(r"／| / ", answer, maxsplit=1)[0]
+        if public_text and len(_ANSWER_GAP.findall(public_text)) == 1:
+            return clean_utterance(_ANSWER_GAP.sub(lambda match: spoken_answer, public_text))
+        return clean_utterance(spoken_answer)
+    if public_text and not _ANSWER_GAP.search(public_text):
+        return clean_utterance(re.sub(r"／| / ", "、", public_text))
+    return ""

@@ -507,3 +507,64 @@ def test_the_home_entry_asks_the_pool_for_its_first_state_and_leaves_the_counts_
     reused = session(Pool(False))
     assert reused.available(NOW) is False and calls == ["any"]   # the button asks the entry's question ...
     assert reused.learned(NOW + timedelta(seconds=10)) is False and calls == ["any"]   # ... and it is reused
+
+
+def test_excluded_members_validation_and_tree_pause_restore_with_scope_materialization():
+    from kanamemory.arrangement.services.presenters import ArrangementPresenter
+    from kanamemory.arrangement.settings import review_filter_of, review_filter_value, validate_review_filter
+
+    # Empty excluded_members stays omitted for backward-compatible v1 JSON bytes.
+    assert review_filter_value(ReviewFilterSetting(False, ())) == {"version": 1, "only": False, "excluded": []}
+    assert validate_review_filter({"version": 1, "only": False, "excluded": [], "excluded_members": []}) == {
+        "version": 1, "only": False, "excluded": [],
+    }
+    raw = review_filter_value(ReviewFilterSetting(False, (), ("lesson:a", KANA_A)))
+    assert raw["excluded_members"] == ["lesson:a", KANA_A]
+    assert review_filter_of(raw) == ReviewFilterSetting(False, (), ("lesson:a", KANA_A))
+    for bad in (
+        {"version": 1, "only": False, "excluded": [], "excluded_members": "not-a-list"},
+        {"version": 1, "only": False, "excluded": [], "excluded_members": [""]},
+        {"version": 1, "only": False, "excluded": [], "excluded_members": ["a", "a"]},
+    ):
+        with pytest.raises(ValueError):
+            validate_review_filter(bad)
+
+    store = Settings()
+    preferences = ArrangementPreferences(store)
+    restarted = []
+    catalog = Catalog({SCOPE: {"lesson:a", "lesson:b", "lesson:c"}})
+    filters = ReviewFilterService(
+        preferences, FocusService(preferences, catalog),
+        study_day=lambda at: at.date().isoformat(),
+        restart=lambda: restarted.append(1),
+    )
+
+    # Pause whole scope, then restore one single member via tree checkbox -> scope materializes remaining members.
+    filters.pause(SCOPE)
+    assert filters.paused_members() == {"lesson:a", "lesson:b", "lesson:c"}
+    filters.set_members_paused({"lesson:a"}, False)
+    setting = filters.setting()
+    assert setting.excluded == ()
+    assert set(setting.excluded_members) == {"lesson:b", "lesson:c"}
+    assert filters.paused_members() == {"lesson:b", "lesson:c"}
+    serve = filters.current(NOW)
+    assert serve.allows("lesson:a") and not serve.allows("lesson:b") and not serve.allows("lesson:c")
+
+    # Apart counts and paused_line format items-only and combined scopes + items cleanly.
+    ap = filters.apart(NOW, ["lesson:a", "lesson:b", "lesson:c"])
+    assert ap == Apart(outside=0, paused_parts=0, paused_due=2, paused_items=2)
+    assert ArrangementPresenter.paused_line(ap) == "暂不复习 2 项，其中到期 2 题"
+    both = Apart(outside=0, paused_parts=1, paused_due=3, paused_items=2)
+    assert ArrangementPresenter.paused_line(both) == "暂不复习 1 个部分、2 项，其中到期 3 题"
+
+    # restore(scope) clears individually paused members inside that scope too.
+    filters.restore(SCOPE)
+    assert filters.setting().excluded_members == ()
+    assert filters.current(NOW) is None
+
+    # set_members_paused(True) + restore_all_members() round-trip cleanly.
+    filters.set_members_paused({"lesson:x", "lesson:y"}, True)
+    assert filters.paused_members() == {"lesson:x", "lesson:y"}
+    filters.restore_all_members()
+    assert filters.paused_members() == frozenset()
+    assert len(restarted) >= 4

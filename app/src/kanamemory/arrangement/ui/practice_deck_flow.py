@@ -31,7 +31,9 @@ class DeckFlow:
                  speak: Callable[[str], object], now: Callable[[], object], leave: Callable[[], object],
                  unreadable: Callable[[BaseException], object] | None = None,
                  finish: Callable[[], object] | None = None, before_next: Callable[[], bool] | None = None,
-                 more: Callable[[], bool] | None = None):
+                 more: Callable[[], bool] | None = None,
+                 autoplay_prompt: Callable[[str, object], object] | None = None,
+                 autoplay_answer: Callable[[str, object], object] | None = None):
         """``deck``: a services.PracticeDeck; ``presenter``: its services.DeckPresenter.
 
         ``finish`` (extra practice, design 12 E1): called instead of the end
@@ -46,6 +48,7 @@ class DeckFlow:
         self._show, self._failed, self._speak, self._now, self._leave = show, failed, speak, now, leave
         self._unreadable = unreadable
         self._finish, self._before_next, self._more = finish, before_next, more
+        self._autoplay_prompt, self._autoplay_answer = autoplay_prompt, autoplay_answer
 
     def start(self) -> bool:
         """Show the first question (or the end). False: the deck could not be read and nothing was shown."""
@@ -96,6 +99,8 @@ class DeckFlow:
             on_reveal=live(lambda: self._settle(lambda now: deck.answer("", now, revealed=True))),
             on_self_check=live(lambda knew: self._settle(lambda now: deck.self_check(knew, now))),
             on_play=live(self._speak), on_leave=live(self._leave)))
+        if model.audio_text and self._autoplay_prompt is not None:
+            self._autoplay_prompt(model.audio_text, ("practice-deck-prompt", id(self), card.number))
         return True
 
     def _settle(self, answer: Callable[[object], DeckOutcome]) -> None:
@@ -111,4 +116,6 @@ class DeckFlow:
         more = self._more() if last and outcome.correct is not None and self._more is not None else True
         model = self._presenter.result(outcome, last=last, more=more)
         self._page(model.header, lambda live: pages.deck_result_page(
-            model, on_next=live(self._question), on_leave=live(self._leave)))
+            model, on_next=live(self._question), on_leave=live(self._leave), on_play=live(self._speak)))
+        if model.scored and model.audio_text and self._autoplay_answer is not None:
+            self._autoplay_answer(model.audio_text, ("practice-deck-answer", id(self), outcome.card.number))

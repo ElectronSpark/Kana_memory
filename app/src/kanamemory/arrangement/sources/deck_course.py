@@ -139,23 +139,49 @@ class CourseDeckLane:
     @staticmethod
     def mode(ref: StateRef, question: Mapping[str, object]) -> DeckAnswerMode:
         special = question.get("tests_pitch") or question.get("multi_cloze") or question.get("pitch_practice")
-        if question.get("input_mode", "choice") == "choice" and question.get("choices") and not special:
+        input_mode = question.get("input_mode", "choice")
+        if input_mode == "choice" and question.get("choices") and not special:
             return DeckAnswerMode.CHOICE
+        if input_mode == "reorder" and question.get("choices") and not special:
+            return DeckAnswerMode.REORDER
         return DeckAnswerMode.SELF_CHECK
 
     def texts(self, ref: StateRef, question: Mapping[str, object]) -> DeckTexts:
         from ...answer_furigana import answer_cells, answer_pitch
         from ...answer_result_ui import answer_text
+        from ...course_planning import known_ids
+        from ...question_support import course_answer_audio_text, option_labels
         from ...result_explanations import shown_course_explanation, shown_option_notes
+        from ...word_blocks import reorder_cue_index, reorder_filled_prompt
         shown_dict = dict(question)
         answer = answer_text(shown_dict)
+        card_mode = self.mode(ref, question)
         options = (tuple(question.get("choices") or ())
-                   if self.mode(ref, question) is DeckAnswerMode.CHOICE else ())
-        explanation = "\n\n".join(part for part in (shown_course_explanation(shown_dict),
-                                                    shown_option_notes(shown_dict)) if part)
+                   if card_mode in (DeckAnswerMode.CHOICE, DeckAnswerMode.REORDER) else ())
+        queries = getattr(getattr(self, "_store", None), "queries", None)
+        known = known_ids(queries) if queries is not None else None
+        labels_map = option_labels(shown_dict, known) if card_mode is DeckAnswerMode.REORDER else {}
+        cue_idx = reorder_cue_index(shown_dict) if card_mode is DeckAnswerMode.REORDER else None
+        reorder_prompt = (
+            (lambda parts, shown=dict(shown_dict), lm=dict(labels_map):
+             reorder_filled_prompt(shown, parts, labels=lm))
+            if cue_idx is not None else None
+        )
+        learning = getattr(self, "_learning", None)
+        lookup_item = getattr(learning, "get_item", None) if learning is not None else None
+        result_audio = course_answer_audio_text(shown_dict, lookup_item=lookup_item)
+
+        def build_explanation(picked=None, shown=dict(shown_dict)):
+            return "\n\n".join(part for part in (shown_course_explanation(shown),
+                                                 shown_option_notes(shown, answered_text=picked)) if part)
+
+        explanation = build_explanation()
         # The answer's cells (standard spelling, kana above) are made only when the page shows the answer.
         return DeckTexts(prompt=str(question.get("prompt", "")), task=str(question.get("task") or ""),
                          options=options, answer=str(answer),
+                         option_labels=tuple(labels_map.items()),
+                         reorder_cue_index=cue_idx,
+                         reorder_prompt=reorder_prompt,
                          # The pitch marks follow the result pages' (answer_pitch), read when it is shown.
                          answer_cells=lambda shown=dict(question): tuple(answer_cells(shown, pitch=answer_pitch(
                              getattr(self, "_store", None), getattr(self, "_learning", None), shown))),
@@ -164,9 +190,11 @@ class CourseDeckLane:
                          # is only the answer (owner 2026-11-18: the sentence is shown once, in the answer
                          # line), every reading (rule 9) and no bracket that only repeats the kana before it.
                          explanation=explanation,
+                         explanation_for=build_explanation,
                          # As on the course question page: a question with audio is heard (播放题目), its
                          # prompt text is not shown (prompt_rows draws none for it).
                          audio_text=str(question.get("audio_text") or ""),
+                         result_audio_text=result_audio,
                          # Design 12 N12: the task as the course question page shows it, read when it is shown.
                          cue=lambda shown=dict(question): self.cue(shown),
                          prompt_view=lambda shown=dict(question): self.prompt_rows(shown))

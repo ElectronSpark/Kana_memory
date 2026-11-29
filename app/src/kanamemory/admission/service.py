@@ -31,12 +31,12 @@ from typing import Any
 from .. import admission_workload
 from ..study_lines import LINES, SectionNames, next_sections, readiness_ids, route_lines
 from ..study_path_display import active_route, closure_text, has_other_routes, route_key, route_kwargs, route_title
-from ..study_path_selection import NodeKey, StudyPathSelection
+from ..study_path_selection import NodeKey, StudyPathReviewSelection, StudyPathSelection
 from ..study_routes import CORE_ROUTE_ID, CORE_ROUTE_TITLE
-from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, ROUTE_EMPTY, ROUTE_SAVE_FAILED,
-                      SELECTION_SAVE_FAILED, UNTITLED, AddDelta, AddPageModel, LinePreview, LinesModel, NodeModel,
-                      PlanModel, Prerequisites,
-                      ShortcutPreview, route_switch, selection_feedback, tree_nodes, visible_rows)
+from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, REVIEW_SAVE_FAILED, ROUTE_EMPTY,
+                      ROUTE_SAVE_FAILED, SELECTION_SAVE_FAILED, UNTITLED, AddDelta, AddPageModel, LinePreview,
+                      LinesModel, NodeModel, PlanModel, Prerequisites, ShortcutPreview, route_switch,
+                      selection_feedback, tree_nodes, visible_rows)
 from .model import AddResult, section_count
 
 # What 加入并继续 turns into a message (the enrollment, the round restart and what the outer layer does next).
@@ -59,8 +59,9 @@ class AddSession:
     held: every operation opens its own read operation.
     """
 
-    def __init__(self, selection: StudyPathSelection):
+    def __init__(self, selection: StudyPathSelection, review: StudyPathReviewSelection | None = None):
         self.selection = selection
+        self.review = review
         self.plan: dict | None = None
         self.saving_route = False
         self.breadth = False   # the learner's orientation is 广度优先 (read at opening and at each rebase)
@@ -74,17 +75,18 @@ class AddSession:
 
     def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
         """The visible rows under ``expanded`` (expanding is display only: no read, no plan)."""
-        rows = visible_rows(self.selection, expanded)
+        rows = visible_rows(self.selection, expanded, self.review)
         self._shown = {row.key: row for row in rows}
         return rows
 
     def changed_rows(self) -> tuple[NodeModel, ...]:
-        """The drawn rows whose selection state changed since they were last handed out."""
+        """The drawn rows whose selection or review state changed since they were last handed out."""
         changed = []
         for key, row in self._shown.items():
             status = self.selection.node_status(key)
-            if status != row.status:
-                row = self._shown[key] = row.with_status(status)
+            review_status = None if self.review is None else self.review.node_status(key)
+            if status != row.status or review_status != row.review_status:
+                row = self._shown[key] = row.with_status(status, review_status)
                 changed.append(row)
         return tuple(changed)
 
@@ -108,19 +110,24 @@ class AddContentService:
 
     def __init__(self, *, paths: Callable[[], Any], workload: admission_workload.WorkloadContext,
                  restart: Callable[[], object], breadth: Callable[[], bool] | None = None,
-                 behind: Callable[[], str | None] | None = None):
+                 behind: Callable[[], str | None] | None = None,
+                 paused_members: Callable[[], Collection[str]] | None = None,
+                 set_review_paused: Callable[[Collection[str], bool], Collection[str]] | None = None):
         self._paths = paths
         self._workload = workload
         self._restart = restart
         self._breadth = breadth
         self._behind = behind
+        self._paused_members = paused_members
+        self._set_review_paused = set_review_paused
 
     # ------------------------------------------------------------ opening and rebasing
     def open(self, *, route_id: str | None = None,
              selection_key: NodeKey | None = None,
              path_service=None) -> tuple[AddSession, AddPageModel]:
         """A new session on ``route_id`` (default: the current route; an old link to a route that is gone shows
-        the current route) with ``selection_key`` chosen, or the route's next section; and the whole page."""
+        the current route) with ``selection_key`` chosen when explicitly requested (nothing preselected by default),
+        and the whole page."""
         service = self._paths() if path_service is None else path_service
         shown = route_id or active_route(service)
         if route_key(shown) is not None and shown not in service.route_set():
@@ -128,16 +135,21 @@ class AddContentService:
         route = route_kwargs(shown)
         with service.read_operation() as read:
             overview = read.overview(**route)
-            session = AddSession(StudyPathSelection(overview, route_id=route_key(shown)))
+            selection = StudyPathSelection(overview, route_id=route_key(shown))
+            review = (
+                StudyPathReviewSelection(selection.overview, self._paused_members())
+                if self._paused_members is not None
+                else None
+            )
+            session = AddSession(selection, review=review)
             self._orient(session)
-            if selection_key is None and overview.get("next_section"):
-                selection_key = ("section", overview["next_section"]["id"])
             expanded = _choose(session.selection, overview, selection_key)
             nodes = session.rows(expanded)
             plan = self._plan(session, read)
             switch = _route_switch(read.service, shown)
         return session, AddPageModel(nodes, frozenset(expanded), plan, bool(route), route_switch=switch,
-                                     prerequisites=self.prerequisites(session, open=False))
+                                     prerequisites=self.prerequisites(session, open=False),
+                                     has_review=session.review is not None)
 
     def refresh(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
                 prerequisites_open: bool = False) -> AddPageModel:
@@ -148,18 +160,37 @@ class AddContentService:
         with self._paths().read_operation() as read:
             route = route_kwargs(session.route_id)
             session.selection.refresh(read.overview(**route))
+            if session.review is not None and self._paused_members is not None:
+                session.review.refresh(session.selection.overview, self._paused_members())
             self._orient(session)
             nodes = session.rows(expanded)
             preview = None if preview_text is None else self._preview(session, preview_text, read)
             plan = self._plan(session, read)
         return AddPageModel(nodes, frozenset(expanded), plan, bool(route), preview=preview,
-                            prerequisites=self.prerequisites(session, open=prerequisites_open))
+                            prerequisites=self.prerequisites(session, open=prerequisites_open),
+                            has_review=session.review is not None)
 
     # ------------------------------------------------------------ changing the selection
     def toggle(self, session: AddSession, key: NodeKey) -> AddDelta:
         """Tick or untick one node (all of its entries that are not enrolled yet)."""
         session.selection.toggle(key)
         return self._replan(session)
+
+    def toggle_review(self, session: AddSession, key: NodeKey) -> AddDelta:
+        """Toggle review participation for one node and persist immediately without altering add selection."""
+        if session.review is None or self._set_review_paused is None:
+            return AddDelta()
+        members, paused = session.review.toggle_plan(key)
+        if not members:
+            return AddDelta()
+        try:
+            updated = self._set_review_paused(members, paused)
+        except ValueError as exc:
+            return AddDelta(rejection=str(exc))
+        except (sqlite3.Error, OSError):
+            return AddDelta(rejection=REVIEW_SAVE_FAILED)
+        session.review.set_paused(updated)
+        return AddDelta(session.changed_rows())
 
     def clear(self, session: AddSession, *, replan: bool = True) -> AddDelta | None:
         """清空选择. ``replan`` False: only the selection is emptied and nothing is read (a 清空选择 kept from
@@ -351,6 +382,9 @@ class AddOperations:
 
     def toggle(self, key: NodeKey) -> AddDelta:
         return self._service.toggle(self.session, key)
+
+    def toggle_review(self, key: NodeKey) -> AddDelta:
+        return self._service.toggle_review(self.session, key)
 
     def clear(self, *, replan: bool = True) -> AddDelta | None:
         return self._service.clear(self.session, replan=replan)

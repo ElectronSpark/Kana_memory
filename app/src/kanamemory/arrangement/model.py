@@ -389,6 +389,7 @@ class DeckAnswerMode(str, Enum):
     """How a practice-deck question is answered (design 12 E5)."""
 
     CHOICE = "choice"          # tap one option; the lane's existing judge decides
+    REORDER = "reorder"        # tap word blocks in order; the lane's existing judge decides
     TEXT = "text"              # type the answer; the lane's existing judge decides
     SELF_CHECK = "self_check"  # recall (or write on paper), see the answer, say whether it was right
 
@@ -487,6 +488,11 @@ class DeckTexts:
     answer: str = ""
     explanation: str = ""
     audio_text: str = ""
+    result_audio_text: str = ""
+    option_labels: tuple[tuple[str, str], ...] = ()
+    reorder_cue_index: int | None = None
+    # Optional callable (parts: Sequence[str]) -> str filling chosen reorder blocks inline into prompt blanks.
+    reorder_prompt: object = field(default=None, compare=False)
     # A callable giving the answer's (surface, kana or "") cells, called only when the answer is shown
     # (course questions, owner 2026-11-18: kana above the standard spelling); None: the answer as text.
     answer_cells: object = field(default=None, compare=False)
@@ -497,6 +503,9 @@ class DeckTexts:
     # written forms and its emphasised target, by that page's own presentation function and reading rule;
     # design 12 N12), called when the question is shown; None, or a view giving None: ``prompt`` as a plain label.
     prompt_view: object = field(default=None, compare=False)
+    # Optional callable (answered_text: str | None) -> str for choice questions with per-option notes so a
+    # picked wrong option is hoisted first on the result page, matching the course result page.
+    explanation_for: object = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -524,6 +533,7 @@ class DeckOutcome:
     correct: bool | None
     effect: PracticeEffect | None
     message: str = ""
+    answered_text: str = ""
 
 
 class KanaDirection(str, Enum):
@@ -627,8 +637,11 @@ class ReviewFilterSetting:
 
     ``only``: 只做范围内 (acts only while the focus scope resolves). ``excluded``:
     the scopes paused by 暂不复习, in the order they were added, at most
-    settings.MAX_EXCLUDED, no duplicates.
+    settings.MAX_EXCLUDED, no duplicates. ``excluded_members``: individual
+    lesson/kana member ids paused from the unified study-path tree checkboxes,
+    at most settings.MAX_EXCLUDED_MEMBERS, no duplicates.
     """
 
     only: bool = False
     excluded: tuple[FocusScope, ...] = ()
+    excluded_members: tuple[str, ...] = ()

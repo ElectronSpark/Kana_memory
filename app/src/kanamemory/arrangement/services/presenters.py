@@ -38,7 +38,8 @@ from ..display import (ANSWERED_TODAY_TEXT, RECENT_UNITS_NOTE, BREADTH_TEXT, CHA
                        FocusModel, FocusRowModel, HomeRowsModel, KanaTiltOption, OrientationModel, OrientationOption,
                        ProgressModel, ReviewFigures, ScopeOption, SectionNote, TiltOption,
                        EXTRA_DUE_FIRST, EXTRA_HEADER, EXTRA_INTRO_AFTER_DUE, EXTRA_INTRO_TEXT, PART_COUNT, PART_EMPTY,
-                       PART_TITLES, PAUSE_SCOPE, PAUSED_LINE, PAUSED_FULL, RESTORE_SCOPE, SCOPE_PAUSED_TEXT,
+                       PART_TITLES, PAUSE_SCOPE, PAUSED_BOTH_LINE, PAUSED_ITEMS_LINE, PAUSED_LINE, PAUSED_FULL,
+                       PAUSED_MEMBERS_ROW, RESTORE_SCOPE, SCOPE_PAUSED_TEXT,
                        SCOPE_DONE_EXTRA, SCOPE_DONE_OUTSIDE, ExtraPartsModel, OnlySwitchModel, PartOption,
                        PauseChooserModel, PausedModel, PausedRow, ScopeDoneModel)
 from ..model import (KANA_DIRECTION_KINDS, Focus, FocusScope, KanaDirection, KanaTilt, LineTilt, Orientation,
@@ -342,14 +343,23 @@ class ArrangementPresenter:
         if self._filter is None:
             return Apart()
         setting = self._filter.setting()
-        if not setting.excluded and not (setting.only and self._filter.only_acts(now)):
+        if (not setting.excluded and not setting.excluded_members
+                and not (setting.only and self._filter.only_acts(now))):
             return self._filter.apart(now, ())
         return self._filter.apart(now, self.due_members(now, **kinds))
 
     @staticmethod
     def paused_line(apart) -> str | None:
-        """「暂不复习 {parts} 个部分，其中到期 {count} 题」 while some part is paused, else None (H10)."""
-        return PAUSED_LINE.format(parts=apart.paused_parts, count=apart.paused_due) if apart.paused_parts else None
+        """H10's 暂不复习 summary line while any scope or tree item is paused, else None."""
+        parts = apart.paused_parts
+        items = getattr(apart, "paused_items", 0)
+        if parts and items:
+            return PAUSED_BOTH_LINE.format(parts=parts, items=items, count=apart.paused_due)
+        if parts:
+            return PAUSED_LINE.format(parts=parts, count=apart.paused_due)
+        if items:
+            return PAUSED_ITEMS_LINE.format(items=items, count=apart.paused_due)
+        return None
 
     @staticmethod
     def scope_done(apart, *, extra_available: bool) -> ScopeDoneModel:
@@ -400,14 +410,21 @@ class ArrangementPresenter:
     def _paused_model(self) -> PausedModel | None:
         if self._filter is None or self._focus is None:
             return None
+        setting = self._filter.setting()
         rows = []
-        for scope in self._filter.setting().excluded:
+        for scope in setting.excluded:
             title = self._focus.catalog.title(scope)
             resolves = self._focus.catalog.members(scope) is not None
             rows.append(PausedRow(scope, scope_line(title, resolves)))
         full = len(rows) >= MAX_EXCLUDED
-        return PausedModel(tuple(rows), can_add=not full,
-                           full_text=PAUSED_FULL.format(count=MAX_EXCLUDED) if full else None)
+        paused_items = len(setting.excluded_members)
+        return PausedModel(
+            tuple(rows),
+            can_add=not full,
+            full_text=PAUSED_FULL.format(count=MAX_EXCLUDED) if full else None,
+            paused_items_count=paused_items,
+            paused_items_text=PAUSED_MEMBERS_ROW.format(count=paused_items) if paused_items else "",
+        )
 
     def outside_due(self, now: datetime, scope_contents, *, course_kinds: Iterable[str], kana_kinds: Iterable[str],
                     course_exclude: Iterable[str] = (), unqueued_course=None) -> int:
@@ -463,21 +480,28 @@ class ArrangementPresenter:
         scopes: Iterable[FocusScope],
         *,
         known_resolves: Mapping[FocusScope, bool] | None = None,
+        include_pause: bool = True,
     ) -> tuple[FocusButtonModel | None, ...]:
-        """设为重点 / 取消重点 and 暂不复习 / 恢复复习 for pages that show these objects (UI6, H6, H9).
+        """设为重点 / 取消重点 and (when ``include_pause`` is True) 暂不复习 / 恢复复习 (UI6, H6, H9).
 
-        One settings read each for focus and review filter for the whole page.
-        One model per scope, in order: ``current`` when it is the stored focus
-        scope; ``paused`` when a review filter is wired (None otherwise). None
-        (no controls) when it is neither focused nor paused and does not
-        resolve; the titles are read from the catalogue, cached per revision
-        (or taken from ``known_resolves`` when the caller already resolved the
-        object).
+        One settings read each for focus and review filter (when included) for
+        the whole page. One model per scope, in order: ``current`` when it is
+        the stored focus scope; ``paused`` when a review filter is wired and
+        ``include_pause`` is True (None otherwise). None (no controls) when it
+        is neither focused nor paused and does not resolve; the titles are read
+        from the catalogue, cached per revision (or taken from
+        ``known_resolves`` when the caller already resolved the object).
         """
         if self._focus is None:
             return tuple(None for _ in scopes)
         stored = self._focus.focus().scope
-        paused_set = set(self._filter.setting().excluded) if self._filter is not None else None
+        setting = self._filter.setting() if (include_pause and self._filter is not None) else None
+        paused_set = set(setting.excluded) if setting is not None else None
+        paused_members_all = (
+            self._filter.paused_members(setting)
+            if (setting is not None and setting.excluded_members)
+            else None
+        )
         at_limit = paused_set is not None and len(paused_set) >= MAX_EXCLUDED
         models = []
         for scope in scopes:
@@ -489,6 +513,10 @@ class ArrangementPresenter:
                 resolves = bool(known_resolves[scope])
             else:
                 resolves = self._focus.catalog.title(scope) is not None
+            if not is_paused and paused_members_all and resolves:
+                members = self._focus.catalog.members(scope)
+                if members and members.issubset(paused_members_all):
+                    is_paused = True
             if not is_focused and not is_paused and not resolves:
                 models.append(None)
                 continue

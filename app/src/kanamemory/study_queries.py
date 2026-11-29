@@ -568,3 +568,14 @@ class StudyQueries:
         return {row[0] for row in self._connection.execute("""SELECT question_index FROM session_answer
             WHERE session_id=? UNION SELECT question_index FROM word_spelling_attempt WHERE session_id=?""",
             (session_id, session_id))}
+
+    def recent_course_events(self, limit: int = 60) -> list[sqlite3.Row]:
+        """Latest course answer events with item/ability/kind metadata, newest first (read-only)."""
+        if not self._connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='learning_event'").fetchone():
+            return []
+        return self._connection.execute("""SELECT u.content_id,u.ability,e.rating,e.outcome,e.assisted,
+            e.occurred_at_utc,q.kind FROM learning_event e
+            JOIN learning_unit u USING(unit_id)
+            LEFT JOIN learning_question q USING(question_id)
+            ORDER BY e.occurred_at_utc DESC,e.rowid DESC LIMIT ?""", (max(1, int(limit)),)).fetchall()

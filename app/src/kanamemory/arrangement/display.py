@@ -88,10 +88,12 @@ PAUSED_TEXT = ("列在这里的部分不出题：复习、新课和加练都不�
                "被暂不复习的内容如果是别的课的前置，那些课会等它。")
 PAUSED_NONE = "现在没有暂不复习的部分。"
 PAUSED_RESTORE = "恢复"
+PAUSED_RESTORE_ALL = "全部恢复"
+PAUSED_MEMBERS_ROW = "学习路线中暂不复习：{count} 项"
 PAUSED_ADD = "添加…"
 PAUSED_FULL = "最多 {count} 个部分；先恢复一个再添加。"
 PAUSE_CHOOSER_TEXT = "选一个部分暂不复习："
-PAUSE_CHOOSER_HINT = "也可以在学习路线的阶段、单元、小节或内容库页面直接点“暂不复习”。"
+PAUSE_CHOOSER_HINT = "也可以在学习路线勾选右侧复习框，或在阶段、单元、小节、内容库页面直接切换。"
 PAUSE_PICK = "暂不复习这一部分"
 PAUSE_BACK = "返回"
 PAUSE_SCOPE = "暂不复习"
@@ -105,6 +107,8 @@ SCOPE_DONE_LIFT = "做范围外的"
 SCOPE_DONE_BACK = "回到今日"
 SCOPE_DONE_HINT = "只做范围内：范围外的到期照常累计，不出题。"
 PAUSED_LINE = "暂不复习 {parts} 个部分，其中到期 {count} 题"
+PAUSED_ITEMS_LINE = "暂不复习 {items} 项，其中到期 {count} 题"
+PAUSED_BOTH_LINE = "暂不复习 {parts} 个部分、{items} 项，其中到期 {count} 题"
 EXTRA_ENTRY = "加练…"
 DROP_SCOPE = "改为不设范围"
 SET_FOCUS = "设为重点"
@@ -307,8 +311,8 @@ class PausedRow:
 
 @dataclass(frozen=True)
 class PausedModel:
-    """The section 暂不复习 (H9): the note, the listed scopes each with 恢复, and 添加… (``can_add`` False at the
-    limit, then ``full_text``)."""
+    """The section 暂不复习 (H9): the note, the listed scopes each with 恢复, optional tree-paused items summary,
+    and 添加… (``can_add`` False at the limit, then ``full_text``)."""
 
     rows: tuple[PausedRow, ...] = ()
     can_add: bool = True
@@ -317,6 +321,9 @@ class PausedModel:
     none_text: str = PAUSED_NONE
     add: str = PAUSED_ADD
     full_text: str | None = None
+    paused_items_count: int = 0
+    paused_items_text: str = ""
+    restore_all_items: str = PAUSED_RESTORE_ALL
 
 
 @dataclass(frozen=True)
@@ -520,8 +527,16 @@ DECK_GO_ON = "继续学习"   # the consolidation deck: after its last question 
 DECK_LEAVE = "结束练习"
 DECK_FINISH = "完成"
 DECK_PLAY = "播放读音"
+DECK_SPEAK_ANSWER = "朗读答案对应的日语"
+DECK_UNDO = "撤回末项"
+DECK_REORDER_EMPTY = "点击词块组成句子"
 DECK_ANSWER_PREFIX = "答案："
 DECK_DONE_TITLE = "这组练习做完了"
+
+
+def is_prominent_cue(text: object) -> bool:
+    """Whether a task cue should stand out above the controls instead of muted 13pt gray (targeted_correction)."""
+    return isinstance(text, str) and text.startswith("改错 · ")
 
 
 @dataclass(frozen=True)
@@ -558,6 +573,9 @@ class DeckQuestionModel:
     task: str = ""
     note: str = ""
     options: tuple[str, ...] = ()
+    option_labels: tuple[tuple[str, str], ...] = ()
+    reorder_cue_index: int | None = None
+    reorder_prompt: object = field(default=None, compare=False)
     audio_text: str = ""
     answer: str = ""
     answer_cells: object = field(default=None, compare=False)   # DeckTexts.answer_cells, for the shown answer
@@ -566,6 +584,7 @@ class DeckQuestionModel:
     prompt_view: object = field(default=None, compare=False)
     play_caption: str = DECK_PLAY
     submit_caption: str = DECK_SUBMIT
+    undo_caption: str = DECK_UNDO
     input_hint: str = DECK_INPUT
     reveal_caption: str = DECK_REVEAL
     show_answer_caption: str = DECK_SHOW_ANSWER
@@ -583,6 +602,8 @@ class DeckResultModel:
     answer_line: str = ""
     answer_cells: object = field(default=None, compare=False)   # DeckTexts.answer_cells, for answer_line
     explanation: str = ""
+    audio_text: str = ""
+    play_caption: str = DECK_SPEAK_ANSWER
     next_caption: str | None = DECK_NEXT   # None: no way on after the deck's last question (N13)
     leave_caption: str = DECK_LEAVE
     scored: bool = True   # False: the answer could not be scored; the page offers the same question again

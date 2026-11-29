@@ -1323,3 +1323,13 @@ app/src/kanamemory/ink_runtime.py
 tests/support/ink_support.py
 tests/test_ink_pages.py
 tests/test_option_notes.py
+tools/preview_question_card.py
+tests/test_preview_question_card.py
+app/src/kanamemory/browse_bank/__init__.py
+app/src/kanamemory/browse_bank/model.py
+app/src/kanamemory/browse_bank/display.py
+app/src/kanamemory/browse_bank/service.py
+app/src/kanamemory/browse_bank/ui/__init__.py
+app/src/kanamemory/browse_bank/ui/pages.py
+app/src/kanamemory/browse_bank_runtime.py
+tests/test_browse_bank.py

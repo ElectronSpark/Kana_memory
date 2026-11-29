@@ -8,9 +8,11 @@ from collections import OrderedDict
 from .diagnostic_events import record_error
 
 
-ANSWER_PAGES = frozenset({"feedback", "learning_feedback", "learning_guide", "ai_feedback", "retention_feedback", "diagnostic_feedback"})
+ANSWER_PAGES = frozenset({"feedback", "learning_feedback", "learning_guide", "ai_feedback", "retention_feedback",
+                          "diagnostic_feedback", "practice_deck"})
 # Question pages whose prompt can be a sound (the page decides when it is).
-PROMPT_PAGES = frozenset({"word_question", "ink_question", "learning_question", "tutor_question", "diagnostic_question"})
+PROMPT_PAGES = frozenset({"word_question", "ink_question", "learning_question", "tutor_question",
+                          "diagnostic_question", "practice_deck"})
 MAX_RECENT_ANSWERS = 64
 
 
