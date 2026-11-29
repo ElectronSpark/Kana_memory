@@ -89,7 +89,7 @@ DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references"
                 "learning_detail", "learning_feedback_detail", "learning_sources", "learning_dependencies", "learning_settings", "study_orientation", "learning_data", "learning_records", "prompt_settings",
                 "item_examples", "example_detail", "example_sources", "example_picker", "example_editor", "example_library", "example_exchange",
                 "lexical_example_detail", "lexical_example_sources", "lexical_example_library",
-                "study_path", "study_stage", "study_unit", "study_section", "study_path_add", "study_path_notes",
+                "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
                 "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_share_inbox"}
 REPORT_PAGES = {"report_editor", "report_list", "report_detail", "feedback_analysis", "feedback_batch"}
 QUESTION_PAGES = {"question", "word_question", "ink_question"}
@@ -141,7 +141,7 @@ PAGE_BINDINGS = {
     "study_section": ["_study_path_page"],
     "study_reference": ["_study_path_page"],
     "session_wait": ["_kana_session", "_review_wait_page"],
-    "study_path_add": ("_study_add",),
+    "study_path": ("_study_add",),
     "example_detail": ["_example_page"],
     "item_examples": ["_example_page"],
     "example_editor": ["_example_page"],
@@ -674,7 +674,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             _ai_rt.restore_ai_proposal_on_back(self)
         elif self.page == "example_detail":
             _example_rt.restore_example_detail(self)
-        elif self.page == "study_path_add":
+        elif self.page == "study_path":
             self._rebase_study_selection()
         elif self.page in {"learning_wait", "kana_intro_wait"}:
             self.arm_learning_wait(getattr(self, "_learning_wait_due", None))

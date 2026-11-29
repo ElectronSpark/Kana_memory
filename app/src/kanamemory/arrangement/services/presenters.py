@@ -458,14 +458,21 @@ class ArrangementPresenter:
                           scopes=(ScopeOption(None, NO_SCOPE_TITLE), *_unique_titles(choices)),
                           scope_line=line, scope_resolves=resolves, only_switch=switch, paused=self._paused_model())
 
-    def focus_buttons(self, scopes: Iterable[FocusScope]) -> tuple[FocusButtonModel | None, ...]:
+    def focus_buttons(
+        self,
+        scopes: Iterable[FocusScope],
+        *,
+        known_resolves: Mapping[FocusScope, bool] | None = None,
+    ) -> tuple[FocusButtonModel | None, ...]:
         """设为重点 / 取消重点 and 暂不复习 / 恢复复习 for pages that show these objects (UI6, H6, H9).
 
         One settings read each for focus and review filter for the whole page.
         One model per scope, in order: ``current`` when it is the stored focus
         scope; ``paused`` when a review filter is wired (None otherwise). None
         (no controls) when it is neither focused nor paused and does not
-        resolve; the titles are read from the catalogue, cached per revision.
+        resolve; the titles are read from the catalogue, cached per revision
+        (or taken from ``known_resolves`` when the caller already resolved the
+        object).
         """
         if self._focus is None:
             return tuple(None for _ in scopes)
@@ -476,7 +483,12 @@ class ArrangementPresenter:
         for scope in scopes:
             is_focused = scope == stored
             is_paused = paused_set is not None and scope in paused_set
-            resolves = True if is_focused else (self._focus.catalog.title(scope) is not None)
+            if is_focused:
+                resolves = True
+            elif known_resolves is not None and scope in known_resolves:
+                resolves = bool(known_resolves[scope])
+            else:
+                resolves = self._focus.catalog.title(scope) is not None
             if not is_focused and not is_paused and not resolves:
                 models.append(None)
                 continue

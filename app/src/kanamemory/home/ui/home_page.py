@@ -55,8 +55,11 @@ def draw_home(model: HomeModel, *, action_slot, secondary_slot, stats_label, on_
         column.append(u.button(line.caption, press(line.action), multiline=True))
     for other in model.other_routes:
         column.append(u.button(other.caption, press(other.action), multiline=True))
-    column.append(u.row(u.button(model.route_page.caption, press(model.route_page.action), flex=1, margin_right=8),
-                        u.button(model.add_content.caption, press(model.add_content.action), flex=1)))
+    if model.add_content is not None:
+        column.append(u.row(u.button(model.route_page.caption, press(model.route_page.action), flex=1, margin_right=8),
+                            u.button(model.add_content.caption, press(model.add_content.action), flex=1)))
+    else:
+        column.append(u.button(model.route_page.caption, press(model.route_page.action), multiline=True))
     if model.orphans is not None:
         column.append(u.button(model.orphans.caption, press(model.orphans.action), multiline=True))
     column.append(u.button(model.word_drill.caption, press(model.word_drill.action), multiline=True))

@@ -103,7 +103,7 @@ class HomeModel:
     add_next: HomeButton | None
     other_routes: tuple[HomeButton, ...]
     route_page: HomeButton
-    add_content: HomeButton
+    add_content: HomeButton | None
     orphans: HomeButton | None
     word_drill: HomeButton
     stats_line: str
@@ -208,7 +208,7 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         backlog_line=backlog_line,
         add_next=add_next, other_routes=tuple(listed),
         route_page=HomeButton(ROUTE_PAGE, HomeAction(HomeActionKind.ROUTE_PAGE)),
-        add_content=HomeButton(ADD_CONTENT, HomeAction(HomeActionKind.ADD_CONTENT)),
+        add_content=None,
         orphans=(HomeButton(ORPHANS.format(count=orphans), HomeAction(HomeActionKind.LIBRARIES))
                  if orphans and libraries_page else None),
         word_drill=HomeButton(WORD_DRILL_LEFT.format(count=word_count) if word_count else WORD_DRILL,

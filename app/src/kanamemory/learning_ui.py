@@ -887,8 +887,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 controls.append(u.button(row["title"] + " · " + row["next_section"]["title"],
                     lambda w, sid=row["next_section"]["id"], rid=row["route_id"]:
                         self._add_study_sections((sid,), **route_kwargs(rid)), multiline=True))
-        controls.append(u.button("添加内容", self.show_study_path_add))
-        controls.append(u.button("查看学习路线", self.show_study_path, compact=True))
+        controls.append(u.button("学习路线", self.show_study_path))
         return controls
 
     @staticmethod

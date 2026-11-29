@@ -50,7 +50,7 @@ def build_next_controls(
     on_continue: Callable[[Any], Any],
     on_add_section: Callable[[str], Any],
     on_add_other_section: Callable[[str, str], Any],
-    on_open_add: Callable[[Any], Any],
+    on_open_add: Callable[[Any], Any] | None = None,
 ) -> list[Any]:
     children: list[Any] = []
     if model.can_continue:
@@ -81,7 +81,8 @@ def build_next_controls(
                     multiline=True,
                 )
             )
-    children.append(u.button("添加内容", on_open_add, compact=True))
+    if on_open_add is not None:
+        children.append(u.button("学习路线", on_open_add, compact=True))
     return children
 
 
@@ -144,6 +145,33 @@ def build_route_list(
         entry = u.col(*block, padding=8, margin_bottom=6, background_color=u.WHITE)
         children.append(_with_fragment(entry, row.feedback_fragment))
     return children
+
+
+def build_route_header(
+    *,
+    notice: str | None,
+    route_list_widgets: Sequence[Any],
+    next_widgets: Sequence[Any],
+    focus_widgets: Sequence[Any],
+    queue_widgets: Sequence[Any],
+) -> tuple[Any, ...]:
+    children: list[Any] = [u.label(notice, size=15, bold=True, color=u.GREEN)] if notice else []
+    children.extend(route_list_widgets)
+    children.extend(next_widgets)
+    children.extend(focus_widgets)
+    children.extend(queue_widgets)
+    return tuple(children)
+
+
+def build_route_footer(
+    *,
+    on_open_library: Callable[[Any], Any],
+    on_open_notes: Callable[[Any], Any],
+) -> tuple[Any, ...]:
+    return (
+        u.button("自由查阅学习库", on_open_library, compact=True),
+        u.button("课程说明", on_open_notes, compact=True),
+    )
 
 
 def build_route_page(

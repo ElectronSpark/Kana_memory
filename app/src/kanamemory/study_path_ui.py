@@ -70,11 +70,13 @@ class AddShowing(NamedTuple):
     page: AddPage
 
 
-def focus_models(app, *scopes):
+def focus_models(app, *scopes, known_resolves=None):
     """display.FocusButtonModel (or None) for each FocusScope a page shows, one settings read (design 12 UI6)."""
     from .study_path_runtime import StudyPathRuntimeMixin
 
-    return StudyPathRuntimeMixin.study_arrangement(app).presenter.focus_buttons(scopes)
+    return StudyPathRuntimeMixin.study_arrangement(app).presenter.focus_buttons(
+        scopes, known_resolves=known_resolves
+    )
 
 
 def focus_controls(app, model, redraw):
@@ -116,15 +118,27 @@ class StudyPathUIMixin:
     def _path_section_caption(self, section):
         return _display.section_caption(section)
 
-    def _path_next_controls(self, overview, route_id=None, *, compact=False, others=()):
+    def _path_next_controls(
+        self,
+        overview,
+        route_id=None,
+        *,
+        compact=False,
+        others=(),
+        include_open_route=True,
+        can_continue=None,
+        service=None,
+    ):
         """Next-step controls of one route's overview (default: the core route)."""
         route = route_kwargs(route_id)
         offered = getattr(self, "offered_section", lambda _rid, section: section)
         next_section = offered(route.get("route_id"), overview.get("next_section"))
-        available = getattr(self, "study_path_can_continue", None)
-        can_continue = callable(available) and available()
+        if can_continue is None:
+            available = getattr(self, "study_path_can_continue", None)
+            can_continue = callable(available) and available()
         offered_others = [row for row in others if offered(row["route_id"], row.get("next_section"))][:3]
-        title = CORE_ROUTE_TITLE if not route else route_title(self.study_path_service(), route_id)
+        path_service = service if service is not None else (self.study_path_service() if route else None)
+        title = CORE_ROUTE_TITLE if not route else route_title(path_service, route_id)
         model = _display.build_next_controls_model(
             overview,
             can_continue=can_continue,
@@ -133,18 +147,28 @@ class StudyPathUIMixin:
             offered_next=next_section,
             offered_others=offered_others,
         )
+        on_open_route = None
+        if include_open_route:
+            on_open_route = (
+                self.show_study_path
+                if route_id is None
+                else (lambda _w: self.show_study_path(route_id=route_id))
+            )
         return _pages.build_next_controls(
             model,
             on_continue=self.continue_study_path,
             on_add_section=lambda identity: self._add_study_sections((identity,), **route),
             on_add_other_section=lambda sid, rid: self._add_study_sections((sid,), **route_kwargs(rid)),
-            on_open_add=self.show_study_path_add if route_id is None else (lambda _w: self.show_study_path_add(route_id=route_id)),
+            on_open_add=on_open_route,
         )
 
     def _path_route_list(self, service, shown):
         """Route list rows of the route page; [] for the core route alone (design 10 section 9)."""
         reader = getattr(service, "routes_overview", None)
         if not callable(reader):
+            return []
+        has_list = getattr(service, "has_route_list", None)
+        if callable(has_list) and not has_list():
             return []
         rows = reader()["routes"]
         if len(rows) < 2:
@@ -195,37 +219,144 @@ class StudyPathUIMixin:
             self.alert(str(exc))
         self.show_study_path(route_id=route_id if enabled else None)
 
-    @page_view()
-    def show_study_path(self, widget=None, *, route_id=None, **kwargs):
-        """Route list (only with other routes) and one route's stage tree (default: the current route)."""
+    def _unified_can_continue(self, overview, plan):
+        """Whether 继续已加入的学习 can reach work now without repeating open()'s database reads."""
+        from .study_path_runtime import StudyPathRuntimeMixin
+
+        available = getattr(self, "study_path_can_continue", None)
+        if callable(available) and getattr(available, "__func__", None) is not StudyPathRuntimeMixin.study_path_can_continue:
+            return bool(available())
+        workload = plan.workload if plan is not None else None
+        if workload is not None:
+            if workload.get("ready_unit_count", 0) or workload.get("pending_intro_count", 0):
+                return True
+            for stage in overview.get("stages", ()):
+                for unit in stage.get("units", ()):
+                    for section in unit.get("sections", ()):
+                        for entry in section.get("entries", ()):
+                            if entry.get("kind") == "reference" and entry.get("state") == "added":
+                                return True
+            return False
+        return callable(available) and bool(available())
+
+    def _study_path_header_widgets(self, service, shown, overview, plan, *, notice=None):
         from .arrangement.model import FocusScope
 
-        service = self.study_path_service()
-        shown = route_id or active_route(service)
-        if route_key(shown) is not None and shown not in service.route_set():
-            shown = active_route(service)  # an old link to a route that is gone
-        route = route_kwargs(shown)
-        overview = service.overview(**route)
-        notice = _view_rt.take_notice(self)
+        route_list_widgets = self._path_route_list(service, shown)
         others = other_route_rows(service, shown) if not overview.get("next_section") else ()
+        can_continue = self._unified_can_continue(overview, plan)
+        next_widgets = self._path_next_controls(
+            overview,
+            route_id=shown,
+            others=others,
+            include_open_route=False,
+            can_continue=can_continue,
+            service=service,
+        )
+        scope = FocusScope("route", shown)
+        route_resolves = (
+            callable(getattr(service, "route_set", None))
+            and shown in service.route_set()
+            and bool(service.route_state(shown)["enabled"])
+        )
         focus_widgets = focus_controls(
             self,
-            focus_models(self, FocusScope("route", shown))[0],
-            lambda: self.show_study_path(route_id=shown),
+            focus_models(self, scope, known_resolves={scope: route_resolves})[0],
+            lambda: self._refresh_study_path_header(shown),
         )
         queue_widgets = self.study_queue_controls() if callable(getattr(self, "study_queue_controls", None)) else ()
-        children = _pages.build_route_page(
+        return route_list_widgets, _pages.build_route_header(
             notice=notice,
-            route_list_widgets=self._path_route_list(service, shown),
-            next_widgets=self._path_next_controls(overview, route_id=shown, others=others),
+            route_list_widgets=route_list_widgets,
+            next_widgets=next_widgets,
             focus_widgets=focus_widgets,
             queue_widgets=queue_widgets,
-            stage_rows=_display.build_stage_rows(overview.get("stages", [])),
-            on_open_stage=lambda identity: self.show_study_stage(identity, **route),
+        )
+
+    def _refresh_study_path_header(self, shown, *, plan=None):
+        showing = _adm_rt.peek_showing(self)
+        if self.page != "study_path" or showing is None:
+            self.show_study_path(route_id=shown)
+            return
+        service = self.study_path_service()
+        session = showing.operations.session
+        resolved_plan = plan if plan is not None else getattr(showing.page, "last_plan", None)
+        _, header_widgets = self._study_path_header_widgets(
+            service, shown, session.selection.overview, resolved_plan
+        )
+        showing.page.set_header(header_widgets)
+
+    def _open_study_node_detail(self, key, route_id):
+        kind, node_id = key
+        route = route_kwargs(route_id)
+        if kind == "stage":
+            self.show_study_stage(node_id, **route)
+            return
+        if kind == "section":
+            self.show_study_section(node_id, **route)
+            return
+        if kind == "unit":
+            showing = _adm_rt.peek_showing(self)
+            overview = (
+                showing.operations.session.selection.overview
+                if showing is not None
+                else self.study_path_service().overview(**route)
+            )
+            stage_id = next(
+                (
+                    stage["id"]
+                    for stage in overview.get("stages", ())
+                    for unit in stage.get("units", ())
+                    if unit["id"] == node_id
+                ),
+                None,
+            )
+            if stage_id is not None:
+                self.show_study_unit(node_id, stage_id, **route)
+
+    def _show_study_path_page(self, *, route_id=None, selection_key=None):
+        """Unified 学习路线 page: route management, next-step shortcuts, focus/pause, selection tree, and notes."""
+        from .admission.service import AddOperations
+
+        service = self.study_path_service()
+        admission = self.study_admission().service
+        session, model = admission.open(route_id=route_id, selection_key=selection_key, path_service=service)
+        shown = session.route_id or CORE_ROUTE_ID
+        notice = _view_rt.take_notice(self)
+        route_list_widgets, header_widgets = self._study_path_header_widgets(
+            service, shown, session.selection.overview, model.plan, notice=notice
+        )
+        footer_widgets = _pages.build_route_footer(
             on_open_library=self.show_learning_library,
             on_open_notes=self.show_study_path_notes,
         )
-        self.screen("study_path", "学习路线", *children)
+        operations = AddOperations(admission, session)
+        page = AddPage(
+            model,
+            operations,
+            live=lambda: (
+                self.page == "study_path"
+                and _adm_rt.peek_showing(self) is not None
+                and _adm_rt.peek_showing(self).page is page
+            ),
+            on_submit=self._submit_study_selection,
+            on_save_route=self._save_study_route,
+            on_detail=self._show_study_selection_entry,
+            on_switch_route=lambda rid: self.show_study_path(route_id=rid),
+            alert=lambda message: self.alert(message),
+            header_widgets=header_widgets,
+            footer_widgets=footer_widgets,
+            show_route_switch=not route_list_widgets,
+            on_node_detail=lambda key: self._open_study_node_detail(key, shown),
+        )
+        showing = _adm_rt.set_showing(self, AddShowing(operations, page))
+        self.screen("study_path", add_text.PAGE_TITLE, *page.widgets())
+        self._read_add_readiness(showing)
+
+    @page_view()
+    def show_study_path(self, widget=None, *, route_id=None, selection_key=None, **kwargs):
+        """Unified 学习路线 page combining route controls and content selection (default: the current route)."""
+        self._show_study_path_page(route_id=route_id, selection_key=selection_key)
 
     def _path_stage(self, identity, route_id=None):
         overview = self.study_path_service().overview(**route_kwargs(route_id))
@@ -272,7 +403,7 @@ class StudyPathUIMixin:
             focus_widgets=focus_widgets,
             has_remaining=has_remaining,
             section_rows=_display.build_section_rows(sections),
-            on_open_unit_add=lambda _w: self.show_study_path_add(
+            on_open_unit_add=lambda _w: self.show_study_path(
                 selection_key=("unit", unit_id), route_id=route_id or CORE_ROUTE_ID
             ),
             on_open_section=lambda identity: self.show_study_section(identity, **route),
@@ -304,7 +435,7 @@ class StudyPathUIMixin:
             focus_widgets=focus_widgets,
             on_continue=self.continue_study_path,
             on_add_following=lambda sid: self._add_study_sections((sid,), **route),
-            on_open_section_add=lambda _w: self.show_study_path_add(
+            on_open_section_add=lambda _w: self.show_study_path(
                 selection_key=("section", identity), route_id=route_id or CORE_ROUTE_ID
             ),
             on_open_kana_detail=lambda content_id: self.show_kana_detail(content_id),
@@ -351,30 +482,18 @@ class StudyPathUIMixin:
 
     @page_view()
     def show_study_path_add(self, widget=None, *, selection_key=None, route_id=None, **kwargs):
-        """Selection tree of one route (default: the current route)."""
-        from .admission.service import AddOperations
-
-        service = self.study_admission().service
-        session, model = service.open(route_id=route_id, selection_key=selection_key)
-        operations = AddOperations(service, session)
-        page = AddPage(
-            model,
-            operations,
-            live=lambda: self.page == "study_path_add" and _adm_rt.peek_showing(self).page is page,
-            on_submit=self._submit_study_selection,
-            on_save_route=self._save_study_route,
-            on_detail=self._show_study_selection_entry,
-            on_switch_route=lambda rid: self.show_study_path_add(route_id=rid),
-            alert=lambda message: self.alert(message),
-        )
-        showing = _adm_rt.set_showing(self, AddShowing(operations, page))
-        self.screen("study_path_add", add_text.PAGE_TITLE, *page.widgets())
-        self._read_add_readiness(showing)
+        """Compatibility entry point opening the unified 学习路线 page with optional preselection."""
+        self._show_study_path_page(route_id=route_id, selection_key=selection_key)
 
     def _rebase_study_selection(self):
         """Back (app.go_back), and a failed continue after 加入并继续: the page re-reads and redraws."""
         showing = _adm_rt.peek_showing(self)
-        showing.page.rebase()
+        if showing is None:
+            return
+        model = showing.page.rebase()
+        if model is not None:
+            shown = showing.operations.session.route_id or CORE_ROUTE_ID
+            self._refresh_study_path_header(shown, plan=model.plan)
         self._read_add_readiness(showing)
 
     def _read_add_readiness(self, showing):
@@ -395,7 +514,7 @@ class StudyPathUIMixin:
                     return
             except Exception:  # noqa: BLE001 - an optional hint: the page stays as drawn
                 return
-            if self.page == "study_path_add" and _adm_rt.peek_showing(self) is showing:
+            if self.page == "study_path" and _adm_rt.peek_showing(self) is showing:
                 showing.page.rebase()
 
         create_task_awake(self.loop, read())

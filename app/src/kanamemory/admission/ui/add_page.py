@@ -19,14 +19,15 @@ like one); 只勾选词汇 / 只勾选语法 sit beside 加入勾选.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from typing import Protocol
 
 import kanamemory.ui_components as u
 from kanamemory.tree_checkbox import tree_checkbox, update_tree_checkbox
-from ..display import (ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE, ROUTE_SAVE_NOTE,
-                       ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta,
-                       AddPageModel, LinesModel, NodeModel, PlanModel, Prerequisites, ShortcutPreview)
+from ..display import (ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE, NODE_DETAIL,
+                       ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT,
+                       SUBMIT, AddDelta, AddPageModel, LinesModel, NodeModel, PlanModel, Prerequisites,
+                       ShortcutPreview)
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
@@ -53,18 +54,27 @@ class AddPage:
     def __init__(self, model: AddPageModel, operations: Operations, *, live: Callable[[], bool],
                  on_submit: Callable[[dict], object], on_save_route: Callable[[str], object],
                  on_detail: Callable[[tuple[str, str]], object], on_switch_route: Callable[[str], object],
-                 alert: Callable[[str], object]):
+                 alert: Callable[[str], object],
+                 header_widgets: Sequence = (),
+                 footer_widgets: Sequence = (),
+                 show_route_switch: bool = True,
+                 on_node_detail: Callable[[Key], object] | None = None):
         """``on_submit(shown)``: 加入并继续 with the page's display state (keyword arguments of the service's
         submit); ``on_save_route(title)``: 创建路线; ``on_detail(detail)``: an entry's NodeModel.detail;
-        ``on_switch_route(route_id)``: 改看<路线>."""
+        ``on_switch_route(route_id)``: 改看<路线>; ``on_node_detail(key)``: stage/unit/section detail page."""
         self._ops, self._live, self._alert = operations, live, alert
         self._on_submit, self._on_save_route = on_submit, on_save_route
         self._on_detail, self._on_switch_route = on_detail, on_switch_route
-        self._route_switch, self._on_route = model.route_switch, model.on_route
+        self._on_node_detail = on_node_detail
+        self._route_switch = model.route_switch if show_route_switch else None
+        self._on_route = model.on_route
+        self._has_header = bool(header_widgets)
+        self._has_footer = bool(footer_widgets)
         # Display state.
         self.expanded = set(model.expanded)
         self.shortcut_open = self.prerequisites_open = self.route_save_open = False
         # Widgets, in the page's order.
+        self.header_slot = u.col(*header_widgets)
         self.summary = u.label("", size=16, bold=True, color=u.GREEN)
         self.workload = u.label("", size=13, color=u.MUTED)
         self.routes = u.label("", size=13, color=u.MUTED)   # the closure line, mounted on a non-core route only
@@ -79,6 +89,7 @@ class AddPage:
         self.section_count.on_change = lambda w: self.preview_sections()
         self.route_save = u.button(SAVE_ROUTE, self.toggle_route_save, compact=True)
         self.route_save_form = u.col()
+        self.footer_slot = u.col(*footer_widgets)
         self.route_title = None              # the title field, once the form was opened
         self.node_controls: dict = {}        # key -> (check, description, block, NodeModel), in display order
         # The tree is filled while detached: mounted per-row additions trigger whole-window layouts.
@@ -86,12 +97,14 @@ class AddPage:
         self._draw_plan(model.plan, model.prerequisites)
 
     def widgets(self) -> list:
+        header = [self.header_slot] if self._has_header else []
         switch = self._switch_widgets()
         routes = [self.routes] if self._on_route else []
-        return [*switch, self.summary, *routes, self.workload, self.action, self.lines,
+        footer = [self.footer_slot] if self._has_footer else []
+        return [*header, *switch, self.summary, *routes, self.workload, self.action, self.lines,
                 u.row(u.button(CLEAR, self.clear, flex=1, compact=True),
                       u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, multiline=True)),
-                self.shortcut, self.dependencies, self.tree, self.route_save, self.route_save_form]
+                self.shortcut, self.dependencies, self.tree, self.route_save, self.route_save_form, *footer]
 
     def shown(self) -> dict:
         """The display state the service needs for a rebase or 加入并继续."""
@@ -190,14 +203,27 @@ class AddPage:
     def open_detail(self, detail: tuple[str, str]) -> None:
         self._on_detail(detail)
 
+    def open_node_detail(self, key: Key) -> None:
+        if self._on_node_detail is not None:
+            self._on_node_detail(key)
+
     def switch_route(self, route_id: str) -> None:
         self._on_switch_route(route_id)
 
+    def set_header(self, widgets: Sequence) -> None:
+        """Replace the top route-level controls in place (focus/pause change or Back rebase)."""
+        self.header_slot.clear()
+        if widgets:
+            self.header_slot.add(*widgets)
+
     # ------------------------------------------------------------ what the outer layer asks
-    def rebase(self) -> None:
+    def rebase(self) -> AddPageModel | None:
         """Back, and a failed continue after 加入并继续: re-read and redraw the whole page."""
         if self._live():
-            self.redraw(self._ops.refresh(**self.shown()))
+            model = self._ops.refresh(**self.shown())
+            self.redraw(model)
+            return model
+        return None
 
     def redraw(self, model: AddPageModel) -> None:
         """A whole page model (a rebase): the tree, the open preview and the plan."""
@@ -231,7 +257,12 @@ class AddPage:
         else:
             heading = u.button(("▾ " if row.key in self.expanded else "▸ ") + row.title,
                                lambda w, k=row.key: self.expand(k), multiline=True, margin_bottom=0, start_aligned=True)
-        block = u.row(check, u.col(heading, description, flex=1), align_items="center",
+        row_children = [check, u.col(heading, description, flex=1)]
+        if row.detail is None and self._on_node_detail is not None:
+            row_children.append(
+                u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
+                         compact=True, width=56, margin_left=6))
+        block = u.row(*row_children, align_items="center",
                       margin_top=4, margin_right=4, margin_left=4 + row.depth * 12, margin_bottom=5,
                       background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
         self.node_controls[row.key] = (check, description, block, row)
@@ -264,6 +295,7 @@ class AddPage:
 
     def _draw_plan(self, plan: PlanModel, prerequisites=_ASK) -> None:
         """``prerequisites``: the line a whole page model brought; a delta asks for it."""
+        self.last_plan = plan
         self.route_save.enabled = plan.can_save_route
         if not plan.valid:
             self.action.enabled = False

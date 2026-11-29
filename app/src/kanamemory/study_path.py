@@ -659,6 +659,13 @@ class StudyPathService:
                 "completed_sections", "in_progress_sections")
         return {key: overview[key] for key in keys}
 
+    def has_route_list(self) -> bool:
+        """Whether routes_overview would list at least two rows (avoids a full overview on core-only learners)."""
+        route_set = self.route_set()
+        if len(route_set.route_ids()) >= 2 or route_set.diagnostics:
+            return True
+        return any(rid != CORE_ROUTE_ID for rid in self._routes_state()["routes"])
+
     def routes_overview(self):
         """Every route for the route list page (design 10 sections 8.3, 9, 10.2).
 

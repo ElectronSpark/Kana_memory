@@ -17,7 +17,8 @@ from ..study_path_display import SECTION_STATES, path_display_snapshot
 from ..study_path_selection import NodeKey, NodeSelectionStatus
 
 # Fixed wording of the page.
-PAGE_TITLE = "添加学习内容"
+PAGE_TITLE = "学习路线"
+NODE_DETAIL = "详情"
 SUBMIT = "加入并继续"
 CLEAR = "清空选择"
 SHORTCUT = "按顺序选多节"

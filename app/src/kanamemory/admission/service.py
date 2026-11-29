@@ -117,10 +117,11 @@ class AddContentService:
 
     # ------------------------------------------------------------ opening and rebasing
     def open(self, *, route_id: str | None = None,
-             selection_key: NodeKey | None = None) -> tuple[AddSession, AddPageModel]:
+             selection_key: NodeKey | None = None,
+             path_service=None) -> tuple[AddSession, AddPageModel]:
         """A new session on ``route_id`` (default: the current route; an old link to a route that is gone shows
         the current route) with ``selection_key`` chosen, or the route's next section; and the whole page."""
-        service = self._paths()
+        service = self._paths() if path_service is None else path_service
         shown = route_id or active_route(service)
         if route_key(shown) is not None and shown not in service.route_set():
             shown = active_route(service)  # an old link to a route that is gone
