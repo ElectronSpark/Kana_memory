@@ -15,6 +15,7 @@ import pytest
 from kanamemory import content_library_rules as rules
 from kanamemory import content_pack
 from kanamemory import library_activity
+from support import content_library_view_support as _cls
 from kanamemory import library_file_open as files
 from support.app_fixtures import setup_app, question_app  # noqa: F401
 from support.content_library_support import build_core_resources, extension_namespaces, pack_bytes
@@ -180,7 +181,7 @@ def test_a_failed_install_drops_the_status_and_says_why_in_chinese(library_app):
     _watch_work(app)
     app.show_content_libraries()
     asyncio.run(app.add_content_library())
-    inspection = app._content_library_inspection
+    inspection = _cls.inspection(app)
     (inspection.unpacked / "teaching/lesson.json").write_bytes(b"damaged meanwhile")  # a staged member
     click(app, "安装")
     assert app.alert.call_args[0][0] == "未能安装内容库：内容库文件已损坏，请重新获取。"

@@ -8,6 +8,7 @@ import pytest
 from support.live_ink_rendering_support import ink_app
 from kanamemory import app as app_module
 from kanamemory.app import KanaMemory
+from support import ink_support as _ink
 
 
 @pytest.fixture
@@ -133,20 +134,19 @@ def test_resize_transform_applies_to_every_historical_sample(batch_app):
 @pytest.mark.parametrize("reason", ["stale_canvas", "busy", "different_page"])
 def test_stale_busy_or_hidden_canvas_does_not_mutate_ink_or_checkpoint(batch_app, reason):
     app = batch_app
-    app.strokes = [[(10.0, 20.0, 900)]]
-    app._active_stroke = app.strokes[0]
-    app._ink_event_offset = 800
-    before = deepcopy(app.strokes)
-    target = app.canvas
+    _ink.set_strokes(app, [[(10.0, 20.0, 900)]])
+    _ink.set_active_stroke(app, _ink.strokes(app)[0])
+    before = deepcopy(_ink.strokes(app))
+    target = _ink.canvas(app)
     if reason == "stale_canvas":
         target = object()
     elif reason == "busy":
-        app._ink_busy = True
+        _ink.set_ink_busy(app, True)
     else:
         app.page = "home"
     for phase in ("down", "move", "up", "cancel"):
         app.ink_touch_batch(target, phase, [(50, 60, 100)])
-    assert app.strokes == before
-    assert app._active_stroke is app.strokes[0]
+    assert _ink.strokes(app) == before
+    assert _ink.active_stroke(app) is _ink.strokes(app)[0]
     app._schedule_ink_draw.assert_not_called()
     app._checkpoint.assert_not_called()

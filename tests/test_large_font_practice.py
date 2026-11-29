@@ -14,6 +14,7 @@ from kanamemory import text_layout
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question
 from support import kana_support as _ks
+from support import ink_support as _ink
 
 
 class View:
@@ -122,8 +123,8 @@ def test_ink_controls_and_candidates_do_not_compete_for_remaining_height(focused
     assert app.scroll_page is scroll
     nodes = list(descendants(app.body))
     assert sum(node.kind == "scroll" for node in nodes) == (0 if scroll else 1)
-    assert app.canvas.options["style"].height == 210
-    app.ink_result_box.add(View(text="候选一"), View(text="候选二"))
+    assert _ink.canvas(app).options["style"].height == 210
+    _ink.ink_result_box(app).add(View(text="候选一"), View(text="候选二"))
     assert {"候选一", "候选二"} <= {node.text for node in descendants(app.body)}
     assert ("显示答案" in {node.text for node in nodes}) is (not free)
 
@@ -136,16 +137,16 @@ def test_scrollable_canvas_reserves_drawing_gesture_and_releases_parent(focused_
     KanaMemory.show_ink_page(app, True, "自由试写")
     app.platform.bind_ink_touch.assert_called_once()
     canvas, on_samples = app.platform.bind_ink_touch.call_args.args
-    assert canvas is app.canvas and callable(on_samples)
+    assert canvas is _ink.canvas(app) and callable(on_samples)
     parent = Mock()
-    app.canvas._impl = SimpleNamespace(native=SimpleNamespace(getParent=lambda: parent))
-    app.canvas.options["on_press"](app.canvas, 20, 30)
-    app.canvas.options["on_drag"](app.canvas, 20, 90)
-    app.canvas.options["on_release"](app.canvas, 20, 150)
+    _ink.canvas(app)._impl = SimpleNamespace(native=SimpleNamespace(getParent=lambda: parent))
+    _ink.canvas(app).options["on_press"](_ink.canvas(app), 20, 30)
+    _ink.canvas(app).options["on_drag"](_ink.canvas(app), 20, 90)
+    _ink.canvas(app).options["on_release"](_ink.canvas(app), 20, 150)
     assert parent.requestDisallowInterceptTouchEvent.call_args_list == [call(True), call(False)]
-    assert [[point[:2] for point in stroke] for stroke in app.strokes] == [[(20, 30), (20, 90), (20, 150)]]
+    assert [[point[:2] for point in stroke] for stroke in _ink.strokes(app)] == [[(20, 30), (20, 90), (20, 150)]]
     app._checkpoint.assert_called_once_with()
-    assert app._active_stroke is None
+    assert _ink.active_stroke(app) is None
 
 
 def test_canvas_releases_parent_even_if_release_callback_fails(focused_app, monkeypatch):
@@ -155,8 +156,8 @@ def test_canvas_releases_parent_even_if_release_callback_fails(focused_app, monk
     monkeypatch.setattr(component_ui, "current_platform", "android")
     KanaMemory.show_ink_page(app, True, "自由试写")
     parent = Mock()
-    app.canvas._impl = SimpleNamespace(native=SimpleNamespace(getParent=lambda: parent))
+    _ink.canvas(app)._impl = SimpleNamespace(native=SimpleNamespace(getParent=lambda: parent))
     app.ink_release = Mock(side_effect=RuntimeError("test"))
     with pytest.raises(RuntimeError, match="test"):
-        app.canvas.options["on_release"](app.canvas, 20, 30)
+        _ink.canvas(app).options["on_release"](_ink.canvas(app), 20, 30)
     parent.requestDisallowInterceptTouchEvent.assert_called_once_with(False)

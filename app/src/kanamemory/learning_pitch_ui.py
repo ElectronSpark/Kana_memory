@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 
 from . import course_answer_runtime
+from . import learning_runtime as _learning_rt
 from . import pitch_practice as pitch
 
 
@@ -131,7 +132,7 @@ class LearningPitchUIMixin:
         context = {"question": question, "draft": state, "guided": guided,
                    "holder": holder, "message": message, "buttons": {}, "ready": False,
                    "locked": False}
-        self._learning_pitch_context = context
+        _learning_rt.set_pitch_context(self, context)
 
         def active():
             if is_active is not None:
@@ -198,7 +199,7 @@ class LearningPitchUIMixin:
                 async def reveal():
                     for _ in range(4):
                         await asyncio.sleep(.05)
-                        if not (active() and getattr(self, '_learning_pitch_context', None) is context
+                        if not (active() and _learning_rt.pitch_context(self) is context
                                 and context['render_revision'] == revision
                                 and context.get('viewport') is viewport and context.get('diagram') is diagram):
                             return

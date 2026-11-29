@@ -5,16 +5,17 @@ import hashlib
 from pathlib import Path
 import time
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_context import capture_feedback_context, context_sha256
 from .feedback_store import FeedbackStore
 
 
 REPORT_BINDINGS = {
-    "report_editor": ["_report_editor"],
-    "report_list": "_feedback_manager_state _feedback_selected _feedback_manager_controls _feedback_selection_label _feedback_bulk_buttons _feedback_page_switches _feedback_export_controls _feedback_export_status _feedback_export_actions".split(),
-    "report_detail": "_report_detail _feedback_manager_state _feedback_selected _feedback_export_controls".split(),
-    "feedback_analysis": ["_feedback_analysis_view"],
-    "feedback_batch": ["_feedback_batch_view"],
+    "report_editor": ["_feedback_page"],
+    "report_list": ["_feedback_page"],
+    "report_detail": ["_feedback_page"],
+    "feedback_analysis": ["_feedback_page"],
+    "feedback_batch": ["_feedback_page"],
 }
 
 
@@ -68,14 +69,15 @@ class FeedbackLifecycleMixin:
         # Persist the existing draft, but do not generate, reveal or score anything.
         if self._checkpoint() is False:
             return
+        from . import ink_runtime as _ink_rt
         extra = {name: getattr(self, name) for name in REPORT_BINDINGS.get(self.page, ()) if hasattr(self, name)}
-        extra["_active_stroke"] = getattr(self, "_active_stroke", None)
+        extra["_active_stroke"] = _ink_rt.active_stroke(self)
         from .kana_practice_runtime import kana_evidence
         frame = {"page": previous, "stack": list(self.back_stack.pages), "bindings": extra,
                  "entered": time.monotonic(), "question_started": kana_evidence(self).question_started}
         self._feedback_return_stack.append(frame)
         self._audio_serial += 1
-        self._ink_revision += 1
+        _ink_rt.bump_revision(self)
         self.render_feedback_editor(context, screenshot)
         self._view_key = ("report_editor", len(self._feedback_return_stack))
         self._sync_back_handler()
@@ -101,7 +103,8 @@ class FeedbackLifecycleMixin:
             self._schedule_ink_draw()
         elif self.page == "settings":
             self.refresh_model_ui()
-            self.settings_message.text = self.service_message
+            from . import app_views_runtime as _views_rt
+            _views_rt.sync_settings_message(self)
         elif self.page == "practice_setup":
             self.refresh_practice_setup()
         elif self.page == "word_drill_setup":
@@ -122,17 +125,18 @@ class FeedbackLifecycleMixin:
         for name, value in frame["bindings"].items():
             setattr(self, name, value)
         if self.page == "report_list":
-            draft = {key: control.value for key, control in self._feedback_manager_controls.items()}
-            self._render_feedback_manager(**self._feedback_manager_state)
+            draft = {key: control.value for key, control in _feedback_rt.manager_controls(self).items()}
+            self._render_feedback_manager(**(_feedback_rt.manager_state(self) or {}))
+            controls = _feedback_rt.manager_controls(self)
             for key, value in draft.items():
-                self._feedback_manager_controls[key].value = value
+                controls[key].value = value
         started = frame["question_started"]
         if started is not None:
             from .kana_practice_runtime import restore_question_started
             restore_question_started(self, started + time.monotonic() - frame["entered"])
 
     def return_from_feedback_detail(self):
-        state = dict(getattr(self, "_feedback_manager_state", {}))
+        state = dict(_feedback_rt.manager_state(self) or {})
         if self.back_stack.pages and self.back_stack.pages[-1].name == "report_list":
             self._restore_feedback_page(self.back_stack.pop())
         self._render_feedback_manager(**state)

@@ -2,6 +2,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_field_review import FeedbackFieldReviewStore
 from .feedback_sources import SCOPE
 from .diagnostic_events import record_error
@@ -12,9 +13,9 @@ RELATIONSHIPS = {'独立性未确定': 'unknown', '与原内容同源': 'same_li
 
 
 def render_field_review(app, u, phase, source, box):
-    service = FeedbackFieldReviewStore(app.feedback_analysis()); view = app._feedback_analysis_view
+    service = FeedbackFieldReviewStore(app.feedback_analysis()); view = _feedback_rt.analysis_view(app)
     panel, status = u.col(), u.label('', size=12, color=u.MUTED)
-    def active(): return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+    def active(): return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
 
     def open_review(widget=None):
         if not active(): return

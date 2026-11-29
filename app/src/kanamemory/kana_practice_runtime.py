@@ -369,12 +369,14 @@ def prepared_pending(app, prepared, *, lazy: bool | None = None):
 
 
 def _apply_reconcile_change(app) -> None:
+    from . import ink_runtime as _ink_rt
+
     app.back_stack.discard(PRACTICE_PAGES)
     cancel = getattr(app, "_cancel_review_wait", None)
     if callable(cancel):
         cancel()
     app.platform.stop()
-    app._ink_revision = getattr(app, "_ink_revision", 0) + 1
+    _ink_rt.bump_revision(app)
     app._audio_serial = getattr(app, "_audio_serial", 0) + 1
 
 
@@ -416,14 +418,17 @@ def checkpoint_mark(app, signature):
 
 
 def save_checkpoint(app, *, lazy: bool | None = None) -> CheckpointResult:
+    from . import ink_runtime as _ink_rt
+
+    ink_w, ink_h = _ink_rt.ink_dimensions(app)
     return session_service(app).save_checkpoint(
         kana_session(app),
         kana_attempts(app),
         kana_runtime(app),
         page=getattr(app, "page", None),
-        strokes=getattr(app, "strokes", []),
-        ink_width=getattr(app, "ink_width", 360),
-        ink_height=getattr(app, "ink_height", 210),
+        strokes=_ink_rt.strokes(app),
+        ink_width=ink_w,
+        ink_height=ink_h,
         lazy=lazy,
     )
 
@@ -585,3 +590,160 @@ def commit_rating(app, rating, *, lazy: bool, existing_practice=None):
     )
     set_session(app, session)
     return outcome
+
+
+# --- S7.8c: Queue practice, review-wait / question / word-romaji widget bindings & text input draft ---
+
+
+def queue_practice(app, *, existing: bool = False):
+    """The kana queue's practice side (QueuePractice); ``existing``: only if this store's arrangement exists."""
+    if existing:
+        current = getattr(app, "_study_arrangement_value", None)
+        return current.practice if current is not None and current.serves(app.store) else None
+    from .study_path_runtime import StudyPathRuntimeMixin
+
+    return StudyPathRuntimeMixin.study_arrangement(app).practice
+
+
+def peek_text_input_draft(app):
+    rt = peek_runtime(app)
+    if rt is not None and rt.text_input_draft is not None:
+        return rt.text_input_draft
+    return getattr(app, "_text_input_draft", None)
+
+
+def set_text_input_draft(app, draft) -> None:
+    kana_runtime(app).text_input_draft = draft
+
+
+def peek_review_wait_page(app):
+    from .kana_practice.model import ReviewWaitPageBinding
+
+    binding = getattr(app, "_review_wait_page", None)
+    return binding if isinstance(binding, ReviewWaitPageBinding) else None
+
+
+def bind_review_wait_page(app, status_label, wait_button) -> None:
+    from .kana_practice.model import ReviewWaitPageBinding
+
+    app._review_wait_page = ReviewWaitPageBinding(status_label=status_label, wait_button=wait_button)
+
+
+def review_wait_status_label(app):
+    binding = peek_review_wait_page(app)
+    if binding is not None:
+        return binding.status_label
+    return getattr(app, "_review_wait_status", None)
+
+
+def review_wait_button(app):
+    binding = peek_review_wait_page(app)
+    if binding is not None:
+        return binding.wait_button
+    return getattr(app, "_review_wait_button", None)
+
+
+def peek_word_romaji_page(app):
+    from .kana_practice.model import WordRomajiPageBinding
+
+    binding = getattr(app, "_word_romaji_page", None)
+    return binding if isinstance(binding, WordRomajiPageBinding) else None
+
+
+def bind_word_romaji_page(
+    app,
+    *,
+    choices,
+    position,
+    current,
+    parts_label,
+    answer_label,
+    delete_button,
+    submit_button,
+):
+    from .kana_practice.model import WordRomajiPageBinding
+
+    binding = WordRomajiPageBinding(
+        choices=choices,
+        position=position,
+        current=current,
+        parts_label=parts_label,
+        answer_label=answer_label,
+        delete_button=delete_button,
+        submit_button=submit_button,
+    )
+    app._word_romaji_page = binding
+    return binding
+
+
+def peek_question_page(app):
+    from .kana_practice.model import KanaQuestionPageBinding
+
+    binding = getattr(app, "_kana_question_page", None)
+    return binding if isinstance(binding, KanaQuestionPageBinding) else None
+
+
+def _update_question_page(app, **fields):
+    from .kana_practice.model import KanaQuestionPageBinding
+
+    current = peek_question_page(app) or KanaQuestionPageBinding()
+    updated = replace(current, **fields)
+    app._kana_question_page = updated
+    return updated
+
+
+def bind_question_page(app, *, question_notice=None, romaji_input=None, word_answer_label=None):
+    from .kana_practice.model import KanaQuestionPageBinding
+
+    binding = KanaQuestionPageBinding(
+        question_notice=question_notice,
+        romaji_input=romaji_input,
+        word_answer_label=word_answer_label,
+    )
+    app._kana_question_page = binding
+    return binding
+
+
+def set_question_notice(app, label) -> None:
+    _update_question_page(app, question_notice=label)
+
+
+def question_notice(app):
+    binding = peek_question_page(app)
+    if binding is not None and binding.question_notice is not None:
+        return binding.question_notice
+    return getattr(app, "question_notice", None)
+
+
+def set_question_notice_text(app, text: str) -> None:
+    label = question_notice(app)
+    if label is not None:
+        label.text = text
+
+
+def set_romaji_input(app, widget) -> None:
+    _update_question_page(app, romaji_input=widget)
+
+
+def romaji_input(app):
+    binding = peek_question_page(app)
+    if binding is not None and binding.romaji_input is not None:
+        return binding.romaji_input
+    return getattr(app, "romaji_input", None)
+
+
+def set_word_answer_label(app, label) -> None:
+    _update_question_page(app, word_answer_label=label)
+
+
+def word_answer_label(app):
+    binding = peek_question_page(app)
+    if binding is not None and binding.word_answer_label is not None:
+        return binding.word_answer_label
+    return getattr(app, "word_answer_label", None)
+
+
+def set_word_answer_text(app, text: str) -> None:
+    label = word_answer_label(app)
+    if label is not None:
+        label.text = text

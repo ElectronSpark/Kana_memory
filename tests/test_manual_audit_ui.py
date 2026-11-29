@@ -6,10 +6,11 @@ from support.app_fixtures import setup_app, app_module
 from support.fake_ui import descendants, text_of
 from kanamemory.domain import Question
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 def action(app, title):
-    return next(w for w in descendants(app.practice_replace_slot) if w.text == title).on_press
+    return next(w for w in descendants(_ps.practice_replace_slot(app)) if w.text == title).on_press
 
 
 def saved_batch(session_id="old", *, questions=None, state=None):
@@ -30,11 +31,11 @@ def test_new_batch_preserves_pending_answer_until_explicit_replacement(setup_app
     build.assert_not_called()
     app.store.start_session.assert_not_called()
     assert draft["state"] == {"page": "feedback", "feedback_pending": True, "answered_text": "a"}
-    assert "未提交答案" in text_of(app.practice_replace_slot)
+    assert "未提交答案" in text_of(_ps.practice_replace_slot(app))
     # Start stays at the top. The replacement warning expands immediately
     # below it, before the summary and configuration controls.
     children = list(app.body.children)
-    assert children[:2] == [app.practice_start_button, app.practice_replace_slot]
+    assert children[:2] == [_ps.practice_start_button(app), _ps.practice_replace_slot(app)]
     action(app, "继续原练习")(None)
     app.resume_practice.assert_called_once()
     asyncio.run(action(app, "结束原批次并开始")())
@@ -49,7 +50,7 @@ def test_repeated_start_clicks_do_not_replace_pending_batch(setup_app, monkeypat
     for _ in range(3):
         asyncio.run(app.start_practice())
     app.store.start_session.assert_not_called()
-    assert text_of(app.practice_replace_slot).count("还有未完成的练习") == 1
+    assert text_of(_ps.practice_replace_slot(app)).count("还有未完成的练习") == 1
 
 
 def test_changed_settings_invalidate_old_replace_action(setup_app, monkeypatch):
@@ -58,9 +59,9 @@ def test_changed_settings_invalidate_old_replace_action(setup_app, monkeypatch):
     monkeypatch.setattr(app_module, "build_questions", Mock())
     asyncio.run(app.start_practice())
     stale = action(app, "结束原批次并开始")
-    app.count_picker.value = "20 项"
-    app.refresh_practice_setup(app.count_picker)
-    assert not app.practice_replace_slot.children
+    _ps.count_picker(app).value = "20 项"
+    app.refresh_practice_setup(_ps.count_picker(app))
+    assert not _ps.practice_replace_slot(app).children
     asyncio.run(stale())
     app.store.start_session.assert_not_called()
 
@@ -93,13 +94,13 @@ def test_failed_new_batch_does_not_replace_in_memory_old_questions(setup_app, mo
 
 def test_empty_unreviewed_collection_explains_how_to_enable_it(setup_app):
     app = setup_app
-    app.kind_picker.value = "看词义和罗马音选假名"
-    app.practice_word_collection_picker.value = "英语借词"
+    _ps.kind_picker(app).value = "看词义和罗马音选假名"
+    _ps.practice_word_collection_picker(app).value = "英语借词"
     app.repo.approved_word_count.return_value = 121
     app.repo.practice_word_candidates.return_value = []
     app.practice_plan_summary.return_value = {"total": 0, "due": 0, "new": 0}
     app.refresh_practice_setup()
-    assert not app.practice_start_button.enabled
-    text = text_of(app.practice_services)
+    assert not _ps.practice_start_button(app).enabled
+    text = text_of(_ps.practice_services(app))
     assert "所选词汇组" in text and "使用待审核词汇" in text and "基础词" in text
-    assert app.research_switch.value is False
+    assert _ps.research_switch(app).value is False

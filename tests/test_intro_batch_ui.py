@@ -1,5 +1,6 @@
 """Batch introduction cards in the native controller (synthetic lessons only)."""
 from datetime import datetime, timedelta
+from support import learning_view_support as _lvs
 
 import pytest
 
@@ -164,10 +165,10 @@ def test_settings_selectors_persist_sizes(learning_app):
     app = learning_app
     app.show_learning_settings()
     assert "每批新词汇数" in text_of(app.body) and "每批新语法数" in text_of(app.body)
-    app.intro_batch_word_size.value = "6"
-    app.intro_batch_word_size.on_change(app.intro_batch_word_size)
-    app.intro_batch_grammar_size.value = "2"
-    app.intro_batch_grammar_size.on_change(app.intro_batch_grammar_size)
+    _lvs.word_size_picker(app).value = "6"
+    _lvs.word_size_picker(app).on_change(_lvs.word_size_picker(app))
+    _lvs.grammar_size_picker(app).value = "2"
+    _lvs.grammar_size_picker(app).on_change(_lvs.grammar_size_picker(app))
     assert app.learning_store.intro_batch_sizes() == {"version": 1, "word": 6, "grammar": 2}
     app.store.set_setting(LEARNING_PREFS, {"enabled": KINDS})
     app.learning_store.enroll([word(n) for n in range(1, 8)])

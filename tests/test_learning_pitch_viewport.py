@@ -1,5 +1,6 @@
 """Bounded answer viewport: real drafts/store with retained synthetic Canvas."""
 from kanamemory import ui_components as component_ui
+from support import learning_view_support as _lvs
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -108,7 +109,7 @@ def retained_viewport(learning_app, monkeypatch):
 
 
 def assert_current_row_visible(app):
-    ctx = app._learning_pitch_context
+    ctx = _lvs.pitch_context(app)
     diagram, viewport = ctx['diagram'], ctx['viewport']
     data = diagram._feedback_fragment
     index = (data.get('active_span') or {}).get('start', data.get('cursor'))
@@ -129,7 +130,7 @@ def test_large_sentence_follows_each_row_then_undo_without_rebuilding_or_grading
     item, q = prepare(app, registry)
     before = legacy_dump(app.store)
     units = app.learning_store.get_item(item['id'])['units']
-    ctx = app._learning_pitch_context
+    ctx = _lvs.pitch_context(app)
     diagram, viewport = ctx['diagram'], ctx['viewport']
     assert 240 <= viewport.style.height <= 280
     assert len(diagram._pitch_layout['rows']) >= 3
@@ -154,7 +155,7 @@ def test_split_keeps_manual_anchor_and_next_edit_reveals_active_row(retained_vie
     app, flush, _, _ = retained_viewport
     _, q = prepare(app, registry)
     act(app, CORRECT[:5]); flush()
-    ctx = app._learning_pitch_context
+    ctx = _lvs.pitch_context(app)
     viewport = ctx['viewport']
     geometry = deepcopy(ctx['diagram']._pitch_layout)
     viewport.vertical_position = 0  # Manual scroll to inspect earlier text.
@@ -171,7 +172,7 @@ def test_split_keeps_manual_anchor_and_next_edit_reveals_active_row(retained_vie
 def test_same_row_input_keeps_position_and_mount_retries_are_bounded(retained_viewport, registry):
     app, flush, _, callbacks = retained_viewport
     prepare(app, registry)
-    viewport = app._learning_pitch_context['viewport']
+    viewport = _lvs.pitch_context(app)['viewport']
     viewport.layout.content_height = 0
     flush()
     assert len(callbacks) == 1
@@ -193,9 +194,9 @@ def test_widget_fallback_viewport_keeps_controls_working(learning_app, registry)
     app = learning_app
     prepare(app, registry)
     act(app, ['L'])
-    assert not app._learning_pitch_context['message'].text
+    assert not _lvs.pitch_context(app)['message'].text
     act(app, ['merge'])
-    assert not app._learning_pitch_context['message'].text
+    assert not _lvs.pitch_context(app)['message'].text
 
 
 def test_resumed_partial_and_complete_drafts_reveal_last_row_without_writing(retained_viewport, registry):
@@ -208,7 +209,7 @@ def test_resumed_partial_and_complete_drafts_reveal_last_row_without_writing(ret
         app.learning_store = LearningStore(app.store)
         app.show_learning_question({'question': saved, 'draft': saved['draft']})
         flush(); assert_current_row_visible(app)
-        assert app._learning_pitch_context['viewport'].vertical_position > 0
+        assert _lvs.pitch_context(app)['viewport'].vertical_position > 0
         assert app.learning_store.get_question(q['id']) == saved
         assert app.learning_store.get_item(item['id'])['units'] == units
     assert not app.learning_store.history()
@@ -219,11 +220,11 @@ def test_stale_deferred_scroll_does_not_move_the_view(retained_viewport, registr
     app, flush, _, jobs = retained_viewport
     prepare(app, registry)
     act(app, CORRECT[:5])
-    ctx = app._learning_pitch_context
+    ctx = _lvs.pitch_context(app)
     viewport = ctx['viewport']
     old_callback = jobs[-1].callback
     if change == 'page': app.page = 'home'
-    elif change == 'context': app._learning_pitch_context = {}
+    elif change == 'context': _lvs.set_pitch_context(app, {})
     elif change == 'question': _cs.set_course_question(app, {})
     elif change == 'new_edit': act(app, ['split'])
     else: ctx['locked'] = True
@@ -237,13 +238,13 @@ def test_same_row_edits_do_not_rescroll_and_short_v1_stays_unwrapped(retained_vi
     # One row at the normal font size; existing v1 is unchanged.
     monkeypatch.setattr(component_ui, 'font_scale', lambda: 1)
     _, q = prepare_single(app, learner_morae=True, segmentation=True)
-    assert app._learning_pitch_context.get('viewport') is None
+    assert _lvs.pitch_context(app).get('viewport') is None
     before = deepcopy(app.learning_store.get_question(q['id']))
     app.show_learning_question({'question': before, 'draft': before['draft']})
     assert app.learning_store.get_question(q['id']) == before
     click(app, '▔'); click(app, '‿'); flush()
-    assert app._learning_pitch_context.get('viewport') is None
-    assert not app._learning_pitch_context.get('touch_binding')
+    assert _lvs.pitch_context(app).get('viewport') is None
+    assert not _lvs.pitch_context(app).get('touch_binding')
     assert not app.learning_store.history()
 
 

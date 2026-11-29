@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock
 from kanamemory.feedback_store import FeedbackStore
 from kanamemory.feedback_ui import FeedbackUIMixin
+from support import feedback_view_support as _fv
 from types import MethodType
 from unittest.mock import Mock
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def feedback_app(setup_app, tmp_path, monkeypatch):
         app.page = "learning_question"
 
     app.return_from_feedback = Mock(side_effect=restore)
-    app.return_from_feedback_detail = Mock(side_effect=lambda: app._render_feedback_manager(**app._feedback_manager_state))
+    app.return_from_feedback_detail = Mock(side_effect=lambda: app._render_feedback_manager(**_fv.manager_state(app)))
     app.store.reset_mock()
     yield app
     app.store.assert_not_called()

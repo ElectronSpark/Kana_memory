@@ -13,6 +13,7 @@ from kanamemory.app import KanaMemory
 from kanamemory.navigation import BackStack
 from support.fake_ui import View, ScrollView
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 CHOICE = "看假名选读音"
 
@@ -80,20 +81,20 @@ def setup_app(monkeypatch):
     return app
 
 def set_mode(app, kind, *, script=None, research=None, table=None, scopes=None, count=None, batch=None):
-    app.kind_picker.value = kind
+    _ps.kind_picker(app).value = kind
     if script is not None:
-        app.script_picker.value = script
+        _ps.script_picker(app).value = script
     if research is not None:
-        app.research_switch.value = research
+        _ps.research_switch(app).value = research
     if table is not None:
-        app.word_table_picker.value = table
+        _ps.word_table_picker(app).value = table
     if scopes is not None:
-        for title, control in app.scope_switches.items():
+        for title, control in _ps.scope_switches(app).items():
             control.value = title in scopes
     if count is not None:
-        app.count_picker.value = f"{count} 项"
+        _ps.count_picker(app).value = f"{count} 项"
     if batch is not None:
-        app.batch_picker.value = batch
+        _ps.batch_picker(app).value = batch
     app.refresh_practice_setup()
 
 @pytest.fixture

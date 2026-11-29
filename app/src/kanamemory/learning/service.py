@@ -1,0 +1,262 @@
+"""Application service for learning settings, kana intro, and library views (Design 13 S7.7)."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+from .. import assessment_policy
+from .. import learning_dependencies
+from .. import practice_round
+from ..ai_materials import AIMaterialStore
+from ..answer_input import SETTING as ANSWER_INPUT_SETTING, system_japanese_enabled
+from ..content_library_rules import CORE_LIBRARY_ID
+from ..content_library_service import library_titles
+from ..kana_diagrams import kana_diagram
+from ..kana_learning_intro import (
+    finish_introduction,
+    initial_familiarity,
+    intro_content,
+    select_initial_familiarity,
+)
+from ..kana_reading_rules import dependencies_for_kana
+from ..kana_rule_evidence import teaching_overlay
+from ..learning_questions import (
+    PREFERENCE_VERSION,
+    PRONUNCIATION_KINDS,
+    SOUND_PREFERENCE_VERSION,
+    stored_enabled_kinds,
+)
+from ..personal_content_versions import resolve as personal_version, teaching_source
+from ..question_support import clean_prompt_preferences, lesson_title_role
+from . import display as _display
+from .model import LEARNING_PREFS, PROMPT_PREFS, LearningLibraryPageModel
+
+
+class LearningViewService:
+    """Application-layer operations over StudyStore/LearningStore for learning views."""
+
+    def __init__(self, store: Any, learning_store: Any, *, repo: Any = None):
+        self._store = store
+        self._learning_store = learning_store
+        self._repo = repo
+
+    def ensure_kana_intro_checkpoint(self, session: Any, question: Any, assisted: Iterable[int]) -> None:
+        """Persist a just-created queue before teaching can return from show_question."""
+        sid, index = session.session_id, session.question_index
+        pending = self._store.load_session_progress()
+        if pending is not None:
+            if (
+                pending["session_id"] != sid
+                or pending["question_index"] != index
+                or pending["questions"][index] != question
+            ):
+                raise ValueError("The introduction no longer belongs to the active question")
+            return
+        questions = self._store.get_session_questions(sid)
+        if (
+            index != 0
+            or session.session_right != 0
+            or not questions
+            or questions[0] != question
+            or self._store.session_lane(sid) != self._store.practice_lane
+        ):
+            raise ValueError("The introduction does not match a newly started queue")
+        self._store.save_session_progress(sid, index, session.session_right, assisted, {})
+        pending = self._store.load_session_progress()
+        if pending is None or pending["session_id"] != sid or pending["question_index"] != index:
+            raise ValueError("The introduction no longer belongs to the active question")
+
+    def kana_intro_context(self, question: Any) -> tuple[dict[str, Any], dict[str, Any] | None, Any, list[Any]]:
+        data = intro_content(self._repo, question)
+        familiarity = initial_familiarity(self._store, question)
+        if familiarity is None:
+            return data, None, None, []
+        kana_entry = self._repo.get_kana(data["content_id"])
+        diagram = kana_diagram(kana_entry, data["script"]) if familiarity["level"] != "some" else None
+        rule_deps = dependencies_for_kana(kana_entry)
+        return data, familiarity, diagram, rule_deps
+
+    def select_kana_familiarity(
+        self,
+        session_id: str,
+        question_index: int,
+        question: Any,
+        level: str,
+        *,
+        fair_new: bool,
+    ) -> None:
+        select_initial_familiarity(self._store, session_id, question_index, question, level, fair_new=fair_new)
+
+    def finish_kana_intro(
+        self,
+        session_id: str,
+        question_index: int,
+        question: Any,
+        *,
+        fair_new: bool,
+    ) -> None:
+        finish_introduction(self._store, session_id, question_index, question, fair_new=fair_new)
+
+    def practice_lane(self) -> str:
+        return getattr(self._store, "practice_lane", "main")
+
+    def saved_learning_kinds(self, kind_labels: Mapping[str, str]) -> list[str]:
+        enabled = stored_enabled_kinds(self._store.get_setting(LEARNING_PREFS, {}))
+        return [k for k in kind_labels if k in enabled]
+
+    def set_learning_kinds(self, enabled: Sequence[str]) -> None:
+        self._store.set_setting(
+            LEARNING_PREFS,
+            {"enabled": list(enabled), SOUND_PREFERENCE_VERSION: PREFERENCE_VERSION},
+        )
+
+    def system_japanese(self) -> bool:
+        return bool(system_japanese_enabled(self._store))
+
+    def set_system_japanese(self, enabled: bool) -> None:
+        self._store.set_setting(ANSWER_INPUT_SETTING, {"system_japanese": enabled is True})
+
+    def intro_batch_sizes(self) -> dict[str, int]:
+        return self._learning_store.intro_batch_sizes()
+
+    def set_intro_batch_sizes(self, word: int, grammar: int) -> None:
+        self._learning_store.set_intro_batch_sizes({"version": 1, "word": int(word), "grammar": int(grammar)})
+
+    def prompt_preferences(self) -> dict[str, bool]:
+        return clean_prompt_preferences(self._store.get_setting(PROMPT_PREFS, {}))
+
+    def set_prompt_preferences(self, *, furigana: bool, number: bool) -> None:
+        self._store.set_setting(PROMPT_PREFS, {"furigana": bool(furigana), "number": bool(number)})
+
+    # --- Learning library, detail, dependencies & enrollment (S7.7b) ---
+
+    def items_available(
+        self,
+        *,
+        family: str | None,
+        list_catalogue: Callable[..., Sequence[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        def keep(item: Mapping[str, Any]) -> bool:
+            return family is None or item.get("family") == family
+
+        items = {item["id"]: item for item in (list_catalogue() if family is None else list_catalogue(family))}
+        catalogue = set(items)
+        for item in self._learning_store.list_items():
+            if keep(item):
+                items.setdefault(item["id"], item)
+        for item in AIMaterialStore(self._store).retained_items():
+            if keep(item):
+                items.setdefault(item["id"], item)
+        return [
+            personal_version(self._store, teaching_overlay(item), owned=True)
+            if item["id"] in catalogue
+            else personal_version(self._store, teaching_source(item))
+            for item in items.values()
+        ]
+
+    def build_library_page_model(
+        self,
+        loaded: Sequence[dict[str, Any]],
+        *,
+        family: str,
+        offset: int,
+        query: str,
+        category: str,
+        library: str,
+    ) -> LearningLibraryPageModel:
+        availability = self._learning_store.availability()
+        titles = library_titles(self._store)
+        enrolled_ids = {item["id"] for item in self._learning_store.list_items()}
+        return _display.build_learning_library_model(
+            loaded,
+            family=family,
+            offset=offset,
+            query=query,
+            category=category,
+            library=library,
+            titles=titles,
+            availability=availability,
+            core_library_id=CORE_LIBRARY_ID,
+            enrolled_ids=enrolled_ids,
+            get_item_state=self._learning_store.get_item,
+            title_role_fn=lesson_title_role,
+        )
+
+    def resolve_detail_item(
+        self,
+        item: Any,
+        *,
+        available_views_fn: Callable[[], Sequence[dict[str, Any]]],
+        get_catalogue_item: Callable[[str], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        if not isinstance(item, str):
+            return item
+        found = self._learning_store.get_item(item)
+        if found is not None:
+            return found
+        match = next((entry for entry in available_views_fn() if entry["id"] == item), None)
+        if match is not None:
+            return deepcopy(match)
+        return get_catalogue_item(item)
+
+    def teaching_allowed(self, item: Mapping[str, Any]) -> bool:
+        return bool(assessment_policy.teaching_allowed(item, store=self._store))
+
+    def prepare_detail(self, item: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+        verified = self.teaching_allowed(item)
+        enrolled = self._learning_store.get_item(item["id"])
+        if (
+            verified
+            and enrolled
+            and enrolled["stage"] == "intro"
+            and (enrolled.get("checkpoint") or {}).get("initial_familiarity")
+        ):
+            self._learning_store.mark_instruction_exposed(
+                item["id"], expected_introduction_id=enrolled["introduction_id"]
+            )
+        return verified, enrolled
+
+    def dependency_plan(self, item_id: str, available_views: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        return learning_dependencies.build_dependency_plan(
+            [item_id], available_views, self._learning_store, allow_unresolved=True
+        )
+
+    def availability_refusal(self, item: Mapping[str, Any]) -> str | None:
+        return self._learning_store.availability().refusal(
+            item["id"], {"dictionary_only": item.get("dictionary_only") is True}
+        )
+
+    def enroll_with_prerequisites(
+        self,
+        item: dict[str, Any],
+        available_views: Sequence[dict[str, Any]],
+        *,
+        stamp_detail_exposure: bool,
+    ) -> list[dict[str, Any]]:
+        plan = self._learning_store.enroll_with_prerequisites([item], available_views)
+        practice_round.restart(self._store, lane="main")
+        if stamp_detail_exposure:
+            saved = self._learning_store.get_item(item["id"])
+            if saved:
+                self._learning_store.mark_instruction_exposed(
+                    item["id"], expected_introduction_id=saved["introduction_id"]
+                )
+        enrolled_items: list[dict[str, Any]] = []
+        for content_id in plan["ordered_ids"]:
+            saved = self._learning_store.get_item(content_id)
+            if saved:
+                enrolled_items.append(saved)
+        return enrolled_items
+
+    def enable_pronunciation_kinds(self, saved_kinds_fallback: Sequence[str]) -> None:
+        raw = self._store.get_setting(LEARNING_PREFS, {})
+        updated = dict(raw) if isinstance(raw, dict) else {}
+        prior = updated.get("enabled")
+        enabled = (
+            prior
+            if isinstance(prior, list) and all(isinstance(kind, str) for kind in prior)
+            else list(saved_kinds_fallback)
+        )
+        updated["enabled"] = list(dict.fromkeys([*enabled, *PRONUNCIATION_KINDS]))
+        self._store.set_setting(LEARNING_PREFS, updated)

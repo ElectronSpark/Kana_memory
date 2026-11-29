@@ -1,6 +1,7 @@
 """Prepare whole domain groups after field review, with explicit disclosure."""
 import asyncio
 
+from . import feedback_runtime as _feedback_rt
 from .content_correction_plan import ContentCorrectionPlanStore, LABELS, REQUIREMENTS
 from .feedback_bindings import field_value
 from .feedback_impact import FeedbackImpactStore, calculate
@@ -9,9 +10,9 @@ IDENTITIES = {'尚不能确定': 'unresolved', '仍为同一义项': 'same_sense
 
 
 def render_plan(app, u, phase, source, box, *, history_only=False):
-    service = ContentCorrectionPlanStore(app.feedback_analysis()); view = app._feedback_analysis_view
+    service = ContentCorrectionPlanStore(app.feedback_analysis()); view = _feedback_rt.analysis_view(app)
     status, panel = u.label('', size=12, color=u.MUTED), u.col()
-    def active(): return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+    def active(): return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
     receipt = service.fields.latest(phase, source['id'])
     saved = service.latest(phase, source['id'])
     if history_only and not saved or not history_only and not receipt: return

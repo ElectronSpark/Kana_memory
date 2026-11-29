@@ -52,7 +52,7 @@ def test_cancel_then_confirm_preserves_real_saved_draft_and_does_not_grade(focus
     question, _ = render(app, kind)
     getattr(_ks, f"set_{draft_field}")(app, draft)
     if kind == "kana_romaji":
-        app.romaji_input.value = draft
+        _ks.romaji_input(app).value = draft
     with StudyStore(tmp_path / "learner", time_zone="UTC") as store:
         app.store = store
         _ks.set_session_id(app, store.start_session([question]))

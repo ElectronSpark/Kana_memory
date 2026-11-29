@@ -70,7 +70,7 @@ def test_sole_disabled_word_shows_pause_then_restores_widgets_without_new_review
     app.resume_practice()
     assert app.page == state["page"]
     if state is DRAFT:
-        assert _ks.word_answer(app) == app.word_answer_label.text == "か"
+        assert _ks.word_answer(app) == _ks.word_answer_label(app).text == "か"
     else:
         assert _ks.answered_text(app) == "かき"
         assert _ks.answer_submitted_at(app) == state["submitted_at_utc"]
@@ -133,7 +133,7 @@ def test_reverse_word_lane_recovers_exact_parts_and_plan_after_other_word(paused
         assert _ks.answered_text(app) == "kaki"
         assert _ks.answer_submitted_at(app) == FEEDBACK["submitted_at_utc"]
     else:
-        assert app.word_romaji_answer_label.text == "ka"
+        assert _ks.word_romaji_answer_label(app).text == "ka"
     assert evidence(app.store) == before
     app.alert.assert_not_called()
 
@@ -165,7 +165,7 @@ def test_rating_other_question_restores_parked_word_with_screen_checkpoint(pause
     assert app.page == state["page"]
     saved = app.store.load_session_progress()["state"]
     if state is DRAFT:
-        assert _ks.word_answer(app) == app.word_answer_label.text == saved["word_answer"] == "か"
+        assert _ks.word_answer(app) == _ks.word_answer_label(app).text == saved["word_answer"] == "か"
     else:
         assert _ks.answered_text(app) == saved["answered_text"] == "かき"
         assert saved["feedback_pending"]

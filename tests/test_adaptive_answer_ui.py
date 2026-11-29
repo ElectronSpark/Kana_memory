@@ -14,6 +14,7 @@ from support.optimization_ui_support import session_app
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question, StudyStore
 from support import kana_support as _ks
+from support import ink_support as _ink
 
 
 def q(kind, script="hiragana", compound=False):
@@ -86,9 +87,9 @@ def test_visual_handwriting_recognition_and_confirmation_work_without_audio(ques
     assert app.page == "ink_question" and _ks.question_audio_ok(app)
     assert "ka" in text_of(app.body) and "播放声音" not in text_of(app.body)
     assert ("请写平假名" if script == "hiragana" else "请写片假名") in text_of(app.body)
-    app.strokes = [[(10, 20, 0), (40, 60, 100)]]
+    _ink.set_strokes(app, [[(10, 20, 0), (40, 60, 100)]])
     asyncio.run(app.recognize_ink())
-    candidate = next(v for v in descendants(app.ink_result_box) if v.text == _ks.question(app).answer and v.on_press)
+    candidate = next(v for v in descendants(_ink.ink_result_box(app)) if v.text == _ks.question(app).answer and v.on_press)
     candidate.on_press(None)
     assert app.page == "feedback" and _ks.answer_correct(app)
     assert "记住了" in text_of(app.body)

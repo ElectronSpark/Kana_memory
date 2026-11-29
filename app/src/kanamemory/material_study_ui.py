@@ -1,4 +1,5 @@
 """Continuous material preview and explicit enrollment, outside normal queues."""
+from . import ai_assistant_runtime as _ai_rt
 from . import material_runtime as _mat_rt
 from . import ui_components as u
 from .material_share_ui import MaterialShareUIMixin
@@ -34,10 +35,11 @@ def _locked(error):
 
 class MaterialStudyUIMixin(MaterialShareUIMixin):
     def refresh_material_selection(self):
-        if getattr(self, "_ai_form_context", {}).get("mode") != "analyze":
+        form_context = _ai_rt.form_context(self) or {}
+        if form_context.get("mode") != "analyze":
             return
-        label = getattr(self, "_ai_source_scope_label", None)
-        source = getattr(self, "_ai_form_fields", {}).get("source_text")
+        label = _ai_rt.source_scope_label(self)
+        source = _ai_rt.form_fields(self).get("source_text")
         if label is None or source is None:
             return
         text = str(source.value or "")
@@ -46,22 +48,23 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             return
         label.text = _mat_rt.service(self).selection_scope_caption(
             text,
-            draft_key=self._ai_form_context["key"],
+            draft_key=form_context["key"],
         )
 
     @page_view()
     def show_material_selection(self, widget=None, **kwargs):
-        if self.page != "ai_form" or self._ai_form_context["mode"] != "analyze":
+        active_context = _ai_rt.form_context(self)
+        if self.page != "ai_form" or not active_context or active_context["mode"] != "analyze":
             return
-        if getattr(self, "_ai_request_operation", None) is not None or _mat_rt.file_busy(self):
+        if _ai_rt.has_active_request(self) or _mat_rt.file_busy(self):
             return
-        form_context = self._ai_form_context.copy()
-        text = str(self._ai_form_fields["source_text"].value or "")
+        form_context = active_context.copy()
+        text = str(_ai_rt.form_fields(self)["source_text"].value or "")
         svc = _mat_rt.service(self)
         try:
             full = svc.validate_full_selection(text)
         except ValueError as exc:
-            self._ai_form_status.text = str(exc)
+            _ai_rt.form_status(self).text = str(exc)
             return
         self.save_ai_form()
         saved = svc.current_selection_or_empty(text, draft_key=form_context["key"])
@@ -97,12 +100,13 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
         self.screen("material_selection", "选择发送范围", *widgets)
 
     async def read_material_file(self, widget=None, **kwargs):
-        if self.page != "ai_form" or self._ai_form_context["mode"] != "analyze":
+        context = _ai_rt.form_context(self)
+        if self.page != "ai_form" or not context or context["mode"] != "analyze":
             return
-        if getattr(self, "_ai_request_operation", None) is not None:
-            self._ai_form_status.text = "请等待当前材料任务完成后再导入。"
+        if _ai_rt.has_active_request(self):
+            _ai_rt.form_status(self).text = "请等待当前材料任务完成后再导入。"
             return
-        context, token = self._ai_form_context, self._page_token
+        token = self._page_token
         if _mat_rt.file_busy(self):
             return
         _mat_rt.set_file_busy(self, True)
@@ -113,22 +117,22 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                 data is None
                 or self.page != "ai_form"
                 or self._page_token != token
-                or self._ai_form_context is not context
+                or _ai_rt.form_context(self) is not context
             ):
                 return
             svc = _mat_rt.service(self)
             phase = "decode"
             text = svc.decode_material_text(data)
-            self._ai_form_fields["source_text"].value = text
+            _ai_rt.form_fields(self)["source_text"].value = text
             phase = "save"
             if self.save_ai_form() is False:
                 return  # Preserve the form's precise rejection and its input.
             svc.save_material_origin(text, "utf8_file")
-            self._ai_form_status.text = "文本已导入，可编辑后再解析。"
+            _ai_rt.form_status(self).text = "文本已导入，可编辑后再解析。"
         except Exception as exc:
             record_material_input_error(phase, exc)
-            if self.page == "ai_form" and self._page_token == token and self._ai_form_context is context:
-                self._ai_form_status.text = import_error_message(phase)
+            if self.page == "ai_form" and self._page_token == token and _ai_rt.form_context(self) is context:
+                _ai_rt.form_status(self).text = import_error_message(phase)
         finally:
             _mat_rt.set_file_busy(self, False)
 

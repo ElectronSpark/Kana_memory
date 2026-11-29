@@ -4,6 +4,7 @@ Synthetic courses only; orphans come from disabling the synthetic extension
 library through the registry (support/library_availability_support.py).
 """
 from copy import deepcopy
+from support import learning_view_support as _lvs
 from datetime import timedelta
 
 from kanamemory import learning_ui
@@ -113,7 +114,7 @@ def test_learning_library_tags_filters_and_separates_unavailable_items(learning_
     app.show_learning_library(family="grammar")
     text = text_of(app.body)
     assert "所属库：核心库" in text and "所属库：测试扩展库" in text
-    assert app.learning_library_owner.items == ["全部库", "核心库", "测试扩展库"]
+    assert _lvs.library_owner(app).items == ["全部库", "核心库", "测试扩展库"]
     app.show_learning_library(family="grammar", library="测试扩展库")
     assert "共 1 项" in text_of(app.body) and "grammar:core:new" not in text_of(app.body)
     learner.disable()
@@ -133,7 +134,7 @@ def test_learning_library_without_other_libraries_is_unchanged(learning_app, tmp
     app = learning_app
     _library_items(monkeypatch)
     app.show_learning_library(family="grammar")
-    assert "所属库" not in text_of(app.body) and app.learning_library_owner is None
+    assert "所属库" not in text_of(app.body) and _lvs.library_owner(app) is None
 
 
 def test_records_page_shows_orphan_state_and_keeps_history(path_app, tmp_path):

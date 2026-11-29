@@ -7,6 +7,7 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from support import app_views_support as _av
 
 ROOT = Path(__file__).resolve().parents[1]
 from kanamemory.app import KanaMemory
@@ -169,10 +170,10 @@ def test_refresh_services_checks_tts_without_rechecking_handwriting():
     asyncio.run(KanaMemory.refresh_services(page))
     platform.model_status.assert_not_awaited()
     platform.prepare_tts.assert_awaited_once()
-    assert platform.tts_detail in page.service_message
+    assert platform.tts_detail in _av.service_message(page)
     assert page.model_state == "error"
-    assert page.model_message == "手写服务不可用"
-    assert "手写服务不可用" not in page.service_message
+    assert _av.model_message(page) == "手写服务不可用"
+    assert "手写服务不可用" not in _av.service_message(page)
     page.show_settings.assert_called_once()
 
 
@@ -188,7 +189,7 @@ def test_background_initialization_refreshes_an_already_open_settings_page():
     page.refresh_services = MethodType(KanaMemory.refresh_services, page)
     asyncio.run(KanaMemory.on_running(page))
     platform.prepare_tts.assert_awaited_once()
-    assert page.model_state == "ready" and page.service_message == platform.tts_detail
+    assert page.model_state == "ready" and _av.service_message(page) == platform.tts_detail
     page.show_settings.assert_called_once()
     page.show_home.assert_not_called()
 
@@ -205,8 +206,8 @@ def test_sound_refresh_does_not_overwrite_independent_model_failure(method):
     page.refresh_services = MethodType(KanaMemory.refresh_services, page)
     strokes = page.strokes
     asyncio.run(getattr(KanaMemory, method)(page))
-    assert page.model_state == "error" and page.model_message == "日语模型下载连接失败"
-    assert page.service_message == "系统日语声音已就绪"
+    assert page.model_state == "error" and _av.model_message(page) == "日语模型下载连接失败"
+    assert _av.service_message(page) == "系统日语声音已就绪"
     assert page.strokes is strokes and page.store.mock_calls == []
     platform.prepare_tts.assert_awaited_once()
     page.refresh_model_ui.assert_called()
@@ -237,7 +238,7 @@ def test_stalled_model_check_does_not_delay_voice_or_listening_setup():
             await asyncio.wait_for(model_started.wait(), timeout=1)
             await asyncio.wait_for(voice_ready.wait(), timeout=1)
             assert not startup.done() and page.model_state == "checking"
-            assert platform.tts_ready and page.service_message == platform.tts_detail
+            assert platform.tts_ready and _av.service_message(page) == platform.tts_detail
             page.refresh_practice_setup.assert_called_once()
             platform.prepare_tts.assert_awaited_once()
         finally:

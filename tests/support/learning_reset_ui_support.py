@@ -13,7 +13,9 @@ from support.fake_ui import View
 from record_test_support import decode_current
 from support.learning_reset_support import populate
 import pytest
+from support import ink_support as _ink
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 CONTENT = _TEST_ROOT / "app/src/kanamemory/resources/content.sqlite3"
@@ -31,12 +33,15 @@ def reset_app(setup_app, tmp_path):
         _ks.set_question_index(app, 2)
         _ks.set_session_right(app, 2)
         app.page, app._page_token = "settings", app._page_token + 1
-        app._ink_revision, app._audio_serial = 2, 3
+        _ink.set_ink_revision(app, 2)
+        app._audio_serial = 3
         _ks.set_assisted_attempts(app, {(_ks.session_id(app), 2)})
         _ks.set_answered_attempts(app, {(_ks.session_id(app), 0), (_ks.session_id(app), 1)})
-        app.strokes, app._active_stroke = [[[1, 2, 3]]], [(1, 2, 3)]
+        _ink.set_strokes(app, [[[1, 2, 3]]])
+        _ink.set_active_stroke(app, [(1, 2, 3)])
         app._preview_pending, app._practice_context = object(), True
-        app._practice_start_token, app._practice_start_task = object(), None
+        _ps.set_practice_start_token(app, object())
+        _ps.set_practice_start_task(app, None)
         app._navigating, app._view_key = False, ("show_settings", None)
         app._sync_back_handler = Mock()
         app._capture_page = Mock(return_value=PageState(("show_settings", None), "settings", "设置", View()))
@@ -66,5 +71,5 @@ def saved_tables(app):
 def retained_state(app):
     return (_ks.session_id(app), _ks.questions(app), _ks.question(app), _ks.question_index(app), _ks.session_right(app),
             set(_ks.assisted_attempts(app)), set(_ks.answered_attempts(app)), list(app.back_stack.pages),
-            app.strokes, app._active_stroke, app._preview_pending, app._practice_context,
-            app._ink_revision, app._audio_serial, app._practice_start_token)
+            _ink.strokes(app), _ink.active_stroke(app), app._preview_pending, app._practice_context,
+            _ink.ink_revision(app), app._audio_serial, _ps.practice_start_token(app))

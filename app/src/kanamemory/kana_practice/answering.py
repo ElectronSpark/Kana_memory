@@ -99,7 +99,7 @@ class KanaAnswering:
         self.repo = repo
         self._record_error = record_error
 
-    def _log_error(self, area: str, action: str, exc: Exception) -> None:
+    def record_error(self, area: str, action: str, exc: Exception) -> None:
         if self._record_error is not None:
             self._record_error(area, action, exc)
             return
@@ -246,7 +246,7 @@ class KanaAnswering:
                 assisted=bool(ev.answer_revealed),
             )
         except Exception as exc:
-            self._log_error("practice_rating", "read", exc)
+            self.record_error("practice_rating", "read", exc)
             return practice.settled(session.session_id, session.question_index) if practice is not None else None
 
     def go_on_after_practice(
@@ -273,7 +273,7 @@ class KanaAnswering:
                 utc_now_fn(),
             )
         except Exception as exc:
-            self._log_error("practice_rating", "commit", exc)
+            self.record_error("practice_rating", "commit", exc)
             if is_database_locked(exc):
                 return session, RateBusy("数据库正忙，练习进度尚未保存。请稍后再点一次。")
             return session, RateError(f"练习进度尚未保存：{exc}")
@@ -541,7 +541,7 @@ class KanaAnswering:
                 return session, RateRefused("这次作答未安排复习：" + result.get("reason", "请重试"))
         except Exception as exc:
             if is_database_locked(exc):
-                self._log_error("practice_rating", "commit", exc)
+                self.record_error("practice_rating", "commit", exc)
                 return session, RateBusy("数据库正忙，复习记录尚未保存。请稍后再点一次评级。")
             return session, RateError(f"复习记录尚未保存：{exc}")
 

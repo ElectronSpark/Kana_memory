@@ -21,6 +21,8 @@ from kanamemory.word_keyboard import normalize_word_question_snapshot
 
 from support.append_queue_ui_support import question
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
+from support import ink_support as _ink
 
 
 @pytest.mark.parametrize("kind,feedback", [
@@ -47,11 +49,12 @@ def test_append_restores_original_draft_feedback_audio_and_question_settings(que
             setattr(app, method, MethodType(getattr(KanaMemory, method), app))
         app._redraw_ink = Mock()
         def ink_page(**kwargs):
-            app.page, app.strokes = "ink_question", []
+            app.page = "ink_question"
+            _ink.set_strokes(app, [])
         app.show_ink_page = ink_page
         # Retain this direction in current settings while checking the append
         # contract. A disabled old direction is intentionally skipped now.
-        app.mixed_kind_switches[kind].value = True
+        _ps.mixed_kind_switches(app)[kind].value = True
         set_mode(app, "综合自适应练习", script="片假名", batch="只学新内容")
         monkeypatch.setattr(app_module, "build_practice_batch", Mock(return_value=[addition]))
         asyncio.run(app.start_practice())
@@ -71,14 +74,14 @@ def test_append_restores_original_draft_feedback_audio_and_question_settings(que
         if feedback:
             assert app.page == "feedback" and _ks.answered_text(app) == original.answer
         elif kind == "kana_romaji":
-            assert app.romaji_input.value == _ks.romaji_answer(app) == "partial"
+            assert _ks.romaji_input(app).value == _ks.romaji_answer(app) == "partial"
         elif kind == "word_kana":
-            assert _ks.word_answer(app) == app.word_answer_label.text == "あ"
+            assert _ks.word_answer(app) == _ks.word_answer_label(app).text == "あ"
         else:
-            assert [[point[:2] for point in stroke] for stroke in app.strokes] == [[(10, 20), (20, 40)]]
-            assert app.strokes[0][1][2] - app.strokes[0][0][2] == 20
+            assert [[point[:2] for point in stroke] for stroke in _ink.strokes(app)] == [[(10, 20), (20, 40)]]
+            assert _ink.strokes(app)[0][1][2] - _ink.strokes(app)[0][0][2] == 20
             app._redraw_ink.assert_called_once()
-        assert not app.practice_replace_slot.children
+        assert not _ps.practice_replace_slot(app).children
         app.alert.assert_not_called()
 
 
@@ -104,8 +107,8 @@ def test_failed_append_keeps_original_queue_and_current_draft(setup_app, tmp_pat
         assert store.load_session_progress() == pending
         assert _ks.questions(app) == unrouted(pending["questions"]) and _ks.session_id(app) == pending["session_id"]
         assert store.stats()["total_reviews"] == 0
-        assert app.practice_start_button.enabled
-        assert app.practice_start_button.text == "追加到当前练习"
+        assert _ps.practice_start_button(app).enabled
+        assert _ps.practice_start_button(app).text == "追加到当前练习"
         app.resume_practice.assert_not_called()
         app.show_question.assert_not_called()
         app.alert.assert_called_once()
@@ -124,7 +127,7 @@ def test_stale_background_append_cannot_change_pending_queue(real_setup, monkeyp
         if change == "leave":
             app.page, app._page_token = "home", app._page_token + 1
         elif change == "settings":
-            app.count_picker.value = "20 项"
+            _ps.count_picker(app).value = "20 项"
         elif change == "external_learning":
             with StudyStore(app.store.data_dir) as other:
                 other.record_review("other", "kana_choice", "hiragana", 4)
@@ -143,7 +146,7 @@ def test_stale_background_append_cannot_change_pending_queue(real_setup, monkeyp
     app.resume_practice.assert_not_called()
     app.show_question.assert_not_called()
     app.alert.assert_not_called()
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 def test_new_question_uses_its_own_word_settings_after_original_finishes(question_app):

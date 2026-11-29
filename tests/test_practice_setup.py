@@ -10,16 +10,17 @@ from kanamemory.navigation import PageState
 from support.fake_ui import View, descendants, text_of
 from support.app_fixtures import CHOICE, DEFAULT_CATEGORIES, FULL, HANDWRITING, PARTIAL, WORD, pause_typing, question_app as question_app, render_question, set_mode, setup_app as setup_app
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 def test_default_visual_practice_has_no_unrelated_word_or_service_requirements(setup_app):
     app = setup_app
     assert app._practice_config() == ("kana_choice", "hiragana", False, "partial", DEFAULT_CATEGORIES, 10)
-    assert app.practice_scope_card in app.practice_scope_slot.children
-    assert app.practice_word_card not in app.practice_word_slot.children
-    assert app.practice_start_button.enabled
-    assert "平假名" in app.script_picker.items and "片假名" in app.script_picker.items
-    assert "词" not in app.practice_script_label.text
+    assert _ps.practice_scope_card(app) in _ps.practice_scope_slot(app).children
+    assert _ps.practice_word_card(app) not in _ps.practice_word_slot(app).children
+    assert _ps.practice_start_button(app).enabled
+    assert "平假名" in _ps.script_picker(app).items and "片假名" in _ps.script_picker(app).items
+    assert "词" not in _ps.practice_script_label(app).text
     assert all(call[0] == "set_setting" for call in app.store.mock_calls)
     app.store.record_review.assert_not_called()
 
@@ -29,7 +30,7 @@ def test_hidden_word_options_never_change_kana_question_arguments(setup_app, kin
     app = setup_app
     set_mode(app, kind, script="片假名", research=True, table=FULL)
     assert app._practice_config() == (internal, "katakana", False, "partial", DEFAULT_CATEGORIES, 10)
-    assert app.practice_word_card not in app.practice_word_slot.children
+    assert _ps.practice_word_card(app) not in _ps.practice_word_slot(app).children
 
 
 @pytest.mark.parametrize("title,categories", [
@@ -46,7 +47,7 @@ def test_single_scope_is_passed_to_question_generation(setup_app, monkeypatch, t
     set_mode(app, kind, scopes=(title,))
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
-    assert app.practice_start_button.enabled
+    assert _ps.practice_start_button(app).enabled
     asyncio.run(app.start_practice())
     assert build.call_args.kwargs["kana_categories"] == categories
     app.store.start_session.assert_called_once()
@@ -77,8 +78,8 @@ def test_empty_scope_blocks_button_and_direct_start_without_resetting_selection(
     set_mode(app, kind, scopes=())
     KanaMemory.show_practice_setup.__wrapped__(app)
     assert app._practice_config()[4] == ()
-    assert not app.practice_start_button.enabled
-    assert "至少选择一种假名范围" in text_of(app.practice_services)
+    assert not _ps.practice_start_button(app).enabled
+    assert "至少选择一种假名范围" in text_of(_ps.practice_services(app))
     build = Mock()
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
@@ -86,7 +87,7 @@ def test_empty_scope_blocks_button_and_direct_start_without_resetting_selection(
     app.store.start_session.assert_not_called()
     app.platform.model_status.assert_not_awaited()
     app.alert.assert_called_once()
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 @pytest.mark.parametrize("scopes", [(), ("外来语组合（含ヴ）",)])
@@ -95,17 +96,17 @@ def test_word_questions_ignore_hidden_kana_scope_but_restore_it_on_return(setup_
     app.platform.tts_ready = True
     set_mode(app, CHOICE, scopes=scopes)
     set_mode(app, WORD, research=True, count=15)
-    assert not app.practice_scope_slot.children
-    assert app.practice_start_button.enabled
+    assert not _ps.practice_scope_slot(app).children
+    assert _ps.practice_start_button(app).enabled
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
     assert build.call_args.kwargs["kana_categories"] is None
     assert build.call_args.kwargs["limit"] == 15
     set_mode(app, CHOICE)
-    assert app.practice_scope_card in app.practice_scope_slot.children
-    assert tuple(title for title, control in app.scope_switches.items() if control.value) == scopes
-    assert app.practice_start_button.enabled is bool(scopes)
+    assert _ps.practice_scope_card(app) in _ps.practice_scope_slot(app).children
+    assert tuple(title for title, control in _ps.scope_switches(app).items() if control.value) == scopes
+    assert _ps.practice_start_button(app).enabled is bool(scopes)
 
 
 @pytest.mark.parametrize("count", [5, 10, 15, 20, 30])
@@ -128,23 +129,23 @@ def test_word_mode_explains_answer_script_and_uses_explicit_keyboard_choice(setu
     app = setup_app
     set_mode(app, WORD, script=script, research=True, table=table)
     assert app._practice_config() == ("word_kana", internal, True, internal_table, None, 10)
-    assert app.practice_scope_card not in app.practice_scope_slot.children
-    assert app.practice_word_card in app.practice_word_slot.children
-    assert "作答" in app.practice_script_label.text
-    assert "统一" in app.practice_script_hint.text and "字形" in app.practice_script_hint.text
+    assert _ps.practice_scope_card(app) not in _ps.practice_scope_slot(app).children
+    assert _ps.practice_word_card(app) in _ps.practice_word_slot(app).children
+    assert "作答" in _ps.practice_script_label(app).text
+    assert "统一" in _ps.practice_script_hint(app).text and "字形" in _ps.practice_script_hint(app).text
 
 
 def test_mode_switches_retain_controls_and_save_word_preferences(setup_app):
     app = setup_app
-    controls = (app.kind_picker, app.script_picker, app.word_table_picker, app.research_switch, app.scope_switches, app.count_picker)
+    controls = (_ps.kind_picker(app), _ps.script_picker(app), _ps.word_table_picker(app), _ps.research_switch(app), _ps.scope_switches(app), _ps.count_picker(app))
     set_mode(app, WORD, script="片假名", research=True, table=FULL, scopes=("浊音", "外来语组合（含ヴ）"), count=20)
     for mode in (CHOICE, HANDWRITING, WORD):
         set_mode(app, mode)
-        assert (app.kind_picker, app.script_picker, app.word_table_picker, app.research_switch, app.scope_switches, app.count_picker) == controls
-        assert app.script_picker.value == "片假名"
-        assert app.word_table_picker.value == FULL and app.research_switch.value is True
-        assert tuple(title for title, control in app.scope_switches.items() if control.value) == ("浊音", "外来语组合（含ヴ）")
-        assert app.count_picker.value == "20 项"
+        assert (_ps.kind_picker(app), _ps.script_picker(app), _ps.word_table_picker(app), _ps.research_switch(app), _ps.scope_switches(app), _ps.count_picker(app)) == controls
+        assert _ps.script_picker(app).value == "片假名"
+        assert _ps.word_table_picker(app).value == FULL and _ps.research_switch(app).value is True
+        assert tuple(title for title, control in _ps.scope_switches(app).items() if control.value) == ("浊音", "外来语组合（含ヴ）")
+        assert _ps.count_picker(app).value == "20 项"
     assert {key: value for key, value in app._practice_preferences.items() if key != "mixed_kinds"} == {"kind": WORD, "script": "片假名", "word_table": FULL, "research": True,
                                          "scopes": ("浊音", "外来语组合（含ヴ）"), "count": "20 项",
                                          "custom_count": "10", "word_collection": "全部可用词汇", "batch": "到期优先，补充新内容",
@@ -161,30 +162,30 @@ def test_mode_switches_retain_controls_and_save_word_preferences(setup_app):
 
 def test_delayed_events_from_replaced_controls_cannot_change_current_preferences(setup_app):
     app = setup_app
-    old_picker = app.kind_picker
+    old_picker = _ps.kind_picker(app)
     KanaMemory.show_practice_setup.__wrapped__(app)
-    assert old_picker is not app.kind_picker
+    assert old_picker is not _ps.kind_picker(app)
     before = app._practice_preferences.copy()
-    app.kind_picker.value = WORD
+    _ps.kind_picker(app).value = WORD
     old_picker.on_change(old_picker)
     assert app._practice_preferences == before
-    assert app.practice_word_card not in app.practice_word_slot.children
-    app.kind_picker.on_change(app.kind_picker)
+    assert _ps.practice_word_card(app) not in _ps.practice_word_slot(app).children
+    _ps.kind_picker(app).on_change(_ps.kind_picker(app))
     assert app._practice_preferences["kind"] == WORD
-    assert app.practice_word_card in app.practice_word_slot.children
+    assert _ps.practice_word_card(app) in _ps.practice_word_slot(app).children
 
 
 @pytest.mark.parametrize("control_name", ["scope", "count", "batch"])
 def test_delayed_scope_or_count_event_cannot_apply_new_page_edits(setup_app, control_name):
     app = setup_app
     def control():
-        return {"scope": app.scope_switches["清音与拨音"], "count": app.count_picker, "batch": app.batch_picker}[control_name]
+        return {"scope": _ps.scope_switches(app)["清音与拨音"], "count": _ps.count_picker(app), "batch": _ps.batch_picker(app)}[control_name]
     old_control = control()
     KanaMemory.show_practice_setup.__wrapped__(app)
     before = app._practice_preferences.copy()
-    app.scope_switches["清音与拨音"].value = False
-    app.count_picker.value = "30 项"
-    app.batch_picker.value = "只学新内容"
+    _ps.scope_switches(app)["清音与拨音"].value = False
+    _ps.count_picker(app).value = "30 项"
+    _ps.batch_picker(app).value = "只学新内容"
     old_control.on_change(old_control)
     assert app._practice_preferences == before
     current = control()
@@ -208,32 +209,33 @@ def test_delayed_scope_or_count_event_cannot_apply_new_page_edits(setup_app, con
 ])
 def test_start_availability_depends_only_on_current_mode(setup_app, kind, tts, model, research, starting, enabled):
     app = setup_app
-    app.platform.tts_ready, app.model_state, app._starting_practice = tts, model, starting
+    app.platform.tts_ready, app.model_state = tts, model
+    _ps.set_starting_practice(app, starting)
     set_mode(app, kind, research=research)
-    assert app.practice_start_button.enabled is enabled
+    assert _ps.practice_start_button(app).enabled is enabled
 
 
 def test_handwriting_setup_exposes_model_download_and_keeps_voice_setup_separate(setup_app):
     app = setup_app
     set_mode(app, HANDWRITING)
-    captions = text_of(app.practice_services)
+    captions = text_of(_ps.practice_services(app))
     assert "下载日语手写模型" in captions and "重新检查模型" in captions
     assert "准备日语声音" in captions
-    assert not app.practice_start_button.enabled
+    assert not _ps.practice_start_button(app).enabled
     app.platform.tts_ready, app.model_state = True, "ready"
     app.refresh_model_ui()
-    assert app.practice_start_button.enabled
-    assert "下载日语手写模型" not in text_of(app.practice_services)
-    assert "准备日语声音" not in text_of(app.practice_services)
+    assert _ps.practice_start_button(app).enabled
+    assert "下载日语手写模型" not in text_of(_ps.practice_services(app))
+    assert "准备日语声音" not in text_of(_ps.practice_services(app))
     set_mode(app, CHOICE)
-    assert "模型" not in text_of(app.practice_services)
+    assert "模型" not in text_of(_ps.practice_services(app))
 
 
 def test_back_restores_configuration_and_refreshes_new_service_readiness(setup_app):
     app = setup_app
     set_mode(app, HANDWRITING, script="片假名", scopes=("拗音", "外来语组合（含ヴ）"), count=15)
-    assert not app.practice_start_button.enabled
-    old_controls = (app.kind_picker, app.script_picker, app.practice_start_button, app.scope_switches, app.count_picker)
+    assert not _ps.practice_start_button(app).enabled
+    old_controls = (_ps.kind_picker(app), _ps.script_picker(app), _ps.practice_start_button(app), _ps.scope_switches(app), _ps.count_picker(app))
     bindings = {name: getattr(app, name) for name in app_module.PAGE_BINDINGS["practice_setup"]}
     body = app.body
     previous = PageState(("show_practice_setup", None), "practice_setup", "选择练习", body, bindings)
@@ -241,23 +243,23 @@ def test_back_restores_configuration_and_refreshes_new_service_readiness(setup_a
     # Other navigation can replace all instance references before this old page
     # comes back; dynamic labels and containers must belong to the saved page.
     KanaMemory.show_practice_setup.__wrapped__(app)
-    assert app.kind_picker is not old_controls[0]
+    assert _ps.kind_picker(app) is not old_controls[0]
     app.__dict__.update(page="settings", _view_key=("show_settings", None),
         _ink_revision=0, _audio_serial=0, _paint_handle=None, question=None,
         content_slot=View(View(text="设置")), title_label=View(text="设置"), _sync_back_handler=Mock())
     app.platform.tts_ready, app.model_state = True, "ready"
     assert KanaMemory.go_back(app) is True
     assert app.content_slot.children == [body]
-    assert (app.kind_picker, app.script_picker, app.practice_start_button, app.scope_switches, app.count_picker) == old_controls
+    assert (_ps.kind_picker(app), _ps.script_picker(app), _ps.practice_start_button(app), _ps.scope_switches(app), _ps.count_picker(app)) == old_controls
     assert app._practice_config() == ("kana_handwriting", "katakana", False, "partial", ("yoon", "foreign_combination", "foreign_voiced"), 15)
-    assert app.practice_start_button.enabled
+    assert _ps.practice_start_button(app).enabled
     set_mode(app, WORD, research=True)
-    assert app.practice_word_card in app.practice_word_slot.children
-    assert app.practice_word_slot in list(descendants(body))
-    assert app.practice_scope_slot in list(descendants(body))
-    assert app.count_picker in list(descendants(body))
-    assert app.practice_script_label in list(descendants(body))
-    assert "作答" in app.practice_script_label.text
+    assert _ps.practice_word_card(app) in _ps.practice_word_slot(app).children
+    assert _ps.practice_word_slot(app) in list(descendants(body))
+    assert _ps.practice_scope_slot(app) in list(descendants(body))
+    assert _ps.count_picker(app) in list(descendants(body))
+    assert _ps.practice_script_label(app) in list(descendants(body))
+    assert "作答" in _ps.practice_script_label(app).text
 
 
 @pytest.mark.parametrize("kind,internal,research,table,expected_research,expected_table", [
@@ -282,7 +284,7 @@ def test_start_passes_only_effective_configuration_and_starts_one_session(setup_
     assert args["kana_categories"] == (None if kind == WORD else DEFAULT_CATEGORIES)
     app.store.start_session.assert_called_once_with(questions, seed=args["seed"])
     app.show_question.assert_called_once()
-    assert _ks.script(app) == "katakana" and not app._starting_practice
+    assert _ks.script(app) == "katakana" and not _ps.is_starting_practice(app)
     app.alert.assert_not_called()
 
 
@@ -301,7 +303,7 @@ def test_direct_start_cannot_bypass_required_preparation_or_word_consent(setup_a
     build.assert_not_called()
     app.store.start_session.assert_not_called()
     app.show_question.assert_not_called()
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 @pytest.mark.parametrize("changed", ["page", "kind", "script", "scope", "count", "batch"])
@@ -320,7 +322,7 @@ def test_async_model_result_cannot_start_an_abandoned_or_changed_configuration(s
         app.platform.model_status.side_effect = status
         task = asyncio.create_task(app.start_practice())
         await asyncio.sleep(0)
-        assert app._starting_practice
+        assert _ps.is_starting_practice(app)
         if changed == "page":
             app.page, app._page_token = "settings", app._page_token + 1
         elif changed == "kind":
@@ -341,7 +343,7 @@ def test_async_model_result_cannot_start_an_abandoned_or_changed_configuration(s
     app.store.start_session.assert_not_called()
     app.show_question.assert_not_called()
     assert (_ks.script(app), _ks.research_enabled(app), _ks.use_full_keyboard(app)) == original
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 def test_duplicate_start_while_checking_model_creates_only_one_session(setup_app, monkeypatch):
@@ -359,7 +361,7 @@ def test_duplicate_start_while_checking_model_creates_only_one_session(setup_app
         task = asyncio.create_task(app.start_practice())
         await asyncio.sleep(0)
         await app.start_practice()
-        assert not app.practice_start_button.enabled
+        assert not _ps.practice_start_button(app).enabled
         app.platform.model_status.assert_awaited_once()
         ready.set_result("ready")
         await task
@@ -367,7 +369,7 @@ def test_duplicate_start_while_checking_model_creates_only_one_session(setup_app
     asyncio.run(run())
     build.assert_called_once()
     app.store.start_session.assert_called_once()
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 @pytest.mark.parametrize("result", ["empty", "generation_error", "storage_error", "model_error"])
@@ -384,8 +386,8 @@ def test_failed_start_keeps_configuration_retriable_without_a_review(setup_app, 
     elif result == "model_error":
         app.platform.model_status.side_effect = RuntimeError("fixture model unavailable")
     asyncio.run(app.start_practice())
-    assert not app._starting_practice
-    assert app.practice_start_button.enabled
+    assert not _ps.is_starting_practice(app)
+    assert _ps.practice_start_button(app).enabled
     assert app._practice_config() == ("kana_handwriting", "katakana", False, "partial", DEFAULT_CATEGORIES, 10)
     app.show_question.assert_not_called()
     app.store.record_review.assert_not_called()
@@ -400,9 +402,9 @@ def test_new_visual_modes_start_without_voice_or_handwriting(setup_app, monkeypa
     app = setup_app
     app.repo.approved_word_count.return_value = 121
     set_mode(app, title, count=20, scopes=("浊音",))
-    assert app.practice_start_button.enabled
-    assert "声音" not in text_of(app.practice_services)
-    assert "模型" not in text_of(app.practice_services)
+    assert _ps.practice_start_button(app).enabled
+    assert "声音" not in text_of(_ps.practice_services(app))
+    assert "模型" not in text_of(_ps.practice_services(app))
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
@@ -416,16 +418,16 @@ def test_new_visual_modes_start_without_voice_or_handwriting(setup_app, monkeypa
 @pytest.mark.parametrize("count", [1, 47, 200, 201, 3003, 100000])
 def test_custom_memory_count_has_no_app_limit_and_is_saved_and_used(setup_app, monkeypatch, count):
     app = setup_app
-    app.count_picker.value = "自定义"
-    app.custom_count_input.value = str(count)
+    _ps.count_picker(app).value = "自定义"
+    _ps.custom_count_input(app).value = str(count)
     app.refresh_practice_setup()
-    assert app.custom_count_input in app.custom_count_slot.children
+    assert _ps.custom_count_input(app) in _ps.custom_count_slot(app).children
     assert app._practice_config()[-1] == count
     assert app._practice_preferences["custom_count"] == str(count)
     assert not hasattr(app, "daily_new_limit_input")
     app.store.set_daily_new_limit.assert_not_called()
     KanaMemory.show_practice_setup.__wrapped__(app)
-    assert app.custom_count_input.value == str(count)
+    assert _ps.custom_count_input(app).value == str(count)
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
@@ -435,11 +437,11 @@ def test_custom_memory_count_has_no_app_limit_and_is_saved_and_used(setup_app, m
 @pytest.mark.parametrize("value", ["", "0", "1.5", "-1", "a"])
 def test_invalid_memory_counts_block_start_without_generating_questions(setup_app, monkeypatch, value):
     app = setup_app
-    app.count_picker.value = "自定义"
-    app.custom_count_input.value = value
+    _ps.count_picker(app).value = "自定义"
+    _ps.custom_count_input(app).value = value
     app.refresh_practice_setup()
-    assert not app.practice_start_button.enabled
-    assert "大于 0 的整数" in text_of(app.practice_services)
+    assert not _ps.practice_start_button(app).enabled
+    assert "大于 0 的整数" in text_of(_ps.practice_services(app))
     build = Mock()
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
@@ -454,14 +456,14 @@ def test_word_collection_is_preserved_and_reaches_generator(setup_app, monkeypat
     app = setup_app
     app.platform.tts_ready = True
     set_mode(app, kind, research=True)
-    app.practice_word_collection_picker.value = title
+    _ps.practice_word_collection_picker(app).value = title
     app.refresh_practice_setup()
     set_mode(app, CHOICE)
     assert app._practice_word_collection() is None
     set_mode(app, kind)
     assert app._practice_word_collection() == collection
     KanaMemory.show_practice_setup.__wrapped__(app)
-    assert app.practice_word_collection_picker.value == title
+    assert _ps.practice_word_collection_picker(app).value == title
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
     asyncio.run(app.start_practice())
@@ -472,8 +474,8 @@ def test_custom_count_changed_during_model_check_does_not_start_old_plan(setup_a
     app = setup_app
     app.platform.tts_ready, app.model_state = True, "ready"
     set_mode(app, HANDWRITING)
-    app.count_picker.value = "自定义"
-    app.custom_count_input.value = "201"
+    _ps.count_picker(app).value = "自定义"
+    _ps.custom_count_input(app).value = "201"
     app.refresh_practice_setup()
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
@@ -486,7 +488,7 @@ def test_custom_count_changed_during_model_check_does_not_start_old_plan(setup_a
         app.platform.model_status.side_effect = status
         task = asyncio.create_task(app.start_practice())
         await asyncio.sleep(0)
-        app.custom_count_input.value = "3003"
+        _ps.custom_count_input(app).value = "3003"
         ready.set_result("ready")
         await task
     asyncio.run(run())
@@ -500,12 +502,12 @@ def test_romaji_typing_renders_editable_input_and_submits_without_audio(question
     assert app.page == "question" and _ks.question_audio_ok(app)
     # The kana stimulus and input replace the redundant instruction (0.28.9, c7ac715).
     assert "し" in text_of(app.body) and "拼出对应的罗马音" not in text_of(app.body)
-    assert app.romaji_input in list(descendants(app.body))
-    app.romaji_input.value = "shi"
-    app.romaji_input.on_change(app.romaji_input)
+    assert _ks.romaji_input(app) in list(descendants(app.body))
+    _ks.romaji_input(app).value = "shi"
+    _ks.romaji_input(app).on_change(_ks.romaji_input(app))
     assert _ks.romaji_answer(app) == "shi"
     app._checkpoint.assert_called()
-    app.romaji_input.on_confirm(app.romaji_input)
+    _ks.romaji_input(app).on_confirm(_ks.romaji_input(app))
     assert app.page == "feedback" and _ks.answer_correct(app)
     assert "记住了" in text_of(app.body)
     app.play_question_audio.assert_not_called()
@@ -548,7 +550,7 @@ def test_meaning_mode_displays_meaning_and_romaji_with_kana_keyboard_without_aud
 def test_stale_romaji_input_cannot_overwrite_current_answer(question_app):
     app = question_app
     render_question(app, "kana_romaji")
-    previous = app.romaji_input
+    previous = _ks.romaji_input(app)
     render_question(app, "kana_romaji")
     previous.value = "shi"
     app.change_romaji_answer(previous)
@@ -556,11 +558,11 @@ def test_stale_romaji_input_cannot_overwrite_current_answer(question_app):
 
 
 def typed_count(app, value):
-    app.count_picker.value = "自定义"
-    app.count_picker.on_change(app.count_picker)
+    _ps.count_picker(app).value = "自定义"
+    _ps.count_picker(app).on_change(_ps.count_picker(app))
     app.store.set_setting.reset_mock(); app.practice_plan_summary.reset_mock(); app.loop.call_later.reset_mock()
-    app.custom_count_input.value = value
-    app.custom_count_input.on_change(app.custom_count_input)
+    _ps.custom_count_input(app).value = value
+    _ps.custom_count_input(app).on_change(_ps.custom_count_input(app))
 
 
 def test_typed_numbers_save_and_plan_once_after_a_pause_not_per_keystroke(setup_app):
@@ -568,13 +570,13 @@ def test_typed_numbers_save_and_plan_once_after_a_pause_not_per_keystroke(setup_
     KanaMemory.show_practice_setup.__wrapped__(app)
     typed_count(app, "1")
     first = app.loop.call_later.return_value
-    app.custom_count_input.value = "12"
-    app.custom_count_input.on_change(app.custom_count_input)
+    _ps.custom_count_input(app).value = "12"
+    _ps.custom_count_input(app).on_change(_ps.custom_count_input(app))
     first.cancel.assert_called_once_with()
     app.store.set_setting.assert_not_called()
     app.practice_plan_summary.assert_not_called()
     assert app._practice_preferences["custom_count"] != "12"
-    pause_typing(app, app.custom_count_input)
+    pause_typing(app, _ps.custom_count_input(app))
     assert app._practice_preferences["custom_count"] == "12"
     app.store.set_setting.assert_called_once_with("practice_preferences", app._practice_preferences)
     app.practice_plan_summary.assert_called_once()
@@ -583,10 +585,10 @@ def test_typed_numbers_save_and_plan_once_after_a_pause_not_per_keystroke(setup_
 def test_confirm_applies_typed_rounds_immediately(setup_app):
     app = setup_app
     KanaMemory.show_practice_setup.__wrapped__(app)
-    app.rounds_input.value = "3"
-    app.rounds_input.on_change(app.rounds_input)
+    _ps.rounds_input(app).value = "3"
+    _ps.rounds_input(app).on_change(_ps.rounds_input(app))
     assert app._practice_preferences["rounds"] != "3"
-    app.rounds_input.on_confirm(app.rounds_input)
+    _ps.rounds_input(app).on_confirm(_ps.rounds_input(app))
     app.loop.call_later.return_value.cancel.assert_called()
     assert app._practice_preferences["rounds"] == "3"
 

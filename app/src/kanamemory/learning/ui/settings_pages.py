@@ -1,0 +1,171 @@
+"""Pure widget builders for practice/settings hubs, learning settings, data & prompt settings (Design 13 C4, S7.7a)."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import kanamemory.ui_components as u
+
+from ..model import (
+    LearningSettingsPageModel,
+    PromptSettingsPageModel,
+    SettingsHubPageModel,
+)
+
+
+@dataclass
+class LearningSettingsHandles:
+    children: tuple[Any, ...]
+    group_switches: dict[str, Any]
+    system_input: Any
+    word_size_picker: Any
+    grammar_size_picker: Any
+
+
+@dataclass
+class PromptSettingsHandles:
+    children: tuple[Any, ...]
+    kana_switch: Any
+    number_switch: Any
+
+
+def build_practice_hub_page(
+    *,
+    on_kana_setup: Callable[[Any], Any],
+    on_word_drill: Callable[[Any], Any],
+    on_romaji_tool: Callable[[Any], Any],
+    on_continue_learning: Callable[[Any], Any],
+    on_ai_center: Callable[[Any], Any],
+    on_learning_settings: Callable[[Any], Any],
+) -> tuple[Any, ...]:
+    return (
+        u.button("假名专项", on_kana_setup, primary=True),
+        u.button("单词拼写", on_word_drill),
+        u.button("罗马音转假名", on_romaji_tool),
+        u.button("课程学习", on_continue_learning),
+        u.button("AI 练习与语料", on_ai_center),
+        u.button("题型与学习安排", on_learning_settings),
+    )
+
+
+def build_learning_settings_page(
+    model: LearningSettingsPageModel,
+    *,
+    heading_builder: Callable[[str], Any],
+    on_change_kinds: Callable[[Any], Any],
+    on_toggle_system_input: Callable[[bool], Any],
+    on_change_batch_sizes: Callable[[Any], Any],
+    on_continue: Callable[[Any], Any],
+    on_add_content: Callable[[Any], Any],
+    on_kana_setup: Callable[[Any], Any],
+    on_orientation: Callable[[Any], Any],
+) -> LearningSettingsHandles:
+    group_switches: dict[str, Any] = {}
+    controls: list[Any] = []
+    for group in model.groups:
+        control = u.switch(group.title, value=group.enabled, on_change=on_change_kinds)
+        group_switches[group.title] = control
+        controls.append(control)
+        if group.member_summary:
+            controls.append(u.label(group.member_summary, size=13, color=u.MUTED))
+
+    system_input = u.switch(
+        "使用系统日文键盘（可选）",
+        value=model.system_japanese,
+        on_change=lambda w: on_toggle_system_input(w.value is True),
+    )
+    word_picker = u.selection(
+        items=list(model.word_picker.items),
+        value=model.word_picker.selected,
+        on_change=on_change_batch_sizes,
+    )
+    grammar_picker = u.selection(
+        items=list(model.grammar_picker.items),
+        value=model.grammar_picker.selected,
+        on_change=on_change_batch_sizes,
+    )
+    children = (
+        heading_builder("学习题型"),
+        *controls,
+        system_input,
+        u.label(model.word_picker.heading, bold=True),
+        word_picker,
+        u.label(model.grammar_picker.heading, bold=True),
+        grammar_picker,
+        u.button("继续学习", on_continue, primary=True),
+        u.button("加入新内容", on_add_content),
+        u.button("假名练习设置", on_kana_setup),
+        u.button(model.orientation_title, on_orientation),
+    )
+    return LearningSettingsHandles(
+        children=children,
+        group_switches=group_switches,
+        system_input=system_input,
+        word_size_picker=word_picker,
+        grammar_size_picker=grammar_picker,
+    )
+
+
+def build_settings_hub_page(
+    model: SettingsHubPageModel,
+    *,
+    on_learning_settings: Callable[[Any], Any],
+    on_prompt_settings: Callable[[Any], Any],
+    on_voice_settings: Callable[[Any], Any],
+    on_learning_data: Callable[[Any], Any],
+    on_content_libraries: Callable[[Any], Any],
+    on_feedback_manager: Callable[[Any], Any],
+    on_ai_service: Callable[[Any], Any],
+    on_notices: Callable[[Any], Any],
+) -> tuple[Any, ...]:
+    return (
+        u.button("练习方式", on_learning_settings),
+        u.button("显示", on_prompt_settings),
+        u.button("语音与手写", on_voice_settings),
+        u.button("学习数据", on_learning_data),
+        u.button("内容库", on_content_libraries),
+        u.button("反馈记录", on_feedback_manager),
+        u.button("AI 服务", on_ai_service),
+        u.button("关于与资料", on_notices),
+        u.label("本地学习可离线使用。", size=12, color=u.MUTED),
+        u.label(f"版本 {model.version}（build {model.build_number}）", size=12, color=u.MUTED),
+    )
+
+
+def build_learning_data_page(
+    *,
+    on_learning_records: Callable[[Any], Any],
+    on_progress: Callable[[Any], Any],
+    on_export_backup: Callable[[Any], Any],
+    on_import_backup: Callable[[Any], Any],
+    on_convert_legacy: Callable[[Any], Any],
+    on_export_previous: Callable[[Any], Any],
+    on_delete_data: Callable[[Any], Any],
+) -> tuple[Any, ...]:
+    return (
+        u.button("课程学习记录", on_learning_records),
+        u.button("假名学习记录", on_progress),
+        u.button("导出学习备份", on_export_backup),
+        u.button("从文件恢复", on_import_backup),
+        u.button("转换旧版学习记录", on_convert_legacy),
+        u.button("导出恢复前备份", on_export_previous),
+        u.button("删除学习数据", on_delete_data, color="#A62A37"),
+    )
+
+
+def build_prompt_settings_page(
+    model: PromptSettingsPageModel,
+    *,
+    on_change: Callable[[Any], Any],
+    on_open_pitch_settings: Callable[[Any], Any],
+) -> PromptSettingsHandles:
+    kana_switch = u.switch("日文假名注音", value=model.furigana, on_change=on_change)
+    number_switch = u.switch("日文数字调号", value=model.number, on_change=on_change)
+    children = (
+        kana_switch,
+        number_switch,
+        u.label("用于例句和安全题干；读音题自动隐藏。", size=12, color=u.MUTED),
+        u.button("词条音高线与调号", on_open_pitch_settings),
+    )
+    return PromptSettingsHandles(children=children, kana_switch=kana_switch, number_switch=number_switch)

@@ -21,6 +21,9 @@ from kanamemory.navigation import PageState
 
 from support.learning_reset_ui_support import CONTENT, reset_app, saved_tables, retained_state
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
+from support import app_views_support as _av
+from support import ink_support as _ink
 
 
 def test_settings_exposes_delete_action_without_deleting_until_confirmed(reset_app):
@@ -35,7 +38,7 @@ def test_settings_exposes_delete_action_without_deleting_until_confirmed(reset_a
     asyncio.run(buttons[0].on_press(None))
     app.main_window.dialog.assert_awaited_once()
     assert saved_tables(app) == before and retained_state(app) == retained
-    assert app._deleting_learning_data is False
+    assert _av.is_deleting_learning_data(app) is False
     app.alert.assert_not_called()
 
 
@@ -56,7 +59,7 @@ def test_confirmation_cannot_delete_after_navigation_or_settings_refresh(reset_a
     app.main_window.dialog.side_effect = confirm
     asyncio.run(app.delete_learning_data())
     assert saved_tables(app) == before and retained_state(app) == retained
-    assert app._deleting_learning_data is False
+    assert _av.is_deleting_learning_data(app) is False
     app.alert.assert_not_called()
 
 
@@ -84,7 +87,7 @@ def test_repeat_click_while_dialog_pending_has_only_one_confirmation_and_one_res
             release.set()
             await first
         clear.assert_called_once()
-        assert app._deleting_learning_data is False
+        assert _av.is_deleting_learning_data(app) is False
 
     asyncio.run(exercise())
 
@@ -98,16 +101,16 @@ def test_success_retires_session_views_and_audio_but_retains_preferences_and_res
     model_path, backup_path = app.store.data_dir / "model.bin", app.store.data_dir / "saved-backup.json"
     model_path.write_bytes(b"existing model")
     backup_path.write_bytes(backup)
-    previous_token, ink_revision, audio_serial = app._page_token, app._ink_revision, app._audio_serial
+    previous_token, ink_revision, audio_serial = app._page_token, _ink.ink_revision(app), app._audio_serial
     asyncio.run(app.delete_learning_data())
     assert _ks.session_id(app) is None and _ks.questions(app) == [] and _ks.question(app) is None
     assert _ks.question_index(app) == _ks.session_right(app) == 0
     assert _ks.assisted_attempts(app) == _ks.answered_attempts(app) == set()
-    assert app.strokes == [] and app._active_stroke is None
+    assert _ink.strokes(app) == [] and _ink.active_stroke(app) is None
     assert app._preview_pending is None and app._practice_context is False
-    assert app._practice_start_token is app._practice_start_task is None
-    assert not app._starting_practice and app.back_stack.pages == []
-    assert app._ink_revision > ink_revision and app._audio_serial > audio_serial
+    assert _ps.practice_start_token(app) is _ps.practice_start_task(app) is None
+    assert not _ps.is_starting_practice(app) and app.back_stack.pages == []
+    assert _ink.ink_revision(app) > ink_revision and app._audio_serial > audio_serial
     assert app._page_token > previous_token and app.page == "settings"
     app.platform.stop.assert_called()
     assert app.store.load_session_progress() is None
@@ -127,7 +130,7 @@ def test_failed_deletion_keeps_old_database_and_in_memory_attempt(reset_app):
                           "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
     asyncio.run(app.delete_learning_data())
     assert saved_tables(app) == before and retained_state(app) == retained
-    assert app._deleting_learning_data is False
+    assert _av.is_deleting_learning_data(app) is False
     app.platform.stop.assert_not_called()
     assert "未能删除" in app.alert.call_args.args[0]
 
@@ -152,7 +155,7 @@ def test_cancelled_confirmation_preserves_progress_and_releases_busy_guard(reset
 
     asyncio.run(exercise())
     assert saved_tables(app) == before and retained_state(app) == retained
-    assert app._deleting_learning_data is False
+    assert _av.is_deleting_learning_data(app) is False
 
 
 def test_worker_returning_after_reset_cannot_restore_deleted_batch(reset_app, monkeypatch):
@@ -188,7 +191,7 @@ def test_worker_returning_after_reset_cannot_restore_deleted_batch(reset_app, mo
             assert app.store.load_session_progress() is None
             assert _ks.session_id(app) is None and _ks.questions(app) == [] and _ks.question(app) is None
             app.show_question.assert_not_called()
-            assert not app._starting_practice and app.practice_start_button.enabled
+            assert not _ps.is_starting_practice(app) and _ps.practice_start_button(app).enabled
         finally:
             release.set()
             await asyncio.gather(task, return_exceptions=True)

@@ -23,6 +23,22 @@ def current_admission(app, current: StoreAdmission | None) -> StoreAdmission:
                                     arrangement=lambda: StudyPathRuntimeMixin.study_arrangement(app))
 
 
+def get_admission(app) -> StoreAdmission:
+    """Return and cache the active StoreAdmission on ``app`` (keeps S2 _study_admission_value identity)."""
+    value = current_admission(app, getattr(app, "_study_admission_value", None))
+    app._study_admission_value = value
+    return value
+
+
+def peek_showing(app):
+    return getattr(app, "_study_add", None)
+
+
+def set_showing(app, showing):
+    app._study_add = showing
+    return showing
+
+
 def admission_inputs(app, pending) -> AddInputs:
     """The app's current kinds and device state for a workload count (``pending``: the main lane's checkpoint).
 

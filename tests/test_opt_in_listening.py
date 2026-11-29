@@ -7,6 +7,7 @@ from support.app_fixtures import app_module, setup_app
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 LISTENING = "kana_handwriting"
@@ -66,24 +67,24 @@ def test_legacy_explicit_single_listening_mode_is_preserved():
 def test_explicit_opt_in_survives_form_save_cleanup_and_reopen(setup_app):
     app = setup_app
     open_form(app, {})
-    assert not app.mixed_kind_switches[LISTENING].value
-    assert app.mixed_kind_switches[VISUAL].value
-    app.mixed_kind_switches[LISTENING].value = True
-    app.refresh_practice_setup(app.mixed_kind_switches[LISTENING])
+    assert not _ps.mixed_kind_switches(app)[LISTENING].value
+    assert _ps.mixed_kind_switches(app)[VISUAL].value
+    _ps.mixed_kind_switches(app)[LISTENING].value = True
+    app.refresh_practice_setup(_ps.mixed_kind_switches(app)[LISTENING])
     saved = deepcopy(app._practice_preferences)
     assert set(saved["mixed_kinds"]) == set(ALL_KINDS)
     assert saved[OPT_IN_VERSION] == 1
     app.store.set_setting.assert_called_with("practice_preferences", saved)
     open_form(app, saved)
-    assert app.mixed_kind_switches[LISTENING].value
+    assert _ps.mixed_kind_switches(app)[LISTENING].value
     assert LISTENING in app._practice_kinds()
 
 
 def test_explicit_single_listening_mode_can_be_selected_and_reopened(setup_app):
     app = setup_app
     open_form(app, {})
-    app.kind_picker.value = "听音手写假名"
-    app.refresh_practice_setup(app.kind_picker)
+    _ps.kind_picker(app).value = "听音手写假名"
+    app.refresh_practice_setup(_ps.kind_picker(app))
     saved = deepcopy(app._practice_preferences)
     open_form(app, saved)
     assert app._practice_kinds() == (LISTENING,)
@@ -92,11 +93,11 @@ def test_explicit_single_listening_mode_can_be_selected_and_reopened(setup_app):
 def test_reset_to_mixed_uses_new_default_without_removing_listening_control(setup_app):
     app = setup_app
     open_form(app, {})
-    app.mixed_kind_switches[LISTENING].value = True
-    app.refresh_practice_setup(app.mixed_kind_switches[LISTENING])
+    _ps.mixed_kind_switches(app)[LISTENING].value = True
+    app.refresh_practice_setup(_ps.mixed_kind_switches(app)[LISTENING])
     KanaMemory.enable_mixed_practice(app)
-    assert not app.mixed_kind_switches[LISTENING].value
-    assert app.mixed_kind_switches[VISUAL].value
+    assert not _ps.mixed_kind_switches(app)[LISTENING].value
+    assert _ps.mixed_kind_switches(app)[VISUAL].value
     assert app._practice_kinds() == app_module.DEFAULT_MIXED_KINDS
 
 
@@ -109,7 +110,7 @@ def test_due_shortcut_obeys_default_and_does_not_overwrite_ordinary_preferences(
     assert LISTENING not in app._practice_kinds()
     assert VISUAL in app._practice_kinds()
     assert app._practice_preferences == saved
-    assert app._practice_setup_temporary
+    assert _ps.practice_setup_temporary(app)
 
 
 @pytest.mark.parametrize("opted_in", [False, True])
@@ -156,10 +157,10 @@ def test_new_batch_does_not_reenable_any_old_kind_or_inherit_old_family(
                             "schedule_mode": "spaced"}})])
     app.page = "session_done"
     KanaMemory.show_new_batch(app)
-    assert app.kind_picker.value == current_kind
+    assert _ps.kind_picker(app).value == current_kind
     assert app._practice_kinds() == expected
     assert app._practice_preferences["mixed_kinds"] == current_kinds
-    assert app.count_picker.value == "5 项"
+    assert _ps.count_picker(app).value == "5 项"
     assert app._practice_new_only()
 
 
@@ -167,11 +168,11 @@ def test_new_batch_does_not_reenable_any_old_kind_or_inherit_old_family(
 def test_completed_old_single_listening_batch_does_not_undo_explicit_opt_out(setup_app, current_kind):
     app = setup_app
     open_form(app, {})
-    app.mixed_kind_switches[LISTENING].value = True
-    app.refresh_practice_setup(app.mixed_kind_switches[LISTENING])
-    app.mixed_kind_switches[LISTENING].value = False
-    app.kind_picker.value = current_kind
-    app.refresh_practice_setup(app.mixed_kind_switches[LISTENING])
+    _ps.mixed_kind_switches(app)[LISTENING].value = True
+    app.refresh_practice_setup(_ps.mixed_kind_switches(app)[LISTENING])
+    _ps.mixed_kind_switches(app)[LISTENING].value = False
+    _ps.kind_picker(app).value = current_kind
+    app.refresh_practice_setup(_ps.mixed_kind_switches(app)[LISTENING])
     _ks.set_questions(app, [Question("ka", LISTENING, "hiragana", "", "か", metadata={
         "practice_config": {"kinds": [LISTENING], "kana_categories": ["basic"],
                             "requested_script": "hiragana", "requested_count": 5,
@@ -179,9 +180,9 @@ def test_completed_old_single_listening_batch_does_not_undo_explicit_opt_out(set
     original = deepcopy(_ks.questions(app))
     app.page = "session_done"
     KanaMemory.show_new_batch(app)
-    assert app.kind_picker.value != "听音手写假名"
+    assert _ps.kind_picker(app).value != "听音手写假名"
     assert LISTENING not in app._practice_kinds()
-    assert not app.mixed_kind_switches[LISTENING].value
+    assert not _ps.mixed_kind_switches(app)[LISTENING].value
     assert _ks.questions(app) == original
     assert app._practice_new_only()
 

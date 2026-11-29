@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from types import SimpleNamespace
 from kanamemory import app as app_module
 import pytest
+from support import ink_support as _ink
 from support import kana_support as _ks
 
 
@@ -49,10 +50,25 @@ def model_app(monkeypatch):
     monkeypatch.setattr(component_ui, "row", lambda *children, **kw: View(*children, **kw))
     monkeypatch.setattr(app_module.toga, "Canvas", lambda **kw: View(**kw))
     monkeypatch.setattr(app_module.toga, "ScrollContainer", lambda content, **kw: View(content, **kw))
-    app = _ks.init_session(SimpleNamespace(page="free_ink", _page_token=8, _ink_revision=2, _ink_busy=False, _model_request=0, _model_downloading=False, _model_checking=False, _paint_handle=None, model_state="not_downloaded", model_message="", service_message="日语声音已就绪", strokes=[[(12.0, 18.0, 1), (20.0, 30.0, 2)]], _active_stroke=None, ink_width=360, ink_height=210, free_ink=True, _ink_view_width=360, _ink_view_height=210, canvas=View(), ink_model_panel=View(), model_panel=View(), ink_status_label=View(), ink_result_box=View(), recognize_button=View(enabled=False), settings_message=View(text="日语声音已就绪"), question_notice=View(), _navigating=False, _view_key=("show_free_ink", None), _render_key=None, _audio_serial=0, _page_scroll=None, back_stack=BackStack(), content_slot=View(View()), title_label=View(text="自由试写识别"), platform=SimpleNamespace(model_status=AsyncMock(return_value="ready"),
+    app = _ks.init_session(SimpleNamespace(page="free_ink", _page_token=8, _model_request=0, _model_downloading=False, _model_checking=False, model_state="not_downloaded", model_message="", service_message="日语声音已就绪", model_panel=View(), settings_message=View(text="日语声音已就绪"), question_notice=View(), _navigating=False, _view_key=("show_free_ink", None), _render_key=None, _audio_serial=0, _page_scroll=None, back_stack=BackStack(), content_slot=View(View()), title_label=View(text="自由试写识别"), platform=SimpleNamespace(model_status=AsyncMock(return_value="ready"),
             download_model=AsyncMock(), recognize=AsyncMock(return_value=["あ"]),
             initialize=AsyncMock(), prepare_tts=AsyncMock(return_value="ready"),
             tts_detail="日语声音已就绪", tts_ready=True, stop=Mock()), heading=lambda text: View(text=text), note=lambda text: View(text=text), store=Mock(), refresh_practice_setup=Mock(), show_home=Mock(), show_settings=Mock(), play_question_audio=Mock(), reveal_answer=Mock(), _redraw_ink=Mock(), _schedule_ink_draw=Mock(), _sync_back_handler=Mock(), check_answer=Mock(), content_label=lambda text, **kw: View(text=text, **kw), alert=Mock(), _checkpoint=Mock(), refresh_home_actions=Mock()), script="hiragana", question=None)
+    _ink.set_ink_revision(app, 2)
+    _ink.init_ink_page(
+        app,
+        free_ink=True,
+        strokes=[[(12.0, 18.0, 1), (20.0, 30.0, 2)]],
+        ink_width=360,
+        ink_height=210,
+        view_width=360,
+        view_height=210,
+        canvas=View(),
+        result_box=View(),
+        status_label=View(),
+        recognize_button=View(enabled=False),
+        model_panel=View(),
+    )
     for name in ("model_label", "_services_summary", "model_controls", "refresh_model_ui", "check_model",
                  "download_model", "recognize_ink", "confirm_ink", "ink_press",
                  "ink_drag", "ink_release", "ink_resize", "_ink_transform", "_ink_point", "undo_ink", "clear_ink",

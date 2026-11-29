@@ -4,6 +4,7 @@ from unittest.mock import Mock
 from support.feedback_ui_support import feedback_app, seed, click
 from support.app_fixtures import setup_app
 from support.fake_ui import descendants
+from support import feedback_view_support as _fv
 
 
 def test_row_archive_reopen_and_delete_are_direct(feedback_app):
@@ -12,14 +13,14 @@ def test_row_archive_reopen_and_delete_are_direct(feedback_app):
     app.show_feedback_manager()
     other = records[0]['id']
     app.select_feedback(other, True)
-    target = app._feedback_page_switches[0][0]
+    target = _fv.page_switches(app)[0][0]
     # Choose a distinct record for the pre-existing cross-page selection.
     other = next(r['id'] for r in records if r['id'] != target)
-    app._feedback_selected = {other}
+    _fv.set_selected(app, {other})
     click(app, '归档')
     assert app.feedback_store().get(target)['status'] == 'archived'
-    assert app._feedback_selected == {other}
-    assert [i for i, _ in app._feedback_page_switches] == [other]
+    assert _fv.selected(app) == {other}
+    assert [i for i, _ in _fv.page_switches(app)] == [other]
     app.show_feedback_manager(status='archived')
     click(app, '取消归档')
     assert app.feedback_store().get(target)['status'] == 'open'
@@ -39,7 +40,7 @@ def test_archive_detail_saves_edits_and_preserves_capture(feedback_app):
     record = seed(app)[0]
     app.show_feedback_manager()
     app.show_feedback_detail(record['id'])
-    app._report_detail['note'].value = '补充说明'
+    _fv.detail(app)['note'].value = '补充说明'
     click(app, '归档')
     saved = app.feedback_store().get(record['id'])
     assert saved['note'] == '补充说明' and saved['status'] == 'archived'
@@ -64,7 +65,7 @@ def test_stale_row_and_pending_delete_cannot_change_another_page(feedback_app):
     app.show_feedback_manager()
     asyncio.run(tasks.pop())
     assert app.feedback_store().get(record['id'])
-    assert not app._feedback_delete_pending
+    assert not _fv.delete_pending(app)
 
 
 def test_archive_failure_keeps_dirty_detail(feedback_app, monkeypatch):
@@ -72,8 +73,8 @@ def test_archive_failure_keeps_dirty_detail(feedback_app, monkeypatch):
     record = seed(app)[0]
     app.show_feedback_manager()
     app.show_feedback_detail(record['id'])
-    app._report_detail['note'].value = '未保存'
+    _fv.detail(app)['note'].value = '未保存'
     monkeypatch.setattr(app.feedback_store(), 'update', Mock(side_effect=OSError('disk')))
     click(app, '归档')
-    assert app.page == 'report_detail' and app._report_detail['note'].value == '未保存'
+    assert app.page == 'report_detail' and _fv.detail(app)['note'].value == '未保存'
     assert app.feedback_store().get(record['id'])['status'] == 'open'

@@ -52,7 +52,9 @@ def page_view(*, detail=False, replace=False, refresh=False):
         parameter = next(iter(list(signature(method).parameters)[1:]), None)
         @wraps(method)
         def render(self, *args, **kwargs):
-            if getattr(self, "_backup_busy", False):
+            from . import backup_runtime as _backup_rt
+
+            if _backup_rt.is_busy(self):
                 return
             if self._navigating:
                 return method(self, *args, **kwargs)

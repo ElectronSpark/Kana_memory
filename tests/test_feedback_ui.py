@@ -14,6 +14,7 @@ import pytest
 
 from support.app_fixtures import app_module, setup_app
 from support.fake_ui import descendants, text_of, View
+from support import feedback_view_support as _fv
 from kanamemory.feedback_store import FeedbackStore
 from kanamemory.feedback_ui import FeedbackUIMixin, PAGE_SIZE, feedback_preview
 
@@ -35,8 +36,8 @@ def test_editor_saves_frozen_context_and_screenshot_then_restores_origin(feedbac
     assert "维护答案" not in text_of(app.body)
     context["page"]["title"] = "之后变化的页面"
     context["widget_tree"]["children"][1]["value"] = "之后的草稿"
-    app._report_editor["note"].value = "  这里的例子不清楚。\n能否补充对比？  "
-    app._report_editor["category"].value = "看不懂／不清楚"
+    _fv.editor(app)["note"].value = "  这里的例子不清楚。\n能否补充对比？  "
+    _fv.editor(app)["category"].value = "看不懂／不清楚"
     click(app, "保存并返回")
     assert app.page == "learning_question"
     app.return_from_feedback.assert_called_once()
@@ -56,16 +57,16 @@ def test_empty_editor_and_failed_save_keep_draft_and_retry_once(feedback_app, mo
     app = feedback_app
     app.render_feedback_editor(capture())
     click(app, "保存并返回")
-    assert "先写下" in app._report_editor["message"].text
+    assert "先写下" in _fv.editor(app)["message"].text
     app.return_from_feedback.assert_not_called()
-    app._report_editor["note"].value = "未保存草稿"
+    _fv.editor(app)["note"].value = "未保存草稿"
     service = app.feedback_store()
     actual = service.create
     monkeypatch.setattr(service, "create", Mock(side_effect=OSError("磁盘暂不可用")))
     click(app, "保存并返回")
     assert app.page == "report_editor"
-    assert app._report_editor["note"].value == "未保存草稿"
-    assert "内容仍保留" in app._report_editor["message"].text
+    assert _fv.editor(app)["note"].value == "未保存草稿"
+    assert "内容仍保留" in _fv.editor(app)["message"].text
     monkeypatch.setattr(service, "create", actual)
     click(app, "保存并返回")
     assert service.count_records() == 1
@@ -74,7 +75,7 @@ def test_empty_editor_and_failed_save_keep_draft_and_retry_once(feedback_app, mo
 def test_saved_record_not_duplicated_if_navigation_fails_once(feedback_app):
     app = feedback_app
     app.render_feedback_editor(capture())
-    app._report_editor["note"].value = "反馈"
+    _fv.editor(app)["note"].value = "反馈"
     app.return_from_feedback.side_effect = RuntimeError("view not ready")
     with pytest.raises(RuntimeError):
         app.save_page_feedback()
@@ -89,13 +90,13 @@ def test_cancel_and_system_back_keep_draft_unless_confirmed(feedback_app, edit):
     app = feedback_app
     app.render_feedback_editor(capture())
     if edit == "note":
-        app._report_editor["note"].value = "还没写完"
+        _fv.editor(app)["note"].value = "还没写完"
     else:
-        app._report_editor["category"].value = "读音或播放"
-    state = app._report_editor
+        _fv.editor(app)["category"].value = "读音或播放"
+    state = _fv.editor(app)
     app.main_window.dialog.return_value = False
     assert app.request_report_back() is True
-    assert app._report_editor is state
+    assert _fv.editor(app) is state
     assert app.page == "report_editor"
     app.return_from_feedback.assert_not_called()
     assert app.feedback_store().count_records() == 0
@@ -118,16 +119,16 @@ def test_stale_cancel_result_cannot_dismiss_nested_feedback(feedback_app):
     tasks = []
     app.loop.create_task = tasks.append
     app.render_feedback_editor(capture())
-    app._report_editor["note"].value = "第一条草稿"
-    first = app._report_editor
+    _fv.editor(app)["note"].value = "第一条草稿"
+    first = _fv.editor(app)
     app.request_report_back()
     app.request_report_back()
     assert len(tasks) == 1
     app.render_feedback_editor({**capture(), "page": {"name": "report_editor", "title": "记录反馈"}})
-    app._report_editor["note"].value = "嵌套草稿"
+    _fv.editor(app)["note"].value = "嵌套草稿"
     asyncio.run(tasks.pop())
     app.return_from_feedback.assert_not_called()
-    assert app._report_editor["note"].value == "嵌套草稿"
+    assert _fv.editor(app)["note"].value == "嵌套草稿"
     assert first["confirming"] is False
 
 
@@ -155,22 +156,22 @@ def test_manager_paginates_and_preserves_selection_across_filters(feedback_app):
     app = feedback_app
     records = seed(app, PAGE_SIZE + 2)
     app.show_feedback_manager()
-    assert len(app._feedback_page_switches) == PAGE_SIZE
+    assert len(_fv.page_switches(app)) == PAGE_SIZE
     assert not next(item for item in descendants(app.body) if item.text == "导出已选").enabled
     click(app, "全选本页")
-    first_page = set(app._feedback_selected)
+    first_page = set(_fv.selected(app))
     assert len(first_page) == PAGE_SIZE
     click(app, "下一页")
     click(app, "全选本页")
-    assert app._feedback_selected == {record["id"] for record in records}
-    app._feedback_manager_controls["query"].value = "说明 1"
-    app._feedback_manager_controls["query"].on_confirm(None)
-    assert app._feedback_manager_state["offset"] == 0
-    assert all("说明 1" in app.feedback_store().get(identity)["note"] for identity, _ in app._feedback_page_switches)
-    assert len(app._feedback_selected) == PAGE_SIZE + 2
+    assert _fv.selected(app) == {record["id"] for record in records}
+    _fv.manager_controls(app)["query"].value = "说明 1"
+    _fv.manager_controls(app)["query"].on_confirm(None)
+    assert _fv.manager_state(app)["offset"] == 0
+    assert all("说明 1" in app.feedback_store().get(identity)["note"] for identity, _ in _fv.page_switches(app))
+    assert len(_fv.selected(app)) == PAGE_SIZE + 2
     click(app, "清空选择")
-    assert not app._feedback_selected
-    assert not any(control.value for _, control in app._feedback_page_switches)
+    assert not _fv.selected(app)
+    assert not any(control.value for _, control in _fv.page_switches(app))
     assert first_page
 
 
@@ -182,11 +183,11 @@ def test_batch_status_management_and_search_are_persisted(feedback_app):
     app.select_feedback(records[1]["id"], True)
     click(app, "批量操作")
     click(app, "标记已解决")
-    assert not app._feedback_selected
+    assert not _fv.selected(app)
     assert app.feedback_store().count_records(status="resolved") == 2
-    app._feedback_manager_controls["status"].value = "已解决"
+    _fv.manager_controls(app)["status"].value = "已解决"
     click(app, "搜索／筛选")
-    assert len(app._feedback_page_switches) == 2
+    assert len(_fv.page_switches(app)) == 2
     click(app, "全选本页")
     app.change_feedback_batch("archived")
     assert "没有符合条件" in text_of(app.body)
@@ -202,10 +203,10 @@ def test_failed_batch_retains_selection_and_no_partial_changes(feedback_app):
     records = seed(app, 2)
     app.show_feedback_manager()
     click(app, "全选本页")
-    app._feedback_selected.add(str(uuid4()))
-    selection = set(app._feedback_selected)
+    _fv.selected(app).add(str(uuid4()))
+    selection = set(_fv.selected(app))
     app.change_feedback_batch("resolved")
-    assert app._feedback_selected == selection
+    assert _fv.selected(app) == selection
     assert app.feedback_store().count_records(status="open") == 2
     assert "未能更新" in app.alert.call_args.args[0]
 
@@ -218,11 +219,11 @@ def test_delete_cancel_then_confirm_removes_only_selected(feedback_app):
     app.main_window.dialog.return_value = False
     app.delete_feedback_batch()
     assert app.feedback_store().count_records() == 3
-    assert app._feedback_selected == {records[0]["id"]}
+    assert _fv.selected(app) == {records[0]["id"]}
     app.main_window.dialog.return_value = True
     app.delete_feedback_batch()
     assert app.feedback_store().count_records() == 2
-    assert not app._feedback_selected
+    assert not _fv.selected(app)
     assert app.feedback_store().get(records[0]["id"]) is None
 
 
@@ -237,7 +238,7 @@ def test_delete_commit_survives_list_refresh_failure_and_releases_busy(feedback_
     assert app.feedback_store().get(records[0]["id"]) is None
     assert app.feedback_store().get(records[1]["id"]) is not None
     assert "反馈已删除" in app.alert.call_args.args[0]
-    assert app._feedback_delete_pending is False
+    assert _fv.delete_pending(app) is False
 
 
 def test_export_freezes_selection_archives_success_and_preserves_cancelled_records(feedback_app):
@@ -256,7 +257,7 @@ def test_export_freezes_selection_archives_success_and_preserves_cancelled_recor
     exported, filename = app.platform.export_feedback.call_args.args
     assert filename.startswith("KanaMemory-feedback-v1-") and filename.endswith(".zip")
     assert {record["id"] for record in packet_records(exported)} == {records[0]["id"]}
-    assert app._feedback_selected == {records[1]["id"]}
+    assert _fv.selected(app) == {records[1]["id"]}
     assert app.feedback_store().get(records[0]["id"])["status"] == "archived"
     app.platform.export_feedback.return_value = False
     app.alert.reset_mock()
@@ -266,7 +267,7 @@ def test_export_freezes_selection_archives_success_and_preserves_cancelled_recor
     app.alert.assert_not_called()
     assert app.feedback_store().count_records(status="open") == 1
     assert app.feedback_store().count_records(status="archived") == 2
-    assert app._feedback_export_pending is False
+    assert _fv.export_pending(app) is False
 
 
 def test_export_error_and_empty_selection_leave_records_untouched(feedback_app):
@@ -280,7 +281,7 @@ def test_export_error_and_empty_selection_leave_records_untouched(feedback_app):
     app.export_feedback_records()
     assert "未能导出" in app.alert.call_args.args[0]
     assert app.feedback_store().get(record["id"])["status"] == "open"
-    assert app._feedback_export_pending is False
+    assert _fv.export_pending(app) is False
 
 
 def test_edit_detail_preserves_capture_and_refuses_to_export_unsaved_note(feedback_app):
@@ -288,7 +289,7 @@ def test_edit_detail_preserves_capture_and_refuses_to_export_unsaved_note(feedba
     record = seed(app)[0]
     app.show_feedback_manager()
     app.show_feedback_detail(record["id"])
-    state = app._report_detail
+    state = _fv.detail(app)
     state["note"].value = "  更明确的说明  "
     state["category"].value = "布局显示"
     state["status"].value = "已解决"
@@ -315,7 +316,7 @@ def test_detail_cancel_and_failed_save_keep_changes_until_explicit_discard(feedb
     record = seed(app)[0]
     app.show_feedback_manager()
     app.show_feedback_detail(record["id"])
-    state = app._report_detail
+    state = _fv.detail(app)
     state["note"].value = ""
     app.save_feedback_changes()
     assert "不能为空" in state["message"].text
@@ -349,9 +350,9 @@ def test_manager_read_error_preserves_existing_page_and_filter_draft(feedback_ap
     seed(app, 2)
     app.show_feedback_manager()
     app.select_feedback_page()
-    app._feedback_manager_controls["query"].value = "未应用的搜索文字"
-    body, state = app.body, app._feedback_manager_state
-    controls, selected = app._feedback_manager_controls, set(app._feedback_selected)
+    _fv.manager_controls(app)["query"].value = "未应用的搜索文字"
+    body, state = app.body, _fv.manager_state(app)
+    controls, selected = _fv.manager_controls(app), set(_fv.selected(app))
     token = app._page_token
     if failure == "open":
         app.feedback_store = Mock(side_effect=OSError("无法打开数据库"))
@@ -359,10 +360,10 @@ def test_manager_read_error_preserves_existing_page_and_filter_draft(feedback_ap
         monkeypatch.setattr(service, failure, Mock(side_effect=OSError("反馈数据库损坏")))
     app.show_feedback_manager(status="resolved", query="新筛选")
     assert app.body is body and app._page_token == token
-    assert app._feedback_manager_state is state
-    assert app._feedback_manager_controls is controls
+    assert _fv.manager_state(app) is state
+    assert _fv.manager_controls(app) is controls
     assert controls["query"].value == "未应用的搜索文字"
-    assert app._feedback_selected == selected
+    assert _fv.selected(app) == selected
     assert "当前页面已保留" in app.alert.call_args.args[0]
     app.feedback_store = lambda: service
 
@@ -374,8 +375,8 @@ def test_first_manager_open_error_keeps_origin_and_does_not_create_manager_bindi
     app.feedback_store = Mock(side_effect=PermissionError("不能写入反馈目录"))
     app.show_feedback_manager()
     assert app.page == page and app.body is body and app._page_token == token
-    assert not hasattr(app, "_feedback_manager_state")
-    assert not hasattr(app, "_feedback_selected")
+    assert _fv.manager_state(app) is None
+    assert _fv.peek_page(app) is None
     assert "未能读取" in app.alert.call_args.args[0]
     app.feedback_store = lambda: service
 
@@ -387,14 +388,14 @@ def test_detail_read_error_keeps_current_detail_and_unsaved_note(feedback_app, m
     records = seed(app, 2)
     app.show_feedback_manager()
     app.show_feedback_detail(records[0]["id"])
-    app._report_detail["note"].value = "当前反馈的未保存修改"
-    state, body, token = app._report_detail, app.body, app._page_token
+    _fv.detail(app)["note"].value = "当前反馈的未保存修改"
+    state, body, token = _fv.detail(app), app.body, app._page_token
     if failure == "open":
         app.feedback_store = Mock(side_effect=OSError("不能打开数据库"))
     else:
         monkeypatch.setattr(service, "get", Mock(side_effect=ValueError("上下文已损坏")))
     app.show_feedback_detail(records[1]["id"])
-    assert app._report_detail is state and app.body is body and app._page_token == token
+    assert _fv.detail(app) is state and app.body is body and app._page_token == token
     assert state["note"].value == "当前反馈的未保存修改"
     assert "当前页面已保留" in app.alert.call_args.args[0]
     app.feedback_store = lambda: service
@@ -406,20 +407,20 @@ def test_delete_dialog_feedback_action_never_deletes_or_changes_new_page(feedbac
     seed(app, 2)
     app.show_feedback_manager()
     app.select_feedback_page()
-    selected = set(app._feedback_selected)
+    selected = set(_fv.selected(app))
 
     async def dialog_feedback(dialog):
         app.render_feedback_editor(capture())
-        app._report_editor["note"].value = "针对删除弹窗的新反馈"
+        _fv.editor(app)["note"].value = "针对删除弹窗的新反馈"
         return accepted
 
     app.main_window.dialog.side_effect = dialog_feedback
     app.delete_feedback_batch()
     assert app.feedback_store().count_records() == 2
     assert app.page == "report_editor"
-    assert app._report_editor["note"].value == "针对删除弹窗的新反馈"
-    assert app._feedback_selected == selected
-    assert app._feedback_delete_pending is False
+    assert _fv.editor(app)["note"].value == "针对删除弹窗的新反馈"
+    assert _fv.selected(app) == selected
+    assert _fv.delete_pending(app) is False
 
 
 @pytest.mark.parametrize("change", ["view", "selection", "token"])
@@ -441,8 +442,8 @@ def test_delete_confirmation_is_bound_to_original_view_and_selection(feedback_ap
     app.main_window.dialog.side_effect = stale_accept
     app.delete_feedback_batch()
     assert app.feedback_store().count_records() == 2
-    assert records[0]["id"] in app._feedback_selected
-    assert app._feedback_delete_pending is False
+    assert records[0]["id"] in _fv.selected(app)
+    assert _fv.delete_pending(app) is False
 
 
 def test_delete_queued_after_leaving_manager_and_stale_batch_buttons_do_nothing(feedback_app):
@@ -460,19 +461,19 @@ def test_delete_queued_after_leaving_manager_and_stale_batch_buttons_do_nothing(
     app.delete_feedback_batch()
     assert not tasks
     assert app.feedback_store().count_records(status="open") == 2
-    assert app._feedback_delete_pending is False
+    assert _fv.delete_pending(app) is False
 
 
 def test_failed_exit_confirmation_keeps_draft_and_allows_retry(feedback_app):
     app = feedback_app
     app.render_feedback_editor(capture())
-    app._report_editor["note"].value = "不能丢的草稿"
+    _fv.editor(app)["note"].value = "不能丢的草稿"
     app.main_window.dialog.side_effect = RuntimeError("系统弹窗不可用")
     app.request_report_back()
     assert app.page == "report_editor"
-    assert app._report_editor["note"].value == "不能丢的草稿"
-    assert app._report_editor["confirming"] is False
-    assert "未保存的内容仍保留" in app._report_editor["message"].text
+    assert _fv.editor(app)["note"].value == "不能丢的草稿"
+    assert _fv.editor(app)["confirming"] is False
+    assert "未保存的内容仍保留" in _fv.editor(app)["message"].text
     app.main_window.dialog.side_effect = None
     app.request_report_back()
     app.return_from_feedback.assert_called_once()
@@ -481,7 +482,7 @@ def test_failed_exit_confirmation_keeps_draft_and_allows_retry(feedback_app):
 def test_stale_positive_exit_result_after_retained_view_restore_does_not_discard(feedback_app):
     app = feedback_app
     app.render_feedback_editor(capture())
-    app._report_editor["note"].value = "反馈草稿"
+    _fv.editor(app)["note"].value = "反馈草稿"
 
     async def stale_accept(dialog):
         app._page_token += 2
@@ -490,7 +491,7 @@ def test_stale_positive_exit_result_after_retained_view_restore_does_not_discard
     app.main_window.dialog.side_effect = stale_accept
     app.request_report_back()
     app.return_from_feedback.assert_not_called()
-    assert app._report_editor["note"].value == "反馈草稿"
+    assert _fv.editor(app)["note"].value == "反馈草稿"
 
 
 def test_incomplete_capture_notice_and_screenshot_preview_are_accurate(feedback_app):

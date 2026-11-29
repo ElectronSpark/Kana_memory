@@ -1,6 +1,7 @@
 """Sources stay behind an explicit report action, separate from learning UI."""
 import asyncio
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_sources import FeedbackSourceStore, SCOPE
 from .public_excerpt_fetch import fetch, HOSTS
 from .material_workflow import digest
@@ -9,10 +10,10 @@ from .diagnostic_events import record_error
 
 def render_sources(app, u, parent, box):
     if not parent['request']['bindings']: return
-    view = app._feedback_analysis_view; service = FeedbackSourceStore(app.feedback_analysis())
+    view = _feedback_rt.analysis_view(app); service = FeedbackSourceStore(app.feedback_analysis())
     panel = u.col(); status = u.label('', size=12, color=u.MUTED)
 
-    def active(): return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+    def active(): return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
 
     def expose(): app._feedback_report_exposure(parent['request'])
 

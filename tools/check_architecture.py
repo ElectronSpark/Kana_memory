@@ -176,7 +176,11 @@ PACKAGE = "app/src/kanamemory/"
 PAGE_PACKAGES = (PACKAGE + "arrangement/ui/", PACKAGE + "admission/ui/", PACKAGE + "home/ui/",
                  PACKAGE + "next_step/ui/", PACKAGE + "course_line/ui/", PACKAGE + "kana_practice/ui/",
                  PACKAGE + "retention/ui/", PACKAGE + "examples/ui/", PACKAGE + "materials/ui/",
-                 PACKAGE + "tutor/ui/")
+                 PACKAGE + "tutor/ui/", PACKAGE + "ai_settings/ui/", PACKAGE + "ai_assistant/ui/",
+                 PACKAGE + "study_path_views/ui/", PACKAGE + "backup/ui/",
+                 PACKAGE + "content_library/ui/", PACKAGE + "records/ui/",
+                 PACKAGE + "feedback/ui/", PACKAGE + "learning/ui/",
+                 PACKAGE + "practice_setup/ui/", PACKAGE + "app_views/ui/")
 STORES = frozenset({"store", "learning_store"})
 MEMBER_PROBES = frozenset({"getattr", "hasattr"})
 IGNORED_BUILTINS = frozenset({"id", "isinstance", "type"})   # identity and type checks read nothing

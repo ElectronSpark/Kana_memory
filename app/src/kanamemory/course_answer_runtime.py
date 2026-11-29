@@ -48,6 +48,54 @@ def set_draft(app, draft) -> None:
     assign(app, state=draft)
 
 
+def input_control(app):
+    return getattr(app, "_learning_input", None)
+
+
+def set_input_control(app, control) -> None:
+    app._learning_input = control
+
+
+def composition(app):
+    return getattr(app, "_learning_composition", None)
+
+
+def set_composition(app, control) -> None:
+    app._learning_composition = control
+
+
+def status_label(app):
+    return getattr(app, "_learning_status", None)
+
+
+def set_status_label(app, control) -> None:
+    app._learning_status = control
+
+
+def blocks_context(app):
+    return getattr(app, "_learning_blocks_context", None)
+
+
+def set_blocks_context(app, context) -> None:
+    app._learning_blocks_context = context
+
+
+def peek_draft_debouncer(app):
+    return getattr(app, "_learning_draft", None)
+
+
+def draft_debouncer(app, flush_fn):
+    draft = getattr(app, "_learning_draft", None)
+    if draft is None:
+        loop = getattr(app, "loop", None)
+        if loop is None or not callable(getattr(loop, "call_later", None)):
+            return None  # No event loop: persist synchronously.
+        from .draft_debounce import DraftDebouncer, loop_scheduler
+
+        draft = app._learning_draft = DraftDebouncer(loop_scheduler(loop), flush_fn)
+    return draft
+
+
 def shown_question(app, guided=False):
     """The question an answer control belongs to must still be this one: the guide's question of a teaching
     step (``guided``), else the course question on the page."""

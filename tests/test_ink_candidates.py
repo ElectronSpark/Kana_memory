@@ -11,6 +11,7 @@ from kanamemory.ink_candidates import ink_candidate_kind, practice_ink_candidate
 from support.handwriting_model_ui_support import model_app
 from support.handwriting_model_ui_support import buttons
 from support.handwriting_model_ui_support import text_of
+from support import ink_support as _ink
 from support import kana_support as _ks
 
 
@@ -40,12 +41,13 @@ def test_limit_applies_after_filtering_and_normalized_deduplication():
 @pytest.mark.parametrize("script", ["hiragana", "katakana"])
 def test_practice_candidates_pass_only_actual_normalized_guess_to_confirmation(model_app, script):
     app = model_app
-    app.page, app.free_ink, app.model_state = "ink_question", False, "ready"
+    app.page, app.model_state = "ink_question", "ready"
+    _ink.set_free_ink(app, False)
     _ks.set_question(app, Question("target", "romaji_handwriting", script, "", "あ" if script == "hiragana" else "ア"))
     app.choose_practice_answer = Mock()
     app.platform.recognize.return_value = ["二", "＝", "ﾆ", "ニ", "こ"]
     asyncio.run(app.recognize_ink())
-    choices = buttons(app.ink_result_box)
+    choices = buttons(_ink.ink_result_box(app))
     expected = "こ" if script == "hiragana" else "ニ"
     assert [candidate.text for candidate in choices] == [expected]
     choices[0].on_press(None)
@@ -56,15 +58,16 @@ def test_practice_candidates_pass_only_actual_normalized_guess_to_confirmation(m
 
 def test_no_matching_candidates_requests_rewrite_and_never_grades(model_app):
     app = model_app
-    app.page, app.free_ink, app.model_state = "ink_question", False, "ready"
+    app.page, app.model_state = "ink_question", "ready"
+    _ink.set_free_ink(app, False)
     _ks.set_question(app, Question("target", "kana_handwriting", "hiragana", "", "に"))
     app.platform.recognize.return_value = ["ニ", "二", "=", "＝"]
     app.choose_practice_answer = Mock()
     asyncio.run(app.recognize_ink())
-    assert not buttons(app.ink_result_box)
-    assert "平假名" in app.ink_status_label.text and "请重写" in app.ink_status_label.text
-    assert "不影响复习记录" in app.ink_status_label.text
-    assert app.recognize_button.enabled and not app._ink_busy
+    assert not buttons(_ink.ink_result_box(app))
+    assert "平假名" in _ink.ink_status_label(app).text and "请重写" in _ink.ink_status_label(app).text
+    assert "不影响复习记录" in _ink.ink_status_label(app).text
+    assert _ink.recognize_button(app).enabled and not _ink.ink_busy(app)
     app.choose_practice_answer.assert_not_called()
     app.check_answer.assert_not_called()
     assert app.store.mock_calls == []
@@ -76,7 +79,7 @@ def test_free_writing_retains_unfiltered_recognizer_candidates(model_app):
     original = ["ニ", "こ", "二", "=", "＝"]
     app.platform.recognize.return_value = original
     asyncio.run(app.recognize_ink())
-    assert [candidate.text for candidate in buttons(app.ink_result_box)] == original
+    assert [candidate.text for candidate in buttons(_ink.ink_result_box(app))] == original
     assert app.store.mock_calls == []
 
 
@@ -95,12 +98,12 @@ def test_free_candidate_labels_are_attached_to_each_real_guess_and_survive_confi
     original = ["ニ", "二", "=", "こ", "ｺ"]
     app.platform.recognize.return_value = original
     asyncio.run(app.recognize_ink())
-    cells = [cell for row in app.ink_result_box.children[:-1] for cell in row.children]
+    cells = [cell for row in _ink.ink_result_box(app).children[:-1] for cell in row.children]
     assert [(cell.children[0].text, cell.children[1].text) for cell in cells] == [
         ("ニ", "片假名"), ("二", "汉字"), ("=", "符号"), ("こ", "平假名"), ("ｺ", "片假名"),
     ]
-    buttons(app.ink_result_box)[-1].on_press(None)
-    assert "ｺ" in text_of(app.ink_result_box) and "片假名" in text_of(app.ink_result_box)
-    assert "コ" not in text_of(app.ink_result_box)
+    buttons(_ink.ink_result_box(app))[-1].on_press(None)
+    assert "ｺ" in text_of(_ink.ink_result_box(app)) and "片假名" in text_of(_ink.ink_result_box(app))
+    assert "コ" not in text_of(_ink.ink_result_box(app))
     app.check_answer.assert_not_called()
     assert app.store.mock_calls == []

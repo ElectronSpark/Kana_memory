@@ -1,5 +1,6 @@
 """Written-word beat controls exercise real drafts, feedback and scheduling."""
 from copy import deepcopy
+from support import learning_view_support as _lvs
 from datetime import timedelta
 from types import SimpleNamespace
 import json
@@ -45,7 +46,7 @@ def test_written_word_multiple_beats_confirm_undo_restart_and_score_once(learnin
     assert '‿' not in text_of(app.body) and not button(app, '│').enabled
     act(app, CORRECT[:3])
     act(app, ['H', 'L', 'H'])
-    ctx = app._learning_pitch_context
+    ctx = _lvs.pitch_context(app)
     assert pitch.state_view(q, ctx['draft'])['cursor'] == 2  # Rain: one kanji, three entered beats.
     assert not button(app, '提交').enabled and button(app, '│').enabled
     partial = deepcopy(ctx['draft'])
@@ -59,8 +60,8 @@ def test_written_word_multiple_beats_confirm_undo_restart_and_score_once(learnin
     saved_before = deepcopy(saved)
     app.show_learning_question({'question': saved, 'draft': saved['draft']})
     assert app.learning_store.get_question(q['id']) == saved_before
-    assert app._learning_pitch_context['draft']['pitch_state'] == partial['pitch_state']
-    assert app._learning_pitch_context['draft']['answer'] == partial['answer']
+    assert _lvs.pitch_context(app)['draft']['pitch_state'] == partial['pitch_state']
+    assert _lvs.pitch_context(app)['draft']['answer'] == partial['answer']
     assert app.learning_store.get_item(item['id'])['units'] == units
     assert not app.learning_store.history()
     act(app, ['undo', 'split'])

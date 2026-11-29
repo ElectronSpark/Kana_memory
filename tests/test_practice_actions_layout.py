@@ -24,6 +24,7 @@ from kanamemory.text_layout import TextPack
 from toga.style import Pack
 from travertino.node import Node
 from support import kana_support as _ks
+from support import ink_support as _ink
 
 
 KINDS = ("kana_choice", "romaji_kana", "kana_romaji", "romaji_kana_full",
@@ -72,16 +73,16 @@ def test_answer_hint_precedes_answering_area_and_is_a_secondary_control(actions_
     assert app.body.children[-1] is not parents[0]
 
     if kind == "kana_romaji":
-        answer_area = app.romaji_input
+        answer_area = _ks.romaji_input(app)
         assert nodes.index(hint) < nodes.index(control(app, "提交答案"))
     elif kind in {"word_meaning_kana", "word_kana", "romaji_kana_full"}:
-        answer_area = app.word_answer_label
+        answer_area = _ks.word_answer_label(app)
         assert nodes.index(hint) < nodes.index(control(app, "提交答案"))
         assert nodes.index(hint) < nodes.index(control(app, _ks.question(app).options[0]))
     elif kind in {"romaji_handwriting", "kana_handwriting"}:
-        answer_area = app.canvas
-        assert control(app, "识别笔迹") is app.recognize_button
-        app.recognize_button.on_press(None)
+        answer_area = _ink.canvas(app)
+        assert control(app, "识别笔迹") is _ink.recognize_button(app)
+        _ink.recognize_button(app).on_press(None)
         app.recognize_ink.assert_called_once_with(None)
         assert not _ks.answer_revealed(app)
     else:
@@ -155,8 +156,8 @@ def test_submit_remains_distinct_and_grades_the_entered_answer(actions_app, kind
     app = actions_app
     render(app, kind)
     if kind == "kana_romaji":
-        app.romaji_input.value = _ks.question(app).answer
-        app.romaji_input.on_change(app.romaji_input)
+        _ks.romaji_input(app).value = _ks.question(app).answer
+        _ks.romaji_input(app).on_change(_ks.romaji_input(app))
     else:
         for symbol in _ks.question(app).answer:
             app.append_word_key(symbol)

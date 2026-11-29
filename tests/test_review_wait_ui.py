@@ -52,17 +52,17 @@ def test_initial_wait_uses_ready_callback_then_counts_down_without_rebuilding(wa
     app = waiting_app
     start_wait(app, clock.now + timedelta(seconds=39))
     initial_handle = app._review_wait_handle
-    initial_widgets = (app.body, app._review_wait_status, app._review_wait_button)
+    initial_widgets = (app.body, _ks.review_wait_status(app), _ks.review_wait_button(app))
     token, before = app._page_token, database_contents(app)
     assert initial_handle.delay is None
-    assert "39 秒" in app._review_wait_status.text
+    assert "39 秒" in _ks.review_wait_status(app).text
     initial_handle.run()
     assert app._review_wait_handle.delay == 1
 
     clock.now += timedelta(seconds=1)
     app._review_wait_handle.run()
-    assert "38 秒" in app._review_wait_status.text
-    assert (app.body, app._review_wait_status, app._review_wait_button) == initial_widgets
+    assert "38 秒" in _ks.review_wait_status(app).text
+    assert (app.body, _ks.review_wait_status(app), _ks.review_wait_button(app)) == initial_widgets
     assert app._page_token == token and _ks.question_index(app) == 0
     assert database_contents(app) == before
     assert app.store.stats()["total_reviews"] == 0
@@ -81,8 +81,8 @@ def test_repeated_early_checks_show_feedback_and_preserve_queue_and_review_recor
         control(app, "检查并继续复习").on_press(None)
         saved = app.store.load_session_progress()
         assert app.page == "session_wait"
-        assert "尚未到期" in app._review_wait_status.text
-        assert "39 秒" in app._review_wait_status.text
+        assert "尚未到期" in _ks.review_wait_status(app).text
+        assert "39 秒" in _ks.review_wait_status(app).text
         assert saved["session_id"] == session_id and saved["question_index"] == 0
         assert saved["questions"][0].metadata["not_before_utc"] == due.isoformat()
         assert len(saved["questions"]) == 1
@@ -97,12 +97,12 @@ def test_due_tick_enters_same_question_once_and_old_button_keeps_new_draft(waiti
     start_wait(app, due)
     clock.now = due - timedelta(microseconds=1)
     control(app, "检查并继续复习").on_press(None)
-    assert app.page == "session_wait" and "1 秒" in app._review_wait_status.text
+    assert app.page == "session_wait" and "1 秒" in _ks.review_wait_status(app).text
     saved_before = app.store.load_session_progress()
-    old_button = app._review_wait_button
+    old_button = _ks.review_wait_button(app)
     clock.now = due
     app._review_wait_handle.run()
-    assert "已到期，可以继续复习" in app._review_wait_status.text
+    assert "已到期，可以继续复习" in _ks.review_wait_status(app).text
     assert old_button.text == "继续复习"
     assert app.page == "question" and _ks.question(app).content_id == "kana-wait"
     assert _ks.question_index(app) == 0 and len(_ks.questions(app)) == 1
@@ -112,8 +112,8 @@ def test_due_tick_enters_same_question_once_and_old_button_keeps_new_draft(waiti
     assert saved_after["questions"] == saved_before["questions"]
     token = app._page_token
     # A double tap arriving from the retired wait page cannot reset the input.
-    app.romaji_input.value = "a"
-    app.romaji_input.on_change(app.romaji_input)
+    _ks.romaji_input(app).value = "a"
+    _ks.romaji_input(app).on_change(_ks.romaji_input(app))
     entered = database_contents(app)
     old_button.on_press(None)
     assert _ks.romaji_answer(app) == "a" and app._page_token == token
@@ -144,7 +144,7 @@ def test_stale_tick_cannot_repaint_another_page_or_schedule_more_work(waiting_ap
     app = waiting_app
     start_wait(app, clock.now + timedelta(seconds=20))
     token, handle = app._page_token, app._review_wait_handle
-    before, label_text = database_contents(app), app._review_wait_status.text
+    before, label_text = database_contents(app), _ks.review_wait_status(app).text
     if stale == "page":
         app.page = "home"
     else:
@@ -152,7 +152,7 @@ def test_stale_tick_cannot_repaint_another_page_or_schedule_more_work(waiting_ap
     clock.now += timedelta(seconds=20)
     handles_before = len(app.loop.handles)
     app._tick_review_wait(token)
-    assert app._review_wait_status.text == label_text
+    assert _ks.review_wait_status(app).text == label_text
     assert app._review_wait_handle is handle
     assert len(app.loop.handles) == handles_before
     assert database_contents(app) == before
@@ -179,7 +179,7 @@ def test_exit_and_reopen_preserve_absolute_due_time_and_remaining_queue(waiting_
         assert restored["session_id"] == initial["session_id"]
         assert restored["question_index"] == initial["question_index"] == 0
         assert restored["questions"][0].metadata["not_before_utc"] == due.isoformat()
-        assert app.page == "session_wait" and "25 秒" in app._review_wait_status.text
+        assert app.page == "session_wait" and "25 秒" in _ks.review_wait_status(app).text
         clock.now = due
         app._review_wait_handle.run()
         assert app.page == "question" and len(_ks.questions(app)) == 1
@@ -227,8 +227,8 @@ def test_back_to_wait_restores_deadline_and_widgets_then_auto_resumes(waiting_ap
     question = start_wait(app, due)
     session = _ks.session_id(app)
     question = assert_fresh_native_snapshot(app.store, session, [question])[0]
-    original = (_ks.review_wait_until(app), app._review_wait_status,
-                app._review_wait_button, _ks.review_wait_checked(app))
+    original = (_ks.review_wait_until(app), _ks.review_wait_status(app),
+                _ks.review_wait_button(app), _ks.review_wait_checked(app))
     pending = app._review_wait_handle
     app._view_key = ("show_question", None)
     app._page_scroll.position = (0, 0)
@@ -239,15 +239,14 @@ def test_back_to_wait_restores_deadline_and_widgets_then_auto_resumes(waiting_ap
     # Nested pages may replace the controller's widget bindings. Back must
     # restore the original wait's actual controls, not repaint these stand-ins.
     _ks.set_review_wait_until(app, due + timedelta(minutes=4))
-    app._review_wait_status = View(text="另一页面")
-    app._review_wait_button = View(text="另一按钮")
+    _ks.bind_review_wait_page(app, View(text="另一页面"), View(text="另一按钮"))
     _ks.set_review_wait_checked(app, not original[3])
     clock.now += timedelta(seconds=elapsed)
     KanaMemory.go_back(app)
     assert app.page == "session_wait"
     assert app.content_slot.children[0] is previous.content
-    assert (_ks.review_wait_until(app), app._review_wait_status,
-            app._review_wait_button, _ks.review_wait_checked(app)) == original
+    assert (_ks.review_wait_until(app), _ks.review_wait_status(app),
+            _ks.review_wait_button(app), _ks.review_wait_checked(app)) == original
     timer = app._review_wait_handle
     assert timer is not None and timer is not pending and timer.delay is None
     saved = app.store.load_session_progress()

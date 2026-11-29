@@ -63,6 +63,66 @@ class KanaRuntimeState:
     restoring_practice: bool = False
     checkpoint_saved_mark: Any = None
     kana_draft_state: Any = None
+    text_input_draft: Any = None
+
+
+@dataclass(frozen=True)
+class ReviewWaitPageBinding:
+    """Widget handles captured in BackStack PAGE_BINDINGS for session_wait."""
+
+    status_label: Any
+    wait_button: Any
+
+
+@dataclass(frozen=True)
+class WordRomajiPageBinding:
+    """Widget handles captured in BackStack PAGE_BINDINGS for reverse word-romaji questions."""
+
+    choices: Any
+    position: Any
+    current: Any
+    parts_label: Any
+    answer_label: Any
+    delete_button: Any
+    submit_button: Any
+
+
+@dataclass(frozen=True)
+class KanaQuestionPageBinding:
+    """Shared question-page control handles captured in BackStack PAGE_BINDINGS."""
+
+    question_notice: Any = None
+    romaji_input: Any = None
+    word_answer_label: Any = None
+
+
+@dataclass(frozen=True)
+class InkPageBinding:
+    """Handwriting canvas page handles & geometry captured in INK_BINDINGS."""
+
+    free_ink: bool
+    strokes: list[Any]
+    ink_width: int
+    ink_height: int
+    view_width: float
+    view_height: float
+    canvas: Any
+    result_box: Any
+    status_label: Any
+    recognize_button: Any
+    model_panel: Any
+
+
+@dataclass
+class InkRuntimeState:
+    """Mutable handwriting runtime state that never rolls back with BackStack."""
+
+    busy: bool = False
+    revision: int = 0
+    active_stroke: Any = None
+    paint_handle: Any = None
+    event_offset: int = 0
+    renderer: Any = None
 
 
 class KanaStepKind(Enum):

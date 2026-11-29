@@ -322,9 +322,11 @@ def ensure_chat_draft_debouncer(app, on_due):
 # --- Cross-lane & app coordination helpers ---------------------------------------------------------------
 
 def current_question_ids(app) -> dict[str, str | None]:
+    from . import ai_assistant_runtime as _ai_rt
+
     return {
         "learning": (answer_session(app).question or {}).get("id"),
-        "ai": (getattr(app, "_ai_current", None) or {}).get("id"),
+        "ai": _ai_rt.current_question_id(app),
         "tutor": (current(app) or {}).get("id"),
     }
 

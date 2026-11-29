@@ -899,11 +899,11 @@ class StudyStore:
         if not isinstance(lane, str) or lane not in PRACTICE_LANES:
             raise ValueError("Unknown practice lane")
         for row in self._db.execute("SELECT * FROM session_checkpoint ORDER BY updated_at_utc DESC"):
-            if self._session_lane(row["session_id"]) == lane:
+            if self.session_lane(row["session_id"]) == lane:
                 return row
         return None
 
-    def _session_lane(self, session_id):
+    def session_lane(self, session_id):
         # Two live lanes must not repeatedly evict the single decoded-snapshot
         # cache just to classify unchanged queues while saving an answer draft.
         token = (self._db.execute("PRAGMA data_version").fetchone()[0],
@@ -953,7 +953,7 @@ class StudyStore:
                     self._db.execute('SELECT revision FROM completed_answer_revision').fetchone()[0])
         before = revision()
         questions = self._session_snapshot(session_id)
-        lane = self._session_lane(session_id)
+        lane = self.session_lane(session_id)
         count = len(questions)
         if type(question_index) is not int or not 0 <= question_index <= count:
             raise ValueError("Invalid question position")
@@ -987,7 +987,7 @@ class StudyStore:
                     and json.loads(previous["state_json"]).get("word_used_conversion") is True):
                 state = {**state, "word_used_conversion": True}
             obsolete = [row for row in self._db.execute("SELECT session_id,question_index FROM session_checkpoint")
-                        if self._session_lane(row["session_id"]) == lane]
+                        if self.session_lane(row["session_id"]) == lane]
             boundary_changed = (len(obsolete) != 1 or obsolete[0]["session_id"] != session_id
                                 or obsolete[0]["question_index"] != question_index or question_index >= count)
             self._db.executemany("DELETE FROM session_checkpoint WHERE session_id=?", [(row["session_id"],) for row in obsolete])

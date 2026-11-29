@@ -1,5 +1,6 @@
 """Actual lesson controller, persistent drafts and grading for pitch inputs."""
 from copy import deepcopy
+from support import learning_view_support as _lvs
 from datetime import timedelta
 import asyncio
 from types import SimpleNamespace
@@ -208,7 +209,7 @@ def test_legacy_completed_guide_submission_saves_normalized_answer_and_draft_tog
     app.show_learning_instruction(app.learning_store.get_item(item["id"]))
     # Opening the new editor alone must not migrate the stored old draft.
     assert app.learning_store.get_item(item["id"])["checkpoint"] == before
-    assert app._learning_pitch_context["draft"]["answer"] == q["answer"]
+    assert _lvs.pitch_context(app)["draft"]["answer"] == q["answer"]
     click(app, "提交")
     saved = app.learning_store.get_item(item["id"])["checkpoint"]
     assert saved["guide_answer"] == saved["guide_draft"]["answer"] == q["answer"]
@@ -219,7 +220,7 @@ def test_legacy_completed_guide_submission_saves_normalized_answer_and_draft_tog
     app.learning_store = LearningStore(app.store)
     app.show_learning_instruction(app.learning_store.get_item(item["id"]))
     assert not button(app, "提交").enabled
-    assert app._learning_pitch_context["draft"]["answer"] == saved["guide_answer"]
+    assert _lvs.pitch_context(app)["draft"]["answer"] == saved["guide_answer"]
     assert not any(unit["review_count"] for unit in app.learning_store.get_item(item["id"])["units"])
 
 
@@ -258,7 +259,7 @@ def test_legacy_completed_hint_return_keeps_normalized_draft_without_duplicate_r
     assert saved["draft"]["custom_note"] == "保留" and saved["result"] is None
     click(app, "返回题目")
     assert app.page == "learning_question"
-    assert app._learning_pitch_context["draft"]["answer"] == q["answer"]
+    assert _lvs.pitch_context(app)["draft"]["answer"] == q["answer"]
     assert app.learning_store.get_question(q["id"]) == saved
     assert app.learning_store.get_unit(item["id"], "application") == unit_before
     assert not app.learning_store.history()

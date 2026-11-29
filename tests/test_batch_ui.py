@@ -12,6 +12,7 @@ from support.study_home_support import home_page
 from kanamemory.app import KanaMemory
 from kanamemory.domain import Question
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 DUE_FIRST = "到期优先，补充新内容"
@@ -28,12 +29,12 @@ def test_each_mode_saves_batch_and_passes_it_to_generation(setup_app, monkeypatc
     assert app._practice_new_only() is new_only
     assert app._practice_preferences["batch"] == batch
     KanaMemory.show_practice_setup.__wrapped__(app)
-    assert app.batch_picker.value == batch
+    assert _ps.batch_picker(app).value == batch
     # The action and any required preparation must be reachable without
     # scrolling past the retained configuration controls.
-    assert app.body.children[:4] == [app.practice_start_button,
-        app.practice_replace_slot, app.practice_count_summary, app.practice_services]
-    assert sum(item is app.practice_start_button for item in descendants(app.body)) == 1
+    assert app.body.children[:4] == [_ps.practice_start_button(app),
+        _ps.practice_replace_slot(app), _ps.practice_count_summary(app), _ps.practice_services(app)]
+    assert sum(item is _ps.practice_start_button(app) for item in descendants(app.body)) == 1
     build = Mock(return_value=[object()])
     monkeypatch.setattr(app_module, "build_questions", build)
     monkeypatch.setattr(app_module, "build_practice_batch", build)
@@ -45,8 +46,9 @@ def test_each_mode_saves_batch_and_passes_it_to_generation(setup_app, monkeypatc
 def test_new_batch_switch_is_preserved_by_back_navigation_bindings(setup_app):
     app = setup_app
     set_mode(app, CHOICE, batch=NEW_ONLY)
-    assert "batch_picker" in app_module.PAGE_BINDINGS["practice_setup"]
-    assert "daily_new_limit_input" not in app_module.PAGE_BINDINGS["practice_setup"]
+    assert "_practice_setup_page" in app_module.PAGE_BINDINGS["practice_setup"]
+    assert hasattr(_ps.practice_setup_page(app), "batch_picker")
+    assert not hasattr(_ps.practice_setup_page(app), "daily_new_limit_input")
     assert "每日新记忆上限" not in text_of(app.body)
     assert "1–200" not in text_of(app.body)
 
@@ -63,7 +65,7 @@ def test_empty_new_batch_explains_scope_without_starting_a_review_session(setup_
     app.store.record_review.assert_not_called()
     assert "没有剩余新内容" in app.alert.call_args.args[0]
     assert "每日" not in app.alert.call_args.args[0]
-    assert not app._starting_practice
+    assert not _ps.is_starting_practice(app)
 
 
 def test_home_new_batch_uses_saved_preferences_even_with_retained_old_questions(setup_app):

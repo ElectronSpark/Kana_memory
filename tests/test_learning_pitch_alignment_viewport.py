@@ -1,5 +1,6 @@
 """Actual controller edits keep a real Travertino content tree rooted once."""
 from kanamemory import ui_components as component_ui
+from support import learning_view_support as _lvs
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -115,7 +116,7 @@ def assert_rooted(context, diagram, viewport):
 def test_actual_controller_wide_threshold_and_undo_never_detach_canvas_root(rooted_controls, registry):
     app, diagrams, viewports = rooted_controls
     item, q = prepare(app, registry)
-    context = app._learning_pitch_context
+    context = _lvs.pitch_context(app)
     diagram, viewport = context['diagram'], context.get('viewport')
     assert viewport is not None  # v3 has one stable content owner from first mount.
     assert_rooted(context, diagram, viewport)
@@ -149,7 +150,7 @@ def test_wide_partial_resume_owns_one_root_and_read_does_not_mutate_draft(rooted
     units = deepcopy(app.learning_store.get_item(item['id'])['units'])
     app.learning_store = LearningStore(app.store)
     app.show_learning_question({'question': saved, 'draft': saved['draft']})
-    context = app._learning_pitch_context
+    context = _lvs.pitch_context(app)
     assert_rooted(context, context['diagram'], context['viewport'])
     assert context['diagram']._pitch_layout['content_width'] > 312
     assert app.learning_store.get_question(q['id']) == saved

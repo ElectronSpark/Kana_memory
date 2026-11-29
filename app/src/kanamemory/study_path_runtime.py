@@ -33,11 +33,11 @@ def show_continue_wait(app, page, loop):
     The page itself (and so a late worker result) stays valid; only controls
     are added. Returns False when the page could not be shown.
     """
-    from . import ui_components as u
     from .continue_runtime import continue_state
-    late = u.col()
-    app.screen(page, "继续学习", u.label("正在准备题目…", size=17, color=u.MUTED), late,
-               u.button("回到今日", app.leave_learning))
+    from .next_step.ui.wait_pages import build_continue_wait_page, populate_continue_wait_overdue
+
+    children, late = build_continue_wait_page(on_home=app.leave_learning)
+    app.screen(page, "继续学习", *children)
     if app.page != page:
         return False
     token = app._page_token
@@ -47,9 +47,7 @@ def show_continue_wait(app, page, loop):
     def overdue():
         if getattr(app, "page", None) != page or app._page_token != token or late.children:
             return
-        late.add(u.label("准备时间比预期长。", size=16))
-        late.add(u.label("已保存的进度不受影响。可以重试，或先回到今日。", size=13, color=u.MUTED))
-        late.add(u.button("重试", app.continue_study_path, primary=True))
+        populate_continue_wait_overdue(late, on_retry=app.continue_study_path)
     cancel_continue_wait(app)
     try:
         continue_state(app).wait_timer = loop.call_later(CONTINUE_WAIT_SECONDS, overdue)
@@ -126,8 +124,9 @@ def place_enrollment_notice(app, notice):
     if not children:
         return
     body = getattr(children[0], "content", None) or children[0]
-    from . import ui_components as u
-    label = u.label(notice["text"], size=13, bold=True)
+    from .next_step.ui.wait_pages import enrollment_notice_label
+
+    label = enrollment_notice_label(notice["text"])
     if callable(getattr(body, "insert", None)):
         body.insert(0, label)
     else:
@@ -149,17 +148,19 @@ def cancel_continue_wait(app):
 
 def show_continue_error(app, error, *, title=None):
     """Actionable page instead of a stuck wait page; the caller records the error."""
-    from . import ui_components as u
+    from .next_step.ui.wait_pages import build_continue_error_page
+
     cancel_continue_wait(app)
     reason = (str(error).strip().splitlines() or [""])[0][:80] or type(error).__name__
     feedback = getattr(app, "begin_page_feedback", None)
-    app.screen("learning_wait", "无法准备下一题",
-        *([u.label(title, size=19, bold=True)] if title else []),
-        u.label("准备下一题时出错，学习记录与草稿已保留。", size=16),
-        u.label("原因：" + reason, size=13, color=u.MUTED),
-        u.button("重试", app.continue_study_path, primary=True),
-        u.button("回到今日", app.leave_learning),
-        *([u.button("反馈", feedback)] if callable(feedback) else []))
+    children = build_continue_error_page(
+        reason,
+        title=title,
+        on_retry=app.continue_study_path,
+        on_home=app.leave_learning,
+        on_feedback=feedback if callable(feedback) else None,
+    )
+    app.screen("learning_wait", "无法准备下一题", *children)
     try:
         error._continue_error_shown = True
     except AttributeError:
@@ -375,8 +376,10 @@ class StudyPathRuntimeMixin:
     def _warm_up_allowed(self) -> bool:
         """The start-up warm-up's guard: only the started app (_background_assembly), not fixtures or tools,
         never while a backup runs or the app closes, and only with a path service accessor."""
-        return not (not getattr(self, "_background_assembly", False) or getattr(self, "_backup_closing", False)
-                    or getattr(self, "_backup_busy", False) or not callable(getattr(self, "study_path_service", None)))
+        from . import backup_runtime as _backup_rt
+
+        return not (not getattr(self, "_background_assembly", False) or _backup_rt.is_closing(self)
+                    or _backup_rt.is_busy(self) or not callable(getattr(self, "study_path_service", None)))
 
     async def prepare_line_readiness(self, overview=None):
         """Startup warm-up, first step: the readiness of each line's next section on the current route (the
@@ -433,7 +436,9 @@ class StudyPathRuntimeMixin:
         drawn differently (HomeOverviewService.lines_changed on the drawing's HomeShowing.lines; a drawing
         without them is redrawn). Like the home timer, the redraw runs as its own event-loop callback, after
         any tap already waiting, and only if home is still the same showing (page and page token)."""
-        if self.page != "home" or getattr(self, "_backup_closing", False):
+        from . import backup_runtime as _backup_rt
+
+        if self.page != "home" or _backup_rt.is_closing(self):
             return False
         if not plan_saved:
             drawn = getattr(getattr(self, "_study_home", None), "lines", None)
@@ -449,7 +454,7 @@ class StudyPathRuntimeMixin:
 
         def redraw():
             if (self.page == "home" and getattr(self, "_page_token", None) == token
-                    and not getattr(self, "_backup_closing", False)):
+                    and not _backup_rt.is_closing(self)):
                 self.refresh_home_actions()
         asyncio.get_running_loop().call_soon(redraw)
         await asyncio.sleep(0)   # the callback runs on the next loop turn, before this step goes on
@@ -570,14 +575,14 @@ class StudyPathRuntimeMixin:
         questions, drafts, feedback, due times and FSRS state are untouched;
         the next continue re-captures order from current long-term state.
         """
-        from .practice_round import restart
+        from . import study_path_view_runtime as _view_rt
         # Offered on the route page (review 2026-11-08 section 7 item 7: an
         # internal action off the home page). The lane is named explicitly,
         # so a word-drill plan is never replaced from here.
         if getattr(self, "page", None) != "study_path":
             return
-        restart(self.store, lane="main")
-        self._study_queue_recomputed = True
+        _view_rt.service(self).restart_main_round()
+        _view_rt.mark_queue_recomputed(self)
         self.show_study_path()
 
     def record_course_due(self):
@@ -590,15 +595,15 @@ class StudyPathRuntimeMixin:
     def study_queue_controls(self):
         """Route-page controls of recompute_study_queue: the button while a
         planned round runs, and the one-shot notice after a recompute."""
-        from . import ui_components as u
-        from .practice_round import planned_round_running
-        controls = []
-        if planned_round_running(self.store, lane="main"):
-            controls.append(u.button(RECOMPUTE_QUEUE_TEXT, self.recompute_study_queue, multiline=True))
-        if getattr(self, "_study_queue_recomputed", False):
-            self._study_queue_recomputed = False
-            controls.append(u.label(RECOMPUTED_NOTICE, size=12, color=u.MUTED))
-        return controls
+        from . import study_path_view_runtime as _view_rt
+        from .study_path_views.model import QueueRecomputeModel
+        from .study_path_views.ui.pages import build_queue_recompute_controls
+
+        model = QueueRecomputeModel(
+            show_recompute_button=_view_rt.service(self).planned_round_running(lane="main"),
+            show_recomputed_notice=_view_rt.consume_queue_recomputed(self),
+        )
+        return build_queue_recompute_controls(model, on_recompute=self.recompute_study_queue)
 
     @page_view(replace=True)
     def continue_study_path(self, widget=None, *, _checkpoint_saved=False, **kwargs):

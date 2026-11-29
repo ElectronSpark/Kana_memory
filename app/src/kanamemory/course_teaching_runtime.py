@@ -77,6 +77,22 @@ def set_head(app, value) -> None:
     assign(app, head=value)
 
 
+def guide_context(app):
+    return getattr(app, "_learning_guide_context", None)
+
+
+def set_guide_context(app, context) -> None:
+    app._learning_guide_context = context
+
+
+def guide_result(app):
+    return getattr(app, "_learning_guide_result", None)
+
+
+def set_guide_result(app, result) -> None:
+    app._learning_guide_result = result
+
+
 def _fair_new(app):
     from .new_dispatch import enabled
     return enabled(app)

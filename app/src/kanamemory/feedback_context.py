@@ -411,7 +411,11 @@ def _capture_content(c, app, page, key):
         if isinstance(state, Mapping):
             result['familiarity_selections'] = c.copy(state, 'content/familiarity_selections')
     if page == "learning_detail" and route == "show_learning_detail":
-        item = c.attr(app, "_learning_detail_item", "content/current_learning_item")
+        from . import learning_runtime as _learning_rt
+
+        item = _learning_rt.detail_item(app)
+        if item is None:
+            item = c.attr(app, "_learning_detail_item", "content/current_learning_item")
         if isinstance(item, Mapping) and item.get("id") == identity:
             result["learning_item"] = c.copy(item, "content/current_learning_item")
     example_page = c.attr(app, "_example_page", "content/example_page", _MISSING)
@@ -424,11 +428,18 @@ def _capture_content(c, app, page, key):
             raw_val = getattr(ep, ep_attr) if ep is not None else c.attr(app, name, "content/" + name)
             result[name.removeprefix("_")] = c.copy(raw_val, "content/" + name)
         result["target_id"] = result.get("example_editor_target")
+    wp_raw = c.attr(app, "_words_page", "content/words_page", _MISSING)
+    wp = wp_raw if wp_raw is not _MISSING and wp_raw is not None else None
+    kp_raw = c.attr(app, "_kana_page", "content/kana_page", _MISSING)
+    kp = kp_raw if kp_raw is not _MISSING and kp_raw is not None else None
+    cp_raw = c.attr(app, "_cards_page", "content/cards_page", _MISSING)
+    cp = cp_raw if cp_raw is not _MISSING and cp_raw is not None else None
     if page == "words":
-        words = c.attr(app, "current_words", "content/visible_words", ())
+        words = wp.current_words if wp is not None else c.attr(app, "current_words", "content/visible_words", ())
         if isinstance(words, (list, tuple)):
             result["visible_words"] = c.copy(words, "content/visible_words")
-        result["offset"] = c.copy(c.attr(app, "word_offset", "content/offset", 0), "content/offset")
+        offset = wp.word_offset if wp is not None else c.attr(app, "word_offset", "content/offset", 0)
+        result["offset"] = c.copy(offset, "content/offset")
     control_fields = {
         "words": ("word_query", "word_collection"), "kana": ("kana_filter",),
         "learning_library": ("learning_library_query", "learning_library_category"),
@@ -436,9 +447,23 @@ def _capture_content(c, app, page, key):
         "cards": ("card_query", "card_state", "card_kind", "card_research"),
     }
     ep_controls = {"example_query": "library_query_control", "example_target_query": "target_query_control"}
+    ll_page = c.attr(app, "_learning_library_page", "content/learning_library_page", _MISSING)
+    llp = ll_page if ll_page is not _MISSING and ll_page is not None else None
+    ll_controls = {
+        "learning_library_query": "query_control",
+        "learning_library_category": "category_control",
+    }
     for name in control_fields.get(page, ()):
         if ep is not None and name in ep_controls:
             control = getattr(ep, ep_controls[name])
+        elif llp is not None and name in ll_controls:
+            control = getattr(llp, ll_controls[name])
+        elif wp is not None and name in ("word_query", "word_collection"):
+            control = getattr(wp, name)
+        elif kp is not None and name == "kana_filter":
+            control = kp.kana_filter
+        elif cp is not None and name == "card_query":
+            control = cp.card_query
         else:
             control = c.attr(app, name, "content/filter_values/" + name)
         value = c.attr(control, "value", "content/filter_values/" + name)
@@ -502,8 +527,17 @@ def _capture_practice(c, app, page):
                 value = c.attr(app, name, "practice/draft/" + name, _MISSING)
             if value is not _MISSING:
                 result.setdefault("draft", {})[name] = c.copy(value, "practice/draft/" + name)
-        for name in ("word_romaji_position", "word_romaji_choices", "word_romaji_current"):
-            value = c.attr(app, name, "practice/draft/" + name, _MISSING)
+        wrp_raw = c.attr(app, "_word_romaji_page", "practice/draft/word_romaji_page", _MISSING)
+        wrp = wrp_raw if wrp_raw is not _MISSING and wrp_raw is not None else None
+        for name, wrp_attr in (
+            ("word_romaji_position", "position"),
+            ("word_romaji_choices", "choices"),
+            ("word_romaji_current", "current"),
+        ):
+            if wrp is not None and hasattr(wrp, wrp_attr):
+                value = getattr(wrp, wrp_attr)
+            else:
+                value = c.attr(app, name, "practice/draft/" + name, _MISSING)
             if value is not _MISSING:
                 result.setdefault("draft", {})[name] = c.copy(value, "practice/draft/" + name)
         index = ks.question_index if ks is not None else c.attr(app, "question_index", "practice/index")
@@ -546,8 +580,23 @@ def _capture_practice(c, app, page):
                                                 "stage": saved.get("stage"), "checkpoint": saved.get("checkpoint")},
                                                "practice/guide_scope")
     if page in {"free_ink", "ink_question"}:
-        result["ink"] = {name: c.copy(c.attr(app, name, "practice/ink/" + name), "practice/ink/" + name)
-            for name in ("strokes", "_active_stroke", "ink_width", "ink_height", "_ink_view_width", "_ink_view_height", "_ink_revision")}
+        ip_raw = c.attr(app, "_ink_page", "practice/ink/page", _MISSING)
+        ip = ip_raw if ip_raw is not _MISSING and ip_raw is not None else None
+        ir_raw = c.attr(app, "_ink_runtime", "practice/ink/runtime", _MISSING)
+        ir = ir_raw if ir_raw is not _MISSING and ir_raw is not None else None
+        ink_map = {
+            "strokes": (ip, "strokes"),
+            "_active_stroke": (ir, "active_stroke"),
+            "ink_width": (ip, "ink_width"),
+            "ink_height": (ip, "ink_height"),
+            "_ink_view_width": (ip, "view_width"),
+            "_ink_view_height": (ip, "view_height"),
+            "_ink_revision": (ir, "revision"),
+        }
+        result["ink"] = {}
+        for name, (holder, field_name) in ink_map.items():
+            val = getattr(holder, field_name) if holder is not None and hasattr(holder, field_name) else c.attr(app, name, "practice/ink/" + name)
+            result["ink"][name] = c.copy(val, "practice/ink/" + name)
     # Input controls in widget_tree are authoritative for unsaved keystrokes;
     # state above distinguishes the last persisted draft from the live view.
     return result
@@ -654,22 +703,28 @@ def capture_feedback_context(app, *, overlay=None):
     result["content"] = _capture_content(c, app, page, key)
     result["practice"] = _capture_practice(c, app, page)
     if page == "report_list":
-        selected = sorted(getattr(app, "_feedback_selected", ()))
+        from . import feedback_runtime as _feedback_rt
+
+        selected = sorted(_feedback_rt.peek_selected_ids(app))
         result["feedback_manager"] = c.copy({
-            "applied_filter": getattr(app, "_feedback_manager_state", {}),
-            "draft_filter": {key: control.value for key, control in getattr(app, "_feedback_manager_controls", {}).items()},
+            "applied_filter": _feedback_rt.manager_state(app) or {},
+            "draft_filter": {key: control.value for key, control in _feedback_rt.manager_controls(app).items()},
             "selected_ids": selected[:MAX_CONTAINER_ITEMS], "selected_count": len(selected),
             "truncated": len(selected) > MAX_CONTAINER_ITEMS,
-            "visible_ids": [identity for identity, _ in getattr(app, "_feedback_page_switches", ())],
+            "visible_ids": [identity for identity, _ in _feedback_rt.page_switches(app)],
             "export": {**app._feedback_export_settings(),
-                "pending": bool(getattr(app, "_feedback_export_pending", False)),
-                **getattr(app, "_feedback_export_state", {})},
+                "pending": _feedback_rt.export_pending(app),
+                **_feedback_rt.export_state(app)},
         }, "feedback_manager")
     if page == "report_editor":
+        from . import feedback_runtime as _feedback_rt
+
         # Reporting the feedback editor is valid, but its title alone cannot
         # reproduce the lesson which prompted the original report. Retain one
         # bounded origin, without recursively accumulating editor captures.
-        editor = c.attr(app, "_report_editor", "related_page_context", {})
+        editor = _feedback_rt.editor(app)
+        if editor is None:
+            editor = c.attr(app, "_report_editor", "related_page_context", {})
         origin = editor.get("context") if isinstance(editor, Mapping) else None
         if isinstance(origin, Mapping):
             origin = origin.get("related_page_context", origin)

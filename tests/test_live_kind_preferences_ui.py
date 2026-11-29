@@ -16,6 +16,7 @@ from kanamemory.domain import StudyStore
 
 from support.live_kind_preferences_ui_support import preferences, configure, evidence
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 @pytest.mark.parametrize("feedback", [False, True])
@@ -33,7 +34,7 @@ def test_resume_discards_disabled_current_handwriting_state_only(question_app, t
         before = evidence(store)
         app.resume_practice()
         assert unrouted(_ks.question(app)) == survivor and app.page == "question"
-        assert _ks.romaji_answer(app) == app.romaji_input.value == ""
+        assert _ks.romaji_answer(app) == _ks.romaji_input(app).value == ""
         assert not _ks.answer_revealed(app) and _ks.answered_text(app) is None
         assert _ks.question_index(app) == 1 and _ks.session_right(app) == 0
         assert app._attempt_key() not in _ks.assisted_attempts(app)
@@ -158,8 +159,8 @@ def test_explicit_temporary_type_change_updates_policy_without_rewriting_queue(s
         before = deepcopy(store.load_session_progress())
         KanaMemory.show_practice_setup.__wrapped__(app,
             temporary_preferences=preferences("kana_handwriting", "kana_romaji"))
-        app.mixed_kind_switches["kana_handwriting"].value = False
-        app.refresh_practice_setup(app.mixed_kind_switches["kana_handwriting"])
+        _ps.mixed_kind_switches(app)["kana_handwriting"].value = False
+        app.refresh_practice_setup(_ps.mixed_kind_switches(app)["kana_handwriting"])
         policy = store.get_setting("practice_queue_kinds")
         assert policy["session_id"] == sid and policy["kinds"] == ["kana_romaji"]
         assert store.load_session_progress() == before
@@ -178,6 +179,6 @@ def test_completed_batch_cannot_reenable_any_disabled_question_type(setup_app):
     app.show_practice_setup = lambda **kwargs: KanaMemory.show_practice_setup.__wrapped__(app, **kwargs)
     KanaMemory.show_new_batch(app)
     assert app._practice_kinds() == ("kana_romaji", "romaji_handwriting")
-    assert app.script_picker.value == "片假名"
-    assert app.custom_count_input.value == "7"
-    assert app.scope_switches["拗音"].value
+    assert _ps.script_picker(app).value == "片假名"
+    assert _ps.custom_count_input(app).value == "7"
+    assert _ps.scope_switches(app)["拗音"].value

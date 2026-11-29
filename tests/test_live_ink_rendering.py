@@ -16,6 +16,7 @@ from kanamemory.app import GREEN, KanaMemory
 
 
 from support.live_ink_rendering_support import Handle, AndroidIdleLoop, RecordingContext, RecordingCanvas, ink_app
+from support import ink_support as _ink
 
 
 @pytest.mark.parametrize("page", ["free_ink", "ink_question"])
@@ -29,7 +30,7 @@ def test_pen_movement_is_visible_before_release_or_recognition(ink_app, page):
     app.ink_drag(app.canvas, 45, 60)
     app.loop.idle_turn()
     assert app.canvas.ink == [(("move", 20, 30), ("line", 45, 60))]
-    assert app._active_stroke is app.strokes[0]
+    assert _ink.active_stroke(app) is app.strokes[0]
     app.platform.recognize.assert_not_called()
     app._checkpoint.assert_not_called()
 
@@ -59,7 +60,7 @@ def test_release_renders_last_sample_and_checkpoints_complete_stroke(ink_app):
     app.loop.idle_turn()
 
     assert app.canvas.ink == [(("move", 30, 40), ("line", 45, 60), ("line", 70, 80))]
-    assert app._active_stroke is None
+    assert _ink.active_stroke(app) is None
     app._checkpoint.assert_called_once()
 
 
@@ -78,7 +79,7 @@ def test_undo_and_clear_update_canvas_before_recognition_and_pending_draw(ink_ap
     assert app.canvas.ink == expected
     app.loop.idle_turn()
     assert app.canvas.ink == expected
-    assert app._active_stroke is None
+    assert _ink.active_stroke(app) is None
     app.platform.recognize.assert_not_called()
 
 

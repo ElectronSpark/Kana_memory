@@ -1,0 +1,292 @@
+"""Shell runtime coordinator for learning settings, kana intro, pitch binding & wait timer (Design 13 S7.7)."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from . import app_clock
+from .learning.model import LearningLibraryPageBinding, LearningPitchBinding, LearningViewState
+from .learning.service import LearningViewService
+
+
+def peek_state(app: Any) -> LearningViewState | None:
+    return getattr(app, "_learning_view_state", None)
+
+
+def state(app: Any) -> LearningViewState:
+    current = peek_state(app)
+    if current is None:
+        current = LearningViewState()
+        app._learning_view_state = current
+    return current
+
+
+def service(app: Any) -> LearningViewService:
+    return LearningViewService(
+        app.store,
+        getattr(app, "learning_store", None),
+        repo=getattr(app, "repo", None),
+    )
+
+
+# --- Pitch editor context binding (PageState-backed via _learning_pitch_binding) ---
+
+
+def pitch_context(app: Any) -> dict[str, Any] | None:
+    binding = getattr(app, "_learning_pitch_binding", None)
+    if isinstance(binding, LearningPitchBinding) and binding.context is not None:
+        return binding.context
+    return getattr(app, "_learning_pitch_context", None)
+
+
+def set_pitch_context(app: Any, context: dict[str, Any] | None) -> None:
+    app._learning_pitch_binding = LearningPitchBinding(context=context)
+
+
+# --- Kana intro & wait timer ---
+
+
+def kana_intro_question(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.kana_intro_question is not None:
+        return current.kana_intro_question
+    return getattr(app, "_kana_intro_question", None)
+
+
+def set_kana_intro_question(app: Any, question: Any) -> None:
+    state(app).kana_intro_question = question
+
+
+def arm_learning_wait(app: Any, due: Any) -> None:
+    """Resume a visible wait at its real deadline, without polling the DB."""
+    app._learning_wait_due = due
+    loop = getattr(app, "loop", None)
+    if not due or not callable(getattr(loop, "call_soon", None)):
+        return
+    handle = getattr(app, "_review_wait_handle", None)
+    if handle is not None:
+        handle.cancel()
+    app._review_wait_handle = loop.call_soon(app.tick_learning_wait, app._page_token, due)
+
+
+def tick_learning_wait(app: Any, token: int, due: Any) -> None:
+    if app.page not in {"learning_wait", "kana_intro_wait"} or app._page_token != token:
+        return
+    app._review_wait_handle = None
+    instant = datetime.fromisoformat(due) if isinstance(due, str) else due
+    delay = (instant - app_clock.utc_now()).total_seconds()
+    if delay <= 0 and not getattr(app, "_leave_confirmation_active", False):
+        app.check_learning_wait()
+    else:
+        from .draft_debounce import call_later_awake
+
+        # Armed from native-callback chains too: wake Toga Android's loop.
+        app._review_wait_handle = call_later_awake(
+            app.loop,
+            max(1, min(60, delay)),
+            app.tick_learning_wait,
+            token,
+            due,
+        )
+
+
+# --- Learning settings & prompt settings widget handles ---
+
+
+def bind_settings_controls(
+    app: Any,
+    *,
+    group_switches: dict[str, Any],
+    system_input: Any,
+    word_size_picker: Any,
+    grammar_size_picker: Any,
+) -> None:
+    st = state(app)
+    st.group_switches = dict(group_switches)
+    st.system_input = system_input
+    st.word_size_picker = word_size_picker
+    st.grammar_size_picker = grammar_size_picker
+
+
+def group_switches(app: Any) -> dict[str, Any]:
+    current = peek_state(app)
+    if current is not None and current.group_switches:
+        return current.group_switches
+    return getattr(app, "learning_group_switches", {}) or {}
+
+
+def system_input(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.system_input is not None:
+        return current.system_input
+    return getattr(app, "learning_system_input", None)
+
+
+def word_size_picker(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.word_size_picker is not None:
+        return current.word_size_picker
+    return getattr(app, "intro_batch_word_size", None)
+
+
+def grammar_size_picker(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.grammar_size_picker is not None:
+        return current.grammar_size_picker
+    return getattr(app, "intro_batch_grammar_size", None)
+
+
+def bind_prompt_controls(app: Any, *, kana_switch: Any, number_switch: Any) -> None:
+    st = state(app)
+    st.prompt_kana_switch = kana_switch
+    st.prompt_number_switch = number_switch
+
+
+def prompt_kana_switch(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.prompt_kana_switch is not None:
+        return current.prompt_kana_switch
+    return getattr(app, "prompt_kana_switch", None)
+
+
+def prompt_number_switch(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.prompt_number_switch is not None:
+        return current.prompt_number_switch
+    return getattr(app, "prompt_number_switch", None)
+
+
+# --- Learning library page binding & detail item (S7.7b) ---
+
+
+def peek_library_page(app: Any) -> LearningLibraryPageBinding | None:
+    binding = getattr(app, "_learning_library_page", None)
+    return binding if isinstance(binding, LearningLibraryPageBinding) else None
+
+
+def bind_library_page(
+    app: Any,
+    *,
+    family: str,
+    query_control: Any,
+    category_control: Any,
+    owner_control: Any,
+) -> None:
+    app._learning_library_page = LearningLibraryPageBinding(
+        family=family,
+        query_control=query_control,
+        category_control=category_control,
+        owner_control=owner_control,
+    )
+
+
+def library_family(app: Any) -> str | None:
+    binding = peek_library_page(app)
+    if binding is not None:
+        return binding.family
+    return getattr(app, "_library_family", None)
+
+
+def library_query_control(app: Any) -> Any:
+    binding = peek_library_page(app)
+    if binding is not None:
+        return binding.query_control
+    return getattr(app, "learning_library_query", None)
+
+
+def library_category_control(app: Any) -> Any:
+    binding = peek_library_page(app)
+    if binding is not None:
+        return binding.category_control
+    return getattr(app, "learning_library_category", None)
+
+
+def library_owner_control(app: Any) -> Any:
+    binding = peek_library_page(app)
+    if binding is not None:
+        return binding.owner_control
+    return getattr(app, "learning_library_owner", None)
+
+
+def detail_item(app: Any) -> dict[str, Any] | None:
+    current = peek_state(app)
+    if current is not None and current.detail_item is not None:
+        return current.detail_item
+    return getattr(app, "_learning_detail_item", None)
+
+
+def set_detail_item(app: Any, item: dict[str, Any] | None) -> None:
+    state(app).detail_item = item
+
+
+# --- Course queue, context support & exit lifecycle (S7.7c) ---
+
+
+def queue_service(app: Any):
+    from .course_line.queue import CourseQueueService
+
+    return CourseQueueService(app.store, app.learning_store)
+
+
+def context_support_data(app: Any, question: Any, *, known: Any = None, probe: bool = False):
+    from .course_line.context_support import build_context_support_data
+
+    return build_context_support_data(app.store, app.learning_store, question, known=known, probe=probe)
+
+
+def leave_learning(app: Any) -> None:
+    app.platform.stop()
+    app.back_stack.pages.clear()
+    app._practice_context = False
+    app._returning_home = True
+    try:
+        app.show_home()
+    finally:
+        app._returning_home = False
+    app.back_stack.pages.clear()
+
+
+def request_learning_exit(app: Any, *, dialog_builder: Any) -> None:
+    if app.page in {"learning_wait", "learning_done"}:
+        app.leave_learning()
+        return
+    if getattr(app, "_leave_confirmation_active", False):
+        return
+    app._leave_confirmation_active = True
+    token = app._page_token
+
+    async def confirm():
+        try:
+            confirmed = await app.main_window.dialog(dialog_builder())
+            if confirmed and token == app._page_token:
+                app.leave_learning()
+        finally:
+            app._leave_confirmation_active = False
+
+    app.loop.create_task(confirm())
+
+
+def confirm_study_orientation(app: Any, orientation: Any, depth: Any, then: Any, *, focus: Any = None) -> None:
+    """Confirm depth, focus, and orientation on 学习方式, refreshing retained practice_setup if needed."""
+    if app.page != "study_orientation":
+        return
+    from .study_path_runtime import StudyPathRuntimeMixin
+
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    preferences = arrangement.preferences
+    if depth is not None:
+        app._practice_preferences = preferences.apply_kana_depth(depth)
+    if focus is not None:
+        arrangement.focus.change(focus)
+    if orientation is not None:
+        preferences.set_orientation(orientation)
+    if then is not None:
+        then()
+        return
+    retained = app.back_stack.pages[-1] if app.back_stack.pages else None
+    if retained is not None and retained.name == "practice_setup":
+        app.back_stack.pop()
+        app._view_key = None
+        app.show_practice_setup()
+        return
+    app.go_back()

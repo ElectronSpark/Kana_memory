@@ -38,6 +38,12 @@ from .intro_batch_ui import IntroBatchUIMixin, INTRO_BATCH_PAGES, origin_labels
 from .content_library_ui import ContentLibraryUIMixin
 from . import course_answer_runtime
 from . import course_teaching_runtime as teaching
+from . import learning_runtime as _learning_rt
+from .learning import display as _learning_display
+from .learning.ui import detail_pages as _detail_pages
+from .learning.ui import kana_intro_pages as _kana_intro_pages
+from .learning.ui import library_pages as _library_pages
+from .learning.ui import settings_pages as _settings_pages
 from .course_answer_runtime import answer_session
 from .course_line.answer_display import ANSWER_COMPARISON, ANSWER_PITCH, ANSWER_SEQUENCE, detail_model
 from .course_line.answer_model import EditFailed, EditKept, EditLeft
@@ -100,48 +106,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         probe: a probe page (J6 R6) shows no gloss of the question's own target (a word gloss or an unmet
         requirement naming the target would carry its meaning).
         """
-        from .question_support import learning_question_display
-        from .learning_dependencies import independent_ready_ids
-        from .question_kinds.grammar_audio_meaning import shown_before_answer
-        display = learning_question_display(question)
+        data = _learning_rt.context_support_data(self, question, known=known, probe=probe)
         children = []
-        if display.get("context_hint") and shown_before_answer(question, display["context_hint"]):
-            children.append(u.label(display["context_hint"], size=13, color=u.MUTED))
-        hints, ready = [], None
-        if display.get("background_glosses"):
-            ready = independent_ready_ids(self.learning_store)
-            hints = [hint for hint in display["background_glosses"] if hint.get("target_id") not in ready]
-        # Design 11 D5 (1T): an unmet declared word (not yet introduced) is glossed from its lesson,
-        # unless an earlier successful review already made it familiar (the same rule as above).
-        from .question_support import shared_requirements, unmet_requirement_glosses
-        if known is None:
-            from .course_planning import known_ids
-            known = known_ids(self.store.queries)
-        # One lookup of the question's template for the word glosses and the rule hints below.
-        requires = shared_requirements(question)
-        unmet = unmet_requirement_glosses(question, known, requires=requires)
-        if unmet:
-            ready = independent_ready_ids(self.learning_store) if ready is None else ready
-            spans = [(old["start"], old["end"]) for old in hints
-                     if type(old.get("start")) is int and type(old.get("end")) is int]
-            unmet = [hint for hint in unmet if hint["target_id"] not in ready
-                     and not any(start < hint["end"] and hint["start"] < end for start, end in spans)]
-            hints = sorted([*hints, *unmet], key=lambda hint: hint.get("start", 0))
-        if probe:
-            hints = [hint for hint in hints if hint.get("target_id") != question.get("target_id")]
-        # A heard question never prints its sentence before the answer: no gloss of one of its words.
-        hints = [hint for hint in hints if shown_before_answer(question, hint["surface"], hint["meaning"])]
-        if hints:
-            parts, ranges, offset = [], [], 0
-            for surface, meaning in dict.fromkeys((hint["surface"], hint["meaning"]) for hint in hints):
-                part = surface + "：" + meaning
-                parts.append(part)
-                ranges.append((offset, offset + len(surface)))
-                offset += len(part) + 3
-            note = u.label(" · ".join(parts), size=13, color=u.MUTED)
-            configure_study_ranges(note, ranges)
+        if data.context_hint:
+            children.append(u.label(data.context_hint, size=13, color=u.MUTED))
+        if data.gloss_text:
+            note = u.label(data.gloss_text, size=13, color=u.MUTED)
+            configure_study_ranges(note, list(data.gloss_study_ranges))
             children.append(note)
-        children.extend(self._unmet_rule_hint_rows(question, known, requires))
+        children.extend(self._unmet_rule_hint_row(hint) for hint in data.rule_hints)
         return children
 
     def _unmet_rule_hint_rows(self, question, known, requires=None):
@@ -184,89 +157,53 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         """
         from .kana_practice_runtime import kana_session, session_assisted
         session = kana_session(self)
-        sid, index = session.session_id, session.question_index
-        pending = self.store.load_session_progress()
-        if pending is not None:
-            if (pending["session_id"] != sid or pending["question_index"] != index
-                    or pending["questions"][index] != question):
-                raise ValueError("The introduction no longer belongs to the active question")
-            # Existing drafts and assistance state are owned by their checkpoint.
-            return
-        questions = self.store.get_session_questions(sid)
-        if (index != 0 or session.session_right != 0 or not questions or questions[0] != question
-                or self.store._session_lane(sid) != self.store.practice_lane):
-            raise ValueError("The introduction does not match a newly started queue")
-        assisted = session_assisted(self, sid)
-        self.store.save_session_progress(sid, index, session.session_right, assisted, {})
-        pending = self.store.load_session_progress()
-        if pending is None or pending["session_id"] != sid or pending["question_index"] != index:
-            raise ValueError("The introduction no longer belongs to the active question")
+        assisted = session_assisted(self, session.session_id)
+        _learning_rt.service(self).ensure_kana_intro_checkpoint(session, question, assisted)
 
     def show_kana_introduction(self, question):
-        from .kana_learning_intro import initial_familiarity, intro_content
         from .kana_practice_runtime import kana_session
         try:
             self._ensure_kana_introduction_checkpoint(question)
         except ValueError as exc:
             self.alert("无法开始介绍，已保存的练习保持不变：" + str(exc))
             return
-        data = intro_content(self.repo, question)
-        self._kana_intro_question = question
+        data, familiarity, diagram, rule_deps = _learning_rt.service(self).kana_intro_context(question)
+        _learning_rt.set_kana_intro_question(self, question)
         session = kana_session(self)
         context = (session.session_id, session.question_index, question)
-        familiarity = initial_familiarity(self.store, question)
         if familiarity is None:
-            # Reuse only this question's cue: do not reveal a reverse question's
-            # kana answer, or a reading question's romanization, before testing.
-            cue = u.label(question.prompt, size=24)
-            configure_study_ranges(cue, [(match.start(), match.end())
-                for match in re.finditer(r"[ぁ-ゖァ-ヺー]+", question.prompt)])
-            children = [u.label(data["script_label"], size=15, color=u.MUTED), cue]
-            if question.kind == "kana_handwriting":
-                children.append(u.speaker_button(lambda w: self.speak_text(question.audio_text), "试听"))
-            children.append(u.label("你对这一项有多熟悉？", size=18))
-            for level, caption in (("new", "初学"), ("some", "有印象"), ("familiar", "已熟悉")):
-                children.append(u.button(caption,
-                    lambda w, value=level, expected=context: self.select_kana_familiarity(value, expected=expected),
-                    primary=level == "new"))
-            children.append(u.label("熟悉的内容先试一题，再按实际作答安排复习。", size=13, color=u.MUTED))
+            model = _learning_display.build_kana_familiarity_model(
+                script_label=data["script_label"],
+                prompt=question.prompt,
+                handwriting_audio_text=question.audio_text if question.kind == "kana_handwriting" else None,
+            )
+            children = _kana_intro_pages.build_kana_familiarity_page(
+                model,
+                on_speak=self.speak_text,
+                on_select=lambda level, expected=context: self.select_kana_familiarity(level, expected=expected),
+            )
             self.screen("kana_introduction", "开始前", *children)
             return
-        children = [u.label(data["symbol"], size=42, color=u.GREEN, bold=True, text_role="study"),
-            u.label(data["script_label"] + " · " + data["romaji"], size=19)]
-        if data["audio_text"]:
-            children.append(u.row(u.label(data["audio_label"], flex=1), u.speaker_button(lambda w: self.speak_text(data["audio_text"]))))
-        if familiarity["level"] != "some":
-            from .kana_diagrams import kana_diagram
-            from .lesson_diagram_ui import diagram_widget
-            diagram = kana_diagram(self.repo.get_kana(data['content_id']), data['script'])
-            if diagram:
-                children.append(diagram_widget(u, diagram))
-        if data["note"]:
-            children.append(block_widget(u, {"kind": "points", "label": "记住这一点", "items": [data["note"]]}))
-        from .kana_reading_rules import dependencies_for_kana
         from .kana_rule_ui import rule_help_widgets
-        children.extend(rule_help_widgets(self, dependencies_for_kana(self.repo.get_kana(data["content_id"]))))
-        example = data.get("example")
-        if example and familiarity["level"] != "some":
-            children.extend([u.row(u.label(drop_kana_echo(f"{example['form']}（{example['reading']}）"), size=17, text_role="study", flex=1),
-                                   u.speaker_button(lambda w: self.speak_text(example['reading'] or example['form']),
-                                                    "朗读例词：" + example['form'])),
-                             u.label(example['meaning'], size=14, color=u.MUTED)])
-        children.append(u.button("学好了，稍后试一题",
-            lambda w, expected=context: self.finish_kana_introduction(expected=expected), primary=True))
-        self.screen("kana_introduction", "快速回顾" if familiarity["level"] == "some" else "初次学习", *children)
+        rule_widgets = rule_help_widgets(self, rule_deps)
+        model = _learning_display.build_kana_intro_model(data, familiarity_level=familiarity["level"], diagram=diagram)
+        children = _kana_intro_pages.build_kana_intro_page(
+            model,
+            rule_widgets=rule_widgets,
+            on_speak=self.speak_text,
+            on_finish=lambda _w, expected=context: self.finish_kana_introduction(expected=expected),
+        )
+        self.screen("kana_introduction", model.title, *children)
 
     def select_kana_familiarity(self, level, *, expected=None):
-        from .kana_learning_intro import select_initial_familiarity
         from .kana_practice_runtime import kana_session
         session = kana_session(self)
-        current = (session.session_id, session.question_index, self._kana_intro_question)
+        current = (session.session_id, session.question_index, _learning_rt.kana_intro_question(self))
         if self.page != "kana_introduction" or (expected is not None and expected != current):
             return
         try:
             from .new_dispatch import enabled
-            select_initial_familiarity(self.store, *current, level, fair_new=enabled(self))
+            _learning_rt.service(self).select_kana_familiarity(*current, level, fair_new=enabled(self))
         except ValueError as exc:
             self.alert("熟悉程度未更改：" + str(exc))
             return
@@ -282,51 +219,35 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.show_question()
 
     def finish_kana_introduction(self, widget=None, *, expected=None, **kwargs):
-        from .kana_learning_intro import finish_introduction
         from .kana_practice_runtime import kana_session
         session = kana_session(self)
-        current = (session.session_id, session.question_index, self._kana_intro_question)
+        current = (session.session_id, session.question_index, _learning_rt.kana_intro_question(self))
         if self.page != "kana_introduction" or (expected is not None and expected != current):
             return
         from .new_dispatch import enabled
-        finish_introduction(self.store, *current, fair_new=enabled(self))
+        _learning_rt.service(self).finish_kana_intro(*current, fair_new=enabled(self))
         if study_path_available(self):
             self.continue_study_path(_checkpoint_saved=True)
         else:
             self.show_question()
 
     def show_kana_intro_wait(self, due):
-        self.screen("kana_intro_wait", "稍后试一题", u.label(self._learning_due_label(due), size=19),
-            u.label("刚学的内容已保存，到期后自动继续。也可以先离开。", color=u.MUTED),
-            u.button("检查并继续", self.check_learning_wait, primary=True),
-            *(self.learning_next_content_controls() if study_path_available(self) else []),
-            u.button("回到今日", self.show_home))
+        model = _learning_display.build_kana_intro_wait_model(self._learning_due_label(due))
+        children = _kana_intro_pages.build_kana_intro_wait_page(
+            model,
+            next_content_widgets=self.learning_next_content_controls() if study_path_available(self) else (),
+            on_check=self.check_learning_wait,
+            on_home=self.show_home,
+        )
+        self.screen("kana_intro_wait", "稍后试一题", *children)
         self.arm_learning_wait(due)
 
     def arm_learning_wait(self, due):
         """Resume a visible wait at its real deadline, without polling the DB."""
-        self._learning_wait_due = due
-        loop = getattr(self, "loop", None)
-        if not due or not callable(getattr(loop, "call_soon", None)):
-            return
-        handle = getattr(self, "_review_wait_handle", None)
-        if handle is not None:
-            handle.cancel()
-        self._review_wait_handle = loop.call_soon(self.tick_learning_wait, self._page_token, due)
+        _learning_rt.arm_learning_wait(self, due)
 
     def tick_learning_wait(self, token, due):
-        if self.page not in {"learning_wait", "kana_intro_wait"} or self._page_token != token:
-            return
-        self._review_wait_handle = None
-        instant = datetime.fromisoformat(due) if isinstance(due, str) else due
-        delay = (instant - app_clock.utc_now()).total_seconds()
-        if delay <= 0 and not getattr(self, "_leave_confirmation_active", False):
-            self.check_learning_wait()
-        else:
-            from .draft_debounce import call_later_awake
-            # Armed from native-callback chains too: wake Toga Android's loop.
-            self._review_wait_handle = call_later_awake(self.loop,
-                max(1, min(60, delay)), self.tick_learning_wait, token, due)
+        _learning_rt.tick_learning_wait(self, token, due)
 
     def continue_added_learning(self, widget=None, **kwargs):
         if study_path_available(self):
@@ -340,7 +261,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 or getattr(self, "_leave_confirmation_active", False)):
             return
         if (study_path_available(self)
-                and getattr(self.store, "practice_lane", "main") == "main"):
+                and _learning_rt.service(self).practice_lane() == "main"):
             self.continue_study_path()
         elif self.page == "kana_intro_wait":
             self.show_question()
@@ -353,8 +274,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def _saved_learning_kinds(self):
         """The learner's choice, whether or not this device can speak right now."""
-        enabled = stored_enabled_kinds(self.store.get_setting(LEARNING_PREFS, {}))
-        return [k for k in KIND_LABELS if k in enabled]
+        return _learning_rt.service(self).saved_learning_kinds(KIND_LABELS)
 
     def learning_items_available(self, *, family=None, views=False):
         """Catalogue, enrolled and retained AI items, resolved; with ``family`` only that family's, in the same order.
@@ -366,24 +286,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         copied nor, for an extension library, decoded); deepcopy(row) is the
         plain item, which is what the list hands to its handlers.
         """
-        keep = lambda item: family is None or item.get("family") == family  # noqa: E731
         listed = learning_item_views if views else learning_items
-        items = {item["id"]: item for item in (listed() if family is None else listed(family))}
-        catalogue = set(items)
-        for item in self.learning_store.list_items():
-            if keep(item):
-                items.setdefault(item["id"], item)
-        from .ai_materials import AIMaterialStore
-        # retained_items() reads only the store; known items would be a full copy of the catalogue for nothing.
-        for item in AIMaterialStore(self.store).retained_items():
-            if keep(item):
-                items.setdefault(item["id"], item)
-        from .kana_rule_evidence import teaching_overlay
-        from .personal_content_versions import resolve as personal_version, teaching_source
-        # Catalogue rows are already reviewed, independent snapshots: copying
-        # all of them again on every library open is what made it slow.
-        return [personal_version(self.store, teaching_overlay(item), owned=True) if item["id"] in catalogue
-                else personal_version(self.store, teaching_source(item)) for item in items.values()]
+        return _learning_rt.service(self).items_available(family=family, list_catalogue=listed)
 
     def learning_reading_label(self, item):
         prefs = self._pitch_preferences()
@@ -525,14 +429,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     @page_view()
     def show_practice_hub(self, widget=None, **kwargs):
-        self.screen("practice_hub", "练习",
-            u.button("假名专项", self.show_practice_setup, primary=True),
-            u.button("单词拼写", self.show_word_drill_setup),
-            u.button("罗马音转假名", self.show_romaji_input_tool),
-            u.button("课程学习", self.continue_learning),
-            u.button("AI 练习与语料", self.show_ai_center),
-            u.button("题型与学习安排", self.show_learning_settings),
+        children = _settings_pages.build_practice_hub_page(
+            on_kana_setup=self.show_practice_setup,
+            on_word_drill=self.show_word_drill_setup,
+            on_romaji_tool=self.show_romaji_input_tool,
+            on_continue_learning=self.continue_learning,
+            on_ai_center=self.show_ai_center,
+            on_learning_settings=self.show_learning_settings,
         )
+        self.screen("practice_hub", "练习", *children)
 
     @page_view()
     def show_romaji_input_tool(self, widget=None, **kwargs):
@@ -542,241 +447,143 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     @page_view()
     def show_learning_library(self, widget=None, *, family="grammar", offset=0, query="", category="全部主题",
                               library=ALL_LIBRARIES, **kwargs):
-        from .content_availability import AVAILABLE, state_text
-        from .content_library_rules import CORE_LIBRARY_ID
-        from .content_library_service import library_titles
-        self._library_family = family
-        # 08 section 5.1: one availability read for this page (no SQL here).
-        availability = self.learning_store.availability()
-        titles = library_titles(self.store)
-
-        def library_label(item):
-            if item["id"].startswith("local:"):
-                return "个人材料"
-            provider = availability.catalogue.provider(item["id"])
-            if provider is None and availability.available(item["id"]):
-                provider = CORE_LIBRARY_ID
-            return titles.get(provider, "不可用的库") if provider else "不可用的库"
-        # Two columns remain readable at enlarged system font sizes. The open tab's button is drawn as the current
-        # choice (ui_components' selected look, not the primary action's: 学习下一项 below is the page's action);
-        # 假名 is its own page.
-        def tab(caption, tab_family):
-            return u.button(caption, lambda w: self.show_learning_library(family=tab_family), flex=1, compact=True,
-                            selected=family == tab_family)
-        children = [u.row(u.button("假名", self.show_kana, flex=1, compact=True), tab("单词", "word")),
-                    u.row(tab("语法", "grammar"), tab("读音规则", "pronunciation"))]
-        # The search (library_search.LessonQuery): form, reading, Chinese meaning, topic, and the romaji of the readings.
-        from .library_search import LIBRARY_TABS, LessonQuery, items_by_tab
+        from .library_search import LessonQuery
         search = LessonQuery(query)
-        # With a query the other tabs are counted too (design 02, 学习库): their lessons come from the same single
-        # read, all families at once, instead of a second read per tab.
         loaded = self.learning_items_available(family=None if family == "pronunciation" or search else family,
                                                views=True)
-        tabs = items_by_tab(loaded)
-        all_items = tabs[family] if family in tabs else [item for item in loaded if item.get("family") == family]
-
-        def selection(tab_items, category, library):
-            """What a tab shows for these filters; a filter the tab does not offer falls back as on its own page."""
-            states = {item["id"]: availability.state_of(item["id"], {"dictionary_only": item.get("dictionary_only") is True})
-                      for item in tab_items}
-            # Library tags/filter appear once more than one library is involved.
-            multiple = len(titles) > 1 or any(state != AVAILABLE for state in states.values())
-            labels = {item["id"]: library_label(item) for item in tab_items} if multiple else {}
-            library_names = [ALL_LIBRARIES, *dict.fromkeys(labels.values())]
-            library = library if library in library_names else ALL_LIBRARIES
-            tracks = [EXAM_COMMON_CATEGORY] if any(item.get("curriculum_track") == EXAM_COMMON_TRACK for item in tab_items) else []
-            categories = ["全部主题", *tracks, *dict.fromkeys(item.get("category", "基础") for item in tab_items)]
-            category = category if category in categories else "全部主题"
-            found = [item for item in tab_items if (category == "全部主题" or item.get("category", "基础") == category
-                     or category == EXAM_COMMON_CATEGORY and item.get("curriculum_track") == EXAM_COMMON_TRACK)
-                     and search.matches(item) and (library == ALL_LIBRARIES or labels.get(item["id"]) == library)]
-            return dict(states=states, multiple=multiple, labels=labels, library_names=library_names, library=library,
-                        categories=categories, category=category, found=found)
-        shown = selection(all_items, category, library)
-        states, multiple, labels = shown["states"], shown["multiple"], shown["labels"]
-        library_names, library = shown["library_names"], shown["library"]
-        categories, category = shown["categories"], shown["category"]
-        self.learning_library_query = u.toga.TextInput(value=query, placeholder="搜索形式、读法、罗马音或中文", style=u.Pack(margin_bottom=6))
-        self.learning_library_category = u.selection(items=categories, value=category, style=u.Pack(margin_bottom=8))
-        self.learning_library_owner = (u.selection(items=library_names, value=library, style=u.Pack(margin_bottom=8))
-                                       if multiple else None)
-
-        def filter_library(widget=None):
-            self.show_learning_library(family=family, query=self.learning_library_query.value or "",
-                                       category=self.learning_library_category.value,
-                                       library=self.learning_library_owner.value if self.learning_library_owner else ALL_LIBRARIES)
-        self.learning_library_category.on_change = filter_library
-        self.learning_library_query.on_confirm = filter_library
-        if self.learning_library_owner is not None:
-            self.learning_library_owner.on_change = filter_library
-        # Android EditText keeps a large intrinsic minimum width. A sibling
-        # button in that row can be pushed completely off-screen, even at 100%.
-        children.extend([self.learning_library_query, u.button("搜索", filter_library, compact=True),
-                         self.learning_library_category, *([self.learning_library_owner] if multiple else [])])
-        if family == "word":
-            children.append(u.button("查找全部词库", self.show_words))
-        children.append(u.button("例句库", self.show_example_library, compact=True))
-        children.append(u.button("AI 学习助手", self.show_ai_center, compact=True))
-        items = shown["found"]
-        # Unavailable content is listed after the joinable items, never mixed in.
-        unavailable = [item for item in items if states[item["id"]] != AVAILABLE]
-        items = [item for item in items if states[item["id"]] == AVAILABLE]
-        if category == EXAM_COMMON_CATEGORY:
-            # Editorial study priority, not a fabricated corpus frequency. This
-            # only orders the library; saved queues and FSRS dates stay intact.
-            items.sort(key=lambda item: item.get("priority", 3))
-        enrolled_ids = {item["id"] for item in self.learning_store.list_items()}
-        count_line = u.label(f"共 {len(items)} 项 · 已加入 {sum(item['id'] in enrolled_ids for item in items)} 项"
-                             + (f" · 不可用 {len(unavailable)} 项" if unavailable else ""), size=13, color=u.MUTED)
-        children.append(count_line)
-        # The same query in the other tabs (design 02, 学习库): N is what that tab's own 共 N 项 will say, with this
-        # page's topic and library filters where that tab offers them; the tap keeps the query and the filters.
-        for other in (tab for tab in LIBRARY_TABS if search and tab != family):
-            chosen = selection(tabs[other], category, library)
-            found = sum(chosen["states"][item["id"]] == AVAILABLE for item in chosen["found"])
-            if found:
-                children.append(u.button(f"{LIBRARY_TABS[other]}里有 {found} 项",
-                                         lambda w, other=other: self.show_learning_library(
-                                             family=other, query=query, category=category, library=library),
-                                         compact=True))
-        next_item = next((item for item in items if item["id"] not in enrolled_ids), None)
-        if next_item:
-            children.append(u.button("学习下一项", lambda w: self.enroll_learning(deepcopy(next_item)), primary=True))
-        offset = max(0, min(offset, ((len(items) - 1) // 12) * 12)) if items else 0
-        (children[-1] if next_item else count_line)._feedback_fragment = {"kind": "learning_library_page", "family": family,
-            "query": query, "category": category, "offset": offset,
-            "ordered_ids": [item["id"] for item in items[offset:offset + 12]]}
-        for item in items[offset:offset + 12]:
-            state = self.learning_store.get_item(item["id"])
-            status = "尚未加入" if not state else {"intro": "初次学习", "guide": "跟着做", "bridge": "待独立练习", "check": "学习中", "done": "已加入复习"}.get(state.get("stage"), "学习中")
-            entry = u.button(item["title"] + "\n" + item.get("meaning", item.get("instruction", {}).get("summary", "")) + " · " + status
-                             + (" · 所属库：" + labels[item["id"]] if multiple else ""),
-                lambda w, item=item: self.show_learning_detail(deepcopy(item)), multiline=True)
-            # The rows of this render are this page's own objects and the handlers above hand out copies, so the
-            # row itself is the render-time snapshot; feedback_context copies fragments when a report is made.
-            entry._feedback_fragment = {"kind": "learning_library_entry", "target_id": item["id"],
-                "item_snapshot": item, "displayed_status": status}
-            if lesson_title_role(item) == "study" and item["title"]:
-                configure_study_ranges(entry, [(0, len(item["title"]))])
-            children.append(entry)
-        if offset:
-            children.append(u.button("上一页", lambda w: self.show_learning_library(family=family, offset=offset - 12, query=query, category=category, library=library)))
-        if offset + 12 < len(items):
-            children.append(u.button("下一页", lambda w: self.show_learning_library(family=family, offset=offset + 12, query=query, category=category, library=library)))
-        if unavailable:
-            children.append(u.label(f"暂不可用 {len(unavailable)} 项（学习记录保留，不能加入或练习）", size=13, bold=True))
-            for item in unavailable[:50]:
-                status = state_text(states[item["id"]])
-                entry = u.label(item.get("title", item["id"]) + " · " + status
-                                + (" · 所属库：" + labels[item["id"]] if multiple else ""), size=13, color=u.MUTED)
-                entry._feedback_fragment = {"kind": "learning_library_entry", "target_id": item["id"],
-                                            "displayed_status": status}
-                children.append(entry)
-        self.screen("learning_library", "学习库", *children)
-        self.retention_checks().expose_many([{'id':item['id'],'abilities':['understanding']}
-            for item in items[offset:offset + 12]],'summary')
+        model = _learning_rt.service(self).build_library_page_model(
+            loaded,
+            family=family,
+            offset=offset,
+            query=query,
+            category=category,
+            library=library,
+        )
+        handles = _library_pages.build_learning_library_page(
+            model,
+            on_open_kana=self.show_kana,
+            on_select_tab=lambda tab_family: self.show_learning_library(family=tab_family),
+            on_filter=lambda q, cat, lib: self.show_learning_library(family=family, query=q, category=cat, library=lib),
+            on_open_words=self.show_words,
+            on_open_examples=self.show_example_library,
+            on_open_ai=self.show_ai_center,
+            on_open_other_tab=lambda other: self.show_learning_library(
+                family=other, query=query, category=model.category, library=model.library
+            ),
+            on_enroll_next=self.enroll_learning,
+            on_open_detail=self.show_learning_detail,
+            on_page_move=lambda new_offset: self.show_learning_library(
+                family=family, offset=new_offset, query=query, category=model.category, library=model.library
+            ),
+        )
+        _learning_rt.bind_library_page(
+            self,
+            family=family,
+            query_control=handles.query_control,
+            category_control=handles.category_control,
+            owner_control=handles.owner_control,
+        )
+        self.screen("learning_library", "学习库", *handles.children)
+        self.retention_checks().expose_many(list(model.exposed_summary_items), "summary")
 
     @page_view(detail=True)
     def show_learning_detail(self, item, *, answer_context=None):
-        if isinstance(item, str):
-            # The one lesson asked for is copied (deepcopy of a view is the plain lesson), not the whole catalogue.
-            item = (self.learning_store.get_item(item)
-                    or deepcopy(next((entry for entry in self.learning_items_available(views=True) if entry["id"] == item), None))
-                    or get_learning_item(item))
-        self._learning_detail_item = item
-        from .assessment_policy import teaching_allowed
-        verified_teaching = teaching_allowed(item, store=self.store)
-        instruction = item.get("instruction", {})
-        children = [u.label(item["title"], size=25, bold=True, color=u.GREEN,
-                            text_role=lesson_title_role(item))]
+        svc = _learning_rt.service(self)
+        item = svc.resolve_detail_item(
+            item,
+            available_views_fn=lambda: self.learning_items_available(views=True),
+            get_catalogue_item=get_learning_item,
+        )
+        _learning_rt.set_detail_item(self, item)
+        verified_teaching, enrolled = svc.prepare_detail(item)
         card = {}  # a verdict on the page: every card reading (design 02, teaching cards)
-        if answer_context and answer_context[0].get('target_id') == item['id']:
+        fb_nodes = []
+        if answer_context and answer_context[0].get("target_id") == item["id"]:
             from .semantic_errors import feedback_nodes
-            children.extend(feedback_nodes(u, *answer_context))
+            fb_nodes = list(feedback_nodes(u, *answer_context))
         else:
             card = card_page(self)
-        children.extend(self.learning_reading_rows(item))
-        children.extend(origin_labels(item))
-        # The same known set as the batch card (design 11 section 5, D3): shared
-        # examples whose other references are not yet introduced stay hidden.
-        children.extend([teaching_block(u, item, speak=self.speak_text, **card),
-                         self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card.get("known_ids")))])
-        if not verified_teaching:
-            notice = ("学习材料尚不完整。" if item.get("instruction_status") == "instruction_missing"
-                      else "待核验草稿 · 可预览，暂不作为正式教案。")
-            if item.get('instruction_status') == 'instruction_missing' and item['id'].startswith('local:ai:'):
-                notice = '待核验草稿 · 学习材料尚不完整。'
-            children.insert(0, u.label(notice, size=13, color=u.MUTED))
-        children.append(u.button("生成例句", lambda w: self.show_ai_form("examples", target_id=item["id"]), compact=True))
-        pitch = self.pronunciation_pitch_examples(item)
-        if pitch is not None:
-            children.append(pitch)
-        audio = self.pronunciation_audio_examples(item, rendered=children)
-        if audio is not None:
-            children.append(audio)
-        children.append(original_notes(u, item, **card))
+        reading_widgets = self.learning_reading_rows(item)
+        origin_widgets = origin_labels(item)
+        teaching_widget = teaching_block(u, item, speak=self.speak_text, **card)
+        example_widget = self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card.get("known_ids")))
+        pitch_widget = self.pronunciation_pitch_examples(item)
+        rendered_so_far = [
+            *fb_nodes,
+            *reading_widgets,
+            *origin_widgets,
+            teaching_widget,
+            example_widget,
+            *([pitch_widget] if pitch_widget is not None else []),
+        ]
+        audio_widget = self.pronunciation_audio_examples(item, rendered=rendered_so_far)
+        orig_notes = original_notes(u, item, **card)
+        personal_notes: list = []
         from .personal_content_notes_ui import append_notes
-        append_notes(self, u, children, 'lesson', item, page='learning_detail')
-        if item.get("depends_on"):
-            children.append(u.button("前置知识", lambda w: self.show_learning_dependencies(item), compact=True))
-        enrolled = self.learning_store.get_item(item["id"])
-        # A lesson not started yet (no profile) is decided by the page's exposure record below (design 12 N15:
-        # read within 24 hours before its start, it is taught); a started one waiting for teaching is taught here.
-        if (verified_teaching and enrolled and enrolled["stage"] == "intro"
-                and (enrolled.get("checkpoint") or {}).get("initial_familiarity")):
-            self.learning_store.mark_instruction_exposed(item["id"], expected_introduction_id=enrolled["introduction_id"])
-        if verified_teaching:
-            children.append(u.button("继续学习" if enrolled else "学习这一用法", lambda w: self.enroll_learning(item), primary=True))
-        if enrolled:
-            children.append(u.button('检查掌握情况', lambda w: self.show_diagnostic_scope(scope_ids=[item['id']]), compact=True))
-        children.append(u.button("资料", lambda w: self.show_learning_sources(item), compact=True))
-        self.screen("learning_detail", "读音规则" if item.get("domain") == "pronunciation" else
-                    "单词" if item["family"] == "word" else "语法", *children)
-        self.retention_checks().expose_many([{'id':item['id'],'abilities':item.get('abilities',[])}],'instruction')
+        append_notes(self, u, personal_notes, "lesson", item, page="learning_detail")
+        model = _learning_display.build_detail_page_model(
+            item,
+            title_role=lesson_title_role(item),
+            verified_teaching=verified_teaching,
+            enrolled=bool(enrolled),
+        )
+        children = _detail_pages.build_detail_page(
+            model,
+            feedback_nodes=fb_nodes,
+            reading_widgets=reading_widgets,
+            origin_widgets=origin_widgets,
+            teaching_widget=teaching_widget,
+            example_widget=example_widget,
+            pitch_widget=pitch_widget,
+            audio_widget=audio_widget,
+            original_notes_widget=orig_notes,
+            personal_note_widgets=personal_notes,
+            on_generate_examples=lambda _w: self.show_ai_form("examples", target_id=item["id"]),
+            on_open_dependencies=lambda _w: self.show_learning_dependencies(item),
+            on_enroll=lambda _w: self.enroll_learning(item),
+            on_open_diagnostic=lambda _w: self.show_diagnostic_scope(scope_ids=[item["id"]]),
+            on_open_references=lambda _w: self.show_learning_sources(item),
+        )
+        self.screen("learning_detail", model.page_title, *children)
+        self.retention_checks().expose_many([{"id": item["id"], "abilities": item.get("abilities", [])}], "instruction")
 
     @page_view(detail=True)
     def show_learning_sources(self, item):
         from .learning_content import learning_sources
         known = {source["id"]: source for source in learning_sources()}
-        sources = [known.get(key, {"title": key}) for key in item.get("source_ids", [])]
-        instruction = item.get('instruction', {})
-        review_rows, reviewed_pairs = [], set()
-        for text, translation in [(instruction.get('example', ''), instruction.get('translation', '')),
-                *[(ex.get('text', ''), ex.get('translation', '')) for ex in instruction.get('examples', [])]]:
+        instruction = item.get("instruction", {})
+        review_sections, reviewed_pairs = [], set()
+        for text, translation in [
+            (instruction.get("example", ""), instruction.get("translation", "")),
+            *[(ex.get("text", ""), ex.get("translation", "")) for ex in instruction.get("examples", [])],
+        ]:
             if (text, translation) not in reviewed_pairs:
                 rows = self.natural_translation_review_rows(text, translation)
                 if rows:
-                    review_rows.extend([u.label(text, size=15, text_role='study'), *rows])
+                    review_sections.append((text, rows))
                 reviewed_pairs.add((text, translation))
-        self.screen("learning_sources", "资料", u.label(item["title"], bold=True),
-            *review_rows,
-            *[u.label(source.get("title", "") + ("\n" + source["url"] if source.get("url") else "")) for source in sources],
-            *[u.label(url, size=12, color=u.MUTED) for url in dict.fromkeys(item.get("source_urls", []))],
-            u.label("本地教材与词典资料。调号只用于匹配读法的词段，不代表整句语调。", color=u.MUTED))
+        model = _learning_display.build_references_page_model(item, known)
+        children = _detail_pages.build_references_page(model, review_sections=review_sections)
+        self.screen("learning_sources", "资料", *children)
 
     @page_view(detail=True)
     def show_learning_dependencies(self, item):
-        from .learning_dependencies import build_dependency_plan
-        plan = build_dependency_plan([item["id"]], self.learning_items_available(views=True), self.learning_store,
-                                     allow_unresolved=True)
-        children = [u.label("先理解这些内容，再学习「" + item["title"] + "」。", size=17)]
-        for prerequisite in plan["items"]:
-            if prerequisite["id"] != item["id"]:
-                children.append(u.button(prerequisite["title"], lambda w, value=prerequisite: self.show_learning_detail(value), multiline=True))
-        if plan["unresolved"]:
-            children.append(u.label("这项旧内容的前置材料不完整，暂不能开始；其他课程可正常学习。", color=u.MUTED))
-        else:
-            children.append(u.button("按顺序开始", lambda w: self.enroll_learning(item), primary=True))
+        plan = _learning_rt.service(self).dependency_plan(item["id"], self.learning_items_available(views=True))
+        model = _learning_display.build_dependencies_page_model(item, plan)
+        children = _detail_pages.build_dependencies_page(
+            model,
+            on_open_prerequisite=self.show_learning_detail,
+            on_start=lambda _w: self.enroll_learning(item),
+        )
         self.screen("learning_dependencies", "前置知识", *children)
 
     def enroll_learning(self, item):
-        from .assessment_policy import teaching_allowed
-        refusal = self.learning_store.availability().refusal(
-            item["id"], {"dictionary_only": item.get("dictionary_only") is True})
+        svc = _learning_rt.service(self)
+        refusal = svc.availability_refusal(item)
         if refusal:
             self.alert(refusal)
             return
-        if not teaching_allowed(item, store=self.store) and item.get("instruction_status") != "instruction_missing":
+        if not svc.teaching_allowed(item) and item.get("instruction_status") != "instruction_missing":
             self.alert("材料仍待内容核验；已保留的内容和原有进度不会删除。")
             return
         if item.get("instruction_status") == "instruction_missing":
@@ -785,170 +592,101 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if item.get("domain") == "pronunciation" and not set(PRONUNCIATION_KINDS) & set(self.learning_preferences()["enabled"]):
             # Existing explicit settings stay authoritative. Enrollment offers
             # a targeted opt-in instead of silently enabling unrelated kinds.
-            self.screen("learning_wait", "读音规则题型尚未开启",
-                u.label("开启后可学习本课；原有题型选择和未完成练习会保留。"),
-                u.button("开启读音规则并学习", lambda w: self.enable_pronunciation_learning(item), primary=True),
-                u.button("题型设置", self.show_learning_settings), u.button("稍后再学", self.leave_learning))
+            children = _detail_pages.build_pronunciation_opt_in_page(
+                on_enable=lambda _w: self.enable_pronunciation_learning(item),
+                on_settings=self.show_learning_settings,
+                on_leave=self.leave_learning,
+            )
+            self.screen("learning_wait", "读音规则题型尚未开启", *children)
             return
-        plan = self.learning_store.enroll_with_prerequisites([item], self.learning_items_available(views=True))
-        from .practice_round import restart
-        restart(self.store, lane="main")
-        # Design 12 N15: a lesson whose page was read within 24 hours before its start is taught, whichever way it is
-        # joined (the page's exposure record, read when its scope opens). Its own page's button, pressed while that
-        # page is on screen, also stamps the teaching as shown (the explicit start and its place before due work); the
-        # last detail page shown no longer stamps a join made from anywhere else.
-        if self.page == "learning_detail" and getattr(self, "_learning_detail_item", {}).get("id") == item["id"]:
-            saved = self.learning_store.get_item(item["id"])
-            self.learning_store.mark_instruction_exposed(item["id"], expected_introduction_id=saved["introduction_id"])
-        for content_id in plan["ordered_ids"]:
-            saved = self.learning_store.get_item(content_id)
-            if saved:
-                self._queue_learning_questions(saved)
+        detail_item = _learning_rt.detail_item(self) or {}
+        stamp_exposure = self.page == "learning_detail" and detail_item.get("id") == item["id"]
+        enrolled_items = svc.enroll_with_prerequisites(
+            item,
+            self.learning_items_available(views=True),
+            stamp_detail_exposure=stamp_exposure,
+        )
+        for saved in enrolled_items:
+            self._queue_learning_questions(saved)
         self.continue_added_learning()
 
     def enable_pronunciation_learning(self, item):
-        raw = self.store.get_setting(LEARNING_PREFS, {})
-        updated = dict(raw) if isinstance(raw, dict) else {}
-        prior = updated.get("enabled")
-        enabled = prior if isinstance(prior, list) and all(isinstance(kind, str) for kind in prior) else self._saved_learning_kinds()
-        updated["enabled"] = list(dict.fromkeys([*enabled, *PRONUNCIATION_KINDS]))
-        self.store.set_setting(LEARNING_PREFS, updated)
+        _learning_rt.service(self).enable_pronunciation_kinds(self._saved_learning_kinds())
         self.enroll_learning(item)
 
     @page_view(detail=True)
     def open_word_learning(self, word):
         senses = word.get("senses") or word.get("payload", {}).get("senses") or [{}]
-        children = [u.label(word["form"], size=24, bold=True, text_role="study"), u.label("选择本次学习的词义", size=16)]
-        for index in range(len(senses)):
-            item = learning_item_from_word(word, index)
-            children.append(u.button(item["meaning"], lambda w, item=item: self.show_learning_detail(item), multiline=True))
+        sense_items = [learning_item_from_word(word, index) for index in range(len(senses))]
+        model = _learning_display.build_word_sense_picker_model(word, sense_items)
+        children = _detail_pages.build_word_sense_picker_page(model, on_open_sense=self.show_learning_detail)
         self.screen("learning_detail", "选择词义", *children)
 
     def _learning_question_plans(self, item, facts=None):
-        from .course_planning import iter_question_plans
-        from .answer_input import system_japanese_enabled
-        return iter_question_plans(item, enabled_kinds=self.learning_preferences()["enabled"],
-            queries=self.store.queries, learning_store=self.learning_store,
-            system_japanese_input=system_japanese_enabled(self.store), facts=facts)
+        return _learning_rt.queue_service(self).question_plans(
+            item,
+            enabled_kinds=self.learning_preferences()["enabled"],
+            facts=facts,
+        )
 
     def _queue_learning_questions(self, item, exposure_tables=None, *, early_ability=None, facts=None):
-        """``exposure_tables``: learning_store.exposure_tables() of a pass over several lessons; ``facts``:
-        that pass's course_planning.PassFacts (its appends change none of them).
-
-        ``early_ability``: the ability of ``item`` an early answer of extra practice just rated (design 12
-        K13). Inside a sealed round only that unit's missing question is queued (it keeps the unit among the
-        states extra practice reads; the sealed round's frozen order does not serve it before the next
-        round); outside one the call is unchanged.
-        """
-        from .practice_round import sealed
-        inside = sealed(self.store)
-        if inside and early_ability is None:
-            return
-        templates = None
-        plans = self._learning_question_plans(item) if facts is None else self._learning_question_plans(item, facts)
-        for state, plan in plans:
-            if inside and plan.get("ability") != early_ability:
-                continue
-            if "answer" in plan:
-                q = plan
-            else:
-                # Built from the shared table the plan was chosen from (the planner read the same one).
-                if templates is None:
-                    from .learning_questions import practice_templates
-                    templates = practice_templates(item)
-                q = build_learning_question(item, plan["kind"], variant=plan["variant"], templates=templates)
-                q["id"] = plan["id"]
-            if exposure_tables is None:
-                self.learning_store.append_questions([q])
-            else:
-                self.learning_store.append_questions([q], exposure_tables=exposure_tables)
+        """Queue missing questions for ``item``; respects sealed rounds and early-practice admission."""
+        _learning_rt.queue_service(self).queue_questions(
+            item,
+            plans_fn=self._learning_question_plans,
+            build_question=build_learning_question,
+            exposure_tables=exposure_tables,
+            early_ability=early_ability,
+            facts=facts,
+        )
 
     def _replace_withdrawn_questions(self, question_id=None):
-        """Exchange queued tasks of a form the app no longer asks (2026-11-12: hear a word, pick its kana
-        spelling) for current tasks; returns how many were exchanged.
-
-        Each unanswered one goes through the replacement record, exactly as a blocked task does: the old
-        row is kept with a receipt and the new question takes its place and its earliest time. One that
-        cannot be exchanged now (no eligible task yet, an open check, a waiting prerequisite) stays queued
-        and is tried again at the next pass.
-
-        Without question_id: the queue pass of an unsealed round, bounded by WITHDRAWN_PASS_SECONDS (a
-        sealed round queues nothing, so the pass does nothing there). With question_id: that one task,
-        which is about to be shown — also inside a sealed round, like the replacement of a blocked task.
-        """
-        if question_id is None:
-            from .practice_round import sealed
-            if sealed(self.store):
-                return 0
-            question_ids = self.learning_store.withdrawn_pending_ids()
-        else:
-            question_ids = [question_id]
-        if not question_ids:
-            return 0
-        from time import monotonic
-        from .learning_replacement import LearningReplacementStore
-        service = LearningReplacementStore(self.learning_store)
-        deadline, done = monotonic() + WITHDRAWN_PASS_SECONDS, 0
-        for current in question_ids:
-            try:
-                service.commit(service.prepare_question(current, withdrawn=True))
-                done += 1
-            except (ValueError, KeyError):
-                pass
-            if monotonic() >= deadline:
-                break
-        return done
+        """Exchange queued tasks of a form the app no longer asks for current tasks; returns how many were exchanged."""
+        return _learning_rt.queue_service(self).replace_withdrawn_questions(
+            question_id,
+            pass_seconds=WITHDRAWN_PASS_SECONDS,
+        )
 
     def _queue_missing_learning_questions(self):
         """Queue a question for every lesson direction that has none; the exposure records are read once."""
-        self._replace_withdrawn_questions()
-        learning = self.learning_store
-        tables = facts = None
-        for item in learning.items_needing_questions():
-            if tables is None:
-                from .course_planning import PassFacts
-                tables, facts = learning.exposure_tables(), PassFacts(learning.queries)
-            self._queue_learning_questions(item, tables, facts=facts)
+        _learning_rt.queue_service(self).queue_missing_questions(
+            replace_withdrawn_fn=self._replace_withdrawn_questions,
+            queue_item_fn=self._queue_learning_questions,
+        )
 
     @page_view()
     def show_learning_settings(self, widget=None, **kwargs):
-        enabled = set(self._saved_learning_kinds())
-        self.learning_group_switches = {}
-        controls = []
-        # Under each switch, the kinds it turns on, in the registry's order, by the names the question pages show
-        # (KIND_LABELS here; the registry's label for a kind that table lacks); none under a group whose one shown
-        # name is the group's own name.
         from . import learning_questions
-        for title, kinds in KIND_GROUPS.items():
-            control = u.switch(title, value=bool(kinds & enabled), on_change=lambda w: self.change_learning_kinds())
-            self.learning_group_switches[title] = control
-            controls.append(control)
-            names = [KIND_LABELS.get(kind, label) for kind, label in learning_questions.KIND_LABELS.items()
-                     if kind in kinds]
-            if names and names != [title]:
-                controls.append(u.label("、".join(names), size=13, color=u.MUTED))
-        from .answer_input import SETTING, system_japanese_enabled
-        self.learning_system_input = u.switch("使用系统日文键盘（可选）",
-            value=system_japanese_enabled(self.store),
-            on_change=lambda w: self.store.set_setting(SETTING, {
-                "system_japanese": self.learning_system_input.value is True}))
         from .intro_batch import SIZE_RANGES
-        sizes = self.learning_store.intro_batch_sizes()
-        def size_picker(family):
-            low, high = SIZE_RANGES[family]
-            return u.selection(items=[str(n) for n in range(low, high + 1)], value=str(sizes[family]),
-                               on_change=lambda w: self.change_intro_batch_sizes())
-        # Applies to the next batch; an open batch keeps its saved entries.
-        self.intro_batch_word_size = size_picker("word")
-        self.intro_batch_grammar_size = size_picker("grammar")
-        self.screen("learning_settings", "学习安排", self.heading("学习题型"), *controls,
-            self.learning_system_input,
-            u.label("每批新词汇数", bold=True), self.intro_batch_word_size,
-            u.label("每批新语法数", bold=True), self.intro_batch_grammar_size,
-            u.button("继续学习", self.continue_added_learning, primary=True),
-            u.button("加入新内容", self.show_study_path_add),
-            u.button("假名练习设置", self.show_practice_setup),
-            u.button(STUDY_ORIENTATION_TITLE, lambda w: self.show_study_orientation(w)))
+        svc = _learning_rt.service(self)
+        model = _learning_display.build_learning_settings_model(
+            KIND_GROUPS,
+            KIND_LABELS,
+            learning_questions.KIND_LABELS,
+            set(self._saved_learning_kinds()),
+            system_japanese=svc.system_japanese(),
+            batch_sizes=svc.intro_batch_sizes(),
+            size_ranges=SIZE_RANGES,
+        )
+        handles = _settings_pages.build_learning_settings_page(
+            model,
+            heading_builder=self.heading,
+            on_change_kinds=lambda _w: self.change_learning_kinds(),
+            on_toggle_system_input=lambda enabled: _learning_rt.service(self).set_system_japanese(enabled),
+            on_change_batch_sizes=lambda _w: self.change_intro_batch_sizes(),
+            on_continue=self.continue_added_learning,
+            on_add_content=self.show_study_path_add,
+            on_kana_setup=self.show_practice_setup,
+            on_orientation=lambda w: self.show_study_orientation(w),
+        )
+        _learning_rt.bind_settings_controls(
+            self,
+            group_switches=handles.group_switches,
+            system_input=handles.system_input,
+            word_size_picker=handles.word_size_picker,
+            grammar_size_picker=handles.grammar_size_picker,
+        )
+        self.screen("learning_settings", "学习安排", *handles.children)
 
     @page_view()
     def show_study_orientation(self, widget=None, *, then=None, changed=None, **kwargs):
@@ -1004,71 +742,52 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         self.show_study_orientation(then=then, changed=mode)
 
     def _confirm_study_orientation(self, orientation, depth, then, *, focus=None):
-        """确定 on the orientation screen: the depth (unless kept), the focus, the orientation, then ``then`` or back.
-
-        The focus goes through the focus service's change(), which writes and
-        rearranges the current round once only when it differs from the
-        stored one. The orientation is written last, so an interrupted
-        confirm leaves it never chosen. The applied practice preferences are
-        adopted as a backup restore reloads them.
-        """
-        if self.page != "study_orientation":
-            return
-        from .study_path_runtime import StudyPathRuntimeMixin
-        arrangement = StudyPathRuntimeMixin.study_arrangement(self)
-        preferences = arrangement.preferences
-        if depth is not None:
-            self._practice_preferences = preferences.apply_kana_depth(depth)
-        if focus is not None:
-            arrangement.focus.change(focus)
-        if orientation is not None:
-            # Since 2026-11-18 the cards store the orientation; 确定 confirms the depth and the focus and never
-            # stores an orientation the learner did not choose.
-            preferences.set_orientation(orientation)
-        if then is not None:
-            then()
-            return
-        retained = self.back_stack.pages[-1] if self.back_stack.pages else None
-        if retained is not None and retained.name == "practice_setup":
-            # The kept practice-setup page shows the old switches and would save
-            # them again on return: open it afresh in its place instead.
-            self.back_stack.pop()
-            self._view_key = None
-            self.show_practice_setup()
-            return
-        self.go_back()
+        """确定 on the orientation screen: the depth (unless kept), the focus, the orientation, then ``then`` or back."""
+        _learning_rt.confirm_study_orientation(self, orientation, depth, then, focus=focus)
 
     def change_intro_batch_sizes(self):
-        word, grammar = self.intro_batch_word_size.value, self.intro_batch_grammar_size.value
+        word_picker = _learning_rt.word_size_picker(self)
+        grammar_picker = _learning_rt.grammar_size_picker(self)
+        word = word_picker.value if word_picker is not None else None
+        grammar = grammar_picker.value if grammar_picker is not None else None
         if word is None or grammar is None:
             return
-        self.learning_store.set_intro_batch_sizes({"version": 1, "word": int(word), "grammar": int(grammar)})
+        _learning_rt.service(self).set_intro_batch_sizes(int(word), int(grammar))
 
     def change_learning_kinds(self):
-        enabled = [kind for title, kinds in KIND_GROUPS.items() if self.learning_group_switches[title].value for kind in sorted(kinds)]
-        self.store.set_setting(LEARNING_PREFS, {"enabled": enabled, SOUND_PREFERENCE_VERSION: PREFERENCE_VERSION})
+        switches = _learning_rt.group_switches(self)
+        enabled = [kind for title, kinds in KIND_GROUPS.items() if switches[title].value for kind in sorted(kinds)]
+        _learning_rt.service(self).set_learning_kinds(enabled)
 
     @page_view()
     def show_settings_hub(self, widget=None, **kwargs):
         from .build_info import VERSION, BUILD_NUMBER
-        self.screen("settings_hub", "设置",
-            u.button("练习方式", self.show_learning_settings), u.button("显示", self.show_prompt_settings),
-            u.button("语音与手写", self.show_settings),
-            u.button("学习数据", self.show_learning_data),
-            u.button("内容库", self.show_content_libraries),
-            u.button("反馈记录", self.show_feedback_manager),
-            u.button("AI 服务", self.show_ai_service_settings),
-            u.button("关于与资料", self.show_notices),
-            u.label("本地学习可离线使用。", size=12, color=u.MUTED),
-            u.label(f"版本 {VERSION}（build {BUILD_NUMBER}）", size=12, color=u.MUTED))
+        model = _learning_display.build_settings_hub_model(VERSION, BUILD_NUMBER)
+        children = _settings_pages.build_settings_hub_page(
+            model,
+            on_learning_settings=self.show_learning_settings,
+            on_prompt_settings=self.show_prompt_settings,
+            on_voice_settings=self.show_settings,
+            on_learning_data=self.show_learning_data,
+            on_content_libraries=self.show_content_libraries,
+            on_feedback_manager=self.show_feedback_manager,
+            on_ai_service=self.show_ai_service_settings,
+            on_notices=self.show_notices,
+        )
+        self.screen("settings_hub", "设置", *children)
 
     @page_view()
     def show_learning_data(self, widget=None, **kwargs):
-        self.screen("learning_data", "学习数据", u.button("课程学习记录", self.show_learning_records), u.button("假名学习记录", self.show_progress),
-            u.button("导出学习备份", self.export_learning_backup), u.button("从文件恢复", self.import_learning_backup),
-            u.button("转换旧版学习记录", self.convert_legacy_learning_records),
-            u.button("导出恢复前备份", self.export_previous_backup),
-            u.button("删除学习数据", self.delete_learning_data, color="#A62A37"))
+        children = _settings_pages.build_learning_data_page(
+            on_learning_records=self.show_learning_records,
+            on_progress=self.show_progress,
+            on_export_backup=self.export_learning_backup,
+            on_import_backup=self.import_learning_backup,
+            on_convert_legacy=self.convert_legacy_learning_records,
+            on_export_previous=self.export_previous_backup,
+            on_delete_data=self.delete_learning_data,
+        )
+        self.screen("learning_data", "学习数据", *children)
 
     @page_view()
     def show_learning_records(self, widget=None, **kwargs):
@@ -1077,15 +796,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     @page_view()
     def show_prompt_settings(self, widget=None, **kwargs):
-        prefs = clean_prompt_preferences(self.store.get_setting(PROMPT_PREFS, {}))
-        self.prompt_kana_switch = u.switch("日文假名注音", value=prefs["furigana"], on_change=lambda w: self.change_prompt_settings())
-        self.prompt_number_switch = u.switch("日文数字调号", value=prefs["number"], on_change=lambda w: self.change_prompt_settings())
-        self.screen("prompt_settings", "显示", self.prompt_kana_switch, self.prompt_number_switch,
-            u.label("用于例句和安全题干；读音题自动隐藏。", size=12, color=u.MUTED),
-            u.button("词条音高线与调号", self.show_settings))
+        model = _learning_display.build_prompt_settings_model(_learning_rt.service(self).prompt_preferences())
+        handles = _settings_pages.build_prompt_settings_page(
+            model,
+            on_change=lambda _w: self.change_prompt_settings(),
+            on_open_pitch_settings=self.show_settings,
+        )
+        _learning_rt.bind_prompt_controls(self, kana_switch=handles.kana_switch, number_switch=handles.number_switch)
+        self.screen("prompt_settings", "显示", *handles.children)
 
     def change_prompt_settings(self):
-        self.store.set_setting(PROMPT_PREFS, {"furigana": bool(self.prompt_kana_switch.value), "number": bool(self.prompt_number_switch.value)})
+        kana_switch = _learning_rt.prompt_kana_switch(self)
+        number_switch = _learning_rt.prompt_number_switch(self)
+        _learning_rt.service(self).set_prompt_preferences(
+            furigana=bool(kana_switch.value),
+            number=bool(number_switch.value),
+        )
         self.refresh_sentence_annotations()
 
     def _learning_archive_control(self, question, draft):
@@ -1098,36 +824,26 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         return u.col(u.button('原题与草稿', open_archive, compact=True, font_size=12), body)
 
     def _learning_replacement_controls(self, question_ids=(), item=None):
-        from .learning_replacement import LearningReplacementStore
-        from .personal_content_versions import question_blocked
-        service = LearningReplacementStore(self.learning_store)
-        candidates = [(item, None)] if item else []
-        for qid in question_ids:
-            q = self.learning_store.get_question(qid)
-            if q and q['status'] == 'pending' and q.get('result') is None:
-                scope = self.learning_store.ability_instruction_scope(q['target_id'], q['ability'])
-                candidates.append((self.learning_store.instruction_item(q['target_id'], scope), qid))
-        for current, qid in candidates:
-            guide = current.get('checkpoint', {}).get('guide_question') if current['stage'] == 'guide' else None
+        svc = _learning_rt.queue_service(self)
+        candidate = svc.prepare_replacement(question_ids=question_ids, item=item)
+        if candidate is None:
+            return []
+
+        def apply(widget=None, target=candidate):
             try:
-                guided = bool(guide and question_blocked(self.store, current, guide))
-                prepared = (service.prepare_guide(current['id'], current.get('instruction_scope')) if guided
-                            else service.prepare_question(qid))
-            except (ValueError, KeyError):
-                continue
-            def apply(widget=None, prepared=prepared, guided=guided, current=current):
-                try:
-                    service.commit(prepared)
-                except (ValueError, KeyError) as exc:
-                    self.alert(str(exc)); self.continue_learning(); return
-                teaching.set_head(self, None)
-                self._learning_guide_context = {}
-                if guided:
-                    self.show_learning_instruction(self.learning_store.instruction_item(current['id'], current.get('instruction_scope')))
-                else:
-                    self.continue_learning()
-            return [u.button('使用更新后的练习继续', apply, primary=True)]
-        return []
+                guided_item = _learning_rt.queue_service(self).commit_replacement(target)
+            except (ValueError, KeyError) as exc:
+                self.alert(str(exc))
+                self.continue_learning()
+                return
+            teaching.set_head(self, None)
+            teaching.set_guide_context(self, {})
+            if guided_item is not None:
+                self.show_learning_instruction(guided_item)
+            else:
+                self.continue_learning()
+
+        return [u.button("使用更新后的练习继续", apply, primary=True)]
 
     @page_view(replace=True)
     def continue_learning(self, widget=None, **kwargs):
@@ -1198,7 +914,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         context = {"question": question, "draft": deepcopy(draft or {}),
                    "introduction_id": teaching.item(self).get("introduction_id"),
                    "buttons": [], "locked": False}
-        self._learning_guide_context = context
+        teaching.set_guide_context(self, context)
         mode = question.get("input_mode", "choice")
         labels = option_labels(question, known_ids) if mode in {"choice", "reorder"} else {}
         status = u.label("", size=12, color=u.MUTED)
@@ -1555,7 +1271,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         self._learning_guide_result.clear()
         self._learning_guide_result.add(build_answer_feedback({"correct": correct}))
         if is_pitch_question(guide):
-            context = getattr(self, "_learning_pitch_context", {})
+            context = _learning_rt.pitch_context(self) or {}
             if not correct:
                 self._learning_guide_result.add(answer_diagram(self, guide, reveal=True))
                 entered = context.get("draft", {}).get("answer")
@@ -1725,14 +1441,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(u.button(labels.get(choice, choice), lambda w, answer=choice, qid=q["id"]: self.submit_learning_answer(answer, question_id=qid), multiline=True,
                                      text_role=learning_text_role(q, "choice")) for choice in choices)
         elif mode == "reorder":
-            self._learning_composition = u.label("".join(labels.get(part, part) for part in parts) or "点击词块组成句子", size=20,
-                                                 text_role="study" if parts else "ui")
-            children.append(self._learning_composition)
+            composition = u.label("".join(labels.get(part, part) for part in parts) or "点击词块组成句子", size=20,
+                                  text_role="study" if parts else "ui")
+            course_answer_runtime.set_composition(self, composition)
+            children.append(composition)
             # Duplicate blocks are identified by position, not just text.
             used = list(state.get("used", []))
             course_answer_runtime.assign(self, used=used)
             context = {"question": q, "buttons": [], "labels": labels}
-            self._learning_blocks_context = context
+            course_answer_runtime.set_blocks_context(self, context)
             for index, choice in enumerate(q.get("choices", [])):
                 b = u.button(labels.get(choice, choice), lambda w, i=index, question=q: self.add_learning_part(i, expected_question=question), multiline=True, text_role="study")
                 b.enabled = index not in used
@@ -1747,19 +1464,21 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             from .answer_input_ui import answer_controls
             from .answer_input import available
             system_input = answering.system_japanese()
-            self._learning_input, controls = answer_controls(u, q, answer_session(self).answer,
+            answer_input, controls = answer_controls(u, q, answer_session(self).answer,
                 self.save_learning_input, lambda: self.page == "learning_question"
                 and answer_session(self).question is q, system_japanese=system_input)
+            course_answer_runtime.set_input_control(self, answer_input)
             children.extend(controls)
             if available(q, system_japanese=system_input):
                 children.append(u.button("提交", lambda w, qid=q["id"]: self.submit_learning_answer(
-                    self._learning_input.value, question_id=qid), primary=True))
+                    course_answer_runtime.input_control(self).value, question_id=qid), primary=True))
             else:
                 children.extend([u.label("这道旧题需要额外的日文输入。可换题，草稿保留且不计错。", size=13, color=u.MUTED),
                     u.button("换一道题", lambda w, qid=q["id"]: self.skip_unavailable_learning_input(qid), primary=True),
                     u.button("作答设置", self.show_learning_settings, compact=True)])
-        self._learning_status = u.label("", size=12, color=u.MUTED)
-        children.append(self._learning_status)
+        status_label = u.label("", size=12, color=u.MUTED)
+        course_answer_runtime.set_status_label(self, status_label)
+        children.append(status_label)
         # Its own row below Submit and the status line, never beside Submit,
         # so "show answer" cannot be mistaken for submitting a draft.
         children.append(u.row(*actions))
@@ -1802,21 +1521,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         draft.accept(session.question["id"], deepcopy(session.state))
 
     def _learning_draft_debouncer(self):
-        draft = getattr(self, "_learning_draft", None)
-        if draft is None:
-            loop = getattr(self, "loop", None)
-            if loop is None or not callable(getattr(loop, "call_later", None)):
-                return None  # No event loop: persist synchronously.
-            from .draft_debounce import DraftDebouncer, loop_scheduler
-            draft = self._learning_draft = DraftDebouncer(loop_scheduler(loop), self.flush_learning_draft)
-        return draft
+        return course_answer_runtime.draft_debouncer(self, self.flush_learning_draft)
 
     def flush_learning_draft(self):
         """Synchronously persist a pending course-input draft.
 
         None: nothing pending; False: the write failed and a status says so.
         """
-        draft = getattr(self, "_learning_draft", None)
+        draft = course_answer_runtime.peek_draft_debouncer(self)
         pending = draft.flush_now() if draft is not None else None
         if pending is None:
             return None
@@ -1984,14 +1696,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             u.button("返回题目", self.continue_learning, primary=True))
 
     def _unverified_learning_reference(self, item, return_caption, *, page="learning_prerequisite", on_return=None):
-        from .assessment_policy import teaching_allowed
-        if teaching_allowed(item, store=self.store):
+        if _learning_rt.service(self).teaching_allowed(item):
             return False
-        missing = item.get("instruction_status") == "instruction_missing"
-        self.screen(page, "学习材料尚不完整" if missing else "材料待核验",
-            u.label("学习材料尚不完整。" if missing else "材料尚待核验，仅可预览草稿。", size=15),
-            u.button("查看材料" if missing else "预览草稿", lambda w: self.show_learning_detail(item)),
-            u.button(return_caption, on_return or self.continue_learning, primary=True))
+        model = _learning_display.build_unverified_reference_model(item, return_caption, page=page)
+        children = _detail_pages.build_unverified_reference_page(
+            model,
+            on_preview=lambda _w: self.show_learning_detail(item),
+            on_return=on_return or self.continue_learning,
+        )
+        self.screen(model.page, model.title, *children)
         return True
 
     def reveal_learning_answer(self, widget=None, **kwargs):
@@ -2177,29 +1890,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         course_answer_runtime.rate(self, rating)
 
     def leave_learning(self, widget=None, **kwargs):
-        self.platform.stop()
-        self.back_stack.pages.clear()
-        self._practice_context = False
-        self._returning_home = True
-        try:
-            self.show_home()
-        finally:
-            self._returning_home = False
-        self.back_stack.pages.clear()
+        _learning_rt.leave_learning(self)
 
     def request_learning_exit(self):
-        if self.page in {"learning_wait", "learning_done"}:
-            self.leave_learning()
-            return
-        if getattr(self, "_leave_confirmation_active", False):
-            return
-        self._leave_confirmation_active = True
-        token = self._page_token
-        async def confirm():
-            try:
-                confirmed = await self.main_window.dialog(u.toga.ConfirmDialog("返回今日？", "已作答的题与草稿都会保留。"))
-                if confirmed and token == self._page_token:
-                    self.leave_learning()
-            finally:
-                self._leave_confirmation_active = False
-        self.loop.create_task(confirm())
+        _learning_rt.request_learning_exit(
+            self,
+            dialog_builder=lambda: u.toga.ConfirmDialog("返回今日？", "已作答的题与草稿都会保留。"),
+        )

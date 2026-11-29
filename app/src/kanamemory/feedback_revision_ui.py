@@ -2,17 +2,18 @@
 import asyncio
 from copy import deepcopy
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_revision import FeedbackRevisionStore, generate
 
 
 def render_revision(app, u, parent, reviews, current, rows, box):
-    view = app._feedback_analysis_view; service = FeedbackRevisionStore(reviews)
+    view = _feedback_rt.analysis_view(app); service = FeedbackRevisionStore(reviews)
     saved = service.for_report(parent['id'])
     selected = set(saved['request']['selected']) if saved else set()
     status, results = u.label('', size=12, color=u.MUTED), u.col()
 
     def active():
-        return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+        return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
 
     def open_draft(widget=None):
         if not active(): return
@@ -72,7 +73,7 @@ def render_revision(app, u, parent, reviews, current, rows, box):
                 failure = '修订准备或保存未完成，请重新打开报告。'
             finally:
                 view['revision_busy'] = False
-                latest = getattr(app, '_feedback_analysis_view', None)
+                latest = _feedback_rt.analysis_view(app)
                 if app.page == 'feedback_analysis' and latest and latest['record']['id'] == view['record']['id']:
                     try:
                         app._render_feedback_reports(latest)

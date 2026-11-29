@@ -28,8 +28,6 @@ from .kana_table import VOWELS, build_kana_table
 from .kana_voicing import merge_voicing_sections, voicing_family
 from .kana_audio import kana_audio_plan
 from .audio_overview import kana_audio_choices
-from .ink_candidates import ink_candidate_kind, practice_ink_candidates
-from .ink_renderer import InkRenderer
 from .lesson_diagram_ui import lesson_canvas
 from .navigation import BackStack, PageState, page_view
 from .presentation import CATEGORY_LABELS, origin_source_ids, payload, short
@@ -67,8 +65,14 @@ from . import home_counts
 from . import kana_practice_runtime as _kana_rt
 from . import retention_runtime as _ret_rt
 from . import example_runtime as _example_rt
+from . import ai_assistant_runtime as _ai_rt
 from . import material_runtime as _mat_rt
 from . import tutor_runtime as _tutor_rt
+from . import backup_runtime as _backup_rt
+from . import feedback_runtime as _feedback_rt
+from . import practice_setup_runtime as _setup_rt
+from . import app_views_runtime as _views_rt
+from . import ink_runtime as _ink_rt
 from .kana_practice.model import KanaStepKind
 from .home_counts import practice_header
 from .kana_learning_intro import should_introduce
@@ -102,43 +106,41 @@ from .practice_preferences import (
     practice_number, clean_preferences, enabled_preference_kinds,
 )
 from .practice_kind_policy import save_kind_switches, set_queue_kind_policy
-CARD_STATES = {"全部状态": "all", "已到期": "due", "未开始": "new", "学习中": "learning",
-               "复习中": "review", "重新学习": "relearning", "已暂停": "suspended", "今日暂缓": "buried"}
 INK_PAGES = {"free_ink", "ink_question"}
-INK_BINDINGS = "free_ink strokes ink_width ink_height _ink_view_width _ink_view_height canvas ink_result_box ink_status_label recognize_button ink_model_panel".split()
-PRACTICE_BINDINGS = "_kana_session question_notice practice_preview_slot".split()
+INK_BINDINGS = ["_ink_page"]
+PRACTICE_BINDINGS = ["_kana_session", "_kana_question_page", "practice_preview_slot"]
 PAGE_BINDINGS = {
     "learning_familiarity": ["_course_teaching"],
     "learning_intro": ["_course_teaching"],
     "learning_card": "_course_teaching _intro_batch_page".split(),
     "learning_batch_quiz": "_course_teaching _intro_batch_page".split(),
-    "learning_guide": "_course_teaching _learning_guide_result _learning_pitch_context".split(),
-    "learning_question": "_course_answer _learning_input _learning_composition _learning_status _learning_pitch_context _learning_blocks_context".split(),
+    "learning_guide": "_course_teaching _learning_guide_result _learning_pitch_binding".split(),
+    "learning_question": "_course_answer _learning_input _learning_composition _learning_status _learning_pitch_binding _learning_blocks_context".split(),
     "learning_feedback": ["_course_answer"],
     "learning_feedback_detail": ["_course_answer"],
-    "ai_service": ["ai_model_input", "ai_tutor_model_input", "ai_connection_label"],
-    "material_budget_settings": ['_material_budget_config', '_material_budget_fields', '_material_budget_status'],
-    "tutor_question": ["_tutor_page", "_learning_pitch_context"],
+    "ai_service": ["_ai_settings_page"],
+    "material_budget_settings": ["_ai_settings_page"],
+    "tutor_question": ["_tutor_page", "_learning_pitch_binding"],
     "tutor_feedback": ["_tutor_page"],
     "tutor_chat": ["_tutor_page"],
     "tutor_loading": ["_tutor_page"],
-    "ai_form": "_ai_form_context _ai_form_fields _ai_form_status _ai_generate_button _ai_cancel_button _ai_connection_slot _ai_source_scope_label".split(),
+    "ai_form": ["_ai_page"],
     "material_selection": ["_material_page"],
-    "ai_target_picker": ["_ai_target_query"],
-    "ai_proposal": "_ai_proposal_id _ai_review_controls".split(),
-    "material_task": ["_material_task_id"],
+    "ai_target_picker": ["_ai_page"],
+    "ai_proposal": ["_ai_page"],
+    "material_task": ["_ai_page"],
     "material_study": ["_material_page"],
     "material_enrollment": ["_material_page"],
     "material_reference_source": ["_material_page"],
     "material_reference_claim": ["_material_page"],
     "material_senses": ["_material_page"],
-    "ai_question_preview": ["_ai_question_preview"],
-    "ai_question": "_ai_current _ai_answer_input _ai_question_status".split(),
-    "ai_feedback": ["_ai_current"],
-    "study_unit": ["_study_path_unit"],
-    "study_section": ["_study_path_section_id"],
-    "study_reference": ["_study_reference_entry_id"],
-    "session_wait": "_kana_session _review_wait_status _review_wait_button".split(),
+    "ai_question_preview": ["_ai_page"],
+    "ai_question": ["_ai_page"],
+    "ai_feedback": ["_ai_page"],
+    "study_unit": ["_study_path_page"],
+    "study_section": ["_study_path_page"],
+    "study_reference": ["_study_path_page"],
+    "session_wait": ["_kana_session", "_review_wait_page"],
     "study_path_add": ("_study_add",),
     "example_detail": ["_example_page"],
     "item_examples": ["_example_page"],
@@ -147,21 +149,21 @@ PAGE_BINDINGS = {
     "example_library": ["_example_page"],
     "lexical_example_library": ["_example_page"],
     "example_exchange": ["_example_page"],
-    "learning_library": ["learning_library_query", "learning_library_category", "_library_family"],
+    "learning_library": ["_learning_library_page"],
     "home": ("_study_home",),
-    "kana": ["kana_filter", "kana_grid"],
-    "words": "word_query word_collection word_results word_page_label word_offset current_words word_has_next word_previous_button word_next_button word_help".split(),
-    "settings": ["model_panel", "settings_message", "pitch_contour_switch", "pitch_number_switch"],
-    "practice_setup": "kind_picker mixed_kind_switches practice_kinds_slot practice_mode_hint rounds_input schedule_picker rounds_slot schedule_hint script_picker word_table_picker practice_word_collection_picker research_switch scope_switches scope_inventory_labels batch_picker batch_hint count_picker custom_count_input custom_count_slot practice_scope_card practice_scope_slot practice_scope_hint practice_description practice_script_label practice_script_hint practice_word_card practice_word_slot practice_services practice_start_button practice_count_summary practice_replace_slot _practice_setup_preferences _practice_setup_temporary".split(),
-    "word_drill_setup": "word_drill_direction_picker word_drill_keyboard_slot word_drill_count_input word_drill_script_picker word_drill_collection_picker word_drill_keyboard_picker word_drill_start_button word_drill_resume_button word_drill_summary word_drill_resume_slot".split(),
-    "cards": "card_query card_state_picker card_kind_picker card_research_switch card_results card_page_label card_offset card_previous_button card_next_button".split(),
-    "word_question": ["_kana_session", "word_answer_label", "_word_converter"],
+    "kana": ["_kana_page"],
+    "words": ["_words_page"],
+    "settings": ["_settings_page"],
+    "practice_setup": ["_practice_setup_page"],
+    "word_drill_setup": ["_word_drill_page"],
+    "cards": ["_cards_page"],
+    "word_question": ["_kana_session", "_kana_question_page", "_word_converter"],
     "romaji_tool": ["_romaji_tool_context"],
     "diagnostic_scope": ["_retention_page"],
     "diagnostic_question": ["_retention_page"],
     "diagnostic_feedback": ["_retention_page"],
     "diagnostic_dialogue": ["_retention_page"],
-    "question": "_kana_session romaji_input word_romaji_choices word_romaji_position word_romaji_current word_romaji_parts_label word_romaji_answer_label word_romaji_submit word_romaji_delete".split(),
+    "question": ["_kana_session", "_kana_question_page", "_word_romaji_page"],
 }
 
 
@@ -248,7 +250,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self._background_assembly = True
         from .retention_schedule import visit as retention_visit
         retention_visit(self.store)
-        self._practice_preferences = self._clean_preferences(self.store.get_setting("practice_preferences", {}))
+        self._practice_preferences = _setup_rt.load_initial_preferences(self)
         self.platform = create_platform()
         # Android re-created the window in a process that still serves the old content while a library
         # change is pending: restart the process before any page is built (process_restart; once).
@@ -258,19 +260,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.origin_images = OriginImageCatalog(Path(__file__).parent / "resources" / "glyph_origins")
         self._origin_image_views = weakref.WeakSet()
         self.model_state = "checking"
-        self.model_message = ""
-        self._model_request = 0
-        self._model_checking = False
-        self._model_downloading = False
-        self.service_message = "正在检查语音与手写服务…"
-        # Session snapshot, attempt facts and runtime state live in kana_practice_runtime.
+        _views_rt.init_startup_state(self)
+        # Session snapshot, attempt facts and runtime state live in kana_practice_runtime / ink_runtime.
         _kana_rt.init_startup_state(self)
+        _ink_rt.init_startup_state(self)
         self._page_token = 0
-        self._paint_handle = None
         self._review_wait_handle = None
-        self._ink_busy = False
-        self._ink_revision = 0
-        self._starting_practice = False
         self._audio_serial = 0
         self.back_stack = BackStack()
         self._navigating = False
@@ -281,7 +276,6 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self._leave_confirmation_active = False
         self._returning_home = False
         self._page_scroll = None
-        self.strokes, self._active_stroke = [], None
         self.main_window = toga.MainWindow(title="假名记忆", size=(440, 820), on_resize=self.resize_origin_images)
         self.install_feedback()
         self.title_label = ui.label("假名记忆", size=24, color=WHITE, bold=True, wrap=False, margin_bottom=2)
@@ -334,7 +328,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         before = ready()
         await asyncio.gather(self.check_model(), self.refresh_services())
         # on_exit closes the store while these checks may still be running.
-        if self.page == "home" and not getattr(self, "_backup_closing", False) and ready() != before:
+        if self.page == "home" and not _backup_rt.is_closing(self) and ready() != before:
             self.refresh_home_actions()
 
     async def _warm_content(self):
@@ -350,7 +344,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         await KanaMemory.prepare_main_route_mix(self)
 
     def on_exit(self):
-        if getattr(self, "_backup_busy", False) and not getattr(self, "_backup_reopen_failed", False):
+        if _backup_rt.is_busy(self) and not _backup_rt.reopen_failed(self):
             from .backup_ui import request_cancel
             request_cancel(self)
             return False
@@ -360,7 +354,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             # Like an unsaved kana checkpoint: stay open; the draft stays queued.
             self.alert(KanaMemory.DRAFT_UNSAVED_EXIT)
             return False
-        self._backup_closing = True
+        _backup_rt.set_closing(self, True)
         KanaMemory.clear_ai_secret_input(self)
         KanaMemory._discard_content_library_inspection(self)
         KanaMemory.cancel_ai_generation(self, shutdown=True)
@@ -368,23 +362,21 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         KanaMemory._cancel_review_wait(self)
         KanaMemory._cancel_practice_start(self)
         KanaMemory.cancel_main_route_mix(self)
-        for task in tuple(getattr(self, "_kana_render_tasks", ())):
-            task.cancel()
-        if not getattr(self, "_backup_reopen_failed", False):
+        _views_rt.cancel_kana_render_tasks(self)
+        if not _backup_rt.reopen_failed(self):
             if self._checkpoint() is False:
-                self._backup_closing = False
+                _backup_rt.set_closing(self, False)
                 return False
             try:
                 from .practice_archive import archive_previous_rounds
                 archive_previous_rounds(self.store)
             except Exception as exc:
-                self._backup_closing = False
+                _backup_rt.set_closing(self, False)
                 self.alert("本轮记录尚未归档，请重试退出：" + error_message(exc))
                 return False
         self._preview_pending = None
         self._page_token += 1
-        if self._paint_handle:
-            self._paint_handle.cancel()
+        _ink_rt.cancel_paint(self)
         retry = getattr(self, "_draft_retry_handle", None)
         if retry is not None:
             retry.cancel()
@@ -397,7 +389,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return True
 
     def screen(self, name, title, *children, scroll=True, subtitle=None):
-        if getattr(self, "_backup_busy", False):
+        if _backup_rt.is_busy(self):
             return
         # The old page is still current: persist its debounced draft first.
         unsaved = KanaMemory.flush_drafts(self) is False
@@ -415,9 +407,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 KanaMemory.cancel_tutor_request(self, navigate=False)
         KanaMemory._cancel_review_wait(self)
         self.platform.stop()
-        if self._paint_handle:
-            self._paint_handle.cancel()
-            self._paint_handle = None
+        _ink_rt.cancel_paint(self)
         self.page = name
         if name in {"learning_wait", "kana_intro_wait"}:
             self._learning_wait_due = None
@@ -432,7 +422,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.subtitle_label.text = PAGE_SUBTITLES.get(name, DEFAULT_SUBTITLE) if subtitle is None else subtitle
         KanaMemory._update_chrome(self)
         self._page_token += 1
-        self._active_stroke = None
+        _ink_rt.clear_active_stroke(self)
         self.title_label.text = title
         self.content_slot.clear()
         if name in PRACTICE_PAGES:
@@ -510,7 +500,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         KanaMemory._cancel_review_wait(self)
         KanaMemory._cancel_practice_start(self)
         self.platform.stop()
-        self._ink_revision += 1
+        _ink_rt.bump_revision(self)
         self._audio_serial += 1
         self.back_stack.pages.clear()
         self._view_key = None
@@ -551,7 +541,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.loop.create_task(confirm())
 
     def go_back(self, widget=None, **kwargs):
-        if getattr(self, "_backup_busy", False):
+        if _backup_rt.is_busy(self):
             from .backup_ui import request_cancel
             request_cancel(self)
             return True
@@ -595,7 +585,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.show_feedback_manager()
             return True
         if self.page == 'feedback_analysis':
-            self.show_feedback_detail(self._feedback_analysis_view['record']['id'])
+            self.show_feedback_detail(_feedback_rt.analysis_view(self)['record']['id'])
             return True
         if self.page in {"report_editor", "report_detail"}:
             return self.request_report_back()
@@ -624,13 +614,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         saw_feedback = self.page == "feedback"
         feedback_question = _kana_rt.kana_session(self).question
         self.platform.stop()
-        if self._paint_handle:
-            self._paint_handle.cancel()
-            self._paint_handle = None
+        _ink_rt.cancel_paint(self)
         self._page_token += 1
-        self._ink_revision += 1
+        _ink_rt.bump_revision(self)
         self._audio_serial += 1
-        self._active_stroke = None
+        _ink_rt.clear_active_stroke(self)
         self.page, self._view_key = previous.name, previous.key
         from .page_restore import restore_bindings, mount_retained_content, schedule_scroll_restore
         restore_bindings(self, previous.bindings)
@@ -660,31 +648,30 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             _kana_rt.return_from_feedback(self, self._attempt_key())
         if self.page in QUESTION_PAGES:
             if _kana_rt.sync_revealed(self, self._attempt_key()):
-                self.question_notice.text = ("已查看答案或学习提示，本题不计入无提示回忆。"
+                _kana_rt.set_question_notice_text(self, "已查看答案或学习提示，本题不计入无提示回忆。"
                     if cur_question.kind in WORD_PRACTICE_KINDS else "已查看答案或学习提示，本题仅安排再学一次。")
             # Shown again by navigation: a must-hear prompt not yet heard starts once.
             KanaMemory._autoplay_question_prompt(self)
         if self.page == "home":
-            self.store.practice_lane = "main"
+            _setup_rt.set_practice_lane(self, "main")
             self.refresh_model_ui()
             self.refresh_home_actions()
             self.refresh_shared_material_notice()
         elif self.page == "ai_service":
             self.show_ai_service_settings()
         elif self.page == "ai_form":
-            self.refresh_ai_form_connection()
-            self._set_ai_form_busy(getattr(self, "_ai_request_operation", None) is not None)
+            _ai_rt.restore_ai_form_on_back(self)
         elif self.page == "material_task":
-            self.show_material_task(self._material_task_id)
+            _ai_rt.restore_material_task_on_back(self)
         elif self.page == "material_tasks":
             self.show_material_tasks()
         elif self.page == "material_study":
             _mat_rt.restore_material_study(self)
         elif self.page == "settings":
-            self.settings_message.text = self.service_message
+            _views_rt.sync_settings_message(self)
             self.refresh_model_ui()
         elif self.page == "ai_proposal":
-            self._render_ai_proposal(self._ai_proposal_id)
+            _ai_rt.restore_ai_proposal_on_back(self)
         elif self.page == "example_detail":
             _example_rt.restore_example_detail(self)
         elif self.page == "study_path_add":
@@ -694,13 +681,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         elif self.page == "session_wait":
             self._review_wait_handle = self.loop.call_soon(KanaMemory._tick_review_wait, self, self._page_token)
         elif self.page == "word_drill_setup":
-            self.store.practice_lane = "word_romaji"
+            _setup_rt.set_practice_lane(self, "word_romaji")
             self.refresh_word_drill_setup()
         elif self.page == "practice_setup":
-            self.store.practice_lane = "main"
-            self._scope_inventory_cache = {}
-            if hasattr(self, "practice_replace_slot"):
-                self.practice_replace_slot.clear()
+            _setup_rt.set_practice_lane(self, "main")
+            _setup_rt.clear_scope_inventory_cache(self)
+            _setup_rt.clear_replace_slot(self)
             self.refresh_practice_setup()
         elif self.page == "cards":
             self.refresh_cards(reset=False)
@@ -737,21 +723,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if block is not None:
                 current.add(block)
         slot._render_pitch = render
-        views = [ref for ref in getattr(self, "_pitch_views", []) if ref() is not None]
-        views.append(slot_ref)
-        self._pitch_views = views
+        _views_rt.register_pitch_view(self, slot_ref)
         render()
         return slot
 
     def change_pitch_display(self, widget=None, **kwargs):
-        if self.page != "settings" or widget not in (self.pitch_contour_switch, self.pitch_number_switch):
-            return
-        value = {"contour": bool(self.pitch_contour_switch.value), "number": bool(self.pitch_number_switch.value)}
-        self.store.set_setting(PITCH_DISPLAY_SETTING, value)
-        for reference in tuple(getattr(self, "_pitch_views", [])):
-            view = reference()
-            if view is not None:
-                view._render_pitch()
+        _views_rt.change_pitch_display(self, widget)
 
     def note(self, text):
         return ui.col(ui.label(text, size=12, color=MUTED, margin_bottom=0), padding=12, margin_bottom=12, background_color="#E5EEE8")
@@ -1174,7 +1151,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if session.session_id is not None and pending_question and _kana_rt.mark_lookup_assisted(self, key):
             self._checkpoint()
             if self.page in QUESTION_PAGES:
-                self.question_notice.text = ("已查看学习提示，本题不计入无提示回忆。"
+                _kana_rt.set_question_notice_text(self, "已查看学习提示，本题不计入无提示回忆。"
                     if session.question.kind in WORD_PRACTICE_KINDS else "已查看学习提示，本题仅安排再学一次。")
 
     def _preview_link(self, key, title, message, open_detail, *, assisted=False, action="查看详情"):
@@ -1337,15 +1314,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.refresh_study_home()
 
     def open_home_word_drill(self, widget=None, **kwargs):
-        if self.page != "home":
-            return
-        # Re-read at activation so an old button cannot start over a saved
-        # word queue or try to resume a checkpoint that has since completed.
-        pending = self.store.load_session_progress(lane="word_romaji")
-        if KanaMemory._word_drill_remaining(self, pending) or KanaMemory._word_drill_needs_update(self, pending):
-            self.resume_word_drill()
-        else:
-            self.show_word_drill_setup()
+        _setup_rt.open_home_word_drill(
+            self,
+            remaining_fn=lambda pending: KanaMemory._word_drill_remaining(self, pending),
+            needs_update_fn=lambda pending: KanaMemory._word_drill_needs_update(self, pending),
+        )
 
     def _arm_home_review_refresh(self):
         if getattr(self, "page", None) != "home" or not hasattr(self, "loop"):
@@ -1373,56 +1346,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 if delay > 0 else HOME_CHECK_SECONDS, KanaMemory._tick_home_review, self, token)
 
     def show_due_practice(self, group):
-        preferences = self._clean_preferences(getattr(self, "_practice_preferences", {}))
-        preferences.update(kind="综合自适应练习", script="平假名与片假名（逐题分开）",
-            scopes=list(PRACTICE_SCOPES), word_collection="全部可用词汇",
-            batch=next(iter(PRACTICE_BATCHES)), schedule="间隔复习")
-        preferences["research"] = False
-        self.show_practice_setup(temporary_preferences=preferences)
+        _setup_rt.show_due_practice(self)
 
     def show_new_batch(self, widget=None, **kwargs):
-        preferences = self._clean_preferences(getattr(self, "_practice_preferences", {}))
-        # A queue can contain several appended batches. Continue the latest
-        # batch's settings, ignoring later timed repetitions of earlier ones.
-        qs = _kana_rt.kana_session(self).questions
-        completed_question = (next((question for question in reversed(qs)
-                                   if not question.metadata.get("not_before_utc")), qs[-1])
-                              if self.page == "session_done" and qs else None)
-        completed_config = completed_question.metadata.get("practice_config", {}) if completed_question else {}
-        temporary_due = isinstance(completed_config, dict) and completed_config.get("temporary_due_shortcut") is True
-        if (self.page == "session_done" and qs
-                and not temporary_due):
-            # A resumed session can have different settings from the last form
-            # the learner opened. Continue the completed batch's own scope.
-            question = completed_question
-            preferences.update(script="片假名" if question.script == "katakana" else "平假名")
-            config = question.metadata.get("practice_config")
-            if isinstance(config, dict):
-                categories = config.get("kana_categories")
-                if isinstance(categories, list):
-                    categories = {value for value in categories if isinstance(value, str)}
-                    preferences["scopes"] = [title for title, values in PRACTICE_SCOPES.items()
-                                             if set(values).intersection(categories)]
-                elif categories is None and question.kind not in WORD_PRACTICE_KINDS:
-                    preferences["scopes"] = list(PRACTICE_SCOPES if config.get("include_extended") else DEFAULT_PRACTICE_SCOPES)
-                count = config.get("requested_count", len(qs))
-                preferences["count"] = next((title for title, value in PRACTICE_COUNTS.items() if value == count), "自定义")
-                preferences["custom_count"] = str(count)
-                preferences["word_collection"] = next((title for title, value in PRACTICE_WORD_COLLECTIONS.items()
-                                                         if value == config.get("word_collection")), "全部可用词汇")
-                preferences["word_table"] = next((title for title, value in WORD_TABLES.items()
-                                                   if value == config.get("word_table")), "部分假名（较容易）")
-                preferences["research"] = config.get("include_research") is True
-                preferences["rounds"] = str(config.get("rounds", 1))
-                preferences["schedule"] = "间隔复习" if config.get("schedule_mode") == "spaced" else "多轮强化"
-                requested_script = config.get("requested_script", question.script)
-                preferences["script"] = next((title for title, value in PRACTICE_SCRIPTS.items()
-                                                if value == requested_script), preferences["script"])
-            else:
-                preferences["rounds"] = "1"
-        preferences["batch"] = "只学新内容"
-        self._practice_preferences = self._clean_preferences(preferences)
-        self.show_practice_setup()
+        _setup_rt.show_new_batch(self)
 
     @staticmethod
     def _clean_preferences(value):
@@ -1454,7 +1381,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return _kana_rt.checkpoint_mark(self, signature)
 
     def _checkpoint(self):
-        if getattr(self, "_backup_busy", False):
+        if _backup_rt.is_busy(self):
             return False
         KanaMemory.save_material_reference_draft(self)
         if getattr(self, "page", "").startswith("ai_"):
@@ -1483,7 +1410,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if is_database_locked(exc):
             from .diagnostic_events import record_error
             record_error("practice_draft", "save", exc)
-            notice = getattr(self, "question_notice", None)
+            notice = _kana_rt.question_notice(self)
             if getattr(self, "page", None) in PRACTICE_PAGES and notice is not None:
                 text = getattr(notice, "text", "") or ""
                 if KanaMemory.BUSY_SAVE_NOTICE not in text:
@@ -1495,7 +1422,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return False
 
     def _clear_busy_notice(self):
-        notice = getattr(self, "question_notice", None)
+        notice = _kana_rt.question_notice(self)
         text = getattr(notice, "text", None)
         if isinstance(text, str) and KanaMemory.BUSY_SAVE_NOTICE in text:
             notice.text = text.replace("\n" + KanaMemory.BUSY_SAVE_NOTICE, "").replace(KanaMemory.BUSY_SAVE_NOTICE, "")
@@ -1621,7 +1548,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if question.kind in KANA_WORD_PRACTICE_KINDS | {"romaji_kana_full"}:
                 word_ans = state.get("word_answer", "")
                 _kana_rt.replace_session(self, word_answer=word_ans)
-                self.word_answer_label.text = ui.wrapped(word_ans or "＿", columns=18)
+                _kana_rt.set_word_answer_text(self, ui.wrapped(word_ans or "＿", columns=18))
                 if question.kind in WORD_PRACTICE_KINDS:
                     from .romaji_input_ui import restore_word_converter
                     restore_word_converter(self, state)
@@ -1636,19 +1563,17 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             elif question.kind == "kana_romaji":
                 romaji_ans = state.get("romaji_answer", "")
                 _kana_rt.replace_session(self, romaji_answer=romaji_ans)
-                self.romaji_input.value = romaji_ans
+                _kana_rt.romaji_input(self).value = romaji_ans
             elif question.kind in {"kana_handwriting", "romaji_handwriting"}:
-                self.strokes = state.get("strokes", [])
-                points = [point for stroke in self.strokes for point in stroke]
-                if points:
-                    # A reboot/import changes the monotonic clock epoch. Keep
-                    # stroke timing differences but allow new ink to follow it.
-                    offset = int(time.monotonic() * 1000) - 1 - max(point[2] for point in points)
-                    self.strokes = [[(x, y, timestamp + offset) for x,y,timestamp in stroke] for stroke in self.strokes]
-                self.ink_width, self.ink_height = state.get("ink_width", 360), state.get("ink_height", 210)
+                _ink_rt.restore_strokes(
+                    self,
+                    state.get("strokes", []),
+                    ink_width=state.get("ink_width", 360),
+                    ink_height=state.get("ink_height", 210),
+                )
                 self._redraw_ink()
             if _kana_rt.kana_evidence(self).answer_revealed:
-                self.question_notice.text = ("已查看答案或学习提示，本题不计入无提示回忆。"
+                _kana_rt.set_question_notice_text(self, "已查看答案或学习提示，本题不计入无提示回忆。"
                     if question.kind in WORD_PRACTICE_KINDS else "已查看答案或学习提示，本题仅安排再学一次。")
             if state.get("feedback_pending"):
                 _kana_rt.restore_feedback_evidence(
@@ -1679,163 +1604,51 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         await convert_legacy(self)
 
     async def delete_learning_data(self, widget=None, **kwargs):
-        origin = self.page
-        if (origin not in {"settings", "learning_data"} or getattr(self, "_deleting_learning_data", False)
-                or getattr(self, "_backup_busy", False)):
-            return
-        self._deleting_learning_data = True
-        token = self._page_token
-        try:
-            confirmed = await self.main_window.dialog(toga.ConfirmDialog("删除学习数据？",
+        await _views_rt.delete_learning_data(
+            self,
+            dialog_builder=lambda: toga.ConfirmDialog(
+                "删除学习数据？",
                 "将清空学习进度、答题记录、复习计划、未完成练习及暂停／暂缓标记。\n"
                 "练习设置、词库、语音与手写模型、备份文件会保留。\n"
-                "此操作无法撤销；需要保留记录，请先取消并导出学习备份。"))
-            if (not confirmed or self.page != origin or self._page_token != token
-                    or getattr(self, "_backup_busy", False)):
-                return
-            self.store.clear_learning_data()
-        except Exception as exc:
-            self.alert("未能删除学习数据：" + error_message(exc))
-            return
-        finally:
-            self._deleting_learning_data = False
-        # Invalidate retained exercise callbacks and views before another page
-        # can checkpoint or score the deleted batch back into the learner DB.
-        KanaMemory._cancel_practice_start(self)
-        self._ink_revision += 1
-        self._audio_serial += 1
-        self.platform.stop()
-        _kana_rt.clear_session(self)
-        self.strokes, self._active_stroke = [], None
-        self._preview_pending = None
-        self._practice_context = False
-        self.back_stack.pages.clear()
-        if origin == "learning_data":
-            self.show_learning_data()
-        else:
-            self.show_settings()
-        self.back_stack.pages.clear()
-        self.alert("学习数据已删除，可以重新开始学习。练习设置和已安装资源已保留。")
+                "此操作无法撤销；需要保留记录，请先取消并导出学习备份。",
+            ),
+            cancel_practice_start_fn=lambda: KanaMemory._cancel_practice_start(self),
+        )
 
     def model_label(self):
-        return {"ready": "已下载，可离线识别", "checking": "正在检查日语模型…", "not_downloaded": "尚未下载日语模型", "downloading": "正在下载日语模型…", "error": "模型尚未就绪", "unavailable": "请在安卓版本使用"}.get(self.model_state, self.model_state)
+        from .app_views import display as _views_display
+        return _views_display.model_label(self.model_state)
 
     def _services_summary(self):
-        return f"手写模型：{self.model_label()}\n日语语音：{'可用（合成音）' if self.platform.tts_ready else '尚未就绪'}"
+        from .app_views import display as _views_display
+        return _views_display.services_summary(self.model_state, bool(self.platform.tts_ready))
 
     def model_controls(self, compact=False):
-        children = [ui.label("手写模型：" + self.model_label(), size=12, color=GREEN, bold=True)]
-        if self.model_state == "ready" and compact:
-            return ui.col(*children)
-        if self.model_message:
-            children.append(ui.label(self.model_message, size=12, color=MUTED))
-        elif self.model_state == "not_downloaded":
-            children.append(ui.label("首次联网下载，完成后可离线识别。", size=12, color=MUTED))
-        elif self.model_state == "downloading":
-            children.append(ui.label("请保持联网；完成后会自动启用识别。", size=12, color=MUTED))
-        actions = []
-        if self.model_state not in {"ready", "unavailable"}:
-            title = {"downloading": "模型下载中…", "checking": "检查模型中…", "error": "重试下载日语模型"}.get(self.model_state, "下载日语手写模型")
-            download = ui.button(title, self.download_model, primary=True)
-            download.enabled = self.model_state not in {"downloading", "checking"}
-            actions.append(download)
-        if self.model_state not in {"downloading", "checking", "unavailable"}:
-            actions.append(ui.button("重新检查模型", self.check_model))
-        # Full-width buttons keep the download action readable on narrow phones.
-        return ui.col(*children, *actions, margin_bottom=4)
+        return _views_rt.build_model_controls(self, compact=compact)
 
     def refresh_model_ui(self):
-        if self.page == "settings":
-            self.model_panel.clear()
-            self.model_panel.add(self.model_controls())
-        elif self.page in INK_PAGES:
-            self.ink_model_panel.clear()
-            self.ink_model_panel.add(self.model_controls(compact=True))
-            KanaMemory._refresh_ink_action(self)
-        elif self.page == "practice_setup":
-            self.refresh_practice_setup()
+        _views_rt.refresh_model_ui(
+            self,
+            ink_pages=INK_PAGES,
+            refresh_ink_action_fn=lambda: KanaMemory._refresh_ink_action(self),
+        )
 
     async def check_model(self, widget=None, **kwargs):
-        if self._model_downloading or self._model_checking:
-            return
-        self._model_checking = True
-        self._model_request += 1
-        request = self._model_request
-        self.model_state, self.model_message = "checking", ""
-        self.refresh_model_ui()
-        try:
-            state = await self.platform.model_status()
-            if request == self._model_request:
-                self.model_state = state
-        except asyncio.CancelledError:
-            if request == self._model_request:
-                self.model_state, self.model_message = "error", "检查已中断，请重新检查模型。"
-            raise
-        except Exception as exc:
-            if request == self._model_request:
-                self.model_state, self.model_message = "error", error_message(exc)
-        finally:
-            self._model_checking = False
-            self.refresh_model_ui()
+        await _views_rt.check_model(self)
 
     @page_view()
     def show_kana(self, widget=None, **kwargs):
-        choices = ["全部", "基础假名（含浊音、半浊音）"] + [title for category, title in CATEGORY_LABELS.items()
-            if category not in {"basic", "dakuten", "handakuten"}]
-        self.kana_filter = ui.selection(items=choices, on_change=self.refresh_kana, style=Pack(margin_bottom=12))
-        self.kana_grid = ui.col()
-        large_table = ui.font_scale() > 1.2
-        table = (toga.ScrollContainer(content=self.kana_grid, horizontal=True, style=Pack(flex=1))
-                 if large_table else self.kana_grid)
-        guidance = [ui.label("可横向滑动表格", size=12, color=MUTED)] if large_table else [
-                    ui.label("横向为元音，纵向按辅音行排列。点按字形查看详情。", size=12, color=MUTED),
-                    ui.label("行名沿用五十音分组；し、ち、つ等以格内罗马音为准。", size=12, color=MUTED)]
-        self.screen("kana", "假名表", self.kana_filter, *guidance,
-                    ui.button("历史字音资料目录", self.open_character_catalog), table, scroll=not large_table)
+        handles = _views_rt.build_kana_page(self, large_table=ui.font_scale() > 1.2)
+        self.screen("kana", "假名表", *handles.children, scroll=handles.scroll)
         self.refresh_kana()
 
     def refresh_kana(self, widget=None, **kwargs):
-        if not hasattr(self, "kana_grid"):
-            return
-        category = next((k for k, v in CATEGORY_LABELS.items() if v == self.kana_filter.value), None)
-        items = self.repo.kana_list(category=category)
-        if self.kana_filter.value == "基础假名（含浊音、半浊音）":
-            items = [item for item in items if item["category"] in {"basic", "dakuten", "handakuten"}]
-        grid = self.kana_grid
-        grid.clear()
-        task = getattr(grid, "_kana_render_task", None)
-        if task:
-            task.cancel()
-        rows = KanaMemory._kana_table_rows(self, items)
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if current_platform != "android" or loop is None:
-            grid.add(*rows)
-            return
-        status = ui.label("正在展开全部假名…", size=12, color=MUTED)
-        grid.add(status)
-
-        async def render():
-            children = []
-            # Let the new page paint, then yield between native row builds.
-            # Everything expands automatically, without a pagination control.
-            await asyncio.sleep(0.02)
-            try:
-                for child in rows:
-                    children.append(child)
-                    await asyncio.sleep(0)
-                grid.clear()
-                grid.add(*children)
-            except asyncio.CancelledError:
-                return
-        task = loop.create_task(render())
-        grid._kana_render_task = task
-        if not hasattr(self, "_kana_render_tasks"):
-            self._kana_render_tasks = set()
-        self._kana_render_tasks.add(task)
-        task.add_done_callback(self._kana_render_tasks.discard)
+        _views_rt.refresh_kana(
+            self,
+            is_android=current_platform == "android",
+            table_rows_fn=lambda items: KanaMemory._kana_table_rows(self, items),
+            status_label_fn=lambda: ui.label("正在展开全部假名…", size=12, color=MUTED),
+        )
 
     def _kana_table_rows(self, items):
         # Reserve a narrow row-name gutter and five equal vowel columns. Compact
@@ -1988,53 +1801,29 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     @page_view()
     def show_words(self, widget=None, **kwargs):
-        self.word_offset = 0
-        self.word_query = toga.TextInput(placeholder="汉字、假名、罗马音或释义", style=Pack(flex=1, margin_right=6))
-        self.word_collection = ui.selection(items=["全部词汇", "基础听词", "英语借词候选", "核心词候选", "日常补充"], on_change=self.reset_words, style=Pack(margin_bottom=8))
-        self.word_results = ui.col()
-        self.word_page_label = ui.label("", color=MUTED, size=12)
-        self.word_help = ui.col()
-        self.word_previous_button = ui.button("上一页", lambda w, **kw: self.page_words(-1), flex=1, margin_right=6)
-        self.word_next_button = ui.button("下一页", lambda w, **kw: self.page_words(1), flex=1)
-        self.screen("words", "词库与例句", ui.button("单词拼写", self.show_word_drill_setup, primary=True), ui.row(self.word_query, ui.button("搜索", self.reset_words, width=68)), self.word_collection,
-                    ui.button("搜索与资料说明", self.toggle_word_help), self.word_help, self.word_page_label, self.word_results,
-                    ui.row(self.word_previous_button, self.word_next_button))
+        handles = _views_rt.build_words_page(self)
+        self.screen("words", "词库与例句", *handles.children)
         self.refresh_words()
 
     def toggle_word_help(self, widget=None, **kwargs):
-        if self.word_help.children:
-            self.word_help.clear()
-        else:
-            self.word_help.add(self.note("可搜索不同写法、读音及罗马音。点假名或词条先看摘要，再选择详情。基础词的主要读音经 AI 辅助核对；其他词汇和词源、音译、例句保留审核状态。"))
+        _views_rt.toggle_word_help(self)
 
     def reset_words(self, widget=None, **kwargs):
-        if not hasattr(self, "word_results"):
-            return
-        self.word_offset = 0
-        self.refresh_words()
+        _views_rt.reset_words(self)
 
     def page_words(self, direction):
-        if direction > 0 and not self.word_has_next:
-            return
-        self.word_offset = max(0, self.word_offset + 30 * direction)
-        self.refresh_words()
+        _views_rt.page_words(self, direction)
 
     def refresh_words(self):
-        collection = {"英语借词候选": "english_loanwords", "核心词候选": "japanese_core", "基础听词": "foundation_listening", "日常补充": "everyday_supplement"}.get(self.word_collection.value)
-        result = self.repo.word_list_page(self.word_query.value or "", limit=30, offset=self.word_offset, collection=collection)
-        self.current_words, self.word_has_next = result["words"], result["has_next"]
-        self.word_previous_button.enabled = self.word_offset > 0
-        self.word_next_button.enabled = self.word_has_next
-        # Build detached cards before updating the live container. Toga refreshes
-        # the entire layout on every add(); one add avoids repeatedly measuring
-        # all preceding pitch cells for every word on this page.
-        cards = [ui.col(self.word_link(word), self.content_label(short(word.get("gloss", ""), 120),
-                     size=12, color=MUTED), margin_bottom=6) for word in self.current_words]
-        if not cards:
-            cards = [ui.label("没有找到对应词条。可试试其他写法、假名、罗马音或释义。")]
-        self.word_results.clear()
-        self.word_page_label.text = f"第 {self.word_offset // 30 + 1} 页 · 本页 {len(self.current_words)} 词"
-        self.word_results.add(*cards)
+        _views_rt.refresh_words(
+            self,
+            card_builder=lambda word: ui.col(
+                self.word_link(word),
+                self.content_label(short(word.get("gloss", ""), 120), size=12, color=MUTED),
+                margin_bottom=6,
+            ),
+            empty_label_fn=lambda: ui.label("没有找到对应词条。可试试其他写法、假名、罗马音或释义。"),
+        )
 
     @page_view(detail=True)
     def show_word_detail(self, word_id):
@@ -2256,84 +2045,22 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     @page_view()
     def show_settings(self, widget=None, **kwargs):
-        self.model_panel = ui.col(self.model_controls())
-        self.settings_message = ui.label(self.service_message, size=12, color=MUTED)
         pitch = KanaMemory._pitch_preferences(self)
-        self.pitch_contour_switch = ui.switch("高低线（- 高 / _ 低）", value=pitch["contour"],
-            on_change=lambda w, **kw: KanaMemory.change_pitch_display(self, w))
-        self.pitch_number_switch = ui.switch("数字调号", value=pitch["number"],
-            on_change=lambda w, **kw: KanaMemory.change_pitch_display(self, w))
-        self.screen("settings", "模型、语音与资料",
-                    self.heading("单词音高标注"), self.pitch_contour_switch, self.pitch_number_switch,
-                    self.note("两种标注可同时显示。- 表示高音，_ 表示低音；0 为无下降，n 为第 n 拍后下降。只标词典读法；不要求在答案中输入。"),
-                    self.heading("离线手写识别"), self.model_panel,
-                    self.note("只处理笔迹；笔顺和美观评分不在本版范围。"),
-                    ui.button("自由试写识别", self.show_free_ink),
-                    self.heading("日语合成语音"), self.settings_message,
-                    self.note("日语声音与手写模型需要分别下载。首次联网安装系统日语音包后，可离线朗读假名、单词和例句。"),
-                    ui.button("安装日语语音数据", self.install_tts_data, primary=True),
-                    self.note("在打开的语音页面选择日语／日本語并下载。若进入系统设置，请点首选语音引擎旁的齿轮 → 安装语音数据。完成后返回这里，重新检查并试播。"),
-                    ui.row(ui.button("重新检查声音", self.refresh_services, flex=1, margin_right=6), ui.button("系统语音设置", self.open_tts_settings, flex=1)),
-                    self.mixed_label("试播内容：", ContentText("こんにちは")), ui.button("试播日语", lambda w, **kw: self.speak_text("こんにちは")),
-                    self.heading("普通话与香港粤语合成"),
-                    *[self.entry_card(ui.label(title, size=17, bold=True),
-                        ui.label(self.platform.chinese_voice_status(language)["detail"], size=13, color=MUTED),
-                        ui.button("试播 · " + title, lambda w, lang=language, **kw: self.speak_chinese("你好", lang)), index=index)
-                      for index, (language, title) in enumerate((("cmn", "普通话"), ("yue", "香港粤语")))],
-                    self.note("字源及汉字详情中可按字朗读。系统自动选择多音字读法，声音数据由手机语音引擎管理。"),
-                    ui.button("安装中文语音数据", self.install_tts_data, primary=True),
-                    self.note("选择中文（中国）／Chinese (China)、粤语（香港）／Cantonese (Hong Kong) 下载；完成后返回并重新检查。"),
-                    ui.button("重新检查语音包", self.refresh_services),
-                    self.heading("数据与学习记录"), self.note("学习记录与词库分开保存。练习设置和未完成练习自动保留；未完成听写的笔迹仅保留在本机进度及手动备份中。"),
-                    ui.button("导出学习备份", self.export_learning_backup), ui.button("从文件恢复学习备份", self.import_learning_backup),
-                    ui.button("转换旧版学习记录", self.convert_legacy_learning_records),
-                    ui.button("导出恢复前备份", self.export_previous_backup),
-                    ui.button("删除学习数据", self.delete_learning_data, color="#A62A37"),
-                    ui.button("查看内容与许可说明", self.show_notices), ui.label(f"KanaMemory {VERSION} · {BUILD_DATE}", size=12, color=MUTED))
+        handles = _views_rt.build_settings_page(
+            self,
+            pitch=pitch,
+            version=VERSION,
+            build_date=BUILD_DATE,
+            sample_label_widget=self.mixed_label("试播内容：", ContentText("こんにちは")),
+            on_pitch_change=lambda w, **kw: KanaMemory.change_pitch_display(self, w),
+        )
+        self.screen("settings", "模型、语音与资料", *handles.children)
 
     async def refresh_services(self, widget=None, **kwargs):
-        self.service_message = "正在检查…"
-        if hasattr(self, "settings_message"):
-            self.settings_message.text = self.service_message
-        try:
-            await self.platform.prepare_tts()
-            self.service_message = self.platform.tts_detail
-        except Exception as exc:
-            self.service_message = "声音检查失败：" + str(exc)
-        if self.page == "settings":
-            self.show_settings()
-        elif self.page == "practice_setup":
-            self.refresh_practice_setup()
-        elif self.page in INK_PAGES:
-            self.refresh_model_ui()
+        await _views_rt.refresh_services(self, ink_pages=INK_PAGES)
 
     async def download_model(self, widget=None, **kwargs):
-        if self._model_downloading or self.model_state in {"ready", "unavailable"}:
-            return
-        self._model_downloading = True
-        self._model_request += 1  # A previous startup/status check must not overwrite this download.
-        self.model_state, self.model_message = "downloading", ""
-        self.refresh_model_ui()
-        try:
-            await self.platform.download_model()
-            self.model_message = "下载已完成，正在核验模型…"
-            self.refresh_model_ui()
-            self.model_state = await self.platform.model_status()
-            if self.model_state != "ready":
-                self.model_state = "error"
-                self.model_message = "模型尚未确认就绪，请重新检查；仍未就绪可重试下载。"
-            else:
-                self.model_message = ""
-        except asyncio.CancelledError:
-            self.model_state = "error"
-            self.model_message = "等待已中断，下载可能仍在继续；请重新检查模型。"
-            raise
-        except Exception as exc:
-            self.model_state = "error"
-            self.model_message = error_message(exc)
-        finally:
-            self._model_downloading = False
-            self.refresh_model_ui()
+        await _views_rt.download_model(self)
 
     def install_tts_data(self, widget=None, **kwargs):
         try:
@@ -2350,48 +2077,28 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     @page_view()
     def show_notices(self, widget=None, page=0, **kwargs):
         notice_path = Path(__file__).parent / "resources" / "NOTICE.txt"
-        text = notice_path.read_text(encoding="utf-8") if notice_path.exists() else "来源和许可逐条保留在内容数据库中。"
-        pages = max(1, (len(text) + 4999) // 5000)
-        page = max(0, min(page, pages - 1))
-        controls = []
-        if page:
-            controls.append(ui.button("上一页", lambda w, **kw: self.show_notices(page=page-1)))
-        if page + 1 < pages:
-            controls.append(ui.button("下一页", lambda w, **kw: self.show_notices(page=page+1)))
-        self.screen("notices", "来源与内容说明", ui.label(f"第 {page+1} / {pages} 页"), ui.label(text[page*5000:(page+1)*5000], size=12), *controls)
+        raw = notice_path.read_text(encoding="utf-8") if notice_path.exists() else "来源和许可逐条保留在内容数据库中。"
+        children = _views_rt.build_notices_page(self, raw, page)
+        self.screen("notices", "来源与内容说明", *children)
 
     @page_view()
     def show_progress(self, widget=None, **kwargs):
         """学习记录 (design 02): 时间与进度 and the course records button (with a course store), then the
         kana figures, then the recent kana reviews; texts from home_counts."""
-        stats, h = self.store.stats(), home_counts
-        children = []
-        if getattr(self, "learning_store", None) is not None:
-            # Design 12 UI4: "时间与进度", under every orientation; its 课程复习 line has the course due count.
-            children += [*StudyPathRuntimeMixin.progress_rows(self, StudyPathRuntimeMixin.record_course_due(self)),
-                         self.heading(h.RECORDS_COURSE_HEADING), ui.button(h.RECORDS_COURSE_BUTTON, self.show_learning_records)]
-        records = [event for event in self.store.review_history(limit=20, newest_first=True, include_states=False)
-                   if event["skill"] not in WORD_PRACTICE_KINDS]
-        children += [self.heading(h.RECORDS_KANA_HEADING), ui.label(h.kana_record_lines(stats), size=18, bold=True), self.note("假名按题型和字形保留记忆记录；单词用于练习其中的假名。识别失败、语音失败和未提交的题目不记作遗忘。"), ui.button("管理记忆卡片", self.show_cards), self.heading(h.RECORDS_KANA_RECENT_HEADING)]
-        for event in records:
-            skill = next((title for title, value in PRACTICE_KINDS.items() if value == event["skill"]), event["skill"])
-            item = self.repo.get_word(event["content_id"]) if event["skill"] in WORD_PRACTICE_KINDS else self.repo.get_kana(event["content_id"])
-            title = (item.get("form") or item.get(event["script"]) or event["content_id"]) if item else event["content_id"]
-            rating = {1: "再学一次", 2: "有些困难", 3: "记住了", 4: "很轻松"}.get(event["rating"], "")
-            when = app_clock.localize(datetime.fromisoformat(event["occurred_at_utc"])).strftime("%m-%d %H:%M")
-            children.append(self.mixed_label(ContentText(title), f" · {skill}\n{rating} · {when}", size=14))
-        if not records:
-            children.append(ui.label(h.RECORDS_KANA_EMPTY))
-        self.screen("progress", h.RECORDS_TITLE, *children)
+        rows = (
+            list(StudyPathRuntimeMixin.progress_rows(self, StudyPathRuntimeMixin.record_course_due(self)))
+            if getattr(self, "learning_store", None) is not None
+            else []
+        )
+        children = _views_rt.build_progress_page(
+            self,
+            progress_rows=rows,
+            event_row_builder=lambda title, meta: self.mixed_label(ContentText(title), meta, size=14),
+        )
+        self.screen("progress", home_counts.RECORDS_TITLE, *children)
 
     def _activate_practice_lane(self, lane):
-        if getattr(self.store, "practice_lane", "main") == lane:
-            return True
-        # Save the old page before switching which checkpoint is visible.
-        if self._checkpoint() is False:
-            return False
-        self.store.practice_lane = lane
-        return True
+        return _setup_rt.activate_practice_lane(self, lane)
 
     def _word_drill_kinds(self):
         return _kana_rt.word_drill_kinds(self)
@@ -2413,84 +2120,41 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def show_word_drill_setup(self, widget=None, **kwargs):
         if KanaMemory._activate_practice_lane(self, "word_romaji") is False:
             return
-        preferences = self.store.get_setting("word_drill_preferences", {})
-        preferences = preferences if isinstance(preferences, dict) else {}
-        self.word_drill_count_input = toga.TextInput(value=str(preferences.get("count", "10")),
-            placeholder="本组单词数", style=Pack(margin_bottom=8))
-        if current_platform == "android":
-            self.word_drill_count_input._impl.native.setInputType(2)
-        def picker(mapping, key):
-            value = preferences.get(key)
-            return ui.selection(items=list(mapping), value=value if value in mapping else next(iter(mapping)),
-                             style=Pack(margin_bottom=8))
-        self.word_drill_direction_picker = picker(WORD_DRILL_DIRECTIONS, "direction")
-        self.word_drill_script_picker = picker(WORD_DRILL_SCRIPTS, "script")
-        self.word_drill_collection_picker = picker(WORD_ROMAJI_COLLECTIONS, "collection")
-        self.word_drill_keyboard_picker = picker(WORD_TABLES, "keyboard")
-        self.word_drill_summary = ui.label("", size=13, color=MUTED)
-        self.word_drill_start_button = ui.button("开始拼写", self.start_word_drill, primary=True)
-        self.word_drill_resume_button = ui.button("继续单词拼写", self.resume_word_drill, primary=True)
-        self.word_drill_resume_slot = ui.col()
-        self.word_drill_keyboard_slot = ui.col()
-        self.screen("word_drill_setup", "单词拼写",
-            self.word_drill_resume_slot,
-            self.note("用单词双向练习假名，以较低权重调整相关假名的复习间隔。单词不单独记忆。"),
-            ui.label("练习方向", bold=True), self.word_drill_direction_picker,
-            ui.label("词汇范围", bold=True), self.word_drill_collection_picker,
-            ui.label("假名字形", bold=True), self.word_drill_script_picker,
-            self.word_drill_keyboard_slot,
-            ui.label("本组单词数", bold=True), self.word_drill_count_input,
-            self.word_drill_summary, self.word_drill_start_button,
-            ui.label("使用完整词库的主要读音；字源、词义等资料的审核状态可在词条详情查看。", size=12, color=MUTED))
-        for control in (self.word_drill_direction_picker, self.word_drill_script_picker,
-                        self.word_drill_collection_picker, self.word_drill_keyboard_picker):
+        handles = _setup_rt.build_word_drill_page(
+            self,
+            is_android=current_platform == "android",
+            on_start=self.start_word_drill,
+            on_resume=self.resume_word_drill,
+        )
+        binding = handles.binding
+        self.screen("word_drill_setup", "单词拼写", *handles.children)
+        for control in (
+            binding.direction_picker,
+            binding.script_picker,
+            binding.collection_picker,
+            binding.keyboard_picker,
+        ):
             control.on_change = self.refresh_word_drill_setup
         # Typing the count saves preferences once per pause, not per keystroke.
-        KanaMemory._debounce_text_input(self, self.word_drill_count_input, "word_drill_setup",
-                                        self.refresh_word_drill_setup, status="word_drill_summary")
+        KanaMemory._debounce_text_input(
+            self,
+            binding.count_input,
+            "word_drill_setup",
+            self.refresh_word_drill_setup,
+            status=lambda: _setup_rt.word_drill_summary_label(self),
+        )
         self.refresh_word_drill_setup()
 
     def _word_drill_config(self):
-        return dict(limit=practice_number(self.word_drill_count_input.value, "单词数"),
-                    script=WORD_DRILL_SCRIPTS[self.word_drill_script_picker.value],
-                    word_collection=WORD_ROMAJI_COLLECTIONS[self.word_drill_collection_picker.value],
-                    word_table=WORD_TABLES[self.word_drill_keyboard_picker.value],
-                    word_direction=WORD_DRILL_DIRECTIONS[self.word_drill_direction_picker.value])
+        return _setup_rt.word_drill_config(self)
 
     def refresh_word_drill_setup(self, widget=None, **kwargs):
-        if self.page != "word_drill_setup":
-            return
-        self.store.set_setting("word_drill_preferences", dict(count=self.word_drill_count_input.value,
-            script=self.word_drill_script_picker.value, collection=self.word_drill_collection_picker.value,
-            keyboard=self.word_drill_keyboard_picker.value, direction=self.word_drill_direction_picker.value))
-        if self.word_drill_direction_picker.value == "假名 → 选罗马音":
-            self.word_drill_keyboard_slot.clear()
-        elif not self.word_drill_keyboard_slot.children:
-            self.word_drill_keyboard_slot.add(ui.label("假名键盘", bold=True), self.word_drill_keyboard_picker)
-        # Only the remaining tail is inspected: build those questions alone.
-        pending = self.store.load_session_progress(lane="word_romaji", lazy_questions=True)
-        self.word_drill_resume_slot.clear()
-        count = KanaMemory._word_drill_remaining(self, pending)
-        needs_update = KanaMemory._word_drill_needs_update(self, pending)
-        if count or needs_update:
-            self.word_drill_resume_button.text = f"继续单词拼写 · 剩 {count} 词" if count else '更新待练单词'
-            self.word_drill_resume_slot.add(self.word_drill_resume_button)
-        self.word_drill_start_button.text = "追加一组单词" if count or needs_update else "开始拼写"
-        try:
-            config = KanaMemory._word_drill_config(self)
-            key = (config["script"], config["word_collection"], config["word_direction"])
-            cache = getattr(self, "_word_drill_pool_cache", {})
-            if key not in cache:
-                cache[key] = word_romaji_pool_counts(self.repo, script=config["script"],
-                    word_collection=config["word_collection"], word_direction=config["word_direction"])
-                self._word_drill_pool_cache = cache
-            counts = cache[key]
-            self.word_drill_summary.text = (f"范围内 {counts['word_count']} 个词条，{counts['question_count']} 种拼写。"
-                f"本次最多加入 {min(config['limit'], counts['question_count'])} 词；同组相同拼写只出一次，跳过待做词。")
-            self.word_drill_start_button.enabled = counts["question_count"] > 0 and not getattr(self, "_starting_practice", False)
-        except (ValueError, TypeError, KeyError) as exc:
-            self.word_drill_summary.text = str(exc)
-            self.word_drill_start_button.enabled = False
+        _setup_rt.refresh_word_drill_setup(
+            self,
+            remaining_fn=lambda pending: KanaMemory._word_drill_remaining(self, pending),
+            needs_update_fn=lambda pending: KanaMemory._word_drill_needs_update(self, pending),
+            config_fn=lambda: KanaMemory._word_drill_config(self),
+        )
 
     def resume_word_drill(self, widget=None, **kwargs):
         if KanaMemory._activate_practice_lane(self, "word_romaji") is not False:
@@ -2506,164 +2170,53 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.resume_practice()
 
     async def start_word_drill(self, widget=None, **kwargs):
-        if getattr(self, "_starting_practice", False) or self.page != "word_drill_setup":
-            return
-        try:
-            config = KanaMemory._word_drill_config(self)
-        except (ValueError, TypeError, KeyError) as exc:
-            self.alert(str(exc))
-            return
-        self._starting_practice = True
-        token, start_token = self._page_token, object()
-        self._practice_start_token = start_token
-        self._practice_start_task = asyncio.current_task()
-        self.word_drill_start_button.enabled = False
-        self.word_drill_start_button.text = "正在准备…"
-        try:
-            if KanaMemory._activate_practice_lane(self, "word_romaji") is False:
-                return
-            if KanaMemory._reconcile_practice_kinds(self) is False:
-                return
-            pending = self.store.load_session_progress()
-            session_id = pending["session_id"] if pending else None
-            append_token = self.store.session_append_token(session_id) if session_id else None
-            seed = secrets.randbits(32)
-            options = dict(config, seed=seed)
-            prepared = None
-            if isinstance(self.repo, ContentRepository) and isinstance(self.store, StudyStore):
-                revision = study_revision(self.store)
-                questions, prepared = await build_in_background(self.repo, self.store, build_word_romaji_drill, options)
-                if (self.page != "word_drill_setup" or self._page_token != token
-                        or getattr(self, "_leave_confirmation_active", False)
-                        or KanaMemory._word_drill_config(self) != config
-                        or revision != study_revision(self.store)):
-                    return
-            else:
-                questions = build_word_romaji_drill(self.repo, self.store, **options)
-            if not questions:
-                self.alert("当前范围的拼写已在本组中。可继续原练习，或调整词汇范围。")
-                return
-            if session_id:
-                if prepared is not None:
-                    self.store.append_prepared_session(session_id, prepared, expected_token=append_token)
-                else:
-                    self.store.append_session(session_id, questions, seed=seed, expected_token=append_token)
-                self.back_stack.discard(PRACTICE_PAGES)
-                from .practice_round import restart
-                restart(self.store)
-                self.resume_practice(preserve_audio=True)
-            else:
-                new_sid = (self.store.start_prepared_session(prepared) if prepared is not None
-                           else self.store.start_session(questions, seed=seed))
-                from .practice_round import restart
-                restart(self.store)
-                _kana_rt.start_new_session(
-                    self, session_id=new_sid, questions=questions, script=questions[0].script,
-                    research_enabled=True, use_full_keyboard=config["word_table"] == "full",
-                )
-                self.back_stack.discard(PRACTICE_PAGES)
-                self.show_question()
-        except Exception as exc:
-            if self.page == "word_drill_setup" and self._page_token == token:
-                self.alert("无法准备单词拼写：" + error_message(exc))
-        finally:
-            if getattr(self, "_practice_start_token", None) is start_token:
-                self._starting_practice = False
-                self._practice_start_task = None
-                if self.page == "word_drill_setup":
-                    self.refresh_word_drill_setup()
+        await _setup_rt.start_word_drill(
+            self,
+            config_fn=lambda: KanaMemory._word_drill_config(self),
+            activate_lane_fn=lambda lane: KanaMemory._activate_practice_lane(self, lane),
+            reconcile_fn=lambda: KanaMemory._reconcile_practice_kinds(self),
+            build_word_romaji_drill_fn=build_word_romaji_drill,
+            build_in_background_fn=build_in_background,
+            study_revision_fn=study_revision,
+            randbits_fn=secrets.randbits,
+            practice_pages=PRACTICE_PAGES,
+        )
 
     @page_view()
     def show_practice_setup(self, widget=None, *, temporary_preferences=None, **kwargs):
         if KanaMemory._activate_practice_lane(self, "main") is False:
             return
-        preferences = temporary_preferences if temporary_preferences is not None else getattr(self, "_practice_preferences", {
-            "kind": "综合自适应练习", "script": "平假名与片假名（逐题分开）",
-            "word_table": "部分假名（较容易）", "research": False,
-        })
-        # Shortcut filters belong to this retained form, not the learner's
-        # ordinary preferences. Background refreshes and Back restore the same
-        # context, while opening the normal setup starts from saved preferences.
-        self._practice_setup_temporary = temporary_preferences is not None
-        self._practice_setup_preferences = dict(preferences)
-        self._scope_inventory_cache = {}
-        selected_scopes = preferences.get("scopes", DEFAULT_PRACTICE_SCOPES)
-        # Install callbacks only once every control belongs to the new view.
-        self.kind_picker = ui.selection(items=list(PRACTICE_KINDS), value=preferences["kind"], style=Pack(margin_bottom=8))
-        self.mixed_kind_switches = {kind: ui.switch(title,
-            value=kind in preferences.get("mixed_kinds", DEFAULT_MIXED_KINDS), style=Pack(margin_bottom=6))
-            for title, kind in PRACTICE_KINDS.items() if kind not in MIXED_PRACTICE_KINDS}
-        self.practice_kinds_slot = ui.col()
-        self.practice_mode_hint = ui.col()
-        self.script_picker = ui.selection(items=list(PRACTICE_SCRIPTS), value=preferences["script"], style=Pack(margin_bottom=8))
-        self.word_table_picker = ui.selection(items=list(WORD_TABLES), value=preferences["word_table"], style=Pack(margin_bottom=8))
-        self.practice_word_collection_picker = ui.selection(items=list(PRACTICE_WORD_COLLECTIONS), value=preferences.get("word_collection", "全部可用词汇"), style=Pack(margin_bottom=8))
-        self.research_switch = ui.switch("使用待审核词汇", value=preferences["research"], style=Pack(margin_bottom=0))
-        self.scope_switches = {
-            title: ui.switch(title, value=title in selected_scopes, style=Pack(margin_bottom=6))
-            for title in PRACTICE_SCOPES
-        }
-        self.count_picker = ui.selection(items=list(PRACTICE_COUNTS), value=preferences.get("count", "10 项"), style=Pack(margin_bottom=8))
-        self.batch_picker = ui.selection(items=list(PRACTICE_BATCHES), value=preferences.get("batch", next(iter(PRACTICE_BATCHES))), style=Pack(margin_bottom=8))
-        self.batch_hint = ui.label("", size=12, color=MUTED)
-        self.custom_count_input = toga.TextInput(value=preferences.get("custom_count", "10"), placeholder="输入本批数量", style=Pack(margin_bottom=8))
-        self.rounds_input = toga.TextInput(value=preferences.get("rounds", "1"), placeholder="每种题型练习几轮", style=Pack(margin_bottom=8))
-        self.schedule_picker = ui.selection(items=list(PRACTICE_SCHEDULES), value=preferences.get("schedule", "间隔复习"), style=Pack(margin_bottom=8))
-        self.schedule_hint = ui.label("", size=12, color=MUTED)
-        self.rounds_slot = ui.col()
-        self.custom_count_slot = ui.col()
-        if current_platform == "android":
-            self.custom_count_input._impl.native.setInputType(2)
-            self.rounds_input._impl.native.setInputType(2)
-        self.practice_scope_hint = ui.label("", size=12, color=MUTED, margin_bottom=0)
-        self.scope_inventory_labels = {title: ui.label("", size=12, color=MUTED, margin_bottom=0)
-                                       for title in PRACTICE_SCOPES}
-        scope_rows = [ui.col(self.scope_switches[title], self.scope_inventory_labels[title],
-                          padding=8, margin_bottom=6,
-                          background_color=ENTRY_BACKGROUNDS[index % len(ENTRY_BACKGROUNDS)])
-                      for index, title in enumerate(PRACTICE_SCOPES)]
-        self.practice_scope_card = self.entry_card(
-            ui.label("3 · 假名范围（可多选）", size=15, bold=True), *scope_rows,
-            ui.label("按当前字形统计作答记录；两种字形同时选时，同一假名只计一项。已加入的内容不会重复抽取。",
-                  size=12, color=MUTED), self.practice_scope_hint, index=2)
-        self.practice_scope_slot = ui.col()
-        self.practice_description = ui.label("", size=12, color=MUTED, margin_bottom=0)
-        self.practice_script_label = ui.label("", size=15, bold=True)
-        self.practice_script_hint = ui.label("", size=12, color=MUTED, margin_bottom=0)
-        self.practice_word_card = self.entry_card(
-            ui.label("3 · 词汇组与作答范围", size=15, bold=True), self.practice_word_collection_picker,
-            ui.label("答题时提供的假名", size=13, bold=True), self.word_table_picker,
-            ui.label("部分：答案所需假名与干扰项。\n完整：从整张假名表中查找。", size=12, color=MUTED),
-            ui.label("默认使用基础读音核对清单（AI 辅助核对）。\n开启下方选项可扩展到其他待审核词汇。", size=12, color=MUTED),
-            self.research_switch, index=2)
-        self.practice_word_slot = ui.col()
-        self.practice_services = ui.col()
-        self.practice_start_button = ui.button("开始练习", self.start_practice, primary=True)
-        self.practice_replace_slot = ui.col()
-        self.practice_count_summary = ui.label("", size=13, color=GREEN, bold=True)
-        self.practice_count_caption = ui.label("本批记忆个数", size=13, bold=True)
-        self.practice_count_hint = ui.label("记忆个数按不同假名计算，题目可以更多；每日不限新增。", size=12, color=MUTED, margin_bottom=0)
-        self.screen("practice_setup", "选择练习",
-                    self.practice_start_button, self.practice_replace_slot,
-                    self.practice_count_summary, self.practice_services,
-                    *([self.note("这些设置仅用于本次到期复习；日常练习方式保持不变。")] if self._practice_setup_temporary else []),
-                    self.entry_card(ui.label("1 · 练习方式", size=15, bold=True), self.kind_picker, self.practice_description, self.practice_mode_hint, self.practice_kinds_slot,
-                                    # Design 12 D2: the kana depth preset, on the orientation screen.
-                                    *([] if self._practice_setup_temporary else
-                                      [ui.button(KANA_DEPTH_BUTTON, lambda w: self.show_study_orientation(w), compact=True)])),
-                    self.entry_card(self.practice_script_label, self.script_picker, self.practice_script_hint, index=1),
-                    self.practice_scope_slot, self.practice_word_slot,
-                    self.entry_card(ui.label("4 · 本批内容与数量", size=15, bold=True), self.schedule_picker, self.schedule_hint, self.batch_picker, self.batch_hint,
-                                    self.practice_count_caption, self.count_picker, self.custom_count_slot,
-                                    self.rounds_slot,
-                                    self.practice_count_hint, index=0))
-        for control in (self.kind_picker, self.script_picker, self.word_table_picker, self.practice_word_collection_picker,
-                        self.research_switch, self.count_picker, self.batch_picker, self.schedule_picker,
-                        *self.mixed_kind_switches.values(), *self.scope_switches.values()):
+        handles = _setup_rt.build_practice_setup_page(
+            self,
+            temporary_preferences=temporary_preferences,
+            is_android=current_platform == "android",
+            kana_depth_button=KANA_DEPTH_BUTTON,
+            on_start=self.start_practice,
+            on_orientation=lambda w: self.show_study_orientation(w),
+        )
+        binding = handles.binding
+        self.screen("practice_setup", "选择练习", *handles.children)
+        for control in (
+            binding.kind_picker,
+            binding.script_picker,
+            binding.word_table_picker,
+            binding.practice_word_collection_picker,
+            binding.research_switch,
+            binding.count_picker,
+            binding.batch_picker,
+            binding.schedule_picker,
+            *binding.mixed_kind_switches.values(),
+            *binding.scope_switches.values(),
+        ):
             control.on_change = self.refresh_practice_setup
-        for control in (self.custom_count_input, self.rounds_input):
-            KanaMemory._debounce_text_input(self, control, "practice_setup", self.refresh_practice_setup,
-                                            status="practice_count_summary")
+        for control in (binding.custom_count_input, binding.rounds_input):
+            KanaMemory._debounce_text_input(
+                self,
+                control,
+                "practice_setup",
+                self.refresh_practice_setup,
+                status=lambda: _setup_rt.practice_count_summary_label(self),
+            )
         self.refresh_practice_setup()
 
     TEXT_INPUT_DELAY = 0.3
@@ -2679,7 +2232,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         the page changes; a pending card search is simply dropped there.
         """
         def flush(widget=None, **kwargs):
-            draft = getattr(self, "_text_input_draft", None)
+            draft = _kana_rt.peek_text_input_draft(self)
             if draft is not None:
                 draft.flush_now()
             if self.page == page:
@@ -2700,13 +2253,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return flush
 
     def _text_input_debouncer(self):
-        draft = getattr(self, "_text_input_draft", None)
+        draft = _kana_rt.peek_text_input_draft(self)
         if draft is None:
             loop = getattr(self, "loop", None)
             if loop is None or not callable(getattr(loop, "call_later", None)):
                 return None
-            draft = self._text_input_draft = DraftDebouncer(loop_scheduler(loop),
+            draft = DraftDebouncer(loop_scheduler(loop),
                 lambda: KanaMemory._apply_text_input(self), delay=KanaMemory.TEXT_INPUT_DELAY, trailing=True)
+            _kana_rt.set_text_input_draft(self, draft)
         return draft
 
     def _apply_text_input(self, *, leaving=False):
@@ -2714,7 +2268,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
         leaving: a forced flush before navigation; only settings fields apply.
         """
-        draft = getattr(self, "_text_input_draft", None)
+        draft = _kana_rt.peek_text_input_draft(self)
         pending = draft.flush_now() if draft is not None else None
         if pending is None:
             return None
@@ -2727,7 +2281,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
         def busy():
             draft.requeue(key)  # Applied again by the next forced flush or keystroke.
-            label = getattr(self, status, None) if status else None
+            label = status() if callable(status) else (getattr(self, status, None) if status else None)
             if label is not None:
                 label.text = "数据库正忙，设置暂未保存；继续操作时会自动重试。"
         # No mark_saved: a repeated edit of the same field must apply again.
@@ -2736,534 +2290,104 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def _flush_text_input(self):
         """Drop a pending typed edit; True if there was one (the caller applies it)."""
-        draft = getattr(self, "_text_input_draft", None)
+        draft = _kana_rt.peek_text_input_draft(self)
         return draft is not None and draft.flush_now() is not None
 
     def enable_mixed_practice(self, widget=None, **kwargs):
-        if self.page != "practice_setup":
-            return
-        self.kind_picker.value = "综合自适应练习"
-        for kind, control in self.mixed_kind_switches.items():
-            control.value = kind in DEFAULT_MIXED_KINDS
-        self.refresh_practice_setup(self.kind_picker)
+        _setup_rt.enable_mixed_practice(self)
 
     @page_view()
     def show_cards(self, widget=None, **kwargs):
-        self.card_query = toga.TextInput(placeholder="搜索假名或罗马音", style=Pack(margin_bottom=8))
-        self.card_state_picker = ui.selection(items=list(CARD_STATES), style=Pack(margin_bottom=8))
-        self.card_results, self.card_offset = ui.col(), 0
-        self.card_page_label = ui.label("", size=12, color=MUTED)
-        self.card_previous_button = ui.button("上一页", lambda w, **kw: self.page_cards(-1), flex=1)
-        self.card_next_button = ui.button("下一页", lambda w, **kw: self.page_cards(1), flex=1)
-        self.screen("cards", "管理记忆卡片",
-            self.note("同一内容统一暂停或暂缓；各题型、平片假名保留各自记录。尚未测试的能力不算已掌握。"),
-            self.card_query, self.card_state_picker,
-            self.card_page_label, self.card_results, ui.row(self.card_previous_button, self.card_next_button))
-        self.card_state_picker.on_change = self.refresh_cards
-        KanaMemory._debounce_text_input(self, self.card_query, "cards", self.refresh_cards)
+        handles = _views_rt.build_cards_page(self)
+        binding = handles.binding
+        self.screen("cards", "管理记忆卡片", *handles.children)
+        binding.card_state_picker.on_change = self.refresh_cards
+        KanaMemory._debounce_text_input(self, binding.card_query, "cards", self.refresh_cards)
         self.refresh_cards()
 
     def page_cards(self, direction):
-        if self.page == "cards":
-            self.card_offset = max(0, self.card_offset + direction * 20)
-            self.refresh_cards(reset=False)
+        _views_rt.page_cards(self, direction)
 
     def refresh_cards(self, widget=None, *, reset=True, **kwargs):
-        if self.page != "cards":
-            return
-        controls = (self.card_query, self.card_state_picker)
-        if widget is not None and widget not in controls:
-            return
-        if reset:
-            self.card_offset = 0
-        result = CardManager(self.repo, self.store).list_items(
-            query=self.card_query.value or "", status=CARD_STATES[self.card_state_picker.value],
-            kind="kana", offset=self.card_offset, limit=20)
-        self.card_results.clear()
-        for index, item in enumerate(result["items"]):
-            self.card_results.add(self.entry_card(
-                ui.label(item["title"], size=23, bold=True), ui.label(item["subtitle"], size=13, color=MUTED),
-                ui.label(item["state_label"] + (" · 已到期" if item["due"] else "") + f" · 已复习 {item['review_count']} 次", size=12),
-                ui.button("记录与管理", lambda w, ident=item["content_id"], **kw: self.show_card_detail(ident)), index=index))
-        if not result["items"]:
-            self.card_results.add(ui.label("没有符合条件的内容。"))
-        self.card_page_label.text = f"共 {result['total']} 项 · 第 {self.card_offset // 20 + 1} 页"
-        self.card_previous_button.enabled = self.card_offset > 0
-        self.card_next_button.enabled = result["has_next"]
+        _views_rt.refresh_cards(self, widget, reset=reset, card_manager_cls=CardManager)
 
     @staticmethod
     def _local_due(value):
-        return app_clock.localize(datetime.fromisoformat(value)).strftime("%m-%d %H:%M") if value else "尚未安排"
+        return _views_rt.format_local_due(value)
 
     @page_view(detail=True)
     def show_card_detail(self, content_id):
-        item = CardManager(self.repo, self.store).detail(content_id, include_research=True)
-        if not item:
-            self.alert("未找到这条记忆内容。")
-            return
-        controls = [ui.button("恢复练习" if item["suspended"] else "暂停此内容",
-            lambda w, **kw: self.change_card_status(content_id, "resume" if item["suspended"] else "suspend"))]
-        if not item["suspended"]:
-            buried = item["state"] == "buried"
-            controls.append(ui.button("取消今日暂缓" if buried else "今天暂缓",
-                lambda w, **kw: self.change_card_status(content_id, "unbury" if buried else "bury")))
-        children = [ui.label(item["title"], size=32, bold=True, color=GREEN), ui.label(item["subtitle"]),
-            ui.label(("词中已练 · 独立题型尚未测试" if item.get("word_spelling_only") else item["state_label"])
-                  + (" · 已到期" if item["due"] else ""), bold=True),
-            self.note("暂停后需手动恢复；今日暂缓在本地次日自动结束。两者均保留记忆记录，并作用于本条内容的所有题型和字形。"),
-            *controls, ui.button("内容详细", lambda w, **kw: self.show_kana_detail(content_id) if item["kind"] == "kana" else self.show_word_detail(content_id)),
-            self.heading("各题型的记忆记录")]
-        titles = {value: title for title, value in PRACTICE_KINDS.items()}
-        for index, card in enumerate(item["cards"]):
-            script = "片假名" if card["script"] == "katakana" else "平假名"
-            children.append(self.entry_card(ui.label(f"{titles.get(card['skill'], card['skill'])} · {script}", bold=True),
-                ui.label(f"{card.get('state_label', card['state'])} · 下次 {self._local_due(card.get('due_at_utc'))}", size=13),
-                ui.label(f"复习 {card['review_count']} 次 · 无提示通过 {card.get('success_count', 0)} 次 · 需重学 {card.get('failure_count', 0)} 次 · 提示 {card.get('assisted_count', 0)} 次", size=12, color=MUTED), index=index))
-        children.append(self.note("没有记录的题型或字形尚未测试；某一题型答对不会自动清除其他题型的遗忘记录。"))
-        if item.get("word_spelling_summary"):
-            children.append(self.heading("词中的假名拼写"))
-            for index, evidence in enumerate(item["word_spelling_summary"]):
-                script = "片假名" if evidence["script"] == "katakana" else "平假名"
-                children.append(self.entry_card(
-                    ui.label(f"{evidence['symbol']} · {script}", bold=True),
-                    ui.label(f"拼对 {evidence['success_count']} 次 · 拼错 {evidence['failure_count']} 次", size=13),
-                    ui.label("待巩固" if evidence["weak"] else "已纳入熟悉程度", size=12, color=MUTED),
-                    index=index))
-            children.append(self.note("罗马音拼单词也会轻调已学假名的识读复习间隔；已到期的题、短期学习步骤和听写手写安排保留。"))
-        if item.get("word_interval_history"):
-            children.append(self.heading("词中拼写调整"))
-            for index, event in enumerate(item["word_interval_history"][:4]):
-                script = "片假名" if event["script"] == "katakana" else "平假名"
-                result = "拼对" if event["result"] == "correct" else "拼错"
-                children.append(self.entry_card(
-                    ui.label(f"{event['expected']} · {result} · {script}", bold=True),
-                    ui.label(titles.get(event["skill"], event["skill"]), size=12, color=MUTED),
-                    ui.label(f"{self._local_due(event['before_due_at_utc'])} → {self._local_due(event['after_due_at_utc'])}", size=13),
-                    index=index))
-        if item["history"]:
-            children.append(self.heading("最近作答"))
-            for event in item["history"][:8]:
-                rating = {1: "再学一次", 2: "有些困难", 3: "记住了", 4: "很轻松"}[event["rating"]]
-                children.append(ui.label(f"{self._local_due(event['occurred_at_utc'])} · {titles.get(event['skill'], event['skill'])}\n{rating}" + (" · 使用提示" if event["assisted"] else ""), size=12, color=MUTED))
-        self.screen("card_detail", "记忆卡片", *children)
+        children = _views_rt.build_card_detail_page(self, content_id, card_manager_cls=CardManager)
+        if children is not None:
+            self.screen("card_detail", "记忆卡片", *children)
 
     def change_card_status(self, content_id, action):
-        if self.page != "card_detail":
-            return
-        CardManager(self.repo, self.store).set_status(content_id, action)
-        # Re-render this card without adding another copy to the Back stack.
-        KanaMemory.show_card_detail.__wrapped__(self, content_id)
+        _views_rt.change_card_status(
+            self,
+            content_id,
+            action,
+            card_manager_cls=CardManager,
+            render_detail_fn=lambda ident: KanaMemory.show_card_detail.__wrapped__(self, ident),
+        )
 
     def _practice_config(self):
-        kind = PRACTICE_KINDS[self.kind_picker.value]
-        kinds = self._practice_kinds()
-        has_words = any(item in WORD_PRACTICE_KINDS for item in kinds)
-        has_kana = any(item not in WORD_PRACTICE_KINDS for item in kinds)
-        script = PRACTICE_SCRIPTS[self.script_picker.value]
-        return (kind, script, has_words and self.research_switch.value,
-                WORD_TABLES[self.word_table_picker.value] if has_words else "partial",
-                None if not has_kana else tuple(category for title, categories in PRACTICE_SCOPES.items()
-                                                      if self.scope_switches[title].value for category in categories),
-                practice_number(self.custom_count_input.value, "本批记忆个数") if self.count_picker.value == "自定义" else PRACTICE_COUNTS[self.count_picker.value])
+        return _setup_rt.practice_config(self)
 
     def _practice_new_only(self):
-        return PRACTICE_BATCHES[self.batch_picker.value]
+        return _setup_rt.practice_new_only(self)
 
     def _practice_kinds(self):
-        kind = PRACTICE_KINDS[self.kind_picker.value]
-        return tuple(item for item in MIXED_PRACTICE_KINDS[kind] if self.mixed_kind_switches[item].value) if kind in MIXED_PRACTICE_KINDS else (kind,)
+        return _setup_rt.practice_kinds(self)
 
     def _practice_rounds(self):
-        if self._practice_schedule_mode() == "spaced":
-            return 1
-        return practice_number(self.rounds_input.value, "每种题型重复轮数")
+        return _setup_rt.practice_rounds(self)
 
     def _practice_schedule_mode(self):
-        picker = getattr(self, "schedule_picker", None)
-        return PRACTICE_SCHEDULES.get(picker.value, "reinforce") if picker is not None else "reinforce"
+        return _setup_rt.practice_schedule_mode(self)
 
     def _practice_word_collection(self):
-        if not any(kind in WORD_PRACTICE_KINDS for kind in self._practice_kinds()):
-            return None
-        return PRACTICE_WORD_COLLECTIONS[self.practice_word_collection_picker.value]
+        return _setup_rt.practice_word_collection(self)
 
     def _practice_available_kinds(self, kinds):
-        return tuple(kind for kind in kinds
-                     if (kind not in HANDWRITING_PRACTICE_KINDS or self.model_state == "ready")
-                     and (kind not in LISTENING_PRACTICE_KINDS or self.platform.tts_ready))
+        return _setup_rt.practice_available_kinds(self, kinds)
 
     def practice_plan_summary(self, config):
-        kind, script, research, word_table, categories, count = config
-        counts = practice_plan_counts(self.repo, self.store, kinds=self._practice_kinds(), rounds=self._practice_rounds(),
-            schedule_mode=self._practice_schedule_mode(), adaptive=kind in MIXED_PRACTICE_KINDS or script == "both",
-            handwriting_available=self.model_state == "ready", audio_available=bool(self.platform.tts_ready),
-            script=script, limit=count, seed=0,
-            include_research=research, word_table=word_table, kana_categories=categories,
-            word_collection=self._practice_word_collection(),
-            new_only=self._practice_new_only())
-        titles = {mode: title for title, mode in PRACTICE_KINDS.items()}
-        return {**counts, "kind_counts": {titles[mode]: number for mode, number in counts["kind_counts"].items()}}
+        return _setup_rt.practice_plan_summary(self, config, plan_counts_fn=practice_plan_counts)
 
     def refresh_practice_setup(self, widget=None, **kwargs):
-        if self.page != "practice_setup":
-            return
-        if widget is not None and widget not in (self.kind_picker, self.script_picker, self.word_table_picker,
-                self.practice_word_collection_picker, self.research_switch, self.count_picker, self.custom_count_input,
-                self.batch_picker, self.rounds_input, self.schedule_picker, *self.mixed_kind_switches.values(), *self.scope_switches.values()):
-            return
-        if widget is not None:
-            self.practice_replace_slot.clear()
-        previous_preferences = getattr(self, "_practice_setup_preferences", self._practice_preferences)
-        old_custom_count = previous_preferences.get("custom_count", "10")
-        try:
-            custom_count = str(practice_number(self.custom_count_input.value, "本批记忆个数"))
-        except ValueError:
-            custom_count = old_custom_count
-        try:
-            rounds = str(practice_number(self.rounds_input.value, "每种题型重复轮数"))
-        except ValueError:
-            rounds = previous_preferences.get("rounds", "1")
-        preferences = {
-            "kind": self.kind_picker.value, "script": self.script_picker.value,
-            "word_table": self.word_table_picker.value, "research": self.research_switch.value,
-            "scopes": tuple(title for title, control in self.scope_switches.items() if control.value),
-            "count": self.count_picker.value,
-            "custom_count": custom_count, "word_collection": self.practice_word_collection_picker.value, "batch": self.batch_picker.value,
-            "rounds": rounds, "mixed_kinds": [kind for kind in ALL_MIXED_KINDS if self.mixed_kind_switches[kind].value],
-            "schedule": self.schedule_picker.value,
-            "question_plan_version": 2,
-            "listening_handwriting_opt_in_version": 1,
-        }
-        self._practice_setup_preferences = preferences
-        temporary = getattr(self, "_practice_setup_temporary", False)
-        if not temporary:
-            self._practice_preferences = preferences
-        # Design 12 M4: the same save as the kana depth preset (practice_kind_policy).
-        save_kind_switches(self.store, preferences, regular_preferences=getattr(self, "_practice_preferences", {}),
-                           persist=not temporary, update_queue=widget is self.kind_picker or any(
-                               widget is control for control in self.mixed_kind_switches.values()))
-        spaced = self._practice_schedule_mode() == "spaced"
-        self.schedule_hint.text = ui.wrapped("各题型和字形分别保留记忆记录，共同安排到期与未测试内容。综合练习按已有记录安排本批题型，熟悉后在之后的综合练习中加入进阶形式。尚未验证的能力不算已掌握。" if spaced else "根据已有记录安排本批可用题型，再重复指定轮数；单一题型按指定方式练习。集中练习不代表已经长期记住。")
-        if spaced:
-            self.rounds_slot.clear()
-        elif not self.rounds_slot.children:
-            self.rounds_slot.add(ui.label("每种题型重复轮数", size=13, bold=True), self.rounds_input)
-        custom = self.count_picker.value == "自定义"
-        if custom and not self.custom_count_slot.children:
-            self.custom_count_slot.add(self.custom_count_input)
-        elif not custom and self.custom_count_slot.children:
-            self.custom_count_slot.clear()
-        number_error = None
-        try:
-            config = self._practice_config()
-            self._practice_rounds()
-        except (ValueError, TypeError) as exc:
-            number_error = str(exc)
-        kind = PRACTICE_KINDS[self.kind_picker.value]
-        kinds = self._practice_kinds()
-        mixed = kind in MIXED_PRACTICE_KINDS
-        available_kinds = KanaMemory._practice_available_kinds(self, kinds)
-        new_only = self._practice_new_only()
-        pending = self.store.load_session_progress() if new_only else None
-        appending = isinstance(pending, dict)
-        self.batch_hint.text = ui.wrapped("仅加入未学过且不在当前队列中的内容；继续时跳过已关闭的题型，保留其余题目、作答和复习安排。" if appending else
-            "仅加入未学过的内容；继续已学内容的进阶练习，请选“到期优先”。" if new_only else
-            "先复习到期内容，再练已解锁的进阶题型，最后补充全新内容。" if mixed and spaced else
-            "先选有到期题型的内容，再补充有尚未学过题型的内容。")
-        self.practice_start_button.text = "追加到当前练习" if appending else "开始新批次" if new_only else "开始练习"
-        research = self.research_switch.value
-        categories = tuple(category for title, values in PRACTICE_SCOPES.items() if self.scope_switches[title].value for category in values)
-        descriptions = {
-            "adaptive_mixed": ("假名题与单词拼写交错练习；单词用于巩固其中的假名。先辨认，熟悉后逐步加入拼写、完整假名表和手写；下方勾选允许出现的题型。", "2 · 练习字形", "两种字形逐题分开：题目与选项不混排，平假名和片假名分别记录熟悉程度。"),
-            "kana_mixed": ("根据每项的已有记录，交错安排当前阶段的提问方式，逐步加入其他勾选题型。", "2 · 练习字形", "每道题与选项统一使用一种字形。"),
-            "word_mixed": ("用词义题与听力题巩固假名；只记录其中假名的拼写表现。", "2 · 作答字形", "每道词语题统一用一种字形作答，小假名单独选择。"),
-            "kana_choice": ("看字形，从罗马音选项中选出读音。", "2 · 练习字形", "选择题目中显示的假名字形。"),
-            "kana_romaji": ("看假名，用英文字母输入对应的罗马音。", "2 · 练习字形", "选择题目中显示的假名字形。"),
-            "romaji_kana": ("看罗马音，从选项中选出对应假名。", "2 · 作答字形", "选择假名选项使用的字形。"),
-            "romaji_kana_full": ("看罗马音，从完整的现代假名表中选出对应假名。", "2 · 作答字形", "每题只展示一种字形的完整假名表。"),
-            "romaji_handwriting": ("看罗马音，手写假名并确认识别结果。", "2 · 书写字形", "无需播放声音；按本题指定的字形书写。"),
-            "word_meaning_kana": ("看单词的中文或英文词义和罗马音，按顺序选出假名。", "2 · 作答字形", "所有词语统一用所选字形作答。"),
-            "kana_handwriting": ("听读音，手写假名并确认识别结果。", "2 · 书写字形", "按所选字形书写；平、片假名分别复习。"),
-            "word_kana": ("听单词，依次点击假名拼出读音。", "2 · 作答字形", "所有词语统一用所选字形作答。"),
-        }
-        description, caption, hint = descriptions[kind]
-        self.practice_description.text = ui.wrapped(description)
-        self.practice_mode_hint.clear()
-        if len(kinds) == 1:
-            self.practice_mode_hint.add(
-                ui.label("当前仅启用 1 种题型，整批会使用同一种提问方式。", size=12, color=MUTED),
-                ui.button("启用综合题型", lambda w, **kw: KanaMemory.enable_mixed_practice(self)))
-        self.practice_script_label.text = caption
-        self.practice_script_hint.text = ui.wrapped(hint + (" 平片逐题分开，分别复习。"
-            if self.script_picker.value == "平假名与片假名（逐题分开）" and kind != "adaptive_mixed" else ""))
-        wanted_controls = [self.mixed_kind_switches[item] for item in MIXED_PRACTICE_KINDS.get(kind, ())]
-        if list(self.practice_kinds_slot.children) != wanted_controls:
-            self.practice_kinds_slot.clear()
-            self.practice_kinds_slot.add(*wanted_controls)
-        show_words = any(item in WORD_PRACTICE_KINDS for item in kinds)
-        show_kana = any(item not in WORD_PRACTICE_KINDS for item in kinds)
-        words_only = show_words and not show_kana
-        self.practice_count_caption.text = "本批单词练习数" if words_only else "本批假名记忆个数"
-        self.practice_count_hint.text = ui.wrapped("单词只是练习材料，拼写结果计入相关假名的熟悉程度。" if words_only else
-            "记忆个数按不同假名计算；单词辅助题另加，每日不限新增。" if show_words else
-            "记忆个数按不同假名计算，题目可以更多；每日不限新增。")
-        if words_only:
-            self.schedule_hint.text = ui.wrapped("单词不设独立记忆卡或到期时间；拼错时按当前设置追加假名补练。")
-            self.batch_hint.text = ui.wrapped("从所选词汇组取练习材料，当前队列中已有的词例不重复加入。")
-        self.practice_scope_hint.text = ui.wrapped("无法仅凭声音区分的同音假名不出听写题，仍可练习其他已选题型。" if "kana_handwriting" in kinds else
-            "题目来自所选范围；选项始终区分单个假名和假名组。" if kind in {"kana_choice", "romaji_kana"} else "题目来自所选范围；可单选或混合练习。")
-        if show_kana:
-            script = PRACTICE_SCRIPTS[self.script_picker.value]
-            # Count historical spelling evidence once per script while editing
-            # this form, rather than on every quantity keystroke/service update.
-            if script not in self._scope_inventory_cache:
-                self._scope_inventory_cache[script] = kana_scope_inventory(
-                    self.repo, self.store, script=script, scopes=PRACTICE_SCOPES)
-            for title, counts in self._scope_inventory_cache[script].items():
-                self.scope_inventory_labels[title].text = ui.wrapped(
-                    f"学过 {counts['learned']} · 已加入 {counts['queued']} · 尚未加入 {counts['not_included']}")
-        if show_kana and not self.practice_scope_slot.children:
-            self.practice_scope_slot.add(self.practice_scope_card)
-        elif not show_kana and self.practice_scope_slot.children:
-            self.practice_scope_slot.clear()
-        if show_words and not self.practice_word_slot.children:
-            self.practice_word_slot.add(self.practice_word_card)
-        elif not show_words and self.practice_word_slot.children:
-            self.practice_word_slot.clear()
-        services, blocked = [], bool(number_error)
-        if number_error:
-            services.append(ui.label(number_error, size=12, color=MUTED))
-        if not kinds:
-            blocked = True
-            services.append(ui.label("请至少选择一种提问方式。", size=12, color=MUTED))
-        if show_kana and not categories:
-            blocked = True
-            services.append(ui.label("请至少选择一种假名范围。", size=12, color=MUTED))
-        audio_ready = self.platform.tts_ready
-        needs_audio = any(item in LISTENING_PRACTICE_KINDS for item in kinds)
-        needs_handwriting = any(item in HANDWRITING_PRACTICE_KINDS for item in kinds)
-        if needs_audio:
-            services.append(ui.label("日语声音：" + ("已就绪" if audio_ready else "未就绪"), size=12, color=MUTED))
-            if not audio_ready:
-                services.append(ui.button("准备日语声音", self.show_settings))
-        if needs_handwriting:
-            services.append(self.model_controls(compact=True))
-        unavailable = tuple(item for item in kinds if item not in available_kinds)
-        if unavailable:
-            titles = {mode: title for title, mode in PRACTICE_KINDS.items()}
-            services.append(ui.label(("本批暂时跳过：" if mixed else "尚未就绪：") + "、".join(titles[item] for item in unavailable), size=12, color=MUTED))
-            if not mixed or not available_kinds:
-                blocked = True
-        if show_words and not research and not self.repo.approved_word_count():
-            if not show_kana:
-                blocked = True
-            services.append(ui.label("词汇资料尚待审核；" + ("本批可继续练假名。" if show_kana else "开启“使用待审核词汇”后可开始。"), size=12, color=MUTED))
-        try:
-            if number_error or not kinds:
-                raise ValueError(number_error or "请至少选择一种提问方式。")
-            counts = self.practice_plan_summary(self._practice_config())
-            distribution = " · ".join(f"{title} {count}题" for title, count in counts.get("kind_counts", {}).items())
-            self.practice_count_summary.text = ui.wrapped(
-                (f"预计 {counts['total']} 道单词辅助题" if words_only else
-                 f"预计 {counts.get('content_count', counts['total'])} 个记忆项 · {'起始' if spaced else '共'} {counts['total']} 题\n"
-                 f"到期假名 {counts['due']} 项 · 新学假名 {counts['new']} 项") + ("\n" + distribution if distribution else ""))
-            if appending:
-                from .kana_question_policy import question_allowed
-                remaining = sum(question.kind in kinds and question_allowed(question)
-                                for question in pending["questions"][pending["question_index"]:])
-                self.practice_count_summary.text = ui.wrapped(
-                    (f"预计追加 {counts['total']} 道单词辅助题\n" if words_only else
-                     f"预计新增 {counts.get('content_count', counts['total'])} 个记忆项 · {counts['total']} 题\n") +
-                    f"原队列未完成 {remaining} 题 · 追加后待完成 {remaining + counts['total']} 题"
-                    + ("\n" + distribution if distribution else ""))
-            if not counts['total']:
-                blocked = True
-                collection = self._practice_word_collection() if show_words else None
-                if show_words and not research and collection and not self.repo.practice_word_candidates(collection=collection):
-                    services.append(ui.label("所选词汇组尚无已核对的练习词。可以开启上方“使用待审核词汇”，或改选“基础词”。", size=12, color=MUTED))
-                else:
-                    services.append(ui.label("当前题型与字形下没有剩余新内容，可调整范围或切换为到期优先。" if new_only else "当前范围暂无可练习题目，可调整范围或稍后复习。", size=12, color=MUTED))
-        except Exception as exc:
-            self.practice_count_summary.text = "题量暂无法计算：" + error_message(exc)
-            blocked = True
-        self.practice_services.clear()
-        self.practice_services.add(*services)
-        self.practice_start_button.enabled = not blocked and not self._starting_practice
+        _setup_rt.refresh_practice_setup(
+            self,
+            widget,
+            kana_scope_inventory_fn=kana_scope_inventory,
+            available_kinds_fn=lambda kinds: KanaMemory._practice_available_kinds(self, kinds),
+            on_enable_mixed=lambda w, **kw: KanaMemory.enable_mixed_practice(self),
+        )
 
     async def start_practice(self, widget=None, *, replace_session_id=None, **kwargs):
-        if self._starting_practice or self.page != "practice_setup":
-            return
-        if KanaMemory._flush_text_input(self):
-            # Save and show a typed number that had not been applied yet;
-            # _start_practice still validates the current field values.
-            self.refresh_practice_setup(self.custom_count_input)
-        self._starting_practice = True
-        start_token = self._practice_start_token = object()
-        self._practice_start_task = asyncio.current_task()
-        self.practice_start_button.enabled = False
-        try:
-            await self._start_practice(self._page_token, replace_session_id=replace_session_id)
-        finally:
-            if getattr(self, "_practice_start_token", None) is start_token:
-                self._starting_practice = False
-                self._practice_start_task = None
-                if self.page == "practice_setup":
-                    self.refresh_practice_setup()
+        await _setup_rt.start_practice(
+            self,
+            replace_session_id=replace_session_id,
+            flush_text_input_fn=lambda: KanaMemory._flush_text_input(self),
+        )
 
     def _cancel_practice_start(self):
-        self._practice_start_token = None
-        self._starting_practice = False
-        task = getattr(self, "_practice_start_task", None)
-        self._practice_start_task = None
-        if task and not task.done():
-            task.cancel()
+        _setup_rt.cancel_practice_start(self)
 
     async def _start_practice(self, page_token, *, replace_session_id=None):
-        try:
-            config = self._practice_config()
-            rounds = self._practice_rounds()
-        except (ValueError, TypeError) as exc:
-            self.alert(str(exc))
-            return
-        word_collection = self._practice_word_collection()
-        new_only = self._practice_new_only()
-        kind, script, research, word_table, categories, count = config
-        kinds = self._practice_kinds()
-        schedule_mode = self._practice_schedule_mode()
-        mixed = kind in MIXED_PRACTICE_KINDS
-        has_words = any(item in WORD_PRACTICE_KINDS for item in kinds)
-        has_kana = any(item not in WORD_PRACTICE_KINDS for item in kinds)
-        if not kinds:
-            self.alert("请至少选择一种提问方式。")
-            return
-        if has_kana and not categories:
-            self.alert("请至少选择一种假名范围。")
-            return
-        if has_words and not has_kana and not research and not self.repo.approved_word_count():
-            self.alert("词汇尚待审核。请先开启“使用待审核词汇”，或选择假名练习。")
-            return
-        if not mixed and any(item in LISTENING_PRACTICE_KINDS for item in kinds) and not self.platform.tts_ready:
-            self.alert("日语声音尚未就绪。请先在设置页准备声音，再开始听力练习。")
-            return
-        if any(item in HANDWRITING_PRACTICE_KINDS for item in kinds) and (not mixed or self.model_state == "ready"):
-            try:
-                self.model_state = await self.platform.model_status()
-            except Exception as exc:
-                if not mixed:
-                    self.alert(str(exc))
-                    return
-                self.model_state, self.model_message = "error", error_message(exc)
-            try:
-                unchanged = (config == self._practice_config() and word_collection == self._practice_word_collection()
-                             and new_only == self._practice_new_only() and kinds == self._practice_kinds()
-                             and rounds == self._practice_rounds() and schedule_mode == self._practice_schedule_mode())
-            except (ValueError, TypeError):
-                unchanged = False
-            if page_token != self._page_token or not unchanged:
-                return
-            if not mixed and self.model_state != "ready":
-                self.alert("请点击本页的“下载日语手写模型”，完成后再开始。")
-                return
-        if not KanaMemory._practice_available_kinds(self, kinds):
-            self.alert("所选题型需要的声音或手写模型尚未就绪。可准备服务，或勾选不依赖这些服务的题型。")
-            return
-        pending = self.store.load_session_progress()
-        if isinstance(pending, dict):
-            KanaMemory._set_queue_kind_policy(self, pending["session_id"], kinds)
-            pending = KanaMemory._reconcile_practice_kinds(self, pending)
-            if pending is False:
-                return
-            if isinstance(pending, dict) and pending.get("completed"):
-                pending = None
-        append_session_id = pending["session_id"] if new_only and isinstance(pending, dict) else None
-        if isinstance(pending, dict) and not new_only and pending["session_id"] != replace_session_id:
-            preferences = dict(getattr(self, "_practice_setup_preferences", self._practice_preferences))
-
-            async def replace_pending(widget=None, **kwargs):
-                current_preferences = getattr(self, "_practice_setup_preferences", self._practice_preferences)
-                if self.page == "practice_setup" and self._page_token == page_token and current_preferences == preferences:
-                    await self.start_practice(widget, replace_session_id=pending["session_id"])
-
-            self.practice_replace_slot.clear()
-            self.practice_replace_slot.add(self.entry_card(
-                ui.label("还有未完成的练习", bold=True),
-                self.note("原批次和未提交答案仍已保存。另开批次会结束原批次的续练；已经保存的复习记录会保留。"),
-                ui.button("继续原练习", lambda w, **kw: self.resume_practice()),
-                ui.button("结束原批次并开始", replace_pending)))
-            return
-        seed = secrets.randbits(32)
-        try:
-            append_token = self.store.session_append_token(append_session_id) if append_session_id else None
-            prepared = None
-            builder = build_practice_batch if schedule_mode == "spaced" or mixed or rounds > 1 or script == "both" else build_questions
-            modes = {"kinds": kinds, "rounds": rounds} if builder is build_practice_batch else {"kind": kind}
-            if builder is build_practice_batch:
-                modes.update(schedule_mode=schedule_mode, adaptive=mixed or script == "both",
-                             handwriting_available=self.model_state == "ready", audio_available=bool(self.platform.tts_ready))
-            options = dict(**modes, script=script, limit=count, seed=seed, include_research=research,
-                           word_table=word_table, kana_categories=categories, word_collection=word_collection, new_only=new_only)
-            if getattr(self, "_practice_setup_temporary", False):
-                original_builder = builder
-                def builder(content, progress, **arguments):
-                    questions = original_builder(content, progress, **arguments)
-                    for question in questions:
-                        question.metadata.setdefault("practice_config", {})["temporary_due_shortcut"] = True
-                    return questions
-            if hasattr(self, "learning_store"):
-                underlying_builder = builder
-                def builder(content, progress, _underlying=underlying_builder, **arguments):
-                    generated = _underlying(content, progress, **arguments)
-                    for question in generated:
-                        if question.kind not in WORD_PRACTICE_KINDS:
-                            question.metadata.update(kana_intro_v1=True, kana_familiarity_v1=True)
-                    return generated
-            if isinstance(self.repo, ContentRepository) and isinstance(self.store, StudyStore):
-                revision = study_revision(self.store)
-                self.practice_count_summary.text = ("正在准备追加内容…原队列中仍启用的题目和作答已保留，可以返回首页取消。" if append_session_id else
-                                                    "正在准备练习…数量较多时需要一些时间，可以返回首页取消。")
-                self.practice_start_button.text = "正在准备…"
-                questions, prepared = await build_in_background(self.repo, self.store, builder, options)
-                try:
-                    unchanged = (config == self._practice_config() and word_collection == self._practice_word_collection()
-                                 and new_only == self._practice_new_only() and kinds == self._practice_kinds()
-                                 and rounds == self._practice_rounds() and schedule_mode == self._practice_schedule_mode())
-                except (ValueError, TypeError):
-                    unchanged = False
-                if (self.page != "practice_setup" or page_token != self._page_token or not unchanged
-                        or getattr(self, "_leave_confirmation_active", False)
-                        or revision != study_revision(self.store)):
-                    return
-            else:
-                questions = builder(self.repo, self.store, **options)
-            if not questions:
-                self.alert("当前题型与字形下没有剩余新内容，可调整范围或切换为到期优先。" if new_only else "所选范围内没有可练习的到期或新题目。可调整范围，或继续浏览假名与词库。")
-                return
-            if append_session_id:
-                if prepared is not None:
-                    self.store.append_prepared_session(append_session_id, prepared, expected_token=append_token)
-                else:
-                    self.store.append_session(append_session_id, questions, seed=seed, expected_token=append_token)
-            else:
-                session_id = (self.store.start_prepared_session(prepared) if prepared is not None
-                              else self.store.start_session(questions, seed=seed))
-        except Exception as exc:
-            if self.page == "practice_setup" and page_token == self._page_token:
-                self.alert(f"无法生成练习：{exc}")
-            return
-        KanaMemory._set_queue_kind_policy(self, append_session_id or session_id, kinds)
-        from .practice_round import restart
-        restart(self.store)
-        if append_session_id:
-            # Retained old views must never put a shorter queue back in memory.
-            self.back_stack.discard(PRACTICE_PAGES)
-            self.resume_practice(preserve_audio=True)
-            return
-        _kana_rt.start_new_session(
-            self, session_id=session_id, questions=questions, script=script,
-            research_enabled=research, use_full_keyboard=word_table == "full",
+        await _setup_rt.run_start_practice(
+            self,
+            page_token,
+            replace_session_id=replace_session_id,
+            available_kinds_fn=lambda kinds: KanaMemory._practice_available_kinds(self, kinds),
+            set_queue_kind_policy_fn=lambda sid, kinds: KanaMemory._set_queue_kind_policy(self, sid, kinds),
+            reconcile_fn=lambda pending: KanaMemory._reconcile_practice_kinds(self, pending),
+            build_questions_fn=build_questions,
+            build_practice_batch_fn=build_practice_batch,
+            build_in_background_fn=build_in_background,
+            study_revision_fn=study_revision,
+            randbits_fn=secrets.randbits,
+            practice_pages=PRACTICE_PAGES,
         )
-        self.back_stack.discard(PRACTICE_PAGES)
-        self.show_question()
 
     def _join_collecting_round(self, lazy):
         return _kana_rt.join_collecting_round(self, lazy)
@@ -3383,8 +2507,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 on_continue=self.continue_spaced_practice,
                 on_home=self.show_home,
             )
-            self._review_wait_status = views.status_label
-            self._review_wait_button = views.wait_button
+            _kana_rt.bind_review_wait_page(self, views.status_label, views.wait_button)
             self.screen("session_wait", model.title, *views.children)
             # Start from ready work: a timer scheduled directly in an Android
             # touch callback does not wake Toga's idle Python event loop.
@@ -3399,7 +2522,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             audio_ok=question.kind not in LISTENING_PRACTICE_KINDS,
             started_at=time.monotonic(),
         )
-        self.question_notice = ui.label("", size=12, color=MUTED, margin_bottom=2)
+        notice = ui.label("", size=12, color=MUTED, margin_bottom=2)
+        _kana_rt.bind_question_page(self, question_notice=notice)
         from .extra_practice_runtime import kana_header
         # A question of an early batch of extra practice says 加练 in its header; a due check keeps the round's.
         title = (f"拼写 · 剩 {step.ready_count} 词" if step.is_word_romaji_drill else
@@ -3415,19 +2539,20 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return
         if question.kind == "kana_romaji":
             _kana_rt.replace_session(self, romaji_answer="")
-            self.romaji_input = toga.TextInput(placeholder="输入罗马音", value="", style=Pack(font_size=24, margin_bottom=12))
+            romaji_field = toga.TextInput(placeholder="输入罗马音", value="", style=Pack(font_size=24, margin_bottom=12))
+            _kana_rt.set_romaji_input(self, romaji_field)
             if current_platform == "android":
-                self.romaji_input._impl.native.setInputType(1 | 0x80000)
-            self.romaji_input.on_change = self.change_romaji_answer
-            self.romaji_input.on_confirm = lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None
-            self.screen("question", title, self.question_notice,
+                romaji_field._impl.native.setInputType(1 | 0x80000)
+            romaji_field.on_change = self.change_romaji_answer
+            romaji_field.on_confirm = lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None
+            self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
-                        answer_hint(self), self.romaji_input,
+                        answer_hint(self), romaji_field,
                         ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None, primary=True))
             return
         reverse = question.kind == "romaji_kana"
         prompt = ui.label(question.metadata["romaji"], size=44, color=GREEN, bold=True, wrap=False) if reverse else self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study")
-        choices = [self.question_notice, prompt, answer_hint(self)]
+        choices = [notice, prompt, answer_hint(self)]
         for option in question.options:
             choices.append(ui.button(option, lambda w, answer=option, question=question, **kw: self.choose_practice_answer(answer, question), height=54, font_size=22, text_role="study" if reverse else "ui"))
         self.screen("question", title, *choices)
@@ -3445,9 +2570,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         session = _kana_rt.kana_session(self)
         wait_until = session.review_wait_until
         now = app_clock.local_now(wait_until.tzinfo)
-        self._review_wait_status.text = review_wait_status(wait_until, now, session.review_wait_checked)
+        _kana_rt.review_wait_status_label(self).text = review_wait_status(wait_until, now, session.review_wait_checked)
         ready = now >= wait_until
-        self._review_wait_button.text = "继续复习" if ready else "检查并继续复习"
+        _kana_rt.review_wait_button(self).text = "继续复习" if ready else "检查并继续复习"
         # Re-dispatch once at the deadline. Waiting ticks never save progress
         # or navigate over a confirmation/another page.
         if ready and not getattr(self, "_leave_confirmation_active", False):
@@ -3464,7 +2589,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 self.show_question()
             if self.page == "session_wait":
                 _kana_rt.replace_session(self, review_wait_checked=True)
-                self._review_wait_status.text = review_wait_status(_kana_rt.kana_session(self).review_wait_until, checked=True)
+                _kana_rt.review_wait_status_label(self).text = review_wait_status(_kana_rt.kana_session(self).review_wait_until, checked=True)
 
     def choose_practice_answer(self, answer, question):
         """Commit the answer before showing study material about the option."""
@@ -3551,7 +2676,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return feedback_pages.answer_heading(heading, audio_text=text, audio_caption=caption, on_speak=play)
 
     def change_romaji_answer(self, widget, **kwargs):
-        if self.page != "question" or _kana_rt.kana_session(self).question.kind != "kana_romaji" or widget is not self.romaji_input:
+        if self.page != "question" or _kana_rt.kana_session(self).question.kind != "kana_romaji" or widget is not _kana_rt.romaji_input(self):
             return
         _kana_rt.replace_session(self, romaji_answer=widget.value)
         KanaMemory._keystroke_checkpoint(self)
@@ -3559,18 +2684,21 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def show_reverse_word_question(self, title):
         question = _kana_rt.kana_session(self).question
         _kana_rt.set_word_romaji_units(self, word_romaji_unit_plan(question), (), unit_mode=True)
-        self.word_romaji_choices = ui.col()
-        self.word_romaji_position = ui.label("", size=14, color=MUTED)
-        self.word_romaji_current = ui.label("", size=22, bold=True, color=GREEN)
-        self.word_romaji_parts_label = ui.label("", size=13, color=MUTED)
-        self.word_romaji_answer_label = ui.label("＿", size=26, bold=True, color=GREEN)
-        self.word_romaji_delete = ui.button("删除末项",
-            lambda w, question=question, **kw: self.delete_word_romaji_unit() if _kana_rt.kana_session(self).question is question else None,
-            flex=1, margin_right=6, multiline=True)
-        self.word_romaji_submit = ui.button("提交答案",
-            lambda w, question=question, **kw: self.submit_word_romaji() if _kana_rt.kana_session(self).question is question else None,
-            primary=True, flex=1, multiline=True)
-        prompts = [self.question_notice,
+        binding = _kana_rt.bind_word_romaji_page(
+            self,
+            choices=ui.col(),
+            position=ui.label("", size=14, color=MUTED),
+            current=ui.label("", size=22, bold=True, color=GREEN),
+            parts_label=ui.label("", size=13, color=MUTED),
+            answer_label=ui.label("＿", size=26, bold=True, color=GREEN),
+            delete_button=ui.button("删除末项",
+                lambda w, question=question, **kw: self.delete_word_romaji_unit() if _kana_rt.kana_session(self).question is question else None,
+                flex=1, margin_right=6, multiline=True),
+            submit_button=ui.button("提交答案",
+                lambda w, question=question, **kw: self.submit_word_romaji() if _kana_rt.kana_session(self).question is question else None,
+                primary=True, flex=1, multiline=True),
+        )
+        prompts = [_kana_rt.question_notice(self),
             self.content_label(question.metadata["kana_answer"], size=30, bold=True, color=GREEN, text_role="study"),
             ui.label("罗马音", size=13, color=MUTED),
             self.mixed_label("词义：", ContentText(short(question.metadata.get("meaning_hint"), 160)), size=15)]
@@ -3578,36 +2706,37 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if isinstance(word, dict):
             prompts.append(KanaMemory._pitch_slot(self, word, reading=question.metadata["kana_answer"],
                 size=16, masked=True, compact=True))
-        prompts.extend([answer_hint(self), self.word_romaji_parts_label, self.word_romaji_answer_label,
-            self.word_romaji_position, self.word_romaji_current, self.word_romaji_choices,
-            ui.row(self.word_romaji_delete, self.word_romaji_submit)])
+        prompts.extend([answer_hint(self), binding.parts_label, binding.answer_label,
+            binding.position, binding.current, binding.choices,
+            ui.row(binding.delete_button, binding.submit_button)])
         self.screen("question", title, *prompts)
         KanaMemory._refresh_word_romaji_units(self)
 
     def _refresh_word_romaji_units(self):
         session = _kana_rt.kana_session(self)
+        binding = _kana_rt.peek_word_romaji_page(self)
         parts, plan = session.word_romaji_parts, session.word_romaji_plan
         units, index = plan["units"], len(parts)
-        self.word_romaji_parts_label.text = " · ".join(parts)
-        self.word_romaji_answer_label.text = compose_romaji_parts(plan, list(parts)) or "＿"
-        self.word_romaji_choices.clear()
-        self.word_romaji_delete.enabled = bool(index)
-        self.word_romaji_submit.enabled = bool(index)
+        binding.parts_label.text = " · ".join(parts)
+        binding.answer_label.text = compose_romaji_parts(plan, list(parts)) or "＿"
+        binding.choices.clear()
+        binding.delete_button.enabled = bool(index)
+        binding.submit_button.enabled = bool(index)
         if index >= len(units):
-            self.word_romaji_position.text = f"{len(units)} / {len(units)}"
-            self.word_romaji_current.text = ""
+            binding.position.text = f"{len(units)} / {len(units)}"
+            binding.current.text = ""
             return
         unit = units[index]
-        self.word_romaji_position.text = f"{index + 1} / {len(units)}"
-        self.word_romaji_current.text = unit["kana"] + (" · 延长音" if unit["operation"] == "length" else "")
-        configure_study_ranges(self.word_romaji_current, [(0, len(unit["kana"]))])
+        binding.position.text = f"{index + 1} / {len(units)}"
+        binding.current.text = unit["kana"] + (" · 延长音" if unit["operation"] == "length" else "")
+        configure_study_ranges(binding.current, [(0, len(unit["kana"]))])
         choices = [ui.button(option,
             lambda w, answer=option, question=session.question, step=index, **kw:
                 self.choose_word_romaji_unit(answer, question, step),
             flex=1, margin_right=6 if position % 2 == 0 else 0, font_size=20, multiline=True)
             for position, option in enumerate(unit["options"])]
         for start in range(0, len(choices), 2):
-            self.word_romaji_choices.add(ui.row(*choices[start:start + 2]))
+            binding.choices.add(ui.row(*choices[start:start + 2]))
 
     def choose_word_romaji_unit(self, answer, question, unit_index):
         session = _kana_rt.kana_session(self)
@@ -3650,7 +2779,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         scroll_page = (question.kind in WORD_PRACTICE_KINDS or scale > 1.2
                        or getattr(window_size, "height", 820) < 740)
         _kana_rt.replace_session(self, word_answer="")
-        self.word_answer_label = ui.label("＿", size=28, bold=True, color=GREEN, text_role="study")
+        answer_label = ui.label("＿", size=28, bold=True, color=GREEN, text_role="study")
+        _kana_rt.set_word_answer_label(self, answer_label)
         keys = (normalize_word_keyboard_options(question.answer, question.options,
                     question.script, word_table=question.metadata.get("word_table", "partial"))
                 if question.kind in WORD_PRACTICE_KINDS else list(dict.fromkeys(question.options)))
@@ -3688,7 +2818,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if isinstance(word, dict):
                 prompts.append(KanaMemory._pitch_slot(self, word, reading=question.answer,
                     size=16, masked=True, compact=True))
-        self.screen("word_question", title, self.question_notice, *prompts, answer_hint(self), self.word_answer_label,
+        self.screen("word_question", title, _kana_rt.question_notice(self), *prompts, answer_hint(self), answer_label,
                      *conversion,
                      ui.row(ui.button("删除末字", lambda w, question=question, **kw: self.delete_word_key() if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1, margin_right=6), ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).word_answer) if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1)),
                      keyboard if scroll_page else toga.ScrollContainer(content=keyboard, horizontal=True, style=Pack(flex=1, margin_bottom=6)), scroll=scroll_page)
@@ -3697,13 +2827,13 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def append_word_key(self, text):
         ans = _kana_rt.kana_session(self).word_answer + text
         _kana_rt.replace_session(self, word_answer=ans)
-        self.word_answer_label.text = ui.wrapped(ans, columns=18)
+        _kana_rt.set_word_answer_text(self, ui.wrapped(ans, columns=18))
         KanaMemory._keystroke_checkpoint(self)
 
     def delete_word_key(self, widget=None, **kwargs):
         ans = _kana_rt.kana_session(self).word_answer[:-1]
         _kana_rt.replace_session(self, word_answer=ans)
-        self.word_answer_label.text = ui.wrapped(ans or "＿", columns=18)
+        _kana_rt.set_word_answer_text(self, ui.wrapped(ans or "＿", columns=18))
         KanaMemory._keystroke_checkpoint(self)
 
     @page_view()
@@ -3716,247 +2846,71 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         window_size = getattr(getattr(self, "main_window", None), "size", None)
         scroll_page = (font_scale() > 1.2 or getattr(window_size, "height", 820) < 740
                        or self.model_state != "ready")
-        self.free_ink = free
-        self._ink_revision += 1
-        self.strokes, self._active_stroke = [], None
-        self.ink_width, self.ink_height = 360, 210
-        self._ink_view_width, self._ink_view_height = 360, 210
-        self.ink_result_box = ui.col()
-        self.ink_model_panel = ui.col(self.model_controls(compact=True))
         session = _kana_rt.kana_session(self)
         visual = not free and session.question.kind == "romaji_handwriting"
-        self.ink_status_label = ui.label("写一个假名或组合，然后提交识别。" if free else
-            "根据罗马音书写，再确认识别结果。" if visual else "先播放声音，再写出要求的假名。", size=12, color=MUTED)
-        def drawing_press(widget, x, y, **kwargs):
-            # An outer Android ScrollView otherwise intercepts vertical pen
-            # movement. Only a gesture starting on this canvas is reserved.
-            if scroll_page and current_platform == "android":
-                parent = widget._impl.native.getParent()
-                if parent is not None:
-                    parent.requestDisallowInterceptTouchEvent(True)
-            self.ink_press(widget, x, y, **kwargs)
-
-        def drawing_release(widget, x, y, **kwargs):
-            try:
-                self.ink_release(widget, x, y, **kwargs)
-            finally:
-                if scroll_page and current_platform == "android":
-                    parent = widget._impl.native.getParent()
-                    if parent is not None:
-                        parent.requestDisallowInterceptTouchEvent(False)
-
-        self.canvas = toga.Canvas(on_press=drawing_press, on_drag=self.ink_drag, on_release=drawing_release, on_resize=self.ink_resize, style=Pack(height=210, background_color=WHITE, margin_bottom=8))
-        if current_platform == "android":
-            canvas = self.canvas
-            self.platform.bind_ink_touch(canvas,
-                lambda phase, points: self.ink_touch_batch(canvas, phase, points))
-        # Keep the theme inset: white text must stay inside the colored button.
-        self.recognize_button = ui.button("识别笔迹", self.recognize_ink, primary=True, flex=1)
-        KanaMemory._refresh_ink_action(self)
-        children = [ui.label("自由书写，不计入复习" if free else ("请写片假名" if session.script == "katakana" else "请写平假名"), size=17, bold=True)]
-        children.append(self.ink_model_panel)
-        if not free:
-            children.append(self.question_notice)
-            children.append(ui.label(session.question.metadata["romaji"], size=30, color=GREEN, bold=True) if visual else
-                            ui.button("播放声音", self.play_question_audio))
-            children.append(answer_hint(self))
-        children += [self.ink_status_label, self.canvas, ui.row(ui.button("撤销一笔", self.undo_ink, flex=1, margin_right=5), ui.button("清空", self.clear_ink, flex=1, margin_right=5), self.recognize_button),
-                     self.ink_result_box if scroll_page else toga.ScrollContainer(content=self.ink_result_box, horizontal=False, style=Pack(flex=1))]
-        self.screen("free_ink" if free else "ink_question", title, *children, scroll=scroll_page)
+        handles = _ink_rt.show_ink_page(
+            self,
+            free=free,
+            title=title,
+            script=session.script,
+            visual_prompt=session.question.metadata["romaji"] if visual else None,
+            scroll_page=scroll_page,
+            is_android=current_platform == "android",
+            question_notice=_kana_rt.question_notice(self),
+            answer_hint_widget=None if free else answer_hint(self),
+        )
+        self.screen("free_ink" if free else "ink_question", title, *handles.children, scroll=handles.scroll)
         self._redraw_ink()
         if not free:
             KanaMemory._autoplay_question_prompt(self)
 
     def _refresh_ink_action(self):
-        ready = self.model_state == "ready" and not self._ink_busy
-        self.recognize_button.enabled = ready
-        self.recognize_button.text = ("识别中…" if self._ink_busy else {
-            "ready": "识别笔迹", "not_downloaded": "未下载模型", "checking": "检查中…",
-            "downloading": "下载中…", "error": "模型未就绪", "unavailable": "安卓可用",
-        }.get(self.model_state, "模型未就绪"))
-        # Explicit text and neutral colors remain understandable even when a
-        # platform keeps a disabled button's custom background color.
-        if getattr(self.recognize_button, "style", None) is not None:
-            self.recognize_button.style.color = WHITE if ready else MUTED
-            self.recognize_button.style.background_color = GREEN if ready else "#E0E4E1"
+        _ink_rt.refresh_ink_action(self)
 
     def ink_resize(self, widget, width, height, **kwargs):
-        if not hasattr(self, "strokes") or widget is not self.canvas or width <= 0 or height <= 0:
-            return
-        # Recognition and stored strokes use stable coordinates; resizing only
-        # changes the display transform, never the ink or recognition candidates.
-        self._ink_view_width, self._ink_view_height = width, height
-        self._schedule_ink_draw()
+        _ink_rt.ink_resize(self, widget, width, height)
 
     def _ink_transform(self):
-        width = getattr(self, "_ink_view_width", self.ink_width)
-        height = getattr(self, "_ink_view_height", self.ink_height)
-        scale = min(width / self.ink_width, height / self.ink_height)
-        return scale, (width - self.ink_width * scale) / 2, (height - self.ink_height * scale) / 2
+        return _ink_rt.ink_transform(self)
 
     def _ink_point(self, x, y):
-        scale, left, top = self._ink_transform()
-        return (x - left) / scale, (y - top) / scale
+        return _ink_rt.ink_point(self, x, y)
 
     def ink_touch_batch(self, widget, phase, points):
         """Keep every Android history sample, with one paint per event batch."""
-        if self._ink_busy or widget is not self.canvas or self.page not in INK_PAGES:
-            return
-        if phase == "down":
-            self._active_stroke = None
-            if not points:
-                return
-            x, y = self._ink_point(points[0][0], points[0][1])
-            if not (0 <= x <= self.ink_width and 0 <= y <= self.ink_height):
-                return
-            # MotionEvent uses uptime; stored drafts use our monotonic epoch.
-            # Rebase once per gesture, preserving actual within-stroke timing.
-            previous = next((s[-1][2] for s in reversed(self.strokes) if s), 0)
-            self._ink_event_offset = max(int(time.monotonic() * 1000), previous + 1) - points[0][2]
-            self.ink_result_box.clear()
-            self._active_stroke = []
-            self.strokes.append(self._active_stroke)
-        changed = False
-        for x, y, timestamp in points:
-            if self._active_stroke is None:
-                break
-            x, y = self._ink_point(x, y)
-            if not (0 <= x <= self.ink_width and 0 <= y <= self.ink_height):
-                self._active_stroke = None
-                break
-            self._active_stroke.append((float(x), float(y), timestamp + self._ink_event_offset))
-            changed = True
-        if changed:
-            self._schedule_ink_draw()
-        if phase in {"up", "cancel"}:
-            self._active_stroke = None
-            self._checkpoint()
+        _ink_rt.ink_touch_batch(self, widget, phase, points)
 
     def ink_press(self, widget, x, y, **kwargs):
-        if self._ink_busy or widget is not self.canvas:
-            return
-        x, y = self._ink_point(x, y)
-        if not (0 <= x <= self.ink_width and 0 <= y <= self.ink_height):
-            return
-        self.ink_result_box.clear()
-        self._active_stroke = [(float(x), float(y), int(time.monotonic() * 1000))]
-        self.strokes.append(self._active_stroke)
-        self._schedule_ink_draw()
+        _ink_rt.ink_press(self, widget, x, y)
 
     def ink_drag(self, widget, x, y, **kwargs):
-        if self._active_stroke is None or self._ink_busy or widget is not self.canvas:
-            return
-        x, y = self._ink_point(x, y)
-        if not (0 <= x <= self.ink_width and 0 <= y <= self.ink_height):
-            self._active_stroke = None
-            return
-        self._active_stroke.append((float(x), float(y), int(time.monotonic() * 1000)))
-        self._schedule_ink_draw()
+        _ink_rt.ink_drag(self, widget, x, y)
 
     def ink_release(self, widget, x, y, **kwargs):
-        if widget is not self.canvas:
-            return
-        self.ink_drag(widget, x, y)
-        self._active_stroke = None
-        self._checkpoint()
+        _ink_rt.ink_release(self, widget, x, y)
 
     def _schedule_ink_draw(self):
-        if self._paint_handle is None:
-            # Native touch callbacks can arrive while the Python loop is idle.
-            # Toga Android wakes that loop for call_soon, but not a bare timer.
-            # Coalesce pending points; Canvas.invalidate handles frame pacing.
-            self._paint_handle = self.loop.call_soon(self._redraw_ink)
+        _ink_rt.schedule_ink_draw(self)
 
     def _redraw_ink(self):
-        self._paint_handle = None
-        if not hasattr(self, "canvas") or self.page not in INK_PAGES:
-            return
-        renderer = getattr(self, "_ink_renderer", None)
-        if renderer is None or renderer.canvas is not self.canvas:
-            renderer = self._ink_renderer = InkRenderer(self.canvas, GREEN)
-        renderer.render(self.strokes, self.ink_width, self.ink_height, self._ink_transform())
+        _ink_rt.redraw_ink(self)
 
     def clear_ink(self, widget=None, **kwargs):
-        if self._ink_busy:
-            return
-        self.strokes, self._active_stroke = [], None
-        self.ink_result_box.clear()
-        self.ink_status_label.text = "已清空，请重新书写。"
-        self._redraw_ink()
-        self._checkpoint()
+        _ink_rt.clear_ink(self)
 
     def undo_ink(self, widget=None, **kwargs):
-        if self._ink_busy:
-            return
-        if self.strokes:
-            self.strokes.pop()
-        self._active_stroke = None
-        self.ink_result_box.clear()
-        self._redraw_ink()
-        self._checkpoint()
+        _ink_rt.undo_ink(self)
 
     async def recognize_ink(self, widget=None, **kwargs):
-        if self._ink_busy:
-            return
-        if self.model_state != "ready":
-            self.ink_status_label.text = "请先完成上方的日语手写模型准备。"
-            self.refresh_model_ui()
-            return
-        if not self.strokes:
-            self.ink_status_label.text = "请先在方框中写字。"
-            return
-        token = self._page_token
-        revision = self._ink_revision
-        strokes = [list(s) for s in self.strokes]
-        self._active_stroke = None
-        self._ink_busy = True
-        KanaMemory._refresh_ink_action(self)
-        self.ink_status_label.text = "正在识别笔迹…"
-        try:
-            candidates = await self.platform.recognize(strokes, self.ink_width, self.ink_height)
-            if token != self._page_token or revision != self._ink_revision:
-                return
-            self.ink_result_box.clear()
-            if not candidates:
-                self.ink_status_label.text = "没有识别到文字，请重写；不影响复习记录。"
-                return
-            cur_q = _kana_rt.kana_session(self).question
-            choices = (list(dict.fromkeys(candidates))[:5] if self.free_ink else
-                       practice_ink_candidates(candidates, cur_q.script))
-            if not choices:
-                script_name = "片假名" if cur_q.script == "katakana" else "平假名"
-                self.ink_status_label.text = f"没有识别出本题要求的{script_name}，请重写；不影响复习记录。"
-                return
-            self.ink_status_label.text = "识别候选（请确认你实际写的字）："
-            question = None if self.free_ink else cur_q
-            for start in range(0, len(choices), 3):
-                cells = []
-                for text in choices[start:start + 3]:
-                    choice = ui.button(text, lambda w, value=text, q=question, **kw: self.confirm_ink(value, q),
-                                    flex=1, margin=2, font_size=20, compact=True, text_role="study")
-                    cells.append(ui.col(choice, ui.label(ink_candidate_kind(text), size=11, color=MUTED,
-                                                   text_align="center", margin_bottom=4), flex=1)
-                                 if self.free_ink else choice)
-                self.ink_result_box.add(ui.row(*cells))
-            self.ink_result_box.add(ui.label("候选不符可重写。候选排名不是正确率或字形分数。", size=11, color=MUTED))
-        except Exception as exc:
-            if token == self._page_token:
-                self.ink_status_label.text = ui.wrapped(error_message(exc))
-        finally:
-            self._ink_busy = False
-            if self.page in INK_PAGES:
-                KanaMemory._refresh_ink_action(self)
+        await _ink_rt.recognize_ink(
+            self,
+            cur_question=_kana_rt.kana_session(self).question,
+            refresh_action_fn=lambda: KanaMemory._refresh_ink_action(self),
+            wrapped_fn=ui.wrapped,
+        )
 
     def confirm_ink(self, text, question=None):
-        if self.free_ink:
-            if self.page != "free_ink" or question is not None:
-                return
-            self.ink_status_label.text = "已确认以下文字（未生成复习记录）："
-            self.ink_result_box.clear()
-            self.ink_result_box.add(self.content_label(text, size=24, bold=True, text_role="study"))
-            self.ink_result_box.add(ui.label(ink_candidate_kind(text), size=12, color=MUTED))
-        else:
-            self.choose_practice_answer(text, question)
+        _ink_rt.confirm_ink(self, text, question)
 
     async def play_question_audio(self, widget=None, *, automatic=False, **kwargs):
         """The prompt button's play path; automatic=True is its quiet start when shown."""
@@ -4166,11 +3120,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def _queue_practice(self, *, existing=False):
         """The kana queue's practice side (QueuePractice); ``existing``: only if this store's arrangement exists."""
-        if existing:
-            current = getattr(self, "_study_arrangement_value", None)
-            return current.practice if current is not None and current.serves(self.store) else None
-        from .study_path_runtime import StudyPathRuntimeMixin
-        return StudyPathRuntimeMixin.study_arrangement(self).practice
+        return _kana_rt.queue_practice(self, existing=existing)
 
     def _session_assisted(self):
         return _kana_rt.session_assisted(self)

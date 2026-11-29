@@ -14,6 +14,7 @@ import pytest
 from kanamemory import feedback_lifecycle, feedback_ui, personal_content_refresh
 from kanamemory.app import KanaMemory
 from kanamemory.domain import StudyStore
+from support import feedback_view_support as _fv
 from kanamemory.feedback_context import MAX_CONTAINER_ITEMS, capture_feedback_context
 from kanamemory.feedback_lifecycle import FeedbackLifecycleMixin, REPORT_BINDINGS
 from kanamemory.feedback_store import FeedbackStore
@@ -40,7 +41,7 @@ async def wait_until(predicate):
 async def export_and_wait(app, **kwargs):
     app.loop = asyncio.get_running_loop()
     app.export_feedback_records(**kwargs)
-    await wait_until(lambda: not app._feedback_export_pending)
+    await wait_until(lambda: not _fv.export_pending(app))
 
 
 def attach_list_return(app, monkeypatch):
@@ -69,26 +70,26 @@ def test_saved_feedback_refreshes_list_and_preserves_unapplied_controls(feedback
     original = seed(app)[0]
     app.show_feedback_manager(status='open')
     app.select_feedback(original['id'], True)
-    app._feedback_manager_controls['query'].value = 'not yet applied'
-    app._feedback_manager_controls['status'].value = '已归档'
-    app._feedback_export_controls['format'].value = '复制到剪贴板'
-    app._feedback_export_controls['archive'].value = False
-    app._feedback_export_controls['archive'].on_change(app._feedback_export_controls['archive'])
+    _fv.manager_controls(app)['query'].value = 'not yet applied'
+    _fv.manager_controls(app)['status'].value = '已归档'
+    _fv.export_controls(app)['format'].value = '复制到剪贴板'
+    _fv.export_controls(app)['archive'].value = False
+    _fv.export_controls(app)['archive'].on_change(_fv.export_controls(app)['archive'])
     attach_list_return(app, monkeypatch)
     app.begin_page_feedback()
-    app._report_editor['note'].value = 'Synthetic report about the feedback list'
+    _fv.editor(app)['note'].value = 'Synthetic report about the feedback list'
     app.save_page_feedback()
     assert app.page == 'report_list'
     assert app.feedback_store().count_records() == 2
     assert '共 2 条' in text_of(app.body)
-    assert len(app._feedback_page_switches) == 2
-    assert app._feedback_selected == {original['id']}
-    assert app._feedback_manager_state == {'status': 'open', 'query': '', 'offset': 0}
-    assert app._feedback_manager_controls['query'].value == 'not yet applied'
-    assert app._feedback_manager_controls['status'].value == '已归档'
+    assert len(_fv.page_switches(app)) == 2
+    assert _fv.selected(app) == {original['id']}
+    assert _fv.manager_state(app) == {'status': 'open', 'query': '', 'offset': 0}
+    assert _fv.manager_controls(app)['query'].value == 'not yet applied'
+    assert _fv.manager_controls(app)['status'].value == '已归档'
     assert app._feedback_export_settings() == {'format': 'text', 'archive': False}
     app.select_feedback_page()
-    assert len(app._feedback_selected) == 2
+    assert len(_fv.selected(app)) == 2
 
 
 def test_list_and_selection_do_not_read_full_context_or_image_blobs(feedback_app):
@@ -101,7 +102,7 @@ def test_list_and_selection_do_not_read_full_context_or_image_blobs(feedback_app
     assert all('context_json' not in sql and 'SELECT *' not in sql for sql in statements)
     statements.clear()
     app.select_feedback_page()
-    assert len(app._feedback_selected) == 12
+    assert len(_fv.selected(app)) == 12
     app.clear_feedback_selection()
     app.select_feedback(records[0]['id'], True)
     assert statements == []
@@ -113,18 +114,18 @@ def test_all_filtered_and_selected_exports_have_distinct_explicit_scopes(feedbac
     visible, hidden = records[13], records[0]
     app.show_feedback_manager(query='说明 13')
     app.select_feedback(hidden['id'], True)
-    app._feedback_export_controls['archive'].value = False
-    assert len(app._feedback_page_switches) == 1
+    _fv.export_controls(app)['archive'].value = False
+    assert len(_fv.page_switches(app)) == 1
     assert any('筛选' in str(item.text) and getattr(item, 'on_press', None)
                for item in descendants(app.body))
-    assert '1 条不在本页' in app._feedback_selection_label.text
+    assert '1 条不在本页' in _fv.selection_label(app).text
     asyncio.run(export_and_wait(app, filtered=True))
     assert packet_ids(app.platform.export_feedback.call_args.args[0]) == {visible['id']}
     asyncio.run(export_and_wait(app, selected=True))
     assert packet_ids(app.platform.export_feedback.call_args.args[0]) == {hidden['id']}
     asyncio.run(export_and_wait(app))
     assert packet_ids(app.platform.export_feedback.call_args.args[0]) == {r['id'] for r in records}
-    assert app._feedback_selected == {hidden['id']}
+    assert _fv.selected(app) == {hidden['id']}
     assert app.feedback_store().count_records(status='archived') == 0
 
 
@@ -154,8 +155,8 @@ def test_manager_capture_distinguishes_applied_draft_selected_and_export_state()
     assert state['export']['format'] == 'zip' and state['export']['archive'] is False
     assert state['export']['pending'] is True and state['export']['stage'] == 'preparing'
     assert state['export']['timings_ms'] == {'prepare': 25}
-    app._feedback_selected.clear()
-    app._feedback_manager_state['query'] = 'later'
+    _fv.selected(app).clear()
+    _fv.manager_state(app)['query'] = 'later'
     assert state['selected_ids'] == [selected] and state['applied_filter']['query'] == 'applied'
     assert 'api_key' not in app.store.reads
 
@@ -305,8 +306,8 @@ def test_preparing_ui_remains_responsive_and_abandoned_results_are_not_delivered
         app.export_feedback_records(selected=True)
         try:
             await wait_until(entered.is_set)
-            assert app._feedback_export_pending
-            assert app._feedback_export_state['stage'] == 'preparing'
+            assert _fv.export_pending(app)
+            assert _fv.export_state(app)['stage'] == 'preparing'
             app.export_feedback_records(selected=True)
             assert len(calls) == 1
             if abandon == 'cancel':
@@ -314,19 +315,19 @@ def test_preparing_ui_remains_responsive_and_abandoned_results_are_not_delivered
                 control.on_press(control)
             else:
                 app.render_feedback_editor(capture())
-                app._report_editor['note'].value = 'Retained newer draft'
+                _fv.editor(app)['note'].value = 'Retained newer draft'
         finally:
             release.set()
-        await wait_until(lambda: not app._feedback_export_pending)
+        await wait_until(lambda: not _fv.export_pending(app))
     asyncio.run(run())
     app.platform.export_feedback.assert_not_awaited()
     app.platform.copy_text.assert_not_awaited()
     assert app.feedback_store().get(saved['id']) == saved
     if abandon == 'navigate':
         assert app.page == 'report_editor'
-        assert app._report_editor['note'].value == 'Retained newer draft'
+        assert _fv.editor(app)['note'].value == 'Retained newer draft'
     else:
-        assert '已取消' in app._feedback_export_status.text
+        assert '已取消' in _fv.export_status(app).text
 
 
 @pytest.mark.parametrize('delivery', ['cancelled', 'failed'])
@@ -341,24 +342,24 @@ def test_unsuccessful_platform_delivery_keeps_status_selection_and_clears_busy(f
         app.platform.export_feedback.return_value = False
     asyncio.run(export_and_wait(app, selected=True))
     assert app.feedback_store().get(saved['id']) == saved
-    assert app._feedback_selected == {saved['id']} and app._feedback_export_pending is False
+    assert _fv.selected(app) == {saved['id']} and _fv.export_pending(app) is False
 
 
 def test_successful_archive_updates_rebuilt_visible_status_and_actions(feedback_app):
     app = feedback_app
     saved = seed(app)[0]
     app.show_feedback_manager()
-    old_status, old_actions = app._feedback_export_status, app._feedback_export_actions
+    old_status, old_actions = _fv.export_status(app), _fv.export_actions(app)
     app.select_feedback(saved['id'], True)
     asyncio.run(export_and_wait(app, selected=True))
     visible = list(descendants(app.body))
-    assert app._feedback_export_status is not old_status
-    assert app._feedback_export_actions is not old_actions
-    assert app._feedback_export_status in visible and app._feedback_export_actions in visible
-    assert '已导出 1 条' in app._feedback_export_status.text
-    assert '已归档 1 条' in app._feedback_export_status.text
-    assert app._feedback_export_actions.children == []
-    assert app.alert.call_args.args[0] == app._feedback_export_status.text
+    assert _fv.export_status(app) is not old_status
+    assert _fv.export_actions(app) is not old_actions
+    assert _fv.export_status(app) in visible and _fv.export_actions(app) in visible
+    assert '已导出 1 条' in _fv.export_status(app).text
+    assert '已归档 1 条' in _fv.export_status(app).text
+    assert _fv.export_actions(app).children == []
+    assert app.alert.call_args.args[0] == _fv.export_status(app).text
 
 
 def test_stale_prepare_cancel_callback_cannot_cancel_delivered_export_archive(feedback_app):
@@ -368,23 +369,23 @@ def test_stale_prepare_cancel_callback_cannot_cancel_delivered_export_archive(fe
     app.select_feedback(saved['id'], True)
     captured = {}
     async def deliver(payload, filename):
-        assert app._feedback_export_state['stage'] == 'delivery'
+        assert _fv.export_state(app)['stage'] == 'delivery'
         assert captured['cancel'] not in list(descendants(app.body))
         captured['cancel'].on_press(captured['cancel'])
-        assert app._feedback_export_job.cancelled.is_set() is False
+        assert _fv.export_job(app).cancelled.is_set() is False
         return True
     app.platform.export_feedback.side_effect = deliver
     async def run():
         app.loop = asyncio.get_running_loop()
         app.export_feedback_records(selected=True)
         captured['cancel'] = next(item for item in descendants(app.body) if item.text == '取消准备')
-        assert app._feedback_export_state['stage'] == 'preparing'
-        await wait_until(lambda: not app._feedback_export_pending)
+        assert _fv.export_state(app)['stage'] == 'preparing'
+        await wait_until(lambda: not _fv.export_pending(app))
     asyncio.run(run())
     app.platform.export_feedback.assert_awaited_once()
     assert app.feedback_store().get(saved['id'])['status'] == 'archived'
-    assert app._feedback_selected == set()
-    assert '已归档 1 条' in app._feedback_export_status.text
+    assert _fv.selected(app) == set()
+    assert '已归档 1 条' in _fv.export_status(app).text
 
 
 @pytest.mark.parametrize('outcome', ['content_changed', 'archive_failed'])
@@ -396,7 +397,7 @@ def test_archive_warning_cannot_interrupt_page_opened_after_delivery(feedback_ap
     app.select_feedback(saved['id'], True)
     async def interrupted_archive(job, receipt, stamp):
         app.render_feedback_editor(capture())
-        app._report_editor['note'].value = 'Newer unsaved feedback'
+        _fv.editor(app)['note'].value = 'Newer unsaved feedback'
         if outcome == 'archive_failed':
             raise OSError('Synthetic archive failure')
         return None
@@ -405,7 +406,7 @@ def test_archive_warning_cannot_interrupt_page_opened_after_delivery(feedback_ap
     app.platform.export_feedback.assert_awaited_once()
     app.alert.assert_not_called()
     assert app.page == 'report_editor'
-    assert app._report_editor['note'].value == 'Newer unsaved feedback'
+    assert _fv.editor(app)['note'].value == 'Newer unsaved feedback'
     assert app.feedback_store().get(saved['id']) == saved
 
 
@@ -416,7 +417,7 @@ def test_clipboard_overflow_offers_zip_without_copying_or_archiving(feedback_app
     saved = app.feedback_store().create('Synthetic oversized record', context)
     app.show_feedback_manager()
     app.select_feedback(saved['id'], True)
-    app._feedback_export_controls['format'].value = '复制到剪贴板'
+    _fv.export_controls(app)['format'].value = '复制到剪贴板'
     asyncio.run(export_and_wait(app, selected=True))
     app.platform.copy_text.assert_not_awaited()
     assert app.feedback_store().get(saved['id']) == saved
@@ -426,9 +427,9 @@ def test_clipboard_overflow_offers_zip_without_copying_or_archiving(feedback_app
     async def retry():
         app.loop = asyncio.get_running_loop()
         fallback[0].on_press(fallback[0])
-        assert app._feedback_export_controls['format'].value == 'ZIP 文件（含截图）'
+        assert _fv.export_controls(app)['format'].value == 'ZIP 文件（含截图）'
         assert app._feedback_export_settings()['format'] == 'zip'
-        assert app._feedback_export_job.format == 'zip'
-        await wait_until(lambda: not app._feedback_export_pending)
+        assert _fv.export_job(app).format == 'zip'
+        await wait_until(lambda: not _fv.export_pending(app))
     asyncio.run(retry())
     assert packet_ids(app.platform.export_feedback.call_args.args[0]) == {saved['id']}

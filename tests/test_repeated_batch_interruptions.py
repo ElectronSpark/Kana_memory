@@ -15,6 +15,7 @@ from support.session_snapshots import unrouted
 from support.fake_ui import descendants, text_of
 from support.app_fixtures import setup_app, set_mode
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 START = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
@@ -164,11 +165,11 @@ def test_three_new_batches_append_without_losing_current_question(setup_app, tmp
             reserved = {q.content_id for q in pending["questions"]}
             app.page = "home"
             KanaMemory.show_new_batch(app)
-            app.count_picker.value, app.custom_count_input.value = "自定义", "3"
+            _ps.count_picker(app).value, _ps.custom_count_input(app).value = "自定义", "3"
             app.refresh_practice_setup()
-            assert app.batch_picker.value == "只学新内容"
-            assert app.practice_start_button.text == "追加到当前练习"
-            assert "原队列未完成" in app.practice_count_summary.text
+            assert _ps.batch_picker(app).value == "只学新内容"
+            assert _ps.practice_start_button(app).text == "追加到当前练习"
+            assert "原队列未完成" in _ps.practice_count_summary(app).text
             asyncio.run(app.start_practice())
             assert _ks.session_id(app) == old_session
             latest = store.load_session_progress()
@@ -179,7 +180,7 @@ def test_three_new_batches_append_without_losing_current_question(setup_app, tmp
             assert len(added) == 3
             assert not {q.content_id for q in added} & reserved
             assert store.review_history() == before
-            assert not app.practice_replace_slot.children
+            assert not _ps.practice_replace_slot(app).children
             app.resume_practice.assert_called_with(preserve_audio=True)
             # A delayed second tap after resuming cannot append again.
             asyncio.run(app.start_practice())

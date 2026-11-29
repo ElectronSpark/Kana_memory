@@ -31,7 +31,7 @@ def test_resume_keeps_history_lazy_and_preserves_live_typing_draft(path_app, mon
     app.resume_practice()
     assert isinstance(_ks.questions(app), domain._QuestionSequence)
     assert app.page == 'question' and unrouted(_ks.question(app)) == current
-    assert _ks.question_index(app) == 1000 and app.romaji_input.value == 'draft'
+    assert _ks.question_index(app) == 1000 and _ks.romaji_input(app).value == 'draft'
     assert len(copies) < 20
     after = app.store.load_session_progress(lazy_questions=True)
     assert after['state'] == before['state'] and after['session_id'] == sid

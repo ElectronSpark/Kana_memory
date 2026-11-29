@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kanamemory import content_library_rules as rules
+from support import backup_support as _bs, content_library_view_support as _cls
 from kanamemory import content_pack
 from kanamemory import content_library_ui as library_ui
 from kanamemory import library_activity
@@ -64,8 +65,8 @@ def test_add_flow_shows_precheck_then_installs_pending_restart(library_app):
     assert "重启应用后生效" in app.alert.call_args[0][0]
     registry = app.store.get_setting(rules.REGISTRY_SETTING)
     assert registry["libraries"][1]["state"] == "pending_restart" and registry["libraries"][1]["enabled"]
-    assert "author.n3" in app.content_library_switches
-    switch = app.content_library_switches["author.n3"]
+    assert "author.n3" in _cls.switches(app)
+    switch = _cls.switches(app)["author.n3"]
     switch.value = False
     switch.on_change(switch)
     assert app.store.get_setting(rules.REGISTRY_SETTING)["libraries"][1]["enabled"] is False
@@ -89,9 +90,9 @@ def test_precheck_cancel_discards_staging_and_blocking_pack_needs_explicit_accep
     text = text_of(app.body)
     assert "未满足的必需引用 1 项" in text and "缺少：grammar:nowhere" in text and "默认不安装" in text
     assert "安装" not in _buttons(app)
-    staging = app._content_library_inspection.staging
+    staging = _cls.inspection(app).staging
     click(app, "取消")
-    assert app.page == "content_libraries" and not staging.exists() and app._content_library_inspection is None
+    assert app.page == "content_libraries" and not staging.exists() and _cls.inspection(app) is None
     asyncio.run(app.add_content_library())
     click(app, "仍然安装（相关项标为依赖缺失、不可加入）")
     assert app.store.get_setting(rules.REGISTRY_SETTING)["libraries"][1]["library_id"] == "author.n3"
@@ -100,19 +101,19 @@ def test_precheck_cancel_discards_staging_and_blocking_pack_needs_explicit_accep
 def test_changes_are_refused_during_backup_or_practice_round(library_app):
     app = library_app
     app.show_content_libraries()
-    app._backup_busy = True
+    _bs.set_busy(app, True)
     asyncio.run(app.add_content_library())
     app.platform.import_library_pack.assert_not_awaited()
     assert "备份" in app.alert.call_args[0][0] and app.page == "content_libraries"
-    app._backup_busy = False
+    _bs.set_busy(app, False)
     app._practice_context = True
     asyncio.run(app.add_content_library())
     assert "练习" in app.alert.call_args[0][0]
     app._practice_context = False
     asyncio.run(app.add_content_library())
     click(app, "安装")
-    switch = app.content_library_switches["author.n3"]
-    app._backup_busy = True
+    switch = _cls.switches(app)["author.n3"]
+    _bs.set_busy(app, True)
     switch.value = False
     switch.on_change(switch)
     assert switch.value is True and "备份" in app.alert.call_args[0][0]
@@ -142,7 +143,7 @@ def test_a_left_sealed_round_does_not_block_changes_but_a_practice_page_does(lib
     assert app.page == "content_library_precheck"
     click(app, "安装")
     assert app.store.get_setting(rules.REGISTRY_SETTING)["libraries"][1]["library_id"] == "author.n3"
-    switch = app.content_library_switches["author.n3"]
+    switch = _cls.switches(app)["author.n3"]
     switch.value = False
     switch.on_change(switch)
     assert app.store.get_setting(rules.REGISTRY_SETTING)["libraries"][1]["enabled"] is False
@@ -150,7 +151,7 @@ def test_a_left_sealed_round_does_not_block_changes_but_a_practice_page_does(lib
     # On a practice page: refused with the sentence (the round still sealed and unfinished).
     app._practice_context = True
     app.alert.reset_mock()
-    switch = app.content_library_switches["author.n3"]
+    switch = _cls.switches(app)["author.n3"]
     switch.value = True
     switch.on_change(switch)
     assert switch.value is False and app.alert.call_args[0][0] == PRACTICE_BLOCK
@@ -164,10 +165,10 @@ def test_a_left_sealed_round_does_not_block_changes_but_a_practice_page_does(lib
     assert app._library_file_open_busy() is True
     # Backup busy as before, whatever the page.
     app._practice_context = False
-    app._backup_busy = True
+    _bs.set_busy(app, True)
     asyncio.run(app.add_content_library())
     assert "备份" in app.alert.call_args[0][0]
-    app._backup_busy = False
+    _bs.set_busy(app, False)
     # Back off the practice page: removing works with the round still sealed.
     asyncio.run(app.remove_content_library("author.n3"))
     app.main_window.dialog.assert_awaited_once()
@@ -231,7 +232,7 @@ def test_upgrade_precheck_lists_fingerprint_retired_and_alias_differences(librar
     assert "不再提供的已学项：grammar:ext:old，由 grammar:ext:new 取代" in text
     assert "别名：grammar:ext:alt → grammar:ext:new" in text and "安装" in _buttons(app)
     click(app, "取消")
-    assert app._content_library_differences is None
+    assert _cls.differences(app) is None
 
 
 def test_update_of_a_disabled_library_shows_the_differences_and_keeps_it_disabled(library_app):
@@ -369,7 +370,7 @@ def restart_app(library_app, monkeypatch):
 
 
 def _toggle(app, enabled):
-    switch = app.content_library_switches["author.n3"]
+    switch = _cls.switches(app)["author.n3"]
     switch.value = enabled
     switch.on_change(switch)
 
@@ -568,28 +569,28 @@ def test_leaving_precheck_via_back_navigation_or_exit_discards_staging(library_a
     # 1) Leaving precheck by navigating to another screen (real KanaMemory.screen) discards staging immediately.
     asyncio.run(app.add_content_library())
     assert app.page == "content_library_precheck"
-    staging_nav = app._content_library_inspection.staging
+    staging_nav = _cls.inspection(app).staging
     assert staging_nav.is_dir()
     KanaMemory.screen(app, "settings", "设置")
-    assert not staging_nav.exists() and app._content_library_inspection is None
+    assert not staging_nav.exists() and _cls.inspection(app) is None
 
     # 2) Leaving precheck via native Back discards staging without needing show_content_libraries().
     app.show_content_libraries()
     asyncio.run(app.add_content_library())
     assert app.page == "content_library_precheck"
-    staging_back = app._content_library_inspection.staging
+    staging_back = _cls.inspection(app).staging
     assert staging_back.is_dir()
     app._go_back_navigate = MethodType(KanaMemory._go_back_navigate, app)
     app._go_back_navigate()
-    assert not staging_back.exists() and app._content_library_inspection is None
+    assert not staging_back.exists() and _cls.inspection(app) is None
 
     # 3) Closing the app while on precheck discards staging in on_exit().
     app.show_content_libraries()
     asyncio.run(app.add_content_library())
     assert app.page == "content_library_precheck"
-    staging_exit = app._content_library_inspection.staging
+    staging_exit = _cls.inspection(app).staging
     assert staging_exit.is_dir()
     app.platform.close = lambda: None
     app.repo.close = lambda: None
     assert KanaMemory.on_exit(app) is True
-    assert not staging_exit.exists() and app._content_library_inspection is None
+    assert not staging_exit.exists() and _cls.inspection(app) is None

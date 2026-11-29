@@ -2,18 +2,19 @@
 import asyncio
 from copy import deepcopy
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_review import FeedbackReviewStore, proposals, generate
 
 
 def render_review(app, u, parent, box):
     if not proposals(parent): return
-    view = app._feedback_analysis_view
+    view = _feedback_rt.analysis_view(app)
     service = FeedbackReviewStore(app.feedback_analysis())
     saved = service.for_report(parent['id'])
     status, results = u.label('', size=12, color=u.MUTED), u.col()
 
     def active():
-        return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+        return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
 
     def open_findings(widget=None):
         if not active(): return
@@ -99,7 +100,7 @@ def render_review(app, u, parent, box):
                 failure = '复核准备或保存未完成，请重新打开报告。'
             finally:
                 view['review_busy'] = False
-                current_view = getattr(app, '_feedback_analysis_view', None)
+                current_view = _feedback_rt.analysis_view(app)
                 if app.page == 'feedback_analysis' and current_view and current_view['record']['id'] == view['record']['id']:
                     # Rebuild collapsed reports: a late reply must not expose an answer.
                     try:

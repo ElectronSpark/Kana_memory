@@ -253,9 +253,9 @@ def test_show_answer_has_question_details_and_only_again_rating(preview_app, kin
 def test_romaji_typing_always_opens_target_details_without_changing_result(preview_app, answer, correct):
     app = preview_app
     render(app, "kana_romaji")
-    app.romaji_input.value = answer
-    app.romaji_input.on_change(app.romaji_input)
-    app.romaji_input.on_confirm(app.romaji_input)
+    _ks.romaji_input(app).value = answer
+    _ks.romaji_input(app).on_change(_ks.romaji_input(app))
+    _ks.romaji_input(app).on_confirm(_ks.romaji_input(app))
     assert app.page == "feedback" and _ks.answer_correct(app) is correct
     message = assert_compact_target(app, _ks.question(app))
     assert "か" in message and "な" not in message

@@ -7,6 +7,7 @@ import pytest
 from support.learning_store_fixtures import START, item, question, ready, stores
 from kanamemory.learning_store import LearningStore, FEEDBACK_COOLDOWN_SECONDS, UNRESOLVED_RETRY_SECONDS
 from kanamemory import learning_records
+from support import records_support as _rs
 
 
 class View:
@@ -122,10 +123,10 @@ def test_records_pages_bound_native_widget_count_and_recover_after_reset(stores,
     assert len([node for node in all_nodes(panel) if node.text.startswith("内容 ")]) == 12
     next(node for node in all_nodes(panel) if node.text == "下一页").on_press(None)
     assert len([node for node in all_nodes(panel) if node.text.startswith("内容 ")]) == 1
-    assert app._learning_records_offset == 12
+    assert _rs.records_offset(app) == 12
     store.clear_learning_data()
     panel = learning_records.build_learning_records(app)
-    assert app._learning_records_offset == 0
+    assert _rs.records_offset(app) == 0
     assert any("还没有加入" in node.text for node in all_nodes(panel))
 
 

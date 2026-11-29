@@ -14,6 +14,7 @@ from kanamemory import domain
 from kanamemory.app import KanaMemory
 from kanamemory.domain import StudyStore
 from support import kana_support as _ks
+from support import practice_setup_support as _ps
 
 
 START = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
@@ -218,8 +219,8 @@ def test_off_then_on_without_continuing_keeps_original_queue_exactly(setup_app, 
         unchanged = evidence(store)
         KanaMemory.show_practice_setup.__wrapped__(app)
         for enabled in (False, True):
-            app.mixed_kind_switches[AUDIO].value = enabled
-            app.refresh_practice_setup(app.mixed_kind_switches[AUDIO])
+            _ps.mixed_kind_switches(app)[AUDIO].value = enabled
+            app.refresh_practice_setup(_ps.mixed_kind_switches(app)[AUDIO])
             assert store.load_session_progress() == before
             assert evidence(store) == unchanged
         assert AUDIO in store.get_setting("practice_queue_kinds")["kinds"]

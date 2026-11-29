@@ -1,6 +1,7 @@
 """Explicit local impact previews with paged detail and no content activation."""
 import asyncio
 
+from . import feedback_runtime as _feedback_rt
 from .feedback_impact import FeedbackImpactStore, changes_for, calculate
 
 LABELS = {'resource': '内容版本', 'reference': '例句关联', 'anchor': '需重新定位的片段', 'teaching': '教学内容',
@@ -10,12 +11,12 @@ LABELS = {'resource': '内容版本', 'reference': '例句关联', 'anchor': '�
 
 def render_impact(app, u, phase, source, box):
     if not changes_for(source, phase): return
-    view = app._feedback_analysis_view; service = FeedbackImpactStore(app.feedback_analysis())
+    view = _feedback_rt.analysis_view(app); service = FeedbackImpactStore(app.feedback_analysis())
     status, details = u.label('', size=12, color=u.MUTED), u.col()
     saved = service.get(phase, source['id'])
 
     def active():
-        return app.page == 'feedback_analysis' and app._feedback_analysis_view is view
+        return app.page == 'feedback_analysis' and _feedback_rt.analysis_view(app) is view
 
     def show(report):
         if not active(): return

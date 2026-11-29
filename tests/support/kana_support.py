@@ -355,3 +355,89 @@ def review_wait_checked(app):
 
 def set_review_wait_checked(app, value):
     _rt.replace_session(app, review_wait_checked=value)
+
+
+# --- S7.8c: question, review-wait, word-romaji widget bindings & text input draft -------------------------
+
+
+def question_notice(app):
+    return _rt.question_notice(app)
+
+
+def set_question_notice(app, label):
+    _rt.set_question_notice(app, label)
+
+
+def romaji_input(app):
+    return _rt.romaji_input(app)
+
+
+def set_romaji_input(app, widget):
+    _rt.set_romaji_input(app, widget)
+
+
+def word_answer_label(app):
+    return _rt.word_answer_label(app)
+
+
+def set_word_answer_label(app, label):
+    _rt.set_word_answer_label(app, label)
+
+
+def review_wait_status(app):
+    return _rt.review_wait_status_label(app)
+
+
+def review_wait_button(app):
+    return _rt.review_wait_button(app)
+
+
+def bind_review_wait_page(app, status_label, wait_button):
+    _rt.bind_review_wait_page(app, status_label, wait_button)
+
+
+def word_romaji_page(app):
+    return _rt.peek_word_romaji_page(app)
+
+
+def word_romaji_answer_label(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.answer_label if binding is not None else getattr(app, "word_romaji_answer_label", None)
+
+
+def word_romaji_parts_label(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.parts_label if binding is not None else getattr(app, "word_romaji_parts_label", None)
+
+
+def word_romaji_choices(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.choices if binding is not None else getattr(app, "word_romaji_choices", None)
+
+
+def word_romaji_position(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.position if binding is not None else getattr(app, "word_romaji_position", None)
+
+
+def word_romaji_current(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.current if binding is not None else getattr(app, "word_romaji_current", None)
+
+
+def word_romaji_delete(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.delete_button if binding is not None else getattr(app, "word_romaji_delete", None)
+
+
+def word_romaji_submit(app):
+    binding = _rt.peek_word_romaji_page(app)
+    return binding.submit_button if binding is not None else getattr(app, "word_romaji_submit", None)
+
+
+def text_input_draft(app):
+    return _rt.peek_text_input_draft(app)
+
+
+def set_text_input_draft(app, draft):
+    _rt.set_text_input_draft(app, draft)

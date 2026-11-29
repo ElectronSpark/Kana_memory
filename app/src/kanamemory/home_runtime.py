@@ -67,8 +67,10 @@ def home_refresh_due(showing) -> datetime | None:
 def home_refresh_held(app) -> bool:
     """A due refresh waits for the next check while a backup or restore job runs, the app closes, or a
     library file is read or installed (the guards of the home's other refreshes)."""
+    from . import backup_runtime as _backup_rt
+
     activity = getattr(app, "_library_activity", None)
-    return bool(getattr(app, "_backup_busy", False) or getattr(app, "_backup_closing", False)
+    return bool(_backup_rt.is_busy(app) or _backup_rt.is_closing(app)
                 or (activity is not None and activity.working))
 
 

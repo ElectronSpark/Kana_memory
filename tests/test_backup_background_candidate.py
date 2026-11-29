@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from kanamemory import backup_worker, backup_ui, progress_backup
+from support import backup_support as _bs
 from kanamemory.backup_worker import BackupJob, BackupCancelled
 from kanamemory.domain import StudyStore, Question
 from kanamemory.learning_store import LearningStore
@@ -97,7 +98,7 @@ def test_export_preserves_exact_view_draft_and_options_after_reopen(app):
     assert app.store is not original and tables(app.store) == before
     assert app.main_window.content is view and _ks.questions(app) is options and _ks.question(app) is question
     assert _ks.session_id(app) == sid and app.store.load_session_progress()['state']['romaji_answer'] == 'a'
-    assert app._backup_busy is False and app._backup_request is False
+    assert _bs.is_busy(app) is False and _bs.has_active_request(app) is False
     app.platform.export_backup.assert_awaited_once()
 
 
@@ -113,7 +114,7 @@ def test_mutation_and_navigation_blocked_while_ui_loop_remains_live(app, monkeyp
     async def run():
         task = asyncio.create_task(backup_ui.export(app))
         while not entered.is_set(): await asyncio.sleep(.001)
-        assert app._backup_busy
+        assert _bs.is_busy(app)
         with pytest.raises(sqlite3.ProgrammingError): old.set_setting('stale_callback', True)
         assert app_module.KanaMemory._checkpoint(app) is False
         assert app_module.KanaMemory.go_back(app) is True
@@ -139,7 +140,7 @@ def test_export_cancellation_or_failure_reopens_without_losing_view(app, monkeyp
     monkeypatch.setattr(backup_worker.BackupJob, '_run', action)
     asyncio.run(backup_ui.export(app))
     assert tables(app.store) == before and app.main_window.content is view
-    assert not app._backup_busy and not app._backup_request
+    assert not _bs.is_busy(app) and not _bs.has_active_request(app)
     app.platform.export_backup.assert_not_awaited()
 
 
@@ -149,7 +150,7 @@ def test_restore_keeps_confirmation_and_reloads_only_after_commit(app, confirmed
     app.main_window.dialog.return_value = confirmed
     asyncio.run(app_module.KanaMemory.import_learning_backup(app))
     app.main_window.dialog.assert_awaited_once()
-    assert app.store is not original and not app._backup_busy
+    assert app.store is not original and not _bs.is_busy(app)
     if confirmed:
         assert app.store.get_setting('replacement') is True
         assert _ks.session_id(app) is None and _ks.questions(app) == []
@@ -195,17 +196,17 @@ def test_untracked_active_app_coroutine_prevents_closing_connection(app):
 
 
 def test_busy_exit_requests_safe_cancel_instead_of_closing_worker_connection(app):
-    app._backup_busy = True
-    app._backup_job = Mock()
+    job = Mock()
+    _bs.set_busy(app, True, job=job)
     assert app_module.KanaMemory.on_exit(app) is False
-    app._backup_job.cancel.assert_called_once()
+    job.cancel.assert_called_once()
     assert app.store.get_setting('original') == 'keep'
 
 
 def test_reopen_failure_keeps_actions_blocked_with_restart_instruction(app, monkeypatch):
     monkeypatch.setattr(backup_ui, 'StudyStore', Mock(side_effect=OSError('reopen failed')))
     asyncio.run(backup_ui.export(app))
-    assert app._backup_reopen_failed and app._backup_busy
+    assert _bs.reopen_failed(app) and _bs.is_busy(app)
     assert '重新打开' in app.main_window.content.children[0].text
     app.platform.export_backup.assert_not_awaited()
 
@@ -222,7 +223,7 @@ def test_committed_restore_with_ui_reopen_failure_never_claims_rollback(app, mon
         return factory(*args, **kwargs)
     monkeypatch.setattr(backup_ui, 'StudyStore', opening)
     asyncio.run(backup_ui.restore(app))
-    assert app._backup_restore_committed and app._backup_reopen_failed
+    assert _bs.restore_committed(app) and _bs.reopen_failed(app)
     assert '已恢复' in str(app.alert.call_args)
     with StudyStore(directory) as check:
         assert check.get_setting('replacement') is True
@@ -235,7 +236,7 @@ def test_restore_sql_error_reopens_original_view_and_draft(app, monkeypatch):
     monkeypatch.setattr(progress_backup, '_write_recovery_file', fail)
     asyncio.run(backup_ui.restore(app))
     assert tables(app.store) == before and app.main_window.content is view
-    assert not app._backup_restore_committed and not app._backup_busy
+    assert not _bs.restore_committed(app) and not _bs.is_busy(app)
     app.main_window.dialog.assert_awaited_once()
     app.show_home.assert_not_called()
 
@@ -245,11 +246,11 @@ def test_cancel_restore_after_confirmation_preserves_original_and_reopens(app, m
     original = progress_backup._write_recovery_file
     def cancel(path, value):
         original(path, value)
-        app._backup_job.cancel()
+        _bs.current_job(app).cancel()
     monkeypatch.setattr(progress_backup, '_write_recovery_file', cancel)
     asyncio.run(backup_ui.restore(app))
     assert tables(app.store) == before and app.main_window.content is view
-    assert not app._backup_restore_committed and not app._backup_busy
+    assert not _bs.restore_committed(app) and not _bs.is_busy(app)
     app.show_home.assert_not_called()
     assert '已取消' in str(app.alert.call_args)
 

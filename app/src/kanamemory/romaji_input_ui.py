@@ -98,7 +98,8 @@ def word_converter(app, u, question):
             replace_session(app, word_answer=old_answer, word_conversion_source=old_source)
             composer.status.text = "答案未保存，请重试。"
             return False
-        app.word_answer_label.text = u.wrapped(new_answer, columns=18)
+        from . import kana_practice_runtime as _kana_rt
+        _kana_rt.set_word_answer_text(app, u.wrapped(new_answer, columns=18))
         composer.restore("", kana_session(app).word_conversion_convention)
         return True
 

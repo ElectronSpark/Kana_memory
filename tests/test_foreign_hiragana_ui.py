@@ -5,6 +5,7 @@ import pytest
 
 from support.app_fixtures import app_module, setup_app
 from kanamemory.domain import Question, StudyStore
+from support import practice_setup_support as _ps
 
 
 NOW = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
@@ -26,10 +27,10 @@ def test_append_preview_excludes_retired_answers_before_queue_reconciliation(
     with StudyStore(tmp_path / "learner", time_zone="UTC") as store:
         app.store = store
         app.repo.approved_word_count.return_value = 3
-        app.kind_picker.value = next(title for title, value in app_module.PRACTICE_KINDS.items()
+        _ps.kind_picker(app).value = next(title for title, value in app_module.PRACTICE_KINDS.items()
                                      if value == kind)
-        app.script_picker.value = "平假名与片假名（逐题分开）"
-        app.batch_picker.value = "只学新内容"
+        _ps.script_picker(app).value = "平假名与片假名（逐题分开）"
+        _ps.batch_picker(app).value = "只学新内容"
         app.practice_plan_summary.return_value = {"total": 3, "content_count": 3, "due": 0, "new": 3}
         prior = Question("kana-3042", kind, "hiragana", "prior", "あ", ["あ"])
         active = Question(ordinary_id, kind, "hiragana", "current", ordinary, list(ordinary))
@@ -43,11 +44,11 @@ def test_append_preview_excludes_retired_answers_before_queue_reconciliation(
 
         app.refresh_practice_setup()
 
-        summary = " ".join(app.practice_count_summary.text.split())
+        summary = " ".join(_ps.practice_count_summary(app).text.split())
         assert "原队列未完成 2 题" in summary
         assert "追加后待完成 5 题" in summary
-        assert app.practice_start_button.text == "追加到当前练习"
-        assert app.practice_start_button.enabled
+        assert _ps.practice_start_button(app).text == "追加到当前练习"
+        assert _ps.practice_start_button(app).enabled
         # A read-only preview must not silently migrate/reorder the old queue,
         # advance its cursor, clear the current draft, or invent review events.
         assert learning_rows(store) == before

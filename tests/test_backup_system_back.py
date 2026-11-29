@@ -11,6 +11,7 @@ from support.app_fixtures import setup_app
 from support.backup_background_candidate_support import tables
 from support.app_fixtures import app_module
 from kanamemory import backup_ui, backup_worker
+from support import backup_support as _bs
 
 
 async def entered_worker(event):
@@ -38,7 +39,7 @@ def test_shared_cancel_updates_controls_and_waits_for_close(app, monkeypatch, tr
         task = asyncio.create_task(backup_ui.export(app))
         await entered_worker(entered)
         notice, _, cancel = app.main_window.content.children
-        job = app._backup_job
+        job = _bs.current_job(app)
         original_cancel = job.cancel
         job.cancel = Mock(wraps=original_cancel)
         try:
@@ -57,14 +58,14 @@ def test_shared_cancel_updates_controls_and_waits_for_close(app, monkeypatch, tr
             assert cancel.on_press(None) is True
             job.cancel.assert_called_once()
             await asyncio.sleep(.01)
-            assert app._backup_busy and not task.done() and not closed.is_set()
+            assert _bs.is_busy(app) and not task.done() and not closed.is_set()
         finally:
             release.set()
             await task
         assert closed.is_set()
-        assert not app._backup_busy and app._backup_job is None
-        assert app._backup_cancel_notice is None
-        assert app._backup_cancel_requested is False
+        assert not _bs.is_busy(app) and _bs.current_job(app) is None
+        assert _bs.cancel_notice(app) is None
+        assert _bs.cancel_requested(app) is False
         assert cancel.on_press(None) is False
     asyncio.run(run())
     app.platform.export_backup.assert_not_awaited()
@@ -90,15 +91,15 @@ def test_cancel_after_restore_commit_reports_success_and_reopens(app, monkeypatc
         try:
             assert app_module.KanaMemory.go_back(app) is True
             assert app.main_window.content.children[0].text == '正在安全取消，请稍候…'
-            assert app._backup_busy and not task.done()
+            assert _bs.is_busy(app) and not task.done()
         finally:
             release.set()
             await task
     asyncio.run(run())
-    assert app._backup_restore_committed
+    assert _bs.restore_committed(app)
     assert app.store.get_setting('replacement') is True
     assert app.store.previous_backup()
-    assert app._backup_cancel_notice is None and not app._backup_busy
+    assert _bs.cancel_notice(app) is None and not _bs.is_busy(app)
     assert '已恢复' in app.alert.call_args.args[0]
     assert all('取消恢复' not in call.args[0] and '未能恢复' not in call.args[0]
                for call in app.alert.call_args_list)
@@ -135,9 +136,9 @@ def test_missing_ui_and_stale_button_identity_are_safe():
 def test_reopen_failure_clears_retained_cancel_callback(app, monkeypatch):
     monkeypatch.setattr(backup_ui, 'StudyStore', Mock(side_effect=OSError('reopen failed')))
     asyncio.run(backup_ui.export(app))
-    assert app._backup_reopen_failed and app._backup_busy
-    assert app._backup_cancel_notice is None and not app._backup_cancel_requested
-    assert app._backup_job is None
+    assert _bs.reopen_failed(app) and _bs.is_busy(app)
+    assert _bs.cancel_notice(app) is None and not _bs.cancel_requested(app)
+    assert _bs.current_job(app) is None
     assert app_module.KanaMemory.go_back(app) is True
 
 

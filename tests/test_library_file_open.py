@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+from support import backup_support as _bs, content_library_view_support as _cls
+
 from kanamemory import content_library_rules as rules
 from kanamemory import content_pack
 from kanamemory import library_file_open as files
@@ -383,13 +385,13 @@ def test_while_the_app_cannot_leave_what_it_is_doing_one_notice_and_the_request_
     app = library_app
     app.page = "settings_hub"
     if guard == "backup":
-        app._backup_busy = True
+        _bs.set_busy(app, True)
     elif guard == "practice":
         app._practice_context = True
     elif guard == "working":
         library_activity.of(app).begin(library_activity.INSTALLING)
     elif guard == "choosing":
-        app._content_library_request = True
+        _cls.set_request_active(app, True)
     elif guard == "confirming":
         app._leave_confirmation_active = True
     elif guard == "navigation":

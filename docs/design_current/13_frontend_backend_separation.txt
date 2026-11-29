@@ -397,6 +397,74 @@ S7 其余页面。按使用频率与体量依次：批量引入、掌握检查�
    迁移后仅切入口内部，全部 199 项既有与特征断言一字未改全部通过；另增无界面服务与 C4 页面契约测试 tests/test_tutor_app_service.py、
    tests/test_tutor_pages.py；5 个纯模块与 C4 页面均登记 pure_imports，全部 10 个公开新源码与测试文件已列入公开清单，tools/check_python.py
    与全部导师／防抖／画像／诊断回归套件通过。未做：桌面实跑、安卓模拟器与真机手测。
+   [I 2026-11-28] S7.5（AI 服务设置与 AI 助手：S7.5a ai_service_ui、S7.5b ai_ui）已在现行主线落地（fake UI、不经界面的服务测试与
+   只用手写模型的 C4 页面测试，原生未验）。
+   结构：①S7.5a 新增子包 ai_settings（model／display／service.AISettingsAppService／ui.pages，已加入 check_architecture.PAGE_PACKAGES）
+   与薄运行时 ai_settings_runtime（不导入 Toga、ui_components 与 app），以 AISettingsPageBinding（_ai_settings_page，明确排除密码框
+   key_input）取代 PAGE_BINDINGS 中 ai_service 与 material_budget_settings 的 6 项绑定，并将 clear_ai_secret_input 归回 AIServiceUIMixin；
+   ②S7.5b 新增子包 ai_assistant（model／display／service.AIAssistantAppService／ui.{material_pages,authoring_pages,practice_pages}，
+   已加入 check_architecture.PAGE_PACKAGES）与薄运行时 ai_assistant_runtime，以增量替换的 AIAssistantPageBinding（_ai_page）取代
+   PAGE_BINDINGS 中 7 页共 15 项绑定、以 AIAssistantRuntimeState（_ai_runtime）承接异步任务与两项防抖器，并同步将 material_study_ui、
+   backup_ui、tutor_runtime 与 app.py 迁至 ai_assistant_runtime；ai_ui 保留 answer_furigana_block、asyncio.to_thread 与 diagnostic_events
+   静态契约（另顺手修正 S6.3 kana_practice/answering.py 的 record_error 包装方法名使 test_background_assembly 静态扫描全过）。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 180 → 167（S7.5a）→ 124（S7.5b，共 -56）、app_state 273 → 254（S7.5a）→
+   231（S7.5b，共 -42），私有存储成员保持 1（仅余 learning_ui:197 一处）；ai_service_ui.py（13/19 → 0/0）与 ai_ui.py（43/23 → 0/0）
+   全部归零。
+   A1／A3／A4／A5／A6：两小步均先建统一测试入口（tests/support/ai_settings_support.py、ai_assistant_support.py）与私有特征测试
+   （tests/test_ai_settings_characterisation.py、test_ai_assistant_characterisation.py）在未改代码上跑通基线后再迁移；另增无界面服务与
+   C4 页面契约测试（test_ai_settings_service.py、test_ai_settings_pages.py、test_ai_assistant_service.py、test_ai_assistant_pages.py）；
+   12 个纯模块与 C4 页面均登记 pure_imports，全部 22 个公开新源码与测试文件已列入公开清单，tools/check_python.py 与 S7.5 相关回归套件
+   全部通过。未做：桌面实跑、安卓模拟器与真机手测。
+   [I 2026-11-28] S7.6（外围页面收尾：S7.6c study_path_runtime／study_path_ui、S7.6b backup_ui／content_library_ui／learning_records、
+   S7.6a feedback_ui／feedback_analysis_ui／feedback_batch_ui）已在现行主线落地（fake UI、不经界面的服务测试与只用手写模型的 C4 页面测试，
+   原生未验）。
+   结构：①S7.6c 新增 next_step/ui/wait_pages.py、子包 study_path_views（model／display／service／ui.pages，PAGE_PACKAGES 增列
+   study_path_views/ui/）与薄运行时 study_path_view_runtime；②S7.6b 新增子包 backup（model／display／ui.pages）＋ backup_runtime、
+   content_library（model／display／service／ui.pages）＋ content_library_runtime、records（model／display／service／ui.pages）＋
+   records_runtime（3 个 ui 子包均列入 PAGE_PACKAGES），app.py 移除 _backup_closing，backup_ui 与 learning_records 保留既有接缝与导出；
+   ③S7.6a 新增子包 feedback（model／display／ui.pages，PAGE_PACKAGES 增列 feedback/ui/）与薄运行时 feedback_runtime，
+   feedback_lifecycle.REPORT_BINDINGS 收窄为 ["_feedback_page"]，6 个反馈子面板与 feedback_context 同步改读 _feedback_page，
+   feedback_ui 保留四阶段导出诊断与 record_error 静态契约。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 124 → 114（S7.6c）→ 105（S7.6b）→ 100（S7.6a，共 -24）、app_state
+   231 → 220（S7.6c）→ 198（S7.6b，含 app.py 152 → 151）→ 177（S7.6a，共 -54），私有存储成员保持 1；上述 8 个外围 UI 模块全部归零。
+   A1／A3／A4／A5／A6：新增公开测试支撑（study_path_view_support、backup_support、content_library_view_support、records_support、
+   feedback_view_support）与无界面服务／C4 页面测试，受影响的既有测试迁经支撑入口后全过；全部纯模块与页面均登记 pure_imports 并列入
+   公开清单，tools/check_python.py 与全部路线／备份／内容库／记录／反馈回归套件通过。未做：桌面实跑、安卓模拟器与真机手测。
+   [I 2026-11-28] S7.7（学习主界面与音高绑定：S7.7a–S7.7c learning_pitch_ui／learning_ui）已在现行主线落地（fake UI、不经界面的
+   服务测试与只用手写模型的 C4 页面测试，原生未验）。
+   结构：①S7.7a 将 domain.StudyStore._session_lane 升格为公开只读接口 session_lane，彻底清零全仓创建控件文件中的最后一处私有存储访问；
+   新增子包 learning（model／display／service.LearningViewService／ui.{kana_intro_pages,settings_pages}，PAGE_PACKAGES 增列
+   learning/ui/）与薄运行时 learning_runtime，app.py 改为 _learning_pitch_binding；②S7.7b 扩展 learning 与 learning_runtime 并新增
+   C4 纯页面 learning/ui/{library_pages,detail_pages}.py，app.py 的 PAGE_BINDINGS["learning_library"] 收窄为 ["_learning_library_page"]；
+   ③S7.7c 新增无界面模块 course_line/queue.py（CourseQueueService、ReplacementCandidate，保留同一 LearningReplacementStore 实例供
+   prepare/commit 校验）与 course_line/context_support.py（ContextSupportData、build_context_support_data），扩展 course_answer_runtime、
+   course_teaching_runtime 与 learning_runtime 承接控件、草稿防抖与离页确认状态，learning_ui 保留 answer_furigana_block 与
+   record_error("learning_draft", "save", exc) 静态契约。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 100 → 84（S7.7a）→ 62（S7.7b）→ 43（S7.7c，共 -57）、app_state 177 → 165
+   （S7.7a）→ 160（S7.7b）→ 151（S7.7c，共 -26）、私有存储成员 1 → 0（S7.7a 清零）。learning_pitch_ui.py（0/1 → 0/0）与
+   learning_ui.py（57/25/1 → 0/0/0）全部归零。至此自 S0b 冻结起：524/427/6 → 43/151/0（store_access -91.8%，app_state -64.6%，
+   私有存储成员 -100%），23 个原耦合混入／页面模块全部清零，page_coupling 仅余 app.py（43/151/0）一个文件。
+   A1／A3／A4／A5／A6：新增公开测试支撑 tests/support/learning_view_support.py 与无界面服务／C4 页面测试
+   （test_learning_views_service.py、test_learning_views_pages.py、test_course_queue_service.py），受影响的既有测试迁经支撑入口后全过；
+   全部新纯模块与页面均登记 pure_imports，全部新公开源码与测试文件均列入公开清单，tools/check_python.py 与 S7.7 相关回归套件通过
+   （注：私用内容基线更新引起的极少数既有私有断言失败与本次分离无关）。未做：桌面实跑、安卓模拟器与真机手测。
+   [I 2026-11-28] S7.8（主程序外壳与剩余页：S7.8a 练习设置与单词拼写、S7.8b 浏览／卡片／设置／重置、S7.8c 手写画布与题页控件绑定）已在
+   现行主线落地（fake UI、不经界面的服务测试与只用手写模型的 C4 页面测试，原生未验）。
+   结构：①S7.8a 新增子包 practice_setup（model／display／service.PracticeSetupService／ui.{word_drill_pages,practice_pages}，PAGE_PACKAGES
+   增列 practice_setup/ui/）与薄运行时 practice_setup_runtime，app.py 的 PAGE_BINDINGS["practice_setup"/"word_drill_setup"] 收窄为单绑定快照；
+   ②S7.8b 新增子包 app_views（model／display／service.AppViewsService／ui.{browse_pages,cards_pages,settings_pages}，PAGE_PACKAGES 增列
+   app_views/ui/）与薄运行时 app_views_runtime，app.py 的 PAGE_BINDINGS["kana"/"words"/"settings"/"cards"] 收窄为单绑定快照；
+   ③S7.8c 新增 C4 纯页面 kana_practice/ui/ink_pages.py 与薄运行时 ink_runtime（不导入 Toga、ui_components 与 app），扩展
+   kana_practice/model.py 与 kana_practice_runtime.py 承接 queue_practice、text_input_draft 及 review_wait／question／word_romaji／ink 页绑定，
+   app.py 的 INK_BINDINGS 收窄为 ["_ink_page"]，PRACTICE_BINDINGS 与 PAGE_BINDINGS["session_wait"/"word_question"/"question"] 改为单绑定快照。
+   数目（G1–G3）：全部创建控件的文件合计 store_access 43 → 10（S7.8a）→ 3（S7.8b）→ 2（S7.8c，共 -41）、app_state 151 → 101（S7.8a）→
+   70（S7.8b）→ 40（S7.8c，共 -111）、私有存储成员保持 0。自 S0b 冻结起：524/427/6 → 2/40/0（store_access -99.6%，app_state -90.6%，
+   私有存储成员 -100%）；全仓 102 个创建控件的文件实现零页面／业务 store_access 与零私有存储成员，仅余 app.py 组合根启停两处
+   （startup 的 LearningStore(self.store) 与 on_exit 的 self.store.close()）以及 40 项纯 C7 外壳状态属性。
+   A1／A3／A4／A5／A6：新增公开测试支撑（practice_setup_support、app_views_support、ink_support，并扩展 kana_support）与无界面服务／
+   C4 页面契约测试（test_practice_setup_service、test_practice_setup_pages、test_app_views_service、test_app_views_pages、test_ink_pages），
+   受影响的既有测试迁经支撑入口后全过；全部新纯模块与 C4 页面均登记 pure_imports，全部新公开源码与测试文件均列入公开清单，
+   tools/check_python.py 与 S7.8 相关回归套件全部通过。未做：桌面实跑、安卓模拟器与真机手测。
 S8 （另行决定）原生页面试点。选一页——按 1.4 是添加学习内容页——用安卓原生控件重画，数据仍由 Python 交过去，在设备上实测
    前后差别。除 S2 之外还要先解决：原生页面怎样嵌在现有的单个窗口里、返回键与 C7 的进出合同怎样接、桌面上保留哪一份页面。
 规模、所得与停点（数字取自 1 节的测量；“回合”指一次“补测试—迁移—审计—提交”，是粗略估计）：

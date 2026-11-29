@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kanamemory import backup_ui, backup_worker, progress_backup
+from support import backup_support as _bs
 from kanamemory.backup_worker import BackupCancelled, BackupJob, BackupResult
 from kanamemory.domain import StudyStore
 from kanamemory.learning_ui import LearningUIMixin
@@ -77,7 +78,7 @@ def test_convert_exports_checked_new_bytes_without_replacing_live_progress(conve
     app.show_home.assert_not_called()
     assert '复习记录 22 次' in app.alert.call_args.args[0]
     assert '当前学习记录未替换' in app.alert.call_args.args[0]
-    assert not app._backup_request
+    assert not _bs.has_active_request(app)
 
 
 @pytest.mark.parametrize('confirmed', [False, True])
@@ -102,7 +103,7 @@ def test_restore_old_file_converts_once_and_binds_confirmation_to_new_bytes(conv
     else:
         assert retained(app) == before
         app.show_home.assert_not_called()
-    assert not app._backup_request
+    assert not _bs.has_active_request(app)
 
 
 @pytest.mark.parametrize('action', ['convert', 'inspect'])
@@ -116,7 +117,7 @@ def test_failed_or_cancelled_conversion_never_exports_restores_or_resets(convers
     app.platform.export_backup.assert_not_awaited()
     app.main_window.dialog.assert_not_awaited()
     assert retained(app) == before
-    assert not app._backup_request
+    assert not _bs.has_active_request(app)
     assert ('已取消转换' if isinstance(error, BackupCancelled) else '未能转换') in app.alert.call_args.args[0]
 
 
@@ -133,14 +134,14 @@ def test_restore_conversion_failure_never_offers_replacement_confirmation(conver
 @pytest.mark.parametrize('failure', ['picker', 'busy'])
 def test_new_restore_clears_stale_commit_before_picker_or_readiness_failure(conversion_app, failure):
     app = conversion_app
-    app._backup_restore_committed = True
+    _bs.set_restore_committed(app, True)
     before = retained(app)
     if failure == 'picker':
         app.platform.import_backup.side_effect = OSError('cannot read selected file')
     else:
         app._ink_busy = True
     asyncio.run(backup_ui.restore(app))
-    assert not app._backup_restore_committed and not app._backup_request
+    assert not _bs.restore_committed(app) and not _bs.has_active_request(app)
     assert app.alert.call_args.args[0].startswith('未能恢复备份：')
     assert retained(app) == before
     app.main_window.dialog.assert_not_awaited()
@@ -167,7 +168,7 @@ def test_cancel_picker_or_repeated_conversion_request_does_not_start_work(conver
     app.platform.import_backup.return_value = None
     asyncio.run(backup_ui.convert_legacy(app))
     stage.assert_not_awaited()
-    app._backup_request = True
+    _bs.set_request_active(app, True)
     asyncio.run(backup_ui.convert_legacy(app))
     app.platform.import_backup.assert_awaited_once()
 
@@ -276,7 +277,7 @@ def test_real_conversion_stage_preserves_live_draft_and_exports_same_records(app
     assert decode_current(app.store.export_backup())['tables'] == before
     assert app.main_window.content is view and _ks.questions(app) is questions and _ks.question(app) is question
     assert _ks.session_id(app) == sid and app.store.load_session_progress()['state'] == {'romaji_answer': 'a'}
-    assert not app._backup_busy and not app._backup_request
+    assert not _bs.is_busy(app) and not _bs.has_active_request(app)
     app.main_window.dialog.assert_not_awaited()
 
 
@@ -304,7 +305,7 @@ def test_real_legacy_restore_only_replaces_after_confirmation_and_keeps_queue(ap
         app.show_home.assert_called_once()
     else:
         app.show_home.assert_not_called()
-    assert not app._backup_busy and not app._backup_request
+    assert not _bs.is_busy(app) and not _bs.has_active_request(app)
 
 
 def test_export_previous_converts_retired_json_without_modifying_recovery_file(tmp_path):
