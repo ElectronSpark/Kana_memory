@@ -115,7 +115,8 @@ def test_reorder_generates_prompt_choices_answer_and_default_task():
 
 @pytest.mark.parametrize("kind,mode,safe", [("vocab_context_choice", "choice", False),
                                             ("vocab_orthography", "choice", False),
-                                            ("vocab_usage", "text", False), ("vocab_meaning", "choice", True)])
+                                            ("vocab_usage", "text", False), ("vocab_meaning", "choice", True),
+                                            ("vocab_reading", "text", False)])
 def test_word_kinds(kind, mode, safe):
     t = build_one(entry(kind, target_id="word:test:3"))[0]["template"]
     assert t["input_mode"] == mode and t["safe"] is safe
@@ -518,6 +519,35 @@ def test_vocab_recall_builds_the_whole_expression_question_of_a_word_lesson():
     assert (learning_text_role(question, "prompt"), learning_text_role(question, "answer")) == ("ui", "study")
     gap, _ = build_one(recall_entry(prompt="（　）。", family="word_form_recall"))
     assert learning_text_role({"kind": "vocab_recall", "practice": gap["template"]["practice"]}, "prompt") == "study"
+
+
+def test_vocab_reading_builds_contextual_reading_question():
+    item = {"key": "t.reading.001", "target_id": "word:test:sensei", "kind": "vocab_reading",
+            "prompt": "先生に聞いてください。", "span": "先生", "task": "标记部分怎么读？",
+            "answer": "せんせい", "strict": True,
+            "feedback": "先生：せんせい\n请问老师。", "scenario": "classroom"}
+    variant, fields = build_one(item)
+    t = variant["template"]
+    assert variant["kind"] == "vocab_reading" and variant["target_id"] == "word:test:sensei"
+    assert list(t) == ["prompt", "task", "answer", "accepted_answers", "choices", "input_mode", "strict", "safe",
+                       "feedback", "support", "practice"]
+    assert (t["input_mode"], t["strict"], t["safe"], t["choices"]) == ("text", True, False, [])
+    assert t["accepted_answers"] == ["せんせい"]
+    assert t["support"] == bqb.NO_SUPPORT
+    practice = t["practice"]
+    assert (practice["task_family"], practice["scaffold"], practice["coverage_scope"], practice["assessed_ids"]) == (
+        "contextual_reading", "retrieval", "focused", ["word:test:sensei"])
+    assert practice["target_spans"] == [{"start": 0, "end": 2, "quote": "先生"}]
+    assert fields == {"opens_after_reviews": 0, "scenario_id": "classroom"}
+    from kanamemory import learning_questions as lq
+    lq.validate_practice(t, target_id=variant["target_id"])
+    assert lq.KIND_ABILITIES["vocab_reading"] == "reading" and "vocab_reading" in lq.WORD_KINDS
+    word_item = {"id": "word:test:sensei", "family": "word", "title": "先生", "reading": "せんせい",
+                 "meaning": "老师", "revision": "r1", "abilities": ["understanding", "reading", "use"],
+                 "question_templates": {"vocab_reading": [t]}}
+    q = lq.build_learning_question(word_item["id"], "vocab_reading", item=word_item, apply_review=False)
+    assert lq.grade_learning_answer(q, "せんせい")["status"] == "correct"
+    assert lq.grade_learning_answer(q, "せんせ")["status"] == "incorrect"
 
 
 def test_answer_display_and_reading_go_to_the_fields_never_into_the_template():

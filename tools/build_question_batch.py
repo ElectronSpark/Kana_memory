@@ -149,15 +149,15 @@ GRAMMAR_FAMILY = {"grammar_meaning": "grammar_in_context", "grammar_cloze": "con
                   "controlled_sentence_production": "controlled_sentence_production"}
 WORD_FAMILY = {"vocab_context_choice": "context_choice", "vocab_orthography": "contextual_orthography",
                "vocab_usage": "vocab_usage", "vocab_meaning": "word_in_context",
-               "vocab_recall": "expression_recall"}
+               "vocab_recall": "expression_recall", "vocab_reading": "contextual_reading"}
 # vocab_recall's default family is the "say the whole expression" question: its Chinese cue keeps the interface
 # face (question_support.learning_text_role gives the study face to a word_form_recall prompt, which is a
 # Japanese gap sentence; an entry of that shape names family "word_form_recall").
 DEFAULT_FAMILY = {**GRAMMAR_FAMILY, **WORD_FAMILY}
 # Typed grammar kinds: text input, no audio/reading/accent support.
 TEXT_KINDS = frozenset({"grammar_transform", "targeted_correction", "controlled_sentence_production"})
-# Typed word kinds (text input): the word in a gap, or the whole word or expression from a cue.
-TEXT_WORD_KINDS = frozenset({"vocab_usage", "vocab_recall"})
+# Typed word kinds (text input): the word in a gap, its reading, or the whole word or expression from a cue.
+TEXT_WORD_KINDS = frozenset({"vocab_usage", "vocab_recall", "vocab_reading"})
 ANSWER_FORM_FIELDS = ("answer_display", "answer_reading")  # practice_authoring_fields.ANSWER_FORM_FIELDS
 # Kinds whose options are meanings, so showing them first reveals nothing (``safe``).
 SAFE_CHOICE_KINDS = frozenset({"grammar_meaning", "vocab_meaning"})
