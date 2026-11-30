@@ -55,6 +55,42 @@ class StudyQueries:
         from .ability_teaching import rows
         return list(rows(self._connection, teaching_only=True))
 
+    def course_graduation_states(self, content_ids: Iterable[str] | None = None) -> dict[str, bool]:
+        """Whether each requested learning lesson has graduated out of initial FSRS learning (state != 1).
+
+        A non-read-only lesson counts as having finished initial learning only once
+        every active (non-retired, unsuspended; or every non-retired if all suspended)
+        unit has at least one formal review and has graduated from State.Learning (1)
+        into Review (2) or Relearning (3). One read-only SQL query; empty input runs none.
+        """
+        selected = None if content_ids is None else set(content_ids)
+        if selected is not None and not selected:
+            return {}
+        from .read_only_lessons import retired_ability
+        rows = self._connection.execute(
+            """SELECT content_id, ability, suspended, review_count,
+                      json_extract(scheduler_state_json, '$.state') AS fsrs_state
+               FROM learning_unit"""
+        ).fetchall()
+        grouped: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            cid = row["content_id"]
+            if selected is not None and cid not in selected:
+                continue
+            if retired_ability(cid, row["ability"]):
+                continue
+            grouped.setdefault(cid, []).append(row)
+        result: dict[str, bool] = {}
+        target_ids = selected if selected is not None else set(grouped)
+        for cid in target_ids:
+            units = grouped.get(cid, ())
+            active = [u for u in units if not u["suspended"]] or list(units)
+            result[cid] = bool(active) and all(
+                int(u["review_count"] or 0) >= 1 and u["fsrs_state"] in (2, 3)
+                for u in active
+            )
+        return result
+
     def reviewed_kana_rows(self) -> list[sqlite3.Row]:
         """All scored legacy facts, including word skills and suspended cards."""
         return self._connection.execute(

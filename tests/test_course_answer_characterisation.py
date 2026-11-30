@@ -592,19 +592,19 @@ def test_a_heard_question_autoplays_its_prompt_once_when_shown(app, monkeypatch)
 
 
 def test_a_probe_question_shows_bare_actions_skips_prompt_autoplay_and_decline_hands_back(app, monkeypatch):
-    """A probe question offers only 还不会 and 显示答案 (no 再看讲解/问 AI), skips prompt autoplay, and pressing
-    还不会 calls decline_probe(question_id) then continue_added_learning()."""
+    """A probe question offers only the single unified 还不会 button (no 显示答案/再看讲解/问 AI), skips prompt
+    autoplay, and pressing 还不会 calls decline_probe(question_id) then continue_added_learning()."""
     q = heard_course(app, "probe")
     course_line.record_controls(monkeypatch)
     autoplays = course_line.record_prompt_autoplay(monkeypatch)
     head = {"type": "question", "question": q, "draft": {}, "result": None, "probe": True}
     app.show_learning_question(head)
     assert autoplays == []
-    assert made(app)[-3:] == [
+    assert made(app)[-2:] == [
         ("row", "", {}),
         ("button", "还不会", {"flex": 1}),
-        ("button", "显示答案", {"compact": True, "font_size": 12, "flex": 1}),
     ]
+    assert "显示答案" not in course_line.captions(app)
     assert "再看讲解" not in course_line.captions(app) and "问 AI" not in course_line.captions(app)
     log = course_line.record_store_calls(app, monkeypatch, "decline_probe", answers={"decline_probe": lambda qid: None})
     course_line.watch(app, monkeypatch, names=HAND_BACKS, log=log)

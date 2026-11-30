@@ -215,16 +215,102 @@ def show_feedback(app, result):
     autoplay_answer(app, app._learning_answer_audio_text(question), ("learning", question["id"]))
 
 
+def admit_urgent_followup(app, question, *, item=None) -> bool:
+    """Queue and admit an urgent follow-up into an active sealed round (intraday short step or failed probe).
+
+    Unrelated late additions stay excluded from the sealed round; only the
+    ability just finalized or declined here is replenished and inserted in its
+    proper priority slot so short steps (+1m/+5.5m/+10m) and failed-probe
+    explanations re-enter promptly instead of waiting for the round to drain.
+    """
+    from datetime import datetime, timedelta
+    import json
+    from . import practice_round
+    if (not question or question.get("day0_practice")
+            or not practice_round.sealed(app.store) or practice_round.finished(app.store)):
+        return False
+    cid, ability = question.get("target_id"), question.get("ability")
+    if not cid or not ability:
+        return False
+    unit = app.learning_store.get_unit(cid, ability)
+    if unit is None:
+        return False
+    cross_priority = None
+    state = unit.get("scheduler_state")
+    if state is None and unit.get("scheduler_state_json"):
+        state = json.loads(unit["scheduler_state_json"])
+    if isinstance(state, dict) and state.get("state") in (1, 3) and unit.get("due_at_utc") and state.get("last_review"):
+        due_dt = datetime.fromisoformat(unit["due_at_utc"])
+        last_dt = datetime.fromisoformat(state["last_review"])
+        if timedelta(0) <= due_dt - last_dt < timedelta(days=1):
+            from .review_dispatch import review_priority, reviews_today
+            day_start, counts = reviews_today(app.store, due_dt, course=True)
+            cross_priority = review_priority(unit, due=unit["due_at_utc"], now=due_dt, day_start=day_start,
+                                             reviewed_today=counts.get(unit["unit_id"], 0))
+    if cross_priority is None:
+        scope = app.learning_store.ability_instruction_scope(cid, ability)
+        scope_item = app.learning_store.instruction_item(cid, scope)
+        profile = (scope_item or {}).get("checkpoint", {}).get("initial_familiarity") or {}
+        if scope_item and scope_item.get("stage") == "intro" and profile.get("diagnostic_state") == "needs_teaching":
+            cross_priority = (4, -1) if _fair_new(app) else (5, -1)
+    if cross_priority is None:
+        return False
+    lesson = item or app.learning_store.get_item(cid)
+    if lesson is None:
+        return False
+    app._queue_learning_questions(lesson, early_ability=ability)
+    qid = app.store.queries.first_pending_question_id(unit["unit_id"])
+    if not qid:
+        return False
+    return practice_round.admit_course_question(app.store, qid, cross_priority)
+
+
+def _probe_again_explanation_item(app, session, rating):
+    """When an initial probe answered right is rated 'again' (1), mark explanation exposed and return its item."""
+    question = session.question
+    if rating != "again" or not question or question.get("day0_practice"):
+        return None
+    qid = question.get("id")
+    view = session.feedback_view
+    result = view[1] if view and view[0] == qid and isinstance(view[1], dict) else None
+    if result is None and qid:
+        stored = app.learning_store.get_question(qid)
+        result = (stored or {}).get("result")
+    if (not isinstance(result, dict) or result.get("initial_diagnostic") is not True
+            or result.get("outcome") != "correct" or result.get("assisted")
+            or result.get("diagnostic_needs_teaching")):
+        return None
+    cid, ability = question.get("target_id"), question.get("ability")
+    if not cid or not ability:
+        return None
+    scope = app.learning_store.ability_instruction_scope(cid, ability)
+    item = app.learning_store.mark_instruction_exposed(cid, instruction_scope=scope, allow_done=True)
+    from .assessment_policy import teaching_allowed
+    return item if item is not None and teaching_allowed(item, store=app.store) else None
+
+
 def rate(app, rating):
     """Finish the question on the result page with ``rating``, queue what its lesson needs next and hand the
     line back; a locked database only says so."""
+    from .day0_practice import is_day0_question
     session = answer_session(app)
+    if is_day0_question(session.question):
+        if study_path_available(app):
+            app.continue_study_path(_checkpoint_saved=True)
+        else:
+            app.continue_learning()
+        return
     rated = service(app).rate(session, rating)
     if isinstance(rated, Busy):
         app.alert(answer_display.BUSY_RATING)
         return
     from .extra_practice_runtime import early_queue
     app._queue_learning_questions(rated.item, **early_queue(app, session.question))
+    admit_urgent_followup(app, session.question, item=rated.item)
+    explanation_item = _probe_again_explanation_item(app, session, rating)
+    if explanation_item is not None:
+        app.show_learning_instruction(explanation_item)
+        return
     if study_path_available(app):
         app.continue_study_path(_checkpoint_saved=True)
     else:

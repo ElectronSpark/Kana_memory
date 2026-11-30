@@ -156,6 +156,47 @@ def restart(store, *, lane=None):
     return _begin_lane(store, selected, True)
 
 
+def _compare_priority(left, right):
+    """Compare two cross-lane priority tuples safely (tier first, then tie-breaker)."""
+    try:
+        if left < right:
+            return -1
+        if left > right:
+            return 1
+        return 0
+    except TypeError:
+        lt, rt = (left[0] if isinstance(left, tuple) and left else 0), (right[0] if isinstance(right, tuple) and right else 0)
+        return -1 if lt < rt else 1 if lt > rt else 0
+
+
+def admit_course_question(store, question_id, priority):
+    """Admit one urgent follow-up course question into an active sealed round in priority order.
+
+    Used only for intraday short learning/relearning steps and newly failed-probe
+    teaching heads created during the current round so they re-enter promptly
+    instead of waiting until the entire sealed round empties. Unrelated late
+    additions never call this and remain excluded until the next round.
+    """
+    if not sealed(store) or finished(store):
+        return False
+    plan = _plan(store)
+    if plan is None or plan.course_order is None or question_id in plan.course_order:
+        return False
+    frozen = deepcopy(priority)
+    plan.priorities[('cross-course', question_id)] = frozen
+    plan.priorities[('course', question_id)] = (0, deepcopy(frozen))
+    order = list(plan.course_order)
+    insert_at = len(order)
+    for index, existing in enumerate(order):
+        existing_priority = plan.priorities.get(('cross-course', existing))
+        if existing_priority is not None and _compare_priority(frozen, existing_priority) < 0:
+            insert_at = index
+            break
+    order.insert(insert_at, question_id)
+    plan.course_order = tuple(order)
+    return True
+
+
 def frozen_priority(store, lane, stable_id, initial_priority):
     """Remember a semantic entry, not its mutable position in a queue.
 

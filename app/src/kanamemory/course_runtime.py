@@ -61,16 +61,18 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         app._queue_missing_learning_questions()
     from .new_dispatch import enabled as fair_enabled
     selected = selected_current
-    if selected and selected.get('question'):
+    day0_selected = bool(selected and selected.get("day0_practice"))
+    if selected and selected.get('question') and not day0_selected:
         fresh = app.learning_store.get_question(selected['question']['id'])
         if not fresh or fresh.get('status') == 'superseded':
             selected = None
     selected_id = (selected or {}).get("content", {}).get("id")
-    if (selected_id and selected.get('question') and not selected['question'].get('result')
+    if (selected_id and selected.get('question') and not selected['question'].get('result') and not day0_selected
             and app.learning_store.content_question_blocked(selected['content'], selected['question'])):
         selected = None
         selected_id = None
-    if selected_id and app.learning_store.prerequisite_status(selected_id, selected["content"].get("instruction_scope"))["blocked"]:
+    if (selected_id and not day0_selected
+            and app.learning_store.prerequisite_status(selected_id, selected["content"].get("instruction_scope"))["blocked"]):
         selected = None
     if selected and selected.get("type") == "instruction":
         checkpoint = selected.get("content", {}).get("checkpoint", {})

@@ -612,6 +612,17 @@ def _decide_after_nothing_else(app, pending, read, service, prepared_kana, *,
         return ExtraOr(_maybe_scope_done(serve, RouteEnd(service, path)))
 
 
+def _next_day0_practice(app, now, *, scope, serve):
+    """Same-day interactive reinforcement question for newly taught graduated abilities, outside extra practice."""
+    if getattr(serve, "learned_only", False):
+        return None
+    from .day0_practice import next_day0_practice_head
+    active_scope = scope if (serve is not None and getattr(serve, "limits_to_scope", False)) else None
+    return next_day0_practice_head(
+        app.store, app.learning_store, app.learning_preferences()["enabled"], now, scope=active_scope,
+    )
+
+
 def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
                        scope, rearrange, sealed_before, availability, serve, current,
                        kana_priority, course_priority, normal_kana, protected, share_lane):
@@ -636,9 +647,17 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
         # H4: an opened kana teaching block outside the scope goes on, as an opened course block does.
         from .first_teaching_kana import opened_block
         inside["kana_started"] = opened_block(app.store, normal_kana["question"], now)
+    course_started = bool(current and current.get("new_dispatch_continue"))
     lane = share_lane or app.store.teaching_queries.choose_lane(kana_priority, course_priority,
-                       course_started=bool(current and current.get("new_dispatch_continue")), **inside)
-    hold = (_thorough_hold_notice(app, kana_priority if lane == "kana" else course_priority, now, read)
+                       course_started=course_started, **inside)
+    chosen_priority = kana_priority if lane == "kana" else course_priority if lane == "course" else None
+    # Before opening untouched new work (tier >= 4, not started), serve any ready Day-0 interactive reinforcement.
+    if (lane in {"kana", "course"} and share_lane is None and chosen_priority is not None
+            and chosen_priority[0] >= 4 and not (lane == "course" and (course_started or chosen_priority[1] < 0))):
+        day0_head = _next_day0_practice(app, now, scope=scope, serve=serve)
+        if day0_head is not None:
+            return CourseItem(selected_current=day0_head)
+    hold = (_thorough_hold_notice(app, chosen_priority, now, read)
             if lane in {"kana", "course"} and share_lane is None else None)
     if lane == "kana":
         return KanaItem(preserve_audio=True, prepared=token, hold_notice=hold)
@@ -654,6 +673,10 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
     after_probe = _teaching_after_probe(app, outside) if outside is not None else None
     if after_probe is not None:
         return Rearrange(after_probe)
+    # Before ending the round, serve any ready Day-0 interactive reinforcement question for today's newly learned items.
+    day0_head = _next_day0_practice(app, now, scope=scope, serve=serve)
+    if day0_head is not None:
+        return CourseItem(selected_current=day0_head)
     if outside is not None:
         StudyPathRuntimeMixin.study_arrangement(app).probe_memo.rearranged(outside)
         mark_finished(app.store)

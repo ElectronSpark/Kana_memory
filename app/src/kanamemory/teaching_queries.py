@@ -297,6 +297,26 @@ class TeachingQueries:
             AND julianday(occurred_at_utc)>=julianday(?) ORDER BY julianday(occurred_at_utc),rowid''',
             (self.CONSOLIDATION_EVENTS, since.isoformat())))
 
+    def day0_exposures(self, since: datetime) -> Iterator[sqlite3.Row]:
+        """Every Day-0 interactive reinforcement answer at or after ``since`` (oldest first)."""
+        if not self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_evidence'"
+        ).fetchone():
+            return iter(())
+        return (row for row in self._connection.execute('''SELECT target_id,ability,kind,outcome,assisted,
+            json_extract(snapshot_json,'$.assessment_question.variant') AS variant,occurred_at_utc AS at
+            FROM learning_evidence WHERE event_id GLOB 'practice:day0:*' AND source='course' AND role='exposure'
+            AND retracted=0 AND julianday(occurred_at_utc)>=julianday(?) ORDER BY julianday(occurred_at_utc),rowid''',
+            (since.isoformat(),)))
+
+    def first_primary_rating(self, unit_id: str) -> int | None:
+        """The rating of the unit's earliest primary formal learning_event, or None."""
+        row = self._connection.execute(
+            "SELECT rating FROM learning_event WHERE unit_id=? AND role='primary' ORDER BY julianday(occurred_at_utc),rowid LIMIT 1",
+            (unit_id,),
+        ).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+
     def formal_course_answers_since(self, since: datetime) -> Iterator[sqlite3.Row]:
         """Primary formal course answers at or after ``since`` (design 12 N5 Day-0 pass gate).
 

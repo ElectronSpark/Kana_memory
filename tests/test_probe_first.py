@@ -746,8 +746,8 @@ def test_new_content_attribution_covers_probe_failure_teaching_and_first_rating(
 
 
 
-def test_the_probe_page_offers_still_unknown_and_show_answer_in_one_row(learning_app, monkeypatch):
-    """「还不会」 and 「显示答案」 stand in one row, 「还不会」 first, with equal widths (flex 1 each, nothing fixed)."""
+def test_the_probe_page_offers_only_still_unknown_in_one_row(learning_app, monkeypatch):
+    """A probe question offers only the single unified 「还不会」 button (flex 1, no duplicate 「显示答案」)."""
     from kanamemory import ui_components as component_ui
     from support.fake_ui import descendants
     styles, fake = {}, component_ui.button
@@ -761,7 +761,7 @@ def test_the_probe_page_offers_still_unknown_and_show_answer_in_one_row(learning
     assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_meaning"
     rows = [node for node in descendants(app.body)
             if any(child.text in {"还不会", "显示答案"} for child in node.children)]
-    assert len(rows) == 1 and [child.text for child in rows[0].children] == ["还不会", "显示答案"]
-    for caption in ("还不会", "显示答案"):
-        style = styles[caption][-1]
-        assert style.get("flex") == 1 and "width" not in style and "min_width" not in style, (caption, style)
+    assert len(rows) == 1 and [child.text for child in rows[0].children] == ["还不会"]
+    assert "显示答案" not in styles
+    style = styles["还不会"][-1]
+    assert style.get("flex") == 1 and "width" not in style and "min_width" not in style, style

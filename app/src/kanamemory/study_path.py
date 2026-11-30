@@ -755,8 +755,18 @@ class StudyPathService:
         read_only = getattr(self.store.queries, 'read_only_lessons', None)
         # learning_rows hold every enrolled lesson (course_progress_rows): with none there is nothing to read.
         lesson_ids = {row['content_id'] for row in learning_rows}
-        for cid, value in (read_only(lesson_ids=lesson_ids) if callable(read_only) else {}).items():
+        read_only_map = read_only(lesson_ids=lesson_ids) if callable(read_only) else {}
+        for cid, value in read_only_map.items():
             learning[cid] = 'done' if value['read'] else 'intro'
+        # A non-read-only lesson is "completed" (初学完成) only once every active unit has graduated
+        # out of initial FSRS learning (state != 1); single-tap learning steps stay "started" (学习中).
+        grad_fn = getattr(self.store.queries, 'course_graduation_states', None)
+        done_candidates = {cid for cid, stage in learning.items() if stage == 'done'} - set(read_only_map)
+        if done_candidates and callable(grad_fn):
+            graduated = grad_fn(done_candidates)
+            for cid in done_candidates:
+                if not graduated.get(cid, False):
+                    learning[cid] = 'guide'
         needs_teaching = {row["content_id"] for row in learning_rows
                           if json.loads(row["checkpoint_json"]).get("initial_familiarity", {}).get(
                               "diagnostic_state") == "needs_teaching"}

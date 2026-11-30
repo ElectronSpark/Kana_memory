@@ -1194,11 +1194,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 *([] if item.get('personal_reading', {}).get('pending') else [u.speaker_button(lambda w: self.speak_text(item["reading"]))])))
         children.extend(origin_labels(item))
         admitted = item.get('enrolled_abilities', [])
+        probe_again = bool(item.get("stage") == "done" and (familiarity or {}).get("route") == "diagnostic")
         focused_reading = item['family'] == 'word' and admitted == ['reading']
         conceptual = teaching.service(self).understanding_unit(item) if enrolled else None
         practiced_explanation = bool(conceptual and conceptual.get('instruction_ready'))
         focused_application = admitted in (['use'], ['application'], ['listening']) and practiced_explanation
-        focused = focused_reading or focused_application
+        focused = (focused_reading or focused_application) and not probe_again
         card = card_page(self)  # before any answer: the switch and the known lessons decide card readings
         if not focused:
             children.append(teaching_block(u, item, compact=compact, speak=self.speak_text, **card))
@@ -1208,7 +1209,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.append(u.button(READ_ONLY_DONE, lambda w, value=item: self.finish_read_only_lesson(value),
                                      primary=True))
         else:
-            children.append(u.button("开始练习", self.start_learning_guide, primary=True))
+            children.append(u.button("继续练习" if probe_again else "开始练习", self.start_learning_guide, primary=True))
         if not compact or focused:
             children.append(self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card["known_ids"])))
         if focused:
@@ -1231,7 +1232,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.append(u.button("还不熟悉接续？", self.show_learning_prerequisite, compact=True))
         children.append(u.button("稍后再学", self.leave_learning))
         children.append(original_notes(u, item, **card))
-        self.screen("learning_intro", "快速回顾" if compact else "初次学习", *children)
+        title = "知识点讲解" if probe_again else ("快速回顾" if compact else "初次学习")
+        self.screen("learning_intro", title, *children)
 
     def finish_read_only_lesson(self, item):
         """「知道了」 on a lesson that is only read (J6 R1): complete it once, then go on; reading it again
@@ -1299,11 +1301,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def start_learning_guide(self, widget=None, **kwargs):
         # Guided/demonstrated questions are retired: move straight from the explanation into normal practice.
+        # For a probe-Again explanation (stage already "done"), leave stage intact and continue directly.
         item = teaching.item(self)
         if item is None:
             return
         if item.get("introduction_id") and item.get("units"):
-            teaching.service(self).start_guide(item)
+            if item.get("stage") != "done":
+                teaching.service(self).start_guide(item)
             self.continue_added_learning()
         else:
             self.leave_learning()
@@ -1442,12 +1446,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         probe = bool(current.get("probe"))
         if probe:
             # A probe (probe first, 2026-11-21) shows no aid on the item itself: no explanation,
-            # no AI, no reading or spoken prompt; 「还不会」 answers it without guessing.
+            # no AI, no reading or spoken prompt; 「还不会」 is the single unified action to decline and teach.
             from .probe_rules import bare_view
             shown = bare_view(q)
             batch_hints, actions = [], [
-                u.button("还不会", lambda w, qid=q["id"]: self.decline_learning_probe(question_id=qid), flex=1),
-                u.button("显示答案", self.reveal_learning_answer, compact=True, font_size=12, flex=1)]
+                u.button("还不会", lambda w, qid=q["id"]: self.decline_learning_probe(question_id=qid), flex=1)]
         else:
             shown = q
             actions = [u.button("再看讲解", self.learning_hint, compact=True, font_size=12, flex=1)]
@@ -1576,13 +1579,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def decline_learning_probe(self, widget=None, *, question_id=None, **kwargs):
         """「还不会」: the probe's failed-diagnostic record without an answer; the lesson is taught next."""
-        if self.page != "learning_question" or (answer_session(self).question or {}).get("id") != question_id:
+        question = answer_session(self).question
+        if self.page != "learning_question" or (question or {}).get("id") != question_id:
             return
         try:
             course_answer_runtime.service(self).decline_probe(question_id)
         except (ValueError, KeyError) as exc:
             self._learning_status.text = "暂未保存：" + str(exc)
             return
+        course_answer_runtime.admit_urgent_followup(self, question)
         self.continue_added_learning()
 
     def save_learning_input(self, widget=None, **kwargs):

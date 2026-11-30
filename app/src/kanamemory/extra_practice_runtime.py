@@ -429,7 +429,10 @@ def early_queue(app, question):
 
 def course_header(app, question, title):
     """The header of a course question page: 「加练 · <title>」 for the course question the mode permitted early,
-    else ``title`` (a due check keeps the course's header, design 12 E9)."""
+    「当日加强 · <title>」 for a Day-0 interactive reinforcement question, else ``title``."""
+    from .day0_practice import HEADER_TEMPLATE, is_day0_question
+    if is_day0_question(question):
+        return HEADER_TEMPLATE.format(title=title)
     return EXTRA_EARLY_HEADER.format(title=title) if early_submit(app, question["id"]) else title
 
 

@@ -1577,7 +1577,8 @@ class LearningStore:
                 "target_ids": plan["target_ids"], "ordered_ids": plan["ordered_ids"],
                 "unresolved": plan["unresolved"]}
 
-    def mark_instruction_exposed(self, content_id, *, expected_introduction_id=None, now=None, instruction_scope=None):
+    def mark_instruction_exposed(self, content_id, *, expected_introduction_id=None, now=None, instruction_scope=None,
+                                 allow_done=False):
         """Remember answer-bearing teaching once; never extend an existing wait."""
         now = _utc(now)
         with self._db:
@@ -1589,7 +1590,7 @@ class LearningStore:
                 raise ValueError("The introduction is no longer current")
             self.require_available(content_id)
             checkpoint = _load(row["checkpoint_json"])
-            if row["stage"] in {"intro", "guide"} and "instruction_exposed_at_utc" not in checkpoint:
+            if (row["stage"] in {"intro", "guide"} or allow_done and row["stage"] == "done") and "instruction_exposed_at_utc" not in checkpoint:
                 from .explicit_learning_start import claim
                 claim(self._db, content_id, introduction_id=row['introduction_id'], now=now)
                 checkpoint["instruction_exposed_at_utc"] = now.isoformat()
@@ -2704,7 +2705,8 @@ class LearningStore:
                 return (1, 0)
             if content["stage"] in {"intro", "guide"}:
                 started = (content["stage"] == "guide"
-                           or bool(_load(content["checkpoint_json"]).get("instruction_exposed_at_utc")))
+                           or bool(checkpoint.get("instruction_exposed_at_utc"))
+                           or (checkpoint.get("initial_familiarity") or {}).get("diagnostic_state") == "needs_teaching")
                 return (4, -1 if started else 0) if fair_new else (5, 0)
             # Design 12 N2: a recent unit's short interval is served after one day (serviceable_ability_due).
             return review_priority(row, due=facts.serviceable_due(row, now, exposure_times),
@@ -2845,7 +2847,8 @@ class LearningStore:
                         continue
                 if fair_new:
                     result["new_dispatch_continue"] = (content["stage"] == "guide"
-                        or bool(content["checkpoint"].get("instruction_exposed_at_utc")))
+                        or bool(content["checkpoint"].get("instruction_exposed_at_utc"))
+                        or (content["checkpoint"].get("initial_familiarity") or {}).get("diagnostic_state") == "needs_teaching")
                 head = {**result, "type": "instruction", "stage": content["stage"]}
                 if not include_unassessed:
                     return facts.own(head)

@@ -552,12 +552,22 @@ class TutorUIMixin:
         self.continue_tutor()
 
     def _tutor_origin_row(self, origin):
-        return _tutor_rt.service(self).origin_row(
+        row = _tutor_rt.service(self).origin_row(
             origin,
             tutor_row_lookup=self._tutor_row,
             enabled_kinds_getter=lambda: self.learning_preferences()["enabled"],
             ai_scope_getter=self._ai_scope,
         )
+        if row is None and origin.get("source") == "learning":
+            from .course_answer_runtime import answer_session
+            from .day0_practice import is_day0_question
+            session = answer_session(self)
+            q = session.question
+            if is_day0_question(q) and q.get("id") == origin.get("question_id"):
+                view = session.feedback_view
+                result = view[1] if view and view[0] == q["id"] else None
+                return {"question": q, "draft": session.state, "result": result}
+        return row
 
     def _tutor_unanswered_rows(self):
         """Read pending destinations without advancing any practice lane."""

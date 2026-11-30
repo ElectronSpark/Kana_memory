@@ -108,12 +108,17 @@ class CourseAnswering:
 
     def presented(self, session: AnswerSession) -> None:
         """The question's page is drawn: note once that the learner has seen it. Call it after the drawing."""
+        from ..day0_practice import is_day0_question
         if session.state.get("presented") is not True:
-            self.learning_store.save_draft(session.question["id"], {"presented": True})
+            if not is_day0_question(session.question):
+                self.learning_store.save_draft(session.question["id"], {"presented": True})
             session.state["presented"] = True
 
     def save_draft(self, question_id, state):
         """Save the draft of a question; the store's answer."""
+        from ..day0_practice import is_day0_question
+        if is_day0_question(question_id):
+            return {"id": question_id, "status": "pending", "draft": deepcopy(state), "result": None}
         return self.learning_store.save_draft(question_id, state)
 
     def decline_probe(self, question_id):
@@ -123,11 +128,14 @@ class CourseAnswering:
     def edit_parts(self, session: AnswerSession, index):
         """Add the offered block at ``index`` to the chosen ones, or take the last one back (None), and save
         the draft at once."""
+        from ..day0_practice import is_day0_question
         from ..word_blocks import proposed_blocks
         question = session.question
         proposed = proposed_blocks(question["choices"], session.state, index)
         if proposed is None:
             return EditKept()
+        if is_day0_question(question):
+            return Edited(proposed)
         try:
             saved = self.learning_store.save_draft(question["id"], proposed)
         except Exception as exc:
@@ -149,7 +157,9 @@ class CourseAnswering:
     def audio_played(self, session: AnswerSession, question) -> AnswerSession:
         """The audio of ``question`` has played: save the mark, then the session carries it. A failing save
         raises and leaves the session as it was."""
-        self.learning_store.save_draft(question["id"], {**session.state, "audio_ok": True})
+        from ..day0_practice import is_day0_question
+        if not is_day0_question(question):
+            self.learning_store.save_draft(question["id"], {**session.state, "audio_ok": True})
         session.state.update(audio_ok=True)
         return replace(session, audio_ok=True)
 
@@ -195,17 +205,41 @@ class CourseAnswering:
         """Record the judged answer as the question's first answer, with what the learner was shown while
         answering: the plan of the prompt the page drew (the plain plan when the remembered prompt belongs to
         another question) and whether the audio played. Busy: the database was locked; nothing was written."""
+        from ..day0_practice import is_day0_question
         question = session.question
         shown, known = session.prompt_known
         plan = prompt_support(question, self.prompt_preferences(), known if shown is question else None)
+        presentation = {"prompt_furigana_visible": plan["furigana_visible"],
+                        "prompt_accent_visible": plan["accent_visible"], "audio_used": session.audio_ok}
+        if is_day0_question(question):
+            from ..domain import utc_now
+            now = utc_now()
+            saved = {
+                "answered_text": str(answer),
+                "correct": None if graded.outcome in {"unresolved", "device_failure"} else graded.result["status"] == "correct",
+                "assisted": bool(session.state.get("assisted")),
+                "outcome": graded.outcome,
+                "duration_ms": None,
+                "submitted_at_utc": now.isoformat(),
+                "presentation": presentation,
+                "day0_practice": True,
+            }
+            try:
+                self.learning_store.record_practice_exposure(question["id"], question, saved, now=now)
+            except Exception as exc:
+                from ..draft_debounce import is_database_locked
+                if not is_database_locked(exc):
+                    raise
+                self.record_error("learning_submit", "save", exc)
+                return Busy()
+            return Recorded(saved)
         try:
             # Design 12 K13: only the course question extra practice handed out is submitted with the early permit.
             saved = self.learning_store.submit(
                 question["id"], str(answer),
                 None if graded.outcome in {"unresolved", "device_failure"} else graded.result["status"] == "correct",
                 assisted=bool(session.state.get("assisted")), outcome=graded.outcome,
-                presentation={"prompt_furigana_visible": plan["furigana_visible"],
-                              "prompt_accent_visible": plan["accent_visible"], "audio_used": session.audio_ok},
+                presentation=presentation,
                 **self._early_submit(question["id"]))
         except Exception as exc:
             from ..draft_debounce import is_database_locked
@@ -222,19 +256,21 @@ class CourseAnswering:
         """What the result page of ``result`` shows: (the session, now holding the result as shown; the page's
         model). The lesson is read and the result is settled once more; nothing is written."""
         from ..assessment_policy import settlement_decision
+        from ..day0_practice import is_day0_question
         from ..word_blocks import structure_diagnostic
         question = session.question
+        day0 = bool(result.get("day0_practice") or is_day0_question(question))
         originally_unresolved = result.get("outcome") == "unresolved"
         decision = settlement_decision(self.learning_store.get_item(question["target_id"]), question,
                                        result.get("assessment"), store=self.store)
-        if decision["settlement_channel"] != "formal":
+        if not day0 and decision["settlement_channel"] != "formal":
             # An old saved feedback may predate eligibility metadata. This is
             # a view only; its original first answer remains frozen in storage.
             result = {**result, "correct": None, "outcome": "unresolved", "assessment": decision}
         session = replace(session, feedback_view=(question["id"], deepcopy(result)))
         correct = result.get("correct", False)
         assisted = result.get("assisted", False)
-        rated = bool(correct and not assisted and result.get("outcome") == "correct")
+        rated = bool(not day0 and correct and not assisted and result.get("outcome") == "correct")
 
         def rating(caption, name):
             return AnswerButton(caption, AnswerAction(AnswerActionKind.RATE, rating=name, question_id=question["id"]))
@@ -307,7 +343,7 @@ class CourseAnswering:
             detail=AnswerButton(DETAIL, AnswerAction(AnswerActionKind.DETAIL)),
             unresolved=unresolved,
             ratings=tuple(rating(caption, name) for caption, name in RATINGS) if rated else None,
-            save=None if rated else rating(SAVE_AND_CONTINUE, "again"))
+            save=None if rated else rating("继续" if day0 else SAVE_AND_CONTINUE, "good" if day0 else "again"))
 
     # --- the rating -----------------------------------------------------------------------------------------------
 
