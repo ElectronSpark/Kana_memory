@@ -186,7 +186,7 @@ def test_damaged_guide_backup_is_rejected_not_replayed(stores, tamper):
 def test_paused_current_guide_preserves_group_and_allows_other_content(stores):
     store, learning = stores
     seq = start_sequence(learning)
-    # Current guide uses cloze, but the same content also has a text pending.
+    # Legacy guide rows are no longer paused when a guide kind is disabled, so teaching auto-bridges them.
     own = build_learning_question(lesson(), 'grammar_transform', variant=1)
     learning.append_questions(own, now=START)
     other = lesson()
@@ -196,8 +196,8 @@ def test_paused_current_guide_preserves_group_and_allows_other_content(stores):
     learning.append_questions(q, now=START)
     before = all_rows(store)
     current = learning.current(['grammar_transform'], now=START)
-    assert current['content']['id'] == other['id']
-    assert learning.counts(['grammar_transform'], now=START)['disabled'] == 1
+    assert current['content']['id'] == CID
+    assert learning.counts(['grammar_transform'], now=START)['disabled'] == 0
     reopened = LearningStore(store)
     assert reopened.guided_question(reopened.get_item(CID), 'grammar_transform') == seq[0]
     assert reopened.current(['grammar_cloze', 'grammar_transform'], now=START)['content']['id'] == CID

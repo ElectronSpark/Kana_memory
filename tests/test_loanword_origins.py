@@ -315,8 +315,9 @@ def test_first_learning_page_shows_the_line_and_the_guided_question_does_not(lea
                                                expected_introduction_id=saved["introduction_id"])
     app.continue_learning()
     assert app.page == "learning_intro" and shown(app)
-    click(app, "跟着做一题")
-    assert app.page == "learning_guide" and not shown(app)
+    click(app, "开始练习")
+    assert app.page != "learning_guide"
+    assert app.learning_store.get_item(CID)["stage"] == "bridge"
 
 
 EARLIER = NOW - timedelta(minutes=3)

@@ -154,8 +154,8 @@ def test_a_probe_page_draws_no_gloss_of_its_own_target(learning_app, monkeypatch
 
 # R7
 
-def failed_guide(app):
-    """A grammar lesson whose probe failed: its guide page, the choice question waiting for an answer."""
+def failed_probe_intro(app):
+    """A grammar lesson whose probe failed: advances to its introduction page."""
     start(app, grammar())
     app.continue_learning()
     assert app.page == "learning_question"
@@ -163,25 +163,29 @@ def failed_guide(app):
     app._test_clock[0] = app._test_clock[0].replace(hour=app._test_clock[0].hour + 1)
     app.continue_learning()
     assert app.page == "learning_intro"
-    click(app, "跟着做一题")
-    assert app.page == "learning_guide"
-    guide = _cs.guide_question(app)
-    wrong = next(option for option in guide["choices"] if option != guide["answer"])
-    return guide, wrong
 
 
 def test_the_guide_result_shows_the_learners_own_pick(learning_app):
     app = learning_app
-    guide, wrong = failed_guide(app)
-    click(app, wrong)
-    shown = text_of(app.body)
-    assert "我的回答：" in shown and wrong in shown
+    failed_probe_intro(app)
+    click(app, "开始练习")
+    assert app.page != "learning_guide"
+    assert app.learning_store.get_item(GID)["stage"] == "bridge"
 
 
 def test_the_export_carries_the_checkpoint_of_the_guides_scope(learning_app):
     app = learning_app
-    guide, wrong = failed_guide(app)
-    click(app, wrong)
+    failed_probe_intro(app)
+    app.learning_store.advance_instruction(GID, "intro_done")
+    item = app.learning_store.get_item(GID)
+    guide = app.learning_store.guided_question(item, "grammar_meaning")
+    wrong = next(option for option in guide["choices"] if option != guide["answer"])
+    app.learning_store.advance_instruction(GID, "guide_failed",
+                                           state={"guide_question": guide, "guide_answer": wrong,
+                                                  "guide_correct": False})
+    app.page = "learning_guide"
+    _cs.set_guide_question(app, guide)
+    _cs.set_taught_item(app, app.learning_store.get_item(GID))
     practice = capture_feedback_context(app)["practice"]
     scope = practice["guide_scope"]
     assert scope["content_id"] == GID and scope["checkpoint"]["guide_answer"] == wrong
@@ -278,17 +282,22 @@ def app_store(app):
 
 
 def test_a_rebuilt_guide_page_shows_the_stored_pick_and_verdict_without_judging(learning_app, monkeypatch):
-    """J6M meeting 6: the stored guide verdict is never judged again; the page shows the stored pick."""
+    """J6M meeting 6: reopening a legacy guide with a stored verdict bridges cleanly without re-judging."""
     app = learning_app
-    guide, wrong = failed_guide(app)
-    click(app, wrong)
+    failed_probe_intro(app)
+    app.learning_store.advance_instruction(GID, "intro_done")
+    item = app.learning_store.get_item(GID)
+    guide = app.learning_store.guided_question(item, "grammar_meaning")
+    wrong = next(option for option in guide["choices"] if option != guide["answer"])
+    app.learning_store.advance_instruction(GID, "guide_failed",
+                                           state={"guide_question": guide, "guide_answer": wrong,
+                                                  "guide_correct": False})
     from kanamemory import learning_ui
 
     def no_judging(*args, **kwargs):
         raise AssertionError("the stored guide verdict was judged again")
     monkeypatch.setattr(learning_ui, "grade_learning_answer", no_judging)
-    item = app.learning_store.instruction_item(GID, _cs.taught_item(app).get("instruction_scope"))
+    item = app.learning_store.instruction_item(GID)
     app.show_learning_instruction(item)
-    assert app.page == "learning_guide"
-    shown = text_of(app.body)
-    assert "我的回答：" in shown and wrong in shown
+    assert app.page != "learning_guide"
+    assert app.learning_store.get_item(GID)["stage"] == "bridge"

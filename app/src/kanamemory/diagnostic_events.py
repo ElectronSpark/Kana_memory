@@ -40,6 +40,8 @@ OPERATIONS = frozenset({
     "main_route_order",
     # platform_android: offscreen DrawHandlerView compositing for feedback screenshots.
     "feedback_screenshot",
+    # platform_android: native horizontal swipe gesture callback.
+    "platform_swipe",
 })
 STAGES = frozenset({"play", "restart", "save", "commit", "sync", "refresh", "request", "read", "decode",
                     "record_failure", "cancel", "callback", "cleanup", "schedule", "reveal",

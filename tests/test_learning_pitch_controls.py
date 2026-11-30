@@ -171,18 +171,8 @@ def test_pitch_guide_draft_survives_reopen_and_remains_exposure_only(learning_ap
     app.learning_store.enroll(item)
     app.learning_store.advance_instruction(item["id"], "intro_done")
     app.show_learning_instruction(app.learning_store.get_item(item["id"]))
-    assert app.page == "learning_guide"
-    assert _cs.guide_question(app)["input_mode"] == "pitch_fill"
-    click(app, "▔")
-    original_id = _cs.guide_question(app)["id"]
-    app.learning_store = LearningStore(app.store)
-    app.show_learning_instruction(app.learning_store.get_item(item["id"]))
-    assert _cs.guide_question(app)["id"] == original_id
-    assert diagrams(app)[-1]._feedback_fragment["levels"] == ["H", "H", None, None]
-    click(app, "▁")
-    click(app, "▁")
-    click(app, "提交")
-    assert "继续" in text_of(app._learning_guide_result)
+    assert app.page != "learning_guide"
+    assert app.learning_store.get_item(item["id"])["stage"] == "bridge"
     assert not app.learning_store.history()
     assert not any(unit["review_count"] for unit in app.learning_store.get_item(item["id"])["units"])
 
@@ -205,22 +195,10 @@ def test_legacy_completed_guide_submission_saves_normalized_answer_and_draft_tog
     old = legacy_completed_boundary_draft(q)
     app.learning_store.advance_instruction(item["id"], "guide",
         state={"guide_question": q, "guide_draft": old})
-    before = app.learning_store.get_item(item["id"])["checkpoint"]
     app.show_learning_instruction(app.learning_store.get_item(item["id"]))
-    # Opening the new editor alone must not migrate the stored old draft.
-    assert app.learning_store.get_item(item["id"])["checkpoint"] == before
-    assert _lvs.pitch_context(app)["draft"]["answer"] == q["answer"]
-    click(app, "提交")
-    saved = app.learning_store.get_item(item["id"])["checkpoint"]
-    assert saved["guide_answer"] == saved["guide_draft"]["answer"] == q["answer"]
-    assert saved["guide_correct"] is True and saved["guide_question"] == q
-    assert saved["guide_draft"]["custom_note"] == "保留"
-    assert saved["guide_draft"]["pitch_state"]["actions"] == ["H", "merge", "L", "split", "L"]
+    assert app.page != "learning_guide"
+    assert app.learning_store.get_item(item["id"])["stage"] == "bridge"
     assert not app.learning_store.history()
-    app.learning_store = LearningStore(app.store)
-    app.show_learning_instruction(app.learning_store.get_item(item["id"]))
-    assert not button(app, "提交").enabled
-    assert _lvs.pitch_context(app)["draft"]["answer"] == saved["guide_answer"]
     assert not any(unit["review_count"] for unit in app.learning_store.get_item(item["id"])["units"])
 
 

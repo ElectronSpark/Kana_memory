@@ -451,6 +451,28 @@ def test_android_platform_swipe_handler_lifecycle():
     assert calls == [SWIPE_NEXT]
 
 
+def test_platform_swipe_diagnostic_operation_registered():
+    from kanamemory import diagnostic_events
+
+    assert "platform_swipe" in diagnostic_events.OPERATIONS
+    assert "callback" in diagnostic_events.STAGES
+
+
+def test_swipe_runtime_ignores_mock_or_non_sequence_content_slot():
+    from unittest.mock import MagicMock, Mock
+
+    from kanamemory import swipe_runtime
+
+    enabled_calls: list[bool] = []
+    platform = SimpleNamespace(set_swipe_enabled=lambda value: enabled_calls.append(bool(value)))
+    for slot in (Mock(), MagicMock(), SimpleNamespace(children=object())):
+        app = SimpleNamespace(content_slot=slot, platform=platform, _page_token=1)
+        swipe_runtime.sync(app)
+        swipe_runtime.bind(app, lambda _d: True)
+        assert swipe_runtime.handle_swipe(app, SWIPE_NEXT) is False
+    assert enabled_calls and all(v is False for v in enabled_calls)
+
+
 # ------------------------------------------------------------------ Real JVM KanaSwipeHandler tests
 
 

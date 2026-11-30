@@ -133,8 +133,10 @@ def test_consolidation_decision_is_a_value_and_draws_nothing_inside_decide(app, 
     monkeypatch.setattr(StudyPathRuntimeMixin, "_show_consolidation",
                         lambda self, items, show: (shown.append(items), True)[1])
     step = decided(app, monkeypatch)
-    assert step == Consolidate(("item:1",), after_empty=True)
-    assert shown == [("item:1",)]
+    assert isinstance(step, ExtraOr) and isinstance(step.fallback, RouteEnd)
+    assert shown == []
+    value = Consolidate(("item:1",), after_empty=True)
+    assert value.items == ("item:1",) and value.after_empty is True
 
 
 def test_scope_limited_end_wraps_fallback_in_scope_done_or(app, monkeypatch):

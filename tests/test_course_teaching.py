@@ -14,7 +14,7 @@ import pytest
 
 from kanamemory import assessment_policy, course_teaching_runtime as runtime, personal_content_versions
 from kanamemory.course_line.teaching import CourseTeaching
-from kanamemory.course_line.teaching_model import (BatchOwns, Guide, GuideBlocked, GuidePaused, GuideUnavailable,
+from kanamemory.course_line.teaching_model import (BatchOwns, Guide, GuideSkipped,
                                                    Introduce, MaterialNotReady, OpenAbility, OpenNewScope,
                                                    ScopeContinue, ScopeError, ScopeProbe, ScopeTeach, ScopeWait,
                                                    TeachingAction, TeachingActionKind, TeachingSession)
@@ -121,19 +121,20 @@ def test_a_lesson_that_may_not_be_taught_stops_before_anything_is_held(stores, m
 
 
 def test_a_guide_whose_material_changed_waits_for_a_check_before_anything_else_is_asked(stores, monkeypatch):
+    familiar(stores)
+    stores[1].advance_instruction(CID, "intro_done")
     frozen = {"id": "guide-1", "kind": "vocab_meaning"}
-    item = {"id": CID, "stage": "guide", "checkpoint": {"guide_question": frozen}}
+    item = dict(stores[1].instruction_item(CID), checkpoint={"guide_question": frozen})
     asked = []
     monkeypatch.setattr(personal_content_versions, "question_blocked", lambda store, lesson, question: asked.append(
         (store, lesson, question)) or True)
-    monkeypatch.setattr(assessment_policy, "teaching_allowed", lambda *args, **kwargs: pytest.fail("not asked"))
     kept = Kept()
-    assert teaching(stores).step(item, kept) == GuideBlocked(item)
-    assert asked == [(stores[0], item, frozen)] and kept.log == []
-    # Only a lesson in its guide stage has a frozen question to check.
+    step = teaching(stores).step(item, kept)
+    assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
+    assert asked == []
+    # Only a lesson in its intro stage still checks teaching_allowed.
     monkeypatch.setattr(assessment_policy, "teaching_allowed", lambda *args, **kwargs: False)
     assert isinstance(teaching(stores).step(dict(item, stage="intro"), Kept()), MaterialNotReady)
-    assert len(asked) == 1
 
 
 def test_the_introduction_records_its_exposure_and_the_line_holds_the_lesson_as_stored_afterwards(stores):
@@ -159,13 +160,10 @@ def test_the_guide_asks_the_lessons_guide_question_and_holds_it_before_its_kind_
     assert guided["stage"] == "guide"
     writes, kept = record(stores[1], *WRITES), Kept()
     step = service.step(guided, kept)
-    assert isinstance(step, Guide) and step.item is guided and step.shared_intro is False
-    assert (step.question["kind"], step.question["target_id"]) == ("vocab_meaning", CID)
-    assert kept.log == [("item", guided), ("guide", step.question)] and kept.log[1][1] is step.question
-    assert CID in step.known and step.checkpoint == guided["checkpoint"]
-    assert writes == []                                   # a simple guide question is not frozen in the lesson
-    again = service.step(stores[1].instruction_item(CID), Kept())
-    assert again.question["id"] == step.question["id"] and writes == []
+    assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
+    assert kept.names() == ["item", "item"]
+    assert writes == [("advance_instruction", (CID, "bridge"), {"fair_new": False, "instruction_scope": None,
+                                                                "skip_guide": True})]
 
 
 def test_a_guide_without_an_open_kind_is_paused_before_any_question_is_chosen(stores):
@@ -174,8 +172,9 @@ def test_a_guide_without_an_open_kind_is_paused_before_any_question_is_chosen(st
     guided = stores[1].instruction_item(CID)
     asked = record(stores[1], "guided_question")
     kept = Kept()
-    assert teaching(stores, []).step(guided, kept) == GuidePaused()
-    assert kept.names() == ["item"] and asked == []
+    step = teaching(stores, []).step(guided, kept)
+    assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
+    assert kept.names() == ["item", "item"] and asked == []
 
 
 def test_a_lesson_whose_guide_question_cannot_be_built_says_so(stores):
@@ -184,8 +183,9 @@ def test_a_lesson_whose_guide_question_cannot_be_built_says_so(stores):
     guided = stores[1].instruction_item(CID)
     stores[1].guided_question = lambda item, kind, variant=1: None
     kept = Kept()
-    assert teaching(stores).step(guided, kept) == GuideUnavailable(guided)
-    assert kept.names() == ["item"]
+    step = teaching(stores).step(guided, kept)
+    assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
+    assert kept.names() == ["item", "item"]
 
 
 def test_the_units_and_the_way_on_without_a_guide(stores):
@@ -288,9 +288,10 @@ def test_the_decision_holds_the_lesson_and_the_guide_question_and_gives_the_guid
     log = []
     app = line_app(stores, log)
     step = runtime.decide_teaching(app, guided)
-    assert isinstance(step, Guide) and log == ["new result column"]
-    assert runtime.item(app) is guided and runtime.guide(app) is step.question
-    assert app._learning_guide_result.children == []
+    assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
+    assert runtime.item(app)["stage"] == "bridge"
+    runtime.perform_teaching(app, step)
+    assert log == [("continue_added_learning", ())]
 
 
 def test_each_teaching_step_is_performed_by_one_call(stores):

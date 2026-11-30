@@ -21,7 +21,9 @@ def _navigator(app: Any) -> SwipeNavigator:
 def _active_container(app: Any) -> Any:
     slot = getattr(app, "content_slot", None)
     children = getattr(slot, "children", None)
-    return children[0] if children else None
+    if not isinstance(children, (list, tuple)) or not children:
+        return None
+    return children[0]
 
 
 def _active_step(app: Any) -> Callable[[int], bool] | None:

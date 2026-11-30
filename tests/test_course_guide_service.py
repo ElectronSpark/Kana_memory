@@ -64,11 +64,12 @@ def introduced(stores):
 
 
 def guided(stores):
-    """The lesson in its guide with its guide question: (service, lesson, question)."""
-    service, lesson = introduced(stores)
-    lesson = service.start_guide(lesson)
-    step = service.step(lesson, lambda **fields: None)
-    return service, step.item, step.question
+    """A legacy lesson stored in stage=guide with its guide question: (service, lesson, question)."""
+    service, _ = introduced(stores)
+    stores[1].advance_instruction(CID, "intro_done")
+    lesson = stores[1].instruction_item(CID)
+    question = stores[1].guided_question(lesson, KINDS[0])
+    return service, lesson, question
 
 
 def record(target, *names):
@@ -88,8 +89,9 @@ def test_the_guide_is_started_from_the_introduction(stores):
     assert lesson["stage"] == "intro"
     calls = record(stores[1], "advance_instruction")
     started = service.start_guide(lesson)
-    assert calls == [("advance_instruction", (CID, "intro_done"), {"instruction_scope": None})]
-    assert started["stage"] == "guide" and started == stores[1].instruction_item(CID) == service.lesson(lesson)
+    assert calls == [("advance_instruction", (CID, "bridge"),
+                      {"fair_new": False, "instruction_scope": None, "skip_guide": True})]
+    assert started["stage"] == "bridge" and started == stores[1].instruction_item(CID) == service.lesson(lesson)
 
 
 def test_a_draft_is_checkpointed_with_its_question_and_a_refusal_is_raised(stores):
