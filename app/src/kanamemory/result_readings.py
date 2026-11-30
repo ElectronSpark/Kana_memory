@@ -173,6 +173,50 @@ def _course_word(text, start):
 
 
 _NOTED = re.compile(r"（[ぁ-ゖァ-ヺー]+）")
+_NOTED_OKURIGANA = re.compile(r"([ぁ-ゖァ-ヺー]{1,4})（([ぁ-ゖァ-ヺー]+)）")
+_NOTED_COMPOUND = re.compile(r"([ぁ-ゖァ-ヺー]{1,3})[㐀-䶿一-鿿々][ぁ-ゖァ-ヺー]{0,3}（([ぁ-ゖァ-ヺー]+)）")
+
+
+def _already_noted(text, last, kana=""):
+    """True when the kanji span ending at ``last`` already has an inline reading after it
+    (directly ``漢字（かな）`` or after its okurigana ``待つ（まつ）`` / ``取り消す（とりけす）``)."""
+    if _NOTED.match(text, last):
+        return True
+    norm_kana = _hiragana(kana) if kana else ""
+    match = _NOTED_OKURIGANA.match(text, last)
+    if match:
+        okurigana, noted = _hiragana(match.group(1)), _hiragana(match.group(2))
+        if noted.endswith(okurigana) and (not norm_kana or noted.endswith(norm_kana + okurigana)):
+            return True
+    if norm_kana:
+        compound = _NOTED_COMPOUND.match(text, last)
+        if compound:
+            tail, noted = _hiragana(compound.group(1)), _hiragana(compound.group(2))
+            if noted.startswith(norm_kana + tail):
+                return True
+    return False
+
+
+def _merge_affix_spans(text, spans):
+    """Merge adjacent kanji spans inside a single kanji run when one side is a 1-kanji affix
+    (e.g. 小 + 学校 -> 小学校（しょうがっこう）, 会社 + 員 -> 会社員（かいしゃいん）, 閉館 + 後 -> 閉館後（へいかんご）),
+    while keeping adjacent multi-kanji words distinct (田中（たなか）先生（せんせい）)."""
+    if len(spans) < 2:
+        return spans
+    merged = []
+    unit_lens = []
+    for start, end, kana in spans:
+        cur_len = end - start
+        if (merged and merged[-1][1] == start
+                and (unit_lens[-1] == 1 or cur_len == 1)
+                and _KANJI_RUN.fullmatch(text[merged[-1][0]:end])):
+            prev_start, _, prev_kana = merged[-1]
+            merged[-1] = (prev_start, end, prev_kana + kana)
+            unit_lens[-1] = min(unit_lens[-1], cur_len) if cur_len == 1 else cur_len
+        else:
+            merged.append((start, end, kana))
+            unit_lens.append(cur_len)
+    return merged
 
 
 def _tail(text, run, surfaces):
@@ -205,17 +249,24 @@ def _spans(text, pairs, allowed=None, *, course=True, tails=False):
             return spans
         start = run.start()
         tiles = _tile(text, start, surfaces) or (_tail(text, run, surfaces) if tails else None)
-        if tiles is not None:
+        located = None
+        if course:
+            candidate = _course_word(text, start)
+            if candidate is not None and (
+                    tiles is None
+                    or candidate[0] > tiles[-1][1]
+                    or (len(tiles) > 1 and candidate[0] >= tiles[-1][1])):
+                located = candidate
+        if located is not None:
+            end, found = located
+        elif tiles is not None:
             found = [(first, last, pairs[surface]) for first, last, surface in tiles]
             end = tiles[-1][1]
         else:
-            located = _course_word(text, start) if course else None
-            if located is None:
-                cursor = run.end()
-                continue
-            end, found = located
+            cursor = run.end()
+            continue
         spans.extend((first, last, kana) for first, last, kana in found
-                     if not _NOTED.match(text, last) and (allowed is None or allowed(first, last)))
+                     if not _already_noted(text, last, kana) and (allowed is None or allowed(first, last)))
         cursor = max(end, run.end())
 
 
@@ -280,17 +331,21 @@ def annotation_reader(question):
             looked_up["entry"] = question_entry(question) if isinstance(question, Mapping) else None
         entry = looked_up["entry"]
         if entry is not None and text in entry["options"]:
-            return [(start, end, reading) for start, end, reading, _ in entry["options"][text]]
+            return _merge_affix_spans(text, [
+                (start, end, reading) for start, end, reading, _ in entry["options"][text]
+                if not _already_noted(text, end, reading)])
         if entry is not None:
             for raw, located in entry["fields"].values():
                 if raw == text:  # the sentence itself: the readings chosen for it, at their own places
-                    return [(start, end, reading) for start, end, reading, _ in located
-                            if not _NOTED.match(text, end)]
+                    return _merge_affix_spans(text, [
+                        (start, end, reading) for start, end, reading, _ in located
+                        if not _already_noted(text, end, reading)])
         if "pairs" not in looked_up:
             looked_up["pairs"] = known_pairs(question)
         pairs = looked_up["pairs"]
         # A text that is one course word (an option of a generated kind) before any word-by-word reading.
-        return ([] if any(surface in text for surface in pairs) else _whole(text, pairs)) or _spans(text, pairs)
+        raw_spans = ([] if any(surface in text for surface in pairs) else _whole(text, pairs)) or _spans(text, pairs)
+        return _merge_affix_spans(text, raw_spans)
     return spans
 
 
@@ -306,7 +361,7 @@ def sentence_line_spans(line, segments):
                 or reading == line[start:end]):
             continue
         spans.extend((start + a, start + b, kana) for a, b, kana in word_spans(line[start:end], reading)
-                     if not _NOTED.match(line, start + b))  # never a second reading after a given （かな）
+                     if not _already_noted(line, start + b, kana))  # never a second reading after a given （かな）
     spans.sort()
     return [span for index, span in enumerate(spans) if not index or spans[index - 1][1] <= span[0]]
 
@@ -327,6 +382,13 @@ def annotate_explanation(question, text, line_record=None):
     entry = question_entry(question) if isinstance(question, Mapping) else None
     options = entry["options"] if entry is not None else {}
     pairs = known_pairs(question)
+    chinese_options = frozenset()
+    if isinstance(question, Mapping) and not answers_in_japanese(question):
+        raw_opts = [question.get("answer"), *(question.get("choices") or ()), *(question.get("options") or ())]
+        chinese_options = frozenset(
+            opt.strip() for opt in raw_opts
+            if isinstance(opt, str) and opt.strip() and not _KANA.search(opt)
+        )
     lines = []
     for line in text.split("\n"):
         if not _KANJI.search(line):
@@ -336,7 +398,8 @@ def annotate_explanation(question, text, line_record=None):
         # (动词行く的学校在这里。 has kana too, but it is a Chinese sentence about a Japanese verb).
         japanese = (not _CHINESE_MARKS.search(line)
                     and 2 * len(_KANA.findall(line)) >= len(_KANJI.findall(line)) > 0)
-        quoted = [match.span() for match in _QUOTED.finditer(line)]
+        quoted = [match.span() for match in _QUOTED.finditer(line)
+                  if line[match.start() + 1:match.end() - 1] not in chinese_options]
         option_spans, option_quoted = [], []
         if options:
             for first, last in quoted:
@@ -347,7 +410,7 @@ def annotate_explanation(question, text, line_record=None):
                 option_quoted.append((first + 1, last - 1))
                 for start, end, reading, _ in dedicated:
                     abs_start, abs_end = first + 1 + start, first + 1 + end
-                    if 0 <= start < end <= len(inner) and not _NOTED.match(line, abs_end):
+                    if 0 <= start < end <= len(inner) and not _already_noted(line, abs_end, reading):
                         option_spans.append((abs_start, abs_end, reading))
 
         def allowed(start, end, line=line, japanese=japanese, quoted=quoted, option_quoted=option_quoted):
@@ -363,6 +426,7 @@ def annotate_explanation(question, text, line_record=None):
         if segments:
             spans = sorted([*spans, *(added for added in sentence_line_spans(line, segments)
                                       if not any(start < added[1] and added[0] < end for start, end, _ in spans))])
+        spans = _merge_affix_spans(line, spans)
         lines.append(inline_kana(line, spans) if spans else line)
     return "\n".join(lines)
 
@@ -370,11 +434,15 @@ def annotate_explanation(question, text, line_record=None):
 def stimulus(question):
     """The Japanese the question was about, for a result page that would otherwise not show it.
 
-    A Japanese prompt sentence, completed with the answer where it has exactly one gap; else, for a
-    word question, the word itself. None for a Chinese prompt of a rule question and when the
-    question has no target lesson. Plain text: the page annotates it like everything else.
+    A Japanese prompt sentence, completed with the answer where it has exactly one gap; for a
+    listening comprehension question, the played Japanese sentence (audio_text); else, for a
+    word question, the word itself. None for targeted_correction (whose prompt is intentionally
+    ungrammatical), for a Chinese prompt of a rule question, and when the question has no target lesson.
+    Plain text: the page annotates it like everything else.
     """
     if not isinstance(question, Mapping):
+        return None
+    if question.get("kind") == "targeted_correction":
         return None
     prompt, answer = question.get("prompt"), question.get("answer")
     lesson = _lesson(question.get("target_id"))
@@ -387,4 +455,7 @@ def stimulus(question):
         if len(gaps) == 1 and isinstance(answer, str) and answer and "\n" not in answer:
             return prompt[:gaps[0].start()] + answer + prompt[gaps[0].end():]
         return prompt if not gaps else None
+    audio = question.get("audio_text")
+    if question.get("kind") == "listening_comprehension" and isinstance(audio, str) and audio.strip():
+        return audio.strip()
     return title if isinstance(title, str) and title else None

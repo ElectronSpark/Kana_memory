@@ -471,6 +471,23 @@ def _declared_requirements(question):
         return None
 
 
+def _find_word_in_prompt(prompt, title):
+    """Locate ``title`` in ``prompt`` without matching a kanji word inside a longer kanji compound."""
+    starts_kanji = bool(_KANJI.match(title[:1]))
+    ends_kanji = bool(_KANJI.match(title[-1:]))
+    pos = 0
+    while True:
+        start = prompt.find(title, pos)
+        if start < 0:
+            return -1
+        end = start + len(title)
+        left_ok = not (starts_kanji and start > 0 and _KANJI.match(prompt[start - 1]))
+        right_ok = not (ends_kanji and end < len(prompt) and _KANJI.match(prompt[end]))
+        if left_ok and right_ok:
+            return start
+        pos = start + 1
+
+
 def unmet_requirement_glosses(question, known_ids, *, requires=None):
     """Lesson glosses for the unmet declared words of a scheduled question.
 
@@ -511,13 +528,16 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
         protected.extend(choice for choice in (question.get("choices") or ()) if isinstance(choice, str))
     protected.extend(span.get("quote", "") for span in targets
                      if isinstance(span, Mapping) and isinstance(span.get("quote"), str) and not _GAP.search(span["quote"]))
-    results = []
+    candidates = []
     for cid in sorted(cid for cid in requires - known if cid.startswith("word:")):
         lesson = get_learning_item(cid)
         title, reading, meaning = ((lesson or {}).get(key) for key in ("title", "reading", "meaning"))
-        if not all(isinstance(value, str) and value for value in (title, reading, meaning)):
-            continue
-        start = prompt.find(title)
+        if all(isinstance(value, str) and value for value in (title, reading, meaning)):
+            candidates.append((cid, title, reading, meaning))
+    candidates.sort(key=lambda row: (-len(row[1]), row[0]))
+    results = []
+    for cid, title, reading, meaning in candidates:
+        start = _find_word_in_prompt(prompt, title)
         end = start + len(title)
         if (start < 0 or _GAP.search(title)
                 or any(span["start"] < end and start < span["end"] for span in (*targets, *results))):
@@ -1097,7 +1117,12 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
     prompt = str(question.get("prompt") or "").strip()
     parts = _plain_prompt_parts(question, prompt)
     japanese = [text for text, role in parts if role == "study"]
-    public_text = japanese[0] if len(japanese) == 1 else ""
+    if len(japanese) == 1:
+        public_text = japanese[0]
+    elif len(japanese) > 1 and len(japanese) == len(parts) and kind not in PRONUNCIATION_KINDS:
+        public_text = "\n".join(japanese)
+    else:
+        public_text = ""
     if kind in PRONUNCIATION_KINDS:
         return pronunciation_utterance(question, public_text)
     if is_cloze_question(question):
@@ -1105,8 +1130,17 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
     if learning_text_role(question, "answer") == "study":
         spoken_answer = re.split(r"／| / ", answer, maxsplit=1)[0]
         if public_text and len(_ANSWER_GAP.findall(public_text)) == 1:
-            return clean_utterance(_ANSWER_GAP.sub(lambda match: spoken_answer, public_text))
-        return clean_utterance(spoken_answer)
+            completed = clean_utterance(_ANSWER_GAP.sub(lambda match: spoken_answer, public_text))
+            if completed:
+                return completed
+        spoken = clean_utterance(spoken_answer)
+        if spoken:
+            return spoken
+        if question.get("family") == "word":
+            item = (lookup_item(question.get("target_id")) if callable(lookup_item) else None) or {}
+            if not item.get("personal_reading", {}).get("pending") and item.get("reading"):
+                return clean_utterance(item["reading"])
+        return ""
     if public_text and not _ANSWER_GAP.search(public_text):
         return clean_utterance(re.sub(r"／| / ", "、", public_text))
     return ""

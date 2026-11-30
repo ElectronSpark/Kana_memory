@@ -1436,6 +1436,23 @@ def _normal(text):
     return re.sub(r"[\s。．.!！?？、,，]+", "", text)
 
 
+def _space_normal(text):
+    text = unicodedata.normalize("NFKC", str(text)).strip()
+    text = re.sub(r"[。．.!！?？、,，]+", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _choice_whitespace_matters(question):
+    if question.get("input_mode") != "choice":
+        return False
+    choices = [c for c in (question.get("choices") or question.get("options") or ()) if isinstance(c, str)]
+    if len(choices) < 2:
+        return False
+    if question.get("kind") in PRONUNCIATION_KINDS:
+        return any(" " in _space_normal(c) for c in choices)
+    return len({_normal(c) for c in choices}) < len({_space_normal(c) for c in choices})
+
+
 def _reading_normal(text):
     return "".join(chr(ord(c) - 0x60) if 0x30A1 <= ord(c) <= 0x30F6 else c for c in _normal(text))
 
@@ -1452,8 +1469,9 @@ def _numbers_too(normal):
 def typed_answer_normal(question):
     """The normal form the judge compares this question's answers in (both sides).
 
-    By kind: the reading form (vocab_reading), the curated grammar fold (typed and ordered grammar), else
-    _normal; a typed answer (input_mode text) also folds kanji numerals (rule T5). Comparison only.
+    By kind: the reading form (vocab_reading), the curated grammar fold (typed and ordered grammar),
+    whitespace-preserving match for pronunciation/boundary choices whose options differ by spacing,
+    else _normal; a typed answer (input_mode text) also folds kanji numerals (rule T5). Comparison only.
     """
     kind = question.get("kind")
     spec = KIND_REGISTRY.get(kind) if isinstance(kind, str) else None
@@ -1463,6 +1481,8 @@ def typed_answer_normal(question):
     elif (question.get("family") == "grammar" and question.get("domain") != "pronunciation"
           and question.get("input_mode") in {"text", "reorder"}):
         normal = lambda value: _normal(_grammar_kana(str(value)))  # noqa: E731
+    elif _choice_whitespace_matters(question):
+        normal = _space_normal
     else:
         normal = _normal
     return _numbers_too(normal) if question.get("input_mode") == "text" else normal
@@ -1945,6 +1965,18 @@ def correction_partial_refusal(question: dict, answer, *, policy=None) -> str | 
     return PARTIAL_CORRECTION_REFUSAL
 
 
+def _incomplete_reorder(question, value, normal, cue):
+    """True when a closed block reorder submission omits one or more required blocks."""
+    if question.get("input_mode") != "reorder":
+        return False
+    choices = [c for c in (question.get("choices") or ()) if isinstance(c, str)]
+    if len(choices) < 2:
+        return False
+    total_len = sum(len(normal(c)) for c in choices)
+    min_len = total_len - (len(normal(cue)) if cue else 0)
+    return min_len > 0 and len(value) < min_len
+
+
 def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True, policy=None) -> dict:
     """Judge a typed or chosen answer of a question snapshot.
 
@@ -1989,7 +2021,7 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
     reason = question.get("assessment_blocked_reason")
     if isinstance(reason, str) and reason:
         return {"status": "unresolved", "correct": None, "message": reason, "scorable": False}
-    retired = {_typed_normal(x) if typed else _normal(x) for x in question.get("retired_ambiguous_answers", [])}
+    retired = {_typed_normal(x) if typed else normal(x) for x in question.get("retired_ambiguous_answers", [])}
     if value in retired:
         return {"status": "unresolved", "correct": None,
                 "message": "旧题的这个选项也可成立，不能作为错误答案。本次不调整复习间隔。", "scorable": False}
@@ -2028,7 +2060,9 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         return {"status": "correct", "correct": True, "message": question.get("feedback", "正确。"), "scorable": True}
     from .answer_input import invalid_romaji_submission
     invalid_romaji = invalid_romaji_submission(question, answer) if typed else None
-    if question.get("strict") or value in known_wrong or spliced_status == "known_wrong" or invalid_romaji is not None:
+    incomplete_reorder = _incomplete_reorder(question, value, normal, cue)
+    if (question.get("strict") or value in known_wrong or spliced_status == "known_wrong"
+            or invalid_romaji is not None or incomplete_reorder):
         message = question.get("feedback", "请核对答案。")
         lookup = spliced_value if spliced_status == "known_wrong" else value
         own = answer_overlay.row_feedback(policy, lookup, normal) if policy is not None else ""
@@ -2037,6 +2071,9 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
             message = own + ("\n" + message if isinstance(message, str) and message.strip() else "")
         elif invalid_romaji is not None:
             prefix = f"包含无效罗马音组合（{invalid_romaji[:24]}）。"
+            message = prefix + ("\n" + message if isinstance(message, str) and message.strip() else "")
+        elif incomplete_reorder:
+            prefix = "词块未选完整。"
             message = prefix + ("\n" + message if isinstance(message, str) and message.strip() else "")
         result = {"status": "incorrect", "correct": False, "message": message, "scorable": True}
         if grader is not None:

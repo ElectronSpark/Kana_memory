@@ -24,6 +24,7 @@ _PARTICLE_NOTE = re.compile(r"(?<=[はへを])[（(](?:wa|e|o|wo)[）)]")
 _JAPANESE = re.compile(rf"[{_KANA}{_HAN}0-9０-９{re.escape(_PUNCTUATION)}]+\Z")
 # Speaker label of a dialogue line (A：…, B：…): a display mark, never spoken.
 _SPEAKER = re.compile(r"^[ \t　]*[A-ZＡ-Ｚ][：:][ \t　]*", re.MULTILINE)
+_SPEAKER_INLINE = re.compile(r"(?<=[。！？!?])[ \t　]*[A-ZＡ-Ｚ][：:][ \t　]*")
 _KANA_UTTERANCE = re.compile(rf"[{_KANA}{re.escape(_PUNCTUATION)}]+\Z")
 
 
@@ -38,6 +39,7 @@ def clean_utterance(value: str) -> str:
     value = normalize("NFC", value).strip()
     # A short dialogue is read line after line without its speaker labels.
     value = _SPEAKER.sub("", value)
+    value = _SPEAKER_INLINE.sub(" ", value)
     # A missing answer must not become a plausible but incomplete sentence.
     if _GAP.search(value):
         return ""

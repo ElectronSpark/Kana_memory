@@ -28,6 +28,27 @@ def _button(button: AnswerButton, on_action: OnAction, **style):
     return u.button(button.caption, lambda widget: on_action(action, widget), **style)
 
 
+def _extra_option_notes_row(text: str):
+    count = len([line for line in text.splitlines() if line.strip()])
+    title = f"其他选项说明（{count} 项）"
+    body = u.col()
+    opened = False
+
+    def toggle(widget=None, **kwargs):
+        nonlocal opened
+        opened = not opened
+        body.clear()
+        if opened:
+            body.add(u.label(text, size=14, color=u.MUTED))
+        trigger.text = title + (" ▾" if opened else " ▸")
+
+    trigger = u.button(title + " ▸", toggle, compact=True, multiline=True,
+                       font_size=12, color=u.MUTED, margin_bottom=2)
+    row = u.col(trigger, body, margin_bottom=4)
+    row._extra_option_notes = True
+    return row
+
+
 def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction,
                   near_miss=None) -> list:
     """作答结果: the verdict, the answer (with its speaker beside it when there is one), the Japanese that was
@@ -63,6 +84,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         children.append(u.label(model.explanation))
     if model.option_notes is not None:
         children.append(u.label(model.option_notes, size=14, color=u.MUTED))
+    if model.extra_option_notes is not None:
+        children.append(_extra_option_notes_row(model.extra_option_notes))
     children.extend(notes)
     children.append(u.row(u.col(flex=1),
                           _button(model.tutor, on_action, compact=True, width=72, font_size=12),

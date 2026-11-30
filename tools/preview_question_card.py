@@ -57,6 +57,7 @@ PALETTE = {
     "HIGHLIGHT_BG": "#FFF3CD",
     "HIGHLIGHT_FG": "#8C3B00",
     "BORDER": "#D5DFD8",
+    "ACCENT": "#A05212",
     "FOLD_LINE": "#C62828",
 }
 
@@ -65,7 +66,7 @@ _HEADER_HEIGHT_DP = 64.0
 _NAV_HEIGHT_DP = 58.0
 _PAGE_PADDING_DP = 16.0
 _TRAILING_PUNCT = "。？！?!. 　"
-_EXPANDABLE_KEYS = frozenset({"hint", "rules", "keypad", "self_check", "order_translation"})
+_EXPANDABLE_KEYS = frozenset({"hint", "rules", "keypad", "self_check", "order_translation", "option_notes"})
 
 
 @dataclass
@@ -692,6 +693,7 @@ def _merge_gloss_and_rules(
     *,
     known_ids: frozenset[str],
     probe: bool = False,
+    furigana: str = "unknown",
 ) -> tuple[str | None, str | None, list[dict[str, Any]]]:
     """Resolve (context_hint, gloss_text, rule_hints) purely in memory."""
     from kanamemory import question_support
@@ -724,6 +726,44 @@ def _merge_gloss_and_rules(
     if probe:
         hints = [h for h in hints if h.get("target_id") != question.get("target_id")]
     hints = [h for h in hints if shown_before_answer(question, h.get("surface", ""), h.get("meaning", ""))]
+    # Drop cognate reading-only glosses (e.g. 学生：がくせい) already shown by prompt ruby, and sub-word duplicates.
+    if hints and furigana != "off" and any(
+        isinstance(h.get("reading"), str) and h.get("reading") and h.get("meaning") == h.get("reading")
+        for h in hints
+    ):
+        segs, has_ruby = _prompt_segments_for_display(question, known_ids=known_ids, furigana=furigana, pitch=False)
+        if has_ruby:
+            ruby_ranges = [
+                (s["start"], s["end"]) for s in segs
+                if s.get("reading") and type(s.get("start")) is int and type(s.get("end")) is int
+            ]
+            ruby_surfaces = {s.get("surface") for s in segs if s.get("reading") and isinstance(s.get("surface"), str)}
+            hints = [
+                h for h in hints
+                if not (
+                    isinstance(h.get("reading"), str) and h.get("reading") and h.get("meaning") == h.get("reading")
+                    and (
+                        (type(h.get("start")) is int and type(h.get("end")) is int
+                         and any(rs <= h["start"] and h["end"] <= re_ for rs, re_ in ruby_ranges))
+                        or h.get("surface") in ruby_surfaces
+                    )
+                )
+            ]
+    prompt_str = str(question.get("prompt") or "")
+    if hints and prompt_str:
+        surfaces = [str(h.get("surface") or "") for h in hints]
+        filtered_hints: list[dict[str, Any]] = []
+        for h in hints:
+            surface = str(h.get("surface") or "")
+            longer = [other for other in surfaces if len(other) > len(surface) and surface and surface in other]
+            if longer:
+                remainder = prompt_str
+                for big in sorted(set(longer), key=len, reverse=True):
+                    remainder = remainder.replace(big, "")
+                if surface not in remainder:
+                    continue
+            filtered_hints.append(h)
+        hints = filtered_hints
     gloss_text = None
     if hints:
         dedup = list(dict.fromkeys((h["surface"], h["meaning"]) for h in hints))
@@ -757,6 +797,55 @@ def _effective_known_wrong_note(question: dict[str, Any], entered: str, extras: 
     return known_wrong_feedback(question, entered)
 
 
+_SPEAKER_PREFIX_RE = re.compile(r"^[ \t　]*[A-ZＡ-Ｚ][：:][ \t　]*")
+
+
+def _clean_wrong_dialogue(raw: str, answer_canonical: str) -> str:
+    """Strip A：/B： dialogue prefixes from a known_wrong fixture so it never triggers the romaji guard."""
+    lines = [_SPEAKER_PREFIX_RE.sub("", ln).strip() for ln in str(raw).splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return str(raw)
+    if len(lines) > 1 and "\n" not in answer_canonical:
+        # Pick the line most similar to the single-line answer (usually the B line being corrected).
+        best = max(lines, key=lambda ln: len(set(ln) & set(answer_canonical)))
+        return best
+    return "\n".join(lines)
+
+
+def _pick_wrong_answer(
+    question: dict[str, Any],
+    choices: Sequence[str],
+    answer_canonical: str,
+    *,
+    mode: str,
+) -> str:
+    """Choose a realistic wrong answer that never collides with accepted answers or triggers dialogue-prefix refusal."""
+    from kanamemory.learning_questions import grade_learning_answer, reorder_cue
+
+    if choices:
+        if mode == "reorder":
+            cue = reorder_cue(question)
+            return next((c for c in choices if c != answer_canonical and c != cue), choices[0])
+        return next((c for c in choices if c != answer_canonical), choices[0])
+    if question.get("known_wrong"):
+        cand = str(question["known_wrong"][0])
+        if question.get("kind") == "targeted_correction":
+            cleaned = _clean_wrong_dialogue(cand, answer_canonical)
+            if cleaned:
+                return cleaned
+        return cand
+    for fallback in ("ちがいます", "べつのこたえ", "わかりません", "みかん", "ねこ"):
+        if _norm_answer(fallback) == _norm_answer(answer_canonical):
+            continue
+        try:
+            if grade_learning_answer(question, fallback).get("status") != "correct":
+                return fallback
+        except Exception:
+            return fallback
+    return "べつのこたえ"
+
+
 def _grade_hypothetical(
     question: dict[str, Any],
     spec: str,
@@ -788,13 +877,7 @@ def _grade_hypothetical(
         entered = answer_canonical
         label = f"正确: {entered}"
     elif spec in {"@wrong", "wrong"}:
-        if choices:
-            wrong_opt = next((c for c in choices if c != answer_canonical), choices[0])
-            entered = wrong_opt
-        elif question.get("known_wrong"):
-            entered = str(question["known_wrong"][0])
-        else:
-            entered = "ちがいます"
+        entered = _pick_wrong_answer(question, choices, answer_canonical, mode=mode)
         label = f"错误: {entered}"
     elif spec in {"@partial", "partial"}:
         if question.get("kind") == "targeted_correction":
@@ -982,6 +1065,7 @@ class _LayoutBuilder:
         *,
         size: float = 20.0,
         bold: bool = False,
+        text_role: str = "study",
         prefix: str = "",
         speaker: bool = False,
         spans: Sequence[Mapping[str, Any]] = (),
@@ -990,29 +1074,32 @@ class _LayoutBuilder:
         from kanamemory.furigana_ui import _prompt_lines
 
         avail = self.content_width_dp - (58.0 * self.font_scale if speaker else 0.0)
-        ruby_lines = _prompt_lines(list(segments), avail, size, self.font_scale)
         ann_size = max(11.0, size * 0.55)
-        rendered_lines: list[str] = []
-        total_h = 0.0
-        if prefix:
-            rendered_lines.append(prefix)
-            total_h += line_height_dp(14.0, self.font_scale) + 2.0
-        for row in ruby_lines:
-            has_ann = any(cell.get("annotation") for cell in row)
-            if has_ann:
-                ann_parts = [f"{c['surface']}({c['annotation']})" if c.get("annotation") else c["surface"] for c in row]
-                rendered_lines.append("".join(ann_parts))
-                total_h += line_height_dp(ann_size, self.font_scale) + line_height_dp(size, self.font_scale) + 4.0
-            else:
-                rendered_lines.append("".join(c["surface"] for c in row))
-                total_h += line_height_dp(size, self.font_scale) + 2.0
         plain = "".join(str(s.get("surface", "")) for s in segments)
         display_plain = _format_spans_inline(plain, spans)
-        if not any(s.get("reading") or s.get("accent_number") is not None or s.get("accent_phrases") for s in segments):
-            rendered_lines = ([prefix] if prefix else []) + wrap_dp_lines(display_plain, avail, size, self.font_scale)
-            total_h = (line_height_dp(14.0, self.font_scale) + 2.0 if prefix else 0.0) + len(
-                wrap_dp_lines(display_plain, avail, size, self.font_scale)
-            ) * line_height_dp(size, self.font_scale)
+        has_ann_any = any(
+            s.get("reading") or s.get("accent_number") is not None or s.get("accent_phrases")
+            for s in segments
+        )
+        prefix_h = line_height_dp(14.0, self.font_scale) + 2.0 if prefix else 0.0
+        if not has_ann_any and not spans:
+            wrapped = wrap_dp_lines(plain, avail, size, self.font_scale)
+            rendered_lines = ([prefix] if prefix else []) + wrapped
+            total_h = prefix_h + len(wrapped) * line_height_dp(size, self.font_scale)
+            ruby_lines: list[list[dict[str, Any]]] = []
+        else:
+            ruby_lines = _prompt_lines(list(segments), avail, size, self.font_scale)
+            rendered_lines = [prefix] if prefix else []
+            total_h = prefix_h
+            for row in ruby_lines:
+                has_ann = any(cell.get("annotation") for cell in row)
+                if has_ann:
+                    ann_parts = [f"{c['surface']}({c['annotation']})" if c.get("annotation") else c["surface"] for c in row]
+                    rendered_lines.append("".join(ann_parts))
+                    total_h += line_height_dp(ann_size, self.font_scale) + line_height_dp(size, self.font_scale) + 3.0
+                else:
+                    rendered_lines.append("".join(c["surface"] for c in row))
+                    total_h += line_height_dp(size, self.font_scale) + 3.0
         if speaker:
             total_h = max(total_h, 52.0 * self.font_scale)
         return self._finish_node(
@@ -1022,11 +1109,18 @@ class _LayoutBuilder:
                 font_size=size,
                 bold=bold,
                 color=PALETTE["INK"],
-                text_role="study",
+                text_role=text_role,
                 height_dp=total_h,
                 lines=len(rendered_lines),
                 wrapped_lines=rendered_lines,
-                extra={"segments": [dict(s) for s in segments], "ruby_lines": ruby_lines, "speaker": speaker, "prefix": prefix, "spans": list(spans)},
+                extra={
+                    "segments": [dict(s) for s in segments],
+                    "ruby_lines": ruby_lines,
+                    "speaker": speaker,
+                    "prefix": prefix,
+                    "spans": list(spans),
+                    "plain_text": plain,
+                },
             ),
             margin_bottom,
         )
@@ -1122,7 +1216,7 @@ class _LayoutBuilder:
                 font_size=18.0,
                 color=PALETTE["INK"] if value else PALETTE["MUTED"],
                 bg_color=PALETTE["WHITE"],
-                text_role="study",
+                text_role="study" if value else "ui",
                 height_dp=h,
                 lines=len(wrapped),
                 wrapped_lines=wrapped,
@@ -1134,7 +1228,9 @@ class _LayoutBuilder:
     def add_keypad(self, *, group: str = "清音", expanded: bool = False) -> ScreenNode:
         tabs = ["清音", "浊音", "小字", "罗马音", "ABC"]
         if not expanded:
-            h = 40.0 * self.font_scale
+            hdr = f"[内置键盘：{group} ▸] {' | '.join(tabs)}"
+            wrapped = wrap_dp_lines(hdr, self.content_width_dp - 24.0, 12.0, self.font_scale)
+            h = max(40.0 * self.font_scale, len(wrapped) * line_height_dp(12.0, self.font_scale) + 16.0)
             return self._finish_node(
                 ScreenNode(
                     kind="keypad",
@@ -1143,8 +1239,8 @@ class _LayoutBuilder:
                     color=PALETTE["MUTED"],
                     bg_color=PALETTE["NEUTRAL"],
                     height_dp=h,
-                    lines=1,
-                    wrapped_lines=[f"[内置键盘：{group} ▸] {' | '.join(tabs)}"],
+                    lines=len(wrapped),
+                    wrapped_lines=wrapped,
                     expandable_id="keypad",
                     expanded=False,
                     extra={"tabs": tabs, "group": group},
@@ -1156,17 +1252,23 @@ class _LayoutBuilder:
             if group != "罗马音"
             else ["[罗马音直输模式：例如 a・ka・sa → あかさ]"]
         )
-        h = (42.0 + len(rows) * 42.0) * self.font_scale
+        hdr = f"[内置键盘：{group} ▾] {' | '.join(tabs)}"
+        hdr_wrapped = wrap_dp_lines(hdr, self.content_width_dp - 24.0, 13.0, self.font_scale)
+        all_lines = [*hdr_wrapped, *rows]
+        h = max(
+            (42.0 + len(rows) * 42.0) * self.font_scale,
+            len(all_lines) * line_height_dp(13.0, self.font_scale) + 20.0,
+        )
         return self._finish_node(
             ScreenNode(
                 kind="keypad",
-                text="\n".join([f"[内置键盘：{group} ▾] {' | '.join(tabs)}", *rows]),
+                text="\n".join([hdr, *rows]),
                 font_size=13.0,
                 color=PALETTE["INK"],
                 bg_color=PALETTE["NEUTRAL"],
                 height_dp=h,
-                lines=len(rows) + 1,
-                wrapped_lines=[f"[内置键盘：{group} ▾] {' | '.join(tabs)}", *rows],
+                lines=len(all_lines),
+                wrapped_lines=all_lines,
                 expandable_id="keypad",
                 expanded=True,
                 extra={"tabs": tabs, "group": group, "rows": rows},
@@ -1394,17 +1496,26 @@ def simulate_course_question(
 
     # 1. Prompt / listening button
     if shown.get("audio_text"):
-        builder.add_button("audio_button", "🔊 播放题目（进入页自动播放一次）", compact=False)
+        builder.add_button("audio_button", "🔊 播放题目（自动播放一次）", compact=False)
     elif cue_idx is not None:
         filled = reorder_filled_prompt(shown, parts, labels=labels, used=used)
         builder.add_label("prompt_text", filled, size=20.0, text_role="study")
     else:
         segs, has_ruby = _prompt_segments_for_display(shown, known_ids=known_ids, furigana=furigana, pitch=pitch)
+        prompt_role = learning_text_role(shown)
         if has_ruby:
-            builder.add_ruby_block("prompt_ruby", segs, size=20.0, spans=pres.get("target_spans") or ())
+            builder.add_ruby_block("prompt_ruby", segs, size=20.0, text_role=prompt_role, spans=pres.get("target_spans") or ())
         else:
-            prompt_disp = _format_spans_inline(str(shown.get("prompt", "")), pres.get("target_spans") or ())
-            builder.add_label("prompt_text", prompt_disp, size=20.0, text_role=learning_text_role(shown))
+            raw_prompt = str(shown.get("prompt", ""))
+            t_spans = list(pres.get("target_spans") or ())
+            prompt_disp = _format_spans_inline(raw_prompt, t_spans)
+            builder.add_label(
+                "prompt_text",
+                prompt_disp,
+                size=20.0,
+                text_role=prompt_role,
+                extra={"plain_text": raw_prompt, "spans": t_spans} if t_spans else None,
+            )
 
     # 2. Task cue & Chinese hint (matching question_instruction_ui.instruction_layout)
     if cue_text:
@@ -1435,20 +1546,25 @@ def simulate_course_question(
     # 3. Glosses & collapsible early_rules
     if shown.get("gloss"):
         builder.add_label("gloss_line", str(shown["gloss"]), size=12.0, color=PALETTE["MUTED"])
-    ctx_hint, gloss_text, rule_hints = _merge_gloss_and_rules(shown, extras, known_ids=known_ids, probe=probe)
+    ctx_hint, gloss_text, rule_hints = _merge_gloss_and_rules(
+        shown, extras, known_ids=known_ids, probe=probe, furigana=furigana
+    )
     if ctx_hint:
         builder.add_label("gloss_line", ctx_hint, size=13.0, color=PALETTE["MUTED"])
     if gloss_text:
         builder.add_label("gloss_line", gloss_text, size=13.0, color=PALETTE["MUTED"])
-    for r_idx, rule in enumerate(rule_hints):
+    if len(rule_hints) >= 3:
         is_open = "rules" in expanded
-        r_lines = list(rule.get("lines") or ())
         r_extra_h = sum(
-            len(wrap_dp_lines(line, builder.content_width_dp, 13.0, font_scale)) * line_height_dp(13.0, font_scale) + 6.0
-            for line in r_lines
+            line_height_dp(12.0, font_scale) + 4.0
+            + sum(
+                len(wrap_dp_lines(str(line), builder.content_width_dp, 13.0, font_scale)) * line_height_dp(13.0, font_scale) + 6.0
+                for line in (rule.get("lines") or ())
+            )
+            for rule in rule_hints
         )
-        title = "还没学的规则：" + str(rule.get("title", ""))
-        expandable_meta.append({"id": f"rules:{r_idx}", "label": title, "expanded": is_open, "extra_height_dp": round(r_extra_h, 1)})
+        title = f"还没学的规则（{len(rule_hints)} 项）"
+        expandable_meta.append({"id": "rules", "label": title, "expanded": is_open, "extra_height_dp": round(r_extra_h, 1)})
         builder.add_button(
             "rule_toggle",
             title + (" ▾" if is_open else " ▸"),
@@ -1458,8 +1574,31 @@ def simulate_course_question(
             expanded=is_open,
         )
         if is_open:
-            for line in r_lines:
-                builder.add_label("rule_body", str(line), size=13.0, color=PALETTE["MUTED"], margin_bottom=4.0)
+            for rule in rule_hints:
+                builder.add_label("rule_body", "• " + str(rule.get("title", "")), size=12.0, bold=True, color=PALETTE["MUTED"], margin_bottom=2.0)
+                for line in (rule.get("lines") or ()):
+                    builder.add_label("rule_body", str(line), size=13.0, color=PALETTE["MUTED"], margin_bottom=4.0)
+    else:
+        for r_idx, rule in enumerate(rule_hints):
+            is_open = "rules" in expanded
+            r_lines = list(rule.get("lines") or ())
+            r_extra_h = sum(
+                len(wrap_dp_lines(line, builder.content_width_dp, 13.0, font_scale)) * line_height_dp(13.0, font_scale) + 6.0
+                for line in r_lines
+            )
+            title = "还没学的规则：" + str(rule.get("title", ""))
+            expandable_meta.append({"id": f"rules:{r_idx}", "label": title, "expanded": is_open, "extra_height_dp": round(r_extra_h, 1)})
+            builder.add_button(
+                "rule_toggle",
+                title + (" ▾" if is_open else " ▸"),
+                compact=True,
+                font_size=12.0,
+                expandable_id="rules",
+                expanded=is_open,
+            )
+            if is_open:
+                for line in r_lines:
+                    builder.add_label("rule_body", str(line), size=13.0, color=PALETTE["MUTED"], margin_bottom=4.0)
 
     # 4. Answer controls
     if mode == "choice":
@@ -1503,7 +1642,7 @@ def simulate_course_question(
             builder.add_button("button", "换一道题", primary=True)
 
     # 5. Bottom action row
-    actions = ["还不会", "显示答案"] if probe else ["再看讲解", "问 AI", "显示答案"]
+    actions = ["还不会"] if probe else ["再看讲解", "问 AI", "显示答案"]
     builder.add_button_row("action_row", actions, font_size=12.0, compact=True)
 
     metrics, flags = _compute_metrics_and_flags(
@@ -1556,7 +1695,7 @@ def simulate_course_result(
         STRUCTURE_WORD,
     )
     from kanamemory.question_support import course_answer_audio_text, learning_text_role
-    from kanamemory.result_explanations import course_explanation, shown_course_explanation, shown_option_notes
+    from kanamemory.result_explanations import course_explanation, shown_course_explanation, shown_option_notes_parts
     from kanamemory.word_blocks import SENTENCE_END_ERROR, structure_diagnostic
 
     label, result = _grade_hypothetical(question, answer_spec, extras, system_japanese=system_japanese)
@@ -1654,13 +1793,19 @@ def simulate_course_result(
     except Exception:
         cells = ((answer_text(question), ""),)
     segs = [{"surface": c[0], **({"reading": c[1]} if len(c) > 1 and c[1] else {})} for c in cells]
-    builder.add_ruby_block("answer_ruby", segs, size=20.0, bold=False, speaker=bool(audio_txt))
+    answer_role = learning_text_role(question, "answer")
+    builder.add_ruby_block("answer_ruby", segs, size=20.0, bold=False, text_role=answer_role, speaker=bool(audio_txt))
 
     # Asked Japanese sentence when answer hides stimulus
     explanation = course_explanation(question)
     asked = asked_text(question, explanation)
     if asked:
-        builder.add_label("asked_line", asked, size=15.0, color=PALETTE["MUTED"], text_role=learning_text_role(question, "prompt"))
+        asked_role = (
+            "study"
+            if question.get("kind") in {"listening_comprehension", "vocab_audio_meaning"}
+            else learning_text_role(question, "prompt")
+        )
+        builder.add_label("asked_line", asked, size=15.0, color=PALETTE["MUTED"], text_role=asked_role)
 
     # Entered answer & near-miss
     nm = (
@@ -1669,7 +1814,7 @@ def simulate_course_result(
         else None
     )
     if entered and not correct and entered != question.get("answer") and nm is None:
-        builder.add_label("entered_row", f"我的回答：{shown_answer(question, entered)}", size=12.0, color=PALETTE["MUTED"], text_role=learning_text_role(question, "answer"))
+        builder.add_label("entered_row", f"我的回答：{shown_answer(question, entered)}", size=12.0, color=PALETTE["MUTED"], text_role=answer_role)
 
     # Known-wrong overlay feedback
     if correct is False and entered:
@@ -1685,9 +1830,26 @@ def simulate_course_result(
     if shown_exp:
         builder.add_label("explanation", shown_exp, size=14.0, color=PALETTE["INK"])
 
-    opt_notes = shown_option_notes(question, entered)
+    expandable_meta: list[dict[str, Any]] = []
+    opt_notes, extra_opt_notes = shown_option_notes_parts(question, entered)
     if opt_notes:
         builder.add_label("option_notes", opt_notes, size=14.0, color=PALETTE["MUTED"])
+    if extra_opt_notes:
+        extra_count = len([ln for ln in extra_opt_notes.splitlines() if ln.strip()])
+        is_open = "option_notes" in expanded
+        extra_h = len(wrap_dp_lines(extra_opt_notes, builder.content_width_dp, 14.0, font_scale)) * line_height_dp(14.0, font_scale) + 8.0
+        title = f"其他选项说明（{extra_count} 项）"
+        expandable_meta.append({"id": "option_notes", "label": title, "expanded": is_open, "extra_height_dp": round(extra_h, 1)})
+        builder.add_button(
+            "option_notes_toggle",
+            title + (" ▾" if is_open else " ▸"),
+            compact=True,
+            font_size=12.0,
+            expandable_id="option_notes",
+            expanded=is_open,
+        )
+        if is_open:
+            builder.add_label("option_notes_extra", extra_opt_notes, size=14.0, color=PALETTE["MUTED"])
 
     builder.add_button_row("action_row", ["问 AI", "详细"], font_size=12.0, compact=True)
 
@@ -1706,7 +1868,7 @@ def simulate_course_result(
         builder.add_button("button", SAVE_AND_CONTINUE, primary=True)
 
     metrics, flags = _compute_metrics_and_flags(
-        builder, screen_kind="result", question=question, grading=result, expandable_meta=[]
+        builder, screen_kind="result", question=question, grading=result, expandable_meta=expandable_meta
     )
     return ScreenFrame(
         surface="course",
@@ -1898,14 +2060,25 @@ def simulate_deck_question(
         filled = reorder_filled_prompt(question, parts, labels=labels, used=used)
         builder.add_label("prompt_text", filled, size=20.0, text_role="study")
     elif not question.get("audio_text"):
+        from kanamemory.question_support import learning_text_role
+
         segs, has_ruby = _prompt_segments_for_display(question, known_ids=known_ids, furigana=furigana, pitch=pitch)
+        prompt_role = learning_text_role(question)
         if has_ruby:
-            builder.add_ruby_block("prompt_ruby", segs, size=22.0, spans=pres.get("target_spans") or ())
+            builder.add_ruby_block("prompt_ruby", segs, size=22.0, text_role=prompt_role, spans=pres.get("target_spans") or ())
         else:
-            builder.add_label("prompt_text", _format_spans_inline(str(question.get("prompt", "")), pres.get("target_spans") or ()), size=22.0, text_role="study")
+            raw_prompt = str(question.get("prompt", ""))
+            t_spans = list(pres.get("target_spans") or ())
+            builder.add_label(
+                "prompt_text",
+                _format_spans_inline(raw_prompt, t_spans),
+                size=22.0,
+                text_role=prompt_role,
+                extra={"plain_text": raw_prompt, "spans": t_spans} if t_spans else None,
+            )
 
     if question.get("audio_text"):
-        builder.add_button("audio_button", "🔊 播放题目（出现时自动播放一次）")
+        builder.add_button("audio_button", "🔊 播放题目（自动播放一次）")
 
     if deck_mode == "choice":
         for opt in choices:
@@ -1928,12 +2101,14 @@ def simulate_deck_question(
         if not sc_open:
             builder.add_button("button", "显示答案", primary=True, expandable_id="self_check", expanded=False)
         else:
+            from kanamemory.question_support import learning_text_role
+
             try:
                 cells = answer_cells(question)
             except Exception:
                 cells = ((answer_text(question), ""),)
             segs = [{"surface": c[0], **({"reading": c[1]} if len(c) > 1 and c[1] else {})} for c in cells]
-            builder.add_ruby_block("answer_ruby", segs, size=20.0, prefix="答案：")
+            builder.add_ruby_block("answer_ruby", segs, size=20.0, text_role=learning_text_role(question, "answer"), prefix="答案：")
             builder.add_button("button", "答对了", primary=True)
             builder.add_button("button", "还不会")
 
@@ -1975,7 +2150,7 @@ def simulate_deck_result(
     """Simulate the App's practice_deck result page (deck_result_page, incl. B5 audio & B8 option_notes)."""
     from kanamemory.answer_furigana import answer_cells
     from kanamemory.answer_result_ui import answer_text
-    from kanamemory.question_support import course_answer_audio_text
+    from kanamemory.question_support import course_answer_audio_text, learning_text_role
     from kanamemory.result_explanations import course_explanation, shown_course_explanation, shown_option_notes
 
     label, result = _grade_hypothetical(question, answer_spec, extras)
@@ -1992,7 +2167,14 @@ def simulate_deck_result(
     except Exception:
         cells = ((answer_text(question), ""),)
     segs = [{"surface": c[0], **({"reading": c[1]} if len(c) > 1 and c[1] else {})} for c in cells]
-    builder.add_ruby_block("answer_ruby", segs, size=18.0, prefix="答案：", speaker=bool(audio_txt))
+    builder.add_ruby_block(
+        "answer_ruby",
+        segs,
+        size=18.0,
+        text_role=learning_text_role(question, "answer"),
+        prefix="答案：",
+        speaker=bool(audio_txt),
+    )
     if audio_txt:
         builder.add_label("badge", f"🔊 自动朗读：{audio_txt}", size=12.0, color=PALETTE["MUTED"])
 
@@ -2251,8 +2433,9 @@ def render_text_frame(frame: ScreenFrame) -> str:
 # ------------------------------------------------------------------ Optional Pillow PNG renderer
 
 
-def _find_font_path(*, bold: bool = False, study: bool = False) -> str | None:
-    candidates = (
+def _font_candidates(*, bold: bool = False, study: bool = False) -> list[str]:
+    """Ordered fallback list of existing font files covering Japanese, Simplified Chinese, IPA and UI symbols."""
+    primary = (
         [
             "C:/Windows/Fonts/meiryob.ttc" if bold else "C:/Windows/Fonts/meiryo.ttc",
             "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
@@ -2269,17 +2452,51 @@ def _find_font_path(*, bold: bool = False, study: bool = False) -> str | None:
             "/System/Library/Fonts/PingFang.ttc",
         ]
     )
-    for path in candidates:
-        if Path(path).is_file():
-            return path
-    return None
+    symbols_and_ipa = [
+        "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ]
+    seen: set[str] = set()
+    found: list[str] = []
+    for path in [*primary, *symbols_and_ipa]:
+        if path not in seen and Path(path).is_file():
+            seen.add(path)
+            found.append(path)
+    return found
 
 
-_PNG_SAFE_GLYPHS = str.maketrans({"✓": "√", "↪": "→", "🔊": "[读]", "▸": "▶", "▾": "▼", "⌫": "←"})
+def _find_font_path(*, bold: bool = False, study: bool = False) -> str | None:
+    paths = _font_candidates(bold=bold, study=study)
+    return paths[0] if paths else None
+
+
+_PNG_SAFE_GLYPHS = str.maketrans({"✓": "√", "↪": "→", "🔊": "[读]", "⌫": "←"})
+_PNG_FALLBACK_CHAR = {"▸": ">", "▾": "v", "▶": ">", "▼": "v"}
 
 
 def _png_text(text: str) -> str:
     return text.translate(_PNG_SAFE_GLYPHS)
+
+
+def _draw_speaker_icon(draw: Any, sx0: int, y0: int, sb: int, density: float) -> None:
+    draw.rounded_rectangle([sx0, y0, sx0 + sb, y0 + sb], radius=int(8 * density), fill=PALETTE["NEUTRAL"], outline=PALETTE["BORDER"])
+    cx, cy = sx0 + int(12 * density), y0 + sb // 2
+    draw.rectangle([cx, cy - int(4 * density), cx + int(5 * density), cy + int(4 * density)], fill=PALETTE["GREEN"])
+    draw.polygon(
+        [
+            (cx + int(5 * density), cy - int(4 * density)),
+            (cx + int(12 * density), cy - int(9 * density)),
+            (cx + int(12 * density), cy + int(9 * density)),
+            (cx + int(5 * density), cy + int(4 * density)),
+        ],
+        fill=PALETTE["GREEN"],
+    )
+    draw.arc([cx + int(11 * density), cy - int(6 * density), cx + int(18 * density), cy + int(6 * density)], -60, 60, fill=PALETTE["GREEN"], width=max(2, int(1.5 * density)))
+    draw.arc([cx + int(13 * density), cy - int(10 * density), cx + int(23 * density), cy + int(10 * density)], -60, 60, fill=PALETTE["GREEN"], width=max(2, int(1.5 * density)))
 
 
 def render_png(frame: ScreenFrame, output_path: Path, *, density: float = 2.0) -> Path:
@@ -2294,21 +2511,120 @@ def render_png(frame: ScreenFrame, output_path: Path, *, density: float = 2.0) -
     img = Image.new("RGB", (w_px, h_px), PALETTE["PAPER"])
     draw = ImageDraw.Draw(img)
 
-    font_cache: dict[tuple[bool, bool, int], Any] = {}
+    path_font_cache: dict[tuple[str, int], Any] = {}
+    notdef_cache: dict[tuple[str, int], bytes] = {}
+    glyph_ok_cache: dict[tuple[str, int, str], bool] = {}
+    chain_cache: dict[tuple[bool, bool, int], list[tuple[str, Any]]] = {}
 
-    def get_font(size_pt: float, *, bold: bool = False, study: bool = False) -> Any:
+    def get_chain(size_pt: float, *, bold: bool = False, study: bool = False) -> list[tuple[str, Any]]:
         px = max(10, int(round(size_pt * _POINT_TO_DP * frame.font_scale * density * 0.86)))
         key = (bold, study, px)
-        if key not in font_cache:
-            fp = _find_font_path(bold=bold, study=study)
-            font_cache[key] = ImageFont.truetype(fp, px) if fp else ImageFont.load_default()
-        return font_cache[key]
+        if key not in chain_cache:
+            items: list[tuple[str, Any]] = []
+            for fp in _font_candidates(bold=bold, study=study):
+                fkey = (fp, px)
+                if fkey not in path_font_cache:
+                    try:
+                        fobj = ImageFont.truetype(fp, px)
+                        path_font_cache[fkey] = fobj
+                        notdef_cache[fkey] = bytes(fobj.getmask("\u0378"))
+                    except Exception:
+                        continue
+                items.append((fp, path_font_cache[fkey]))
+            if not items:
+                items.append(("<default>", ImageFont.load_default()))
+            chain_cache[key] = items
+        return chain_cache[key]
+
+    def font_has_glyph(fp: str, fobj: Any, px: int, ch: str) -> bool:
+        if fp == "<default>" or ch.isspace():
+            return True
+        gkey = (fp, px, ch)
+        if gkey not in glyph_ok_cache:
+            try:
+                mask = fobj.getmask(ch)
+                raw = bytes(mask)
+                glyph_ok_cache[gkey] = bool(raw) and raw != notdef_cache.get((fp, px), b"")
+            except Exception:
+                glyph_ok_cache[gkey] = False
+        return glyph_ok_cache[gkey]
+
+    def draw_line(
+        x: float,
+        y: float,
+        line: str,
+        size_pt: float,
+        *,
+        fill: str,
+        bold: bool = False,
+        study: bool = False,
+        accent_ranges: Sequence[tuple[int, int]] = (),
+    ) -> None:
+        if not line:
+            return
+        chain = get_chain(size_pt, bold=bold, study=study)
+        px = max(10, int(round(size_pt * _POINT_TO_DP * frame.font_scale * density * 0.86)))
+        cur_x = float(x)
+        run_chars: list[str] = []
+        run_font: Any = None
+        run_color: str = fill
+
+        def flush() -> None:
+            nonlocal cur_x
+            if run_chars and run_font is not None:
+                chunk = "".join(run_chars)
+                draw.text((cur_x, y), chunk, fill=run_color, font=run_font)
+                cur_x += float(draw.textlength(chunk, font=run_font))
+                run_chars.clear()
+
+        for idx, ch in enumerate(line):
+            is_accent = any(s <= idx < e for s, e in accent_ranges)
+            ch_color = PALETTE["ACCENT"] if is_accent else fill
+            chosen_font = None
+            out_ch = ch
+            for fp, fobj in chain:
+                if font_has_glyph(fp, fobj, px, ch):
+                    chosen_font = fobj
+                    break
+            if chosen_font is None:
+                out_ch = _PNG_FALLBACK_CHAR.get(ch, ch)
+                chosen_font = chain[0][1]
+            if run_font is not chosen_font or run_color != ch_color:
+                flush()
+                run_font = chosen_font
+                run_color = ch_color
+            run_chars.append(out_ch)
+        flush()
+
+    def draw_multiline(
+        x: float,
+        y: float,
+        lines: Sequence[str],
+        size_pt: float,
+        *,
+        fill: str,
+        bold: bool = False,
+        study: bool = False,
+        line_step_px: float | None = None,
+        line_accents: Sequence[Sequence[tuple[int, int]]] = (),
+    ) -> None:
+        step = line_step_px if line_step_px is not None else line_height_dp(size_pt, frame.font_scale) * density
+        for idx, ln in enumerate(lines):
+            acc = line_accents[idx] if idx < len(line_accents) else ()
+            draw_line(x, y + idx * step, _png_text(ln), size_pt, fill=fill, bold=bold, study=study, accent_ranges=acc)
+
+    def _span_ranges(raw_spans: Sequence[Mapping[str, Any]] | None) -> list[tuple[int, int]]:
+        return [
+            (int(s["start"]), int(s["end"]))
+            for s in (raw_spans or ())
+            if isinstance(s, Mapping) and type(s.get("start")) is int and type(s.get("end")) is int and s["start"] < s["end"]
+        ]
 
     # Header bar
     hdr_h = int(round(_HEADER_HEIGHT_DP * density))
     draw.rectangle([0, 0, w_px, hdr_h], fill=PALETTE["GREEN"])
-    draw.text((int(16 * density), int(20 * density)), _png_text(f"←  {frame.header_title}"), fill=PALETTE["WHITE"], font=get_font(16, bold=True))
-    draw.text((w_px - int(58 * density), int(23 * density)), "反馈", fill=PALETTE["WHITE"], font=get_font(12))
+    draw_line(16 * density, 20 * density, _png_text(f"←  {frame.header_title}"), 16, fill=PALETTE["WHITE"], bold=True)
+    draw_line(w_px - 58 * density, 23 * density, "反馈", 12, fill=PALETTE["WHITE"])
 
     # Content nodes
     pad_x = int(round(_PAGE_PADDING_DP * density))
@@ -2331,62 +2647,110 @@ def render_png(frame: ScreenFrame, output_path: Path, *, density: float = 2.0) -
                     bg = PALETTE["GREEN"] if btn.get("primary") else PALETTE["NEUTRAL"]
                     fg = PALETTE["WHITE"] if btn.get("primary") else PALETTE["GREEN"]
                     draw.rounded_rectangle([bx0, y0, bx1, y1], radius=int(8 * density), fill=bg, outline=PALETTE["BORDER"])
-                    draw.text(
-                        (bx0 + int(8 * density), y0 + int(10 * density)),
-                        _png_text("\n".join(btn.get("lines") or [btn["caption"]])),
+                    draw_multiline(
+                        bx0 + 8 * density,
+                        y0 + 10 * density,
+                        btn.get("lines") or [btn["caption"]],
+                        node.font_size,
                         fill=fg,
-                        font=get_font(node.font_size, bold=bool(btn.get("primary"))),
+                        bold=bool(btn.get("primary")),
+                        study=False,
                     )
             continue
 
-        if node.kind in {"prompt_ruby", "answer_ruby"} and node.extra.get("ruby_lines"):
-            cur_y = y0
+        if node.kind in {"prompt_ruby", "answer_ruby"}:
+            cur_y = float(y0)
             prefix = node.extra.get("prefix") or ""
             if prefix:
-                draw.text((pad_x, cur_y), prefix, fill=PALETTE["MUTED"], font=get_font(13))
-                cur_y += int(round((line_height_dp(14.0, frame.font_scale) + 2.0) * density))
-            surf_font = get_font(node.font_size, bold=node.bold, study=True)
-            ann_size = max(11.0, node.font_size * 0.55)
-            ann_font = get_font(ann_size, study=True)
-            ann_h_px = int(round(line_height_dp(ann_size, frame.font_scale) * density))
-            surf_h_px = int(round(line_height_dp(node.font_size, frame.font_scale) * density))
-            for rrow in node.extra["ruby_lines"]:
-                has_ann = any(c.get("annotation") for c in rrow)
-                cx = pad_x
-                for cell in rrow:
-                    cell_w = int(round(cell["width"] * density))
-                    if has_ann and cell.get("annotation"):
-                        draw.text((cx, cur_y), _png_text(cell["annotation"]), fill=PALETTE["MUTED"], font=ann_font)
-                    draw.text(
-                        (cx, cur_y + (ann_h_px if has_ann else 0)),
-                        _png_text(cell["surface"]),
-                        fill=PALETTE["INK"],
-                        font=surf_font,
-                    )
-                    cx += cell_w
-                cur_y += (ann_h_px if has_ann else 0) + surf_h_px + int(round(3 * density))
+                draw_line(pad_x, cur_y, _png_text(prefix), 13, fill=PALETTE["MUTED"], study=False)
+                cur_y += (line_height_dp(14.0, frame.font_scale) + 2.0) * density
+            if node.extra.get("ruby_lines"):
+                ann_size = max(11.0, node.font_size * 0.55)
+                ann_h_px = line_height_dp(ann_size, frame.font_scale) * density
+                surf_h_px = line_height_dp(node.font_size, frame.font_scale) * density
+                spans = _span_ranges(node.extra.get("spans"))
+                plain = str(node.extra.get("plain_text") or "")
+                cursor = 0
+                for rrow in node.extra["ruby_lines"]:
+                    has_ann = any(c.get("annotation") for c in rrow)
+                    cx = float(pad_x)
+                    for cell in rrow:
+                        cell_w = float(cell["width"]) * density
+                        surf = str(cell["surface"])
+                        if spans and plain:
+                            pos = plain.find(surf, cursor)
+                            if pos >= 0:
+                                cell_start, cell_end = pos, pos + len(surf)
+                                cursor = cell_end
+                            else:
+                                cell_start, cell_end = cursor, cursor + len(surf)
+                                cursor = cell_end
+                            rel_accents = [
+                                (max(0, s - cell_start), min(len(surf), e - cell_start))
+                                for s, e in spans
+                                if s < cell_end and cell_start < e
+                            ]
+                        else:
+                            rel_accents = []
+                        if has_ann and cell.get("annotation"):
+                            ann_color = PALETTE["ACCENT"] if rel_accents else PALETTE["MUTED"]
+                            draw_line(cx, cur_y, _png_text(str(cell["annotation"])), ann_size, fill=ann_color, study=study)
+                        draw_line(
+                            cx,
+                            cur_y + (ann_h_px if has_ann else 0.0),
+                            _png_text(surf),
+                            node.font_size,
+                            fill=PALETTE["INK"],
+                            bold=node.bold,
+                            study=study,
+                            accent_ranges=rel_accents,
+                        )
+                        cx += cell_w
+                    cur_y += (ann_h_px if has_ann else 0.0) + surf_h_px + 3.0 * density
+            else:
+                body_lines = list(node.wrapped_lines or [node.text])
+                if prefix and body_lines and body_lines[0] == prefix:
+                    body_lines = body_lines[1:]
+                draw_multiline(pad_x, cur_y, body_lines, node.font_size, fill=PALETTE["INK"], bold=node.bold, study=study)
             if node.extra.get("speaker"):
                 sb = int(round(46 * density))
-                sx0 = pad_x + content_w_px - sb
-                draw.rounded_rectangle([sx0, y0, sx0 + sb, y0 + sb], radius=int(8 * density), fill=PALETTE["NEUTRAL"], outline=PALETTE["BORDER"])
-                # Crisp vector speaker icon (no font-glyph dependency).
-                cx, cy = sx0 + int(12 * density), y0 + sb // 2
-                draw.rectangle([cx, cy - int(4 * density), cx + int(5 * density), cy + int(4 * density)], fill=PALETTE["GREEN"])
-                draw.polygon([(cx + int(5 * density), cy - int(4 * density)), (cx + int(12 * density), cy - int(9 * density)), (cx + int(12 * density), cy + int(9 * density)), (cx + int(5 * density), cy + int(4 * density))], fill=PALETTE["GREEN"])
-                draw.arc([cx + int(11 * density), cy - int(6 * density), cx + int(18 * density), cy + int(6 * density)], -60, 60, fill=PALETTE["GREEN"], width=max(2, int(1.5 * density)))
-                draw.arc([cx + int(13 * density), cy - int(10 * density), cx + int(23 * density), cy + int(10 * density)], -60, 60, fill=PALETTE["GREEN"], width=max(2, int(1.5 * density)))
+                _draw_speaker_icon(draw, pad_x + content_w_px - sb, y0, sb, density)
             continue
 
         if node.bg_color:
-            outline = PALETTE["BORDER"] if node.kind in {"text_input", "keypad", "choice_button", "block_button", "button", "hint_toggle", "rule_toggle"} else None
+            outline = PALETTE["BORDER"] if node.kind in {
+                "text_input", "keypad", "choice_button", "block_button", "button",
+                "hint_toggle", "rule_toggle", "option_notes_toggle",
+            } else None
             fill = node.bg_color if node.enabled else "#ECEFF1"
             draw.rounded_rectangle([pad_x, y0, pad_x + content_w_px, y1], radius=int(8 * density), fill=fill, outline=outline)
 
         fg = node.color if node.enabled else PALETTE["MUTED"]
-        text_x = pad_x + (int(12 * density) if node.bg_color else 0)
-        text_y = y0 + (int(8 * density) if node.bg_color else 0)
-        body = _png_text("\n".join(node.wrapped_lines or [node.text]))
-        draw.text((text_x, text_y), body, fill=fg, font=get_font(node.font_size, bold=node.bold, study=study))
+        text_x = pad_x + (12.0 * density if node.bg_color else 0.0)
+        text_y = y0 + (8.0 * density if node.bg_color else 0.0)
+        spans = _span_ranges(node.extra.get("spans"))
+        plain_for_spans = node.extra.get("plain_text")
+        if spans and isinstance(plain_for_spans, str):
+            avail_dp = max(120.0, frame.viewport_dp[0] - 2.0 * _PAGE_PADDING_DP)
+            draw_lines = wrap_dp_lines(plain_for_spans, avail_dp, node.font_size, frame.font_scale)
+            acc_per_line: list[list[tuple[int, int]]] = []
+            cur = 0
+            for ln in draw_lines:
+                pos = plain_for_spans.find(ln, cur)
+                if pos >= 0:
+                    ln_start, ln_end = pos, pos + len(ln)
+                    cur = ln_end
+                else:
+                    ln_start, ln_end = cur, cur + len(ln)
+                    cur = ln_end
+                acc_per_line.append([
+                    (max(0, s - ln_start), min(len(ln), e - ln_start))
+                    for s, e in spans
+                    if s < ln_end and ln_start < e
+                ])
+            draw_multiline(text_x, text_y, draw_lines, node.font_size, fill=fg, bold=node.bold, study=study, line_accents=acc_per_line)
+        else:
+            draw_multiline(text_x, text_y, node.wrapped_lines or [node.text], node.font_size, fill=fg, bold=node.bold, study=study)
 
     # Fold line (dashed red line at end of Screen 1)
     fold_y = base_y + int(round(frame.visible_height_dp * density))
@@ -2394,7 +2758,7 @@ def render_png(frame: ScreenFrame, output_path: Path, *, density: float = 2.0) -
         dash = int(8 * density)
         for x in range(0, w_px, dash * 2):
             draw.line([(x, fold_y), (min(w_px, x + dash), fold_y)], fill=PALETTE["FOLD_LINE"], width=max(2, int(density)))
-        draw.text((pad_x, fold_y - int(18 * density)), f"首屏底线 ({frame.visible_height_dp:.0f}dp)", fill=PALETTE["FOLD_LINE"], font=get_font(10, bold=True))
+        draw_line(pad_x, fold_y - 18 * density, f"首屏底线 ({frame.visible_height_dp:.0f}dp)", 10, fill=PALETTE["FOLD_LINE"], bold=True)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(output_path)

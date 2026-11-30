@@ -1343,3 +1343,17 @@ tests/test_swipe_navigation.py
 tests/test_no_guide_and_no_consolidation.py
 app/src/kanamemory/day0_practice.py
 tests/test_study_flow_retention_fixes.py
+app/src/kanamemory/web/__init__.py
+app/src/kanamemory/web/__main__.py
+app/src/kanamemory/web/actor.py
+app/src/kanamemory/web/handlers.py
+app/src/kanamemory/web/handlers_course.py
+app/src/kanamemory/web/handlers_home.py
+app/src/kanamemory/web/handlers_kana.py
+app/src/kanamemory/web/handlers_path.py
+app/src/kanamemory/web/serialize.py
+app/src/kanamemory/web/server.py
+app/src/kanamemory/web/shell.py
+tests/test_web_shell.py
+tests/test_m1_audit_fixes.py
+tests/test_web_m1_loop.py

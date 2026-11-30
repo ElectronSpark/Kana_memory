@@ -50,19 +50,19 @@ def shown_course_explanation(question, explanation=None):
     return shown_explanation(question, text)
 
 
-def option_notes_text(question, answered_text=None):
-    """Plain per-option notes for a choice question's result page, or "" when none are authored.
+def _option_note_lines(question, answered_text=None):
+    """Split formatted option note lines into (primary_lines, extra_lines).
 
-    When the learner chose a wrong option that has a note, that option is listed first so the
-    learner sees immediately why their choice does not fit, followed by the remaining noted options
-    in choice order. Pure display rule; nothing stored uses this string.
+    ``primary_lines`` holds the learner's wrong choice (if any) and the correct answer (so the learner
+    sees immediately why their choice failed and why the right answer fits); ``extra_lines`` holds the
+    remaining noted distractors for optional expansion on dense result cards.
     """
     if not isinstance(question, dict) or question.get("input_mode", "choice") != "choice":
-        return ""
+        return [], []
     from .learning_questions import reviewed_option_notes
     notes = reviewed_option_notes(question)
     if not notes:
-        return ""
+        return [], []
     answer = question.get("answer")
     choices = list(question.get("choices") or question.get("options") or ())
     ordered = [opt for opt in choices if opt in notes]
@@ -73,11 +73,34 @@ def option_notes_text(question, answered_text=None):
                                      and answered_text != answer) else None
     if chosen_wrong is not None:
         ordered = [chosen_wrong, *(opt for opt in ordered if opt != chosen_wrong)]
-    lines = []
-    for opt in ordered:
+
+    def fmt(opt):
         tag = "（所选）" if opt == chosen_wrong else "（正解）" if opt == answer else ""
-        lines.append(f"「{opt}」{tag}：{notes[opt]}")
-    return "\n".join(lines)
+        return f"「{opt}」{tag}：{notes[opt]}"
+
+    primary_keys = {opt for opt in (chosen_wrong, answer) if opt is not None and opt in notes}
+    if not primary_keys:
+        return [fmt(opt) for opt in ordered], []
+    primary = [fmt(opt) for opt in ordered if opt in primary_keys]
+    extra = [fmt(opt) for opt in ordered if opt not in primary_keys]
+    return primary, extra
+
+
+def option_notes_text(question, answered_text=None):
+    """Plain per-option notes for a choice question's result page, or "" when none are authored.
+
+    When the learner chose a wrong option that has a note, that option is listed first so the
+    learner sees immediately why their choice does not fit, followed by the remaining noted options
+    in choice order. Pure display rule; nothing stored uses this string.
+    """
+    primary, extra = _option_note_lines(question, answered_text)
+    return "\n".join([*primary, *extra])
+
+
+def option_notes_parts(question, answered_text=None):
+    """(primary_text, extra_text) plain per-option notes for collapsible result-page display."""
+    primary, extra = _option_note_lines(question, answered_text)
+    return "\n".join(primary), "\n".join(extra)
 
 
 def shown_option_notes(question, answered_text=None):
@@ -85,3 +108,13 @@ def shown_option_notes(question, answered_text=None):
     from .answer_result_ui import shown_explanation
     text = option_notes_text(question, answered_text)
     return shown_explanation(question, text) if text else ""
+
+
+def shown_option_notes_parts(question, answered_text=None):
+    """(primary, extra) per-option notes with kana on Japanese words (rule 9)."""
+    from .answer_result_ui import shown_explanation
+    primary, extra = option_notes_parts(question, answered_text)
+    return (
+        shown_explanation(question, primary) if primary else "",
+        shown_explanation(question, extra) if extra else "",
+    )

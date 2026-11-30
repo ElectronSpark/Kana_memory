@@ -117,19 +117,47 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             note = u.label(data.gloss_text, size=13, color=u.MUTED)
             configure_study_ranges(note, list(data.gloss_study_ranges))
             children.append(note)
-        children.extend(self._unmet_rule_hint_row(hint) for hint in data.rule_hints)
+        if len(data.rule_hints) >= 3:
+            children.append(self._unmet_rule_hint_group(data.rule_hints))
+        else:
+            children.extend(self._unmet_rule_hint_row(hint) for hint in data.rule_hints)
         return children
 
     def _unmet_rule_hint_rows(self, question, known, requires=None):
-        """One collapsed row per rule the question shows before its lesson (design 11 section 5, D8).
+        """One collapsed row per rule (or one compact group row when >= 3) the question shows before its lesson (D8).
 
         Opening a row shows the rule lesson's short text in place; nothing is saved
         and it is not counted as help on the target.
         """
         from .question_support import unmet_rule_hints
         from .question_kinds.grammar_audio_meaning import shown_before_answer
-        return [self._unmet_rule_hint_row(hint) for hint in unmet_rule_hints(question, known, requires=requires)
-                if shown_before_answer(question, hint.get("title"), *hint.get("lines", ()))]
+        hints = [hint for hint in unmet_rule_hints(question, known, requires=requires)
+                 if shown_before_answer(question, hint.get("title"), *hint.get("lines", ()))]
+        if len(hints) >= 3:
+            return [self._unmet_rule_hint_group(hints)]
+        return [self._unmet_rule_hint_row(hint) for hint in hints]
+
+    @staticmethod
+    def _unmet_rule_hint_group(hints):
+        title = f"还没学的规则（{len(hints)} 项）"
+        body = u.col()
+        opened = False
+
+        def toggle(widget=None, **kwargs):
+            nonlocal opened
+            opened = not opened
+            body.clear()
+            if opened:
+                for hint in hints:
+                    body.add(u.label("• " + hint["title"], size=12, bold=True, color=u.MUTED, margin_bottom=2))
+                    body.add(*(u.label(line, size=13, color=u.MUTED) for line in hint["lines"]))
+            trigger.text = title + (" ▾" if opened else " ▸")
+
+        trigger = u.button(title + " ▸", toggle, compact=True, multiline=True,
+                           font_size=12, color=u.MUTED, margin_bottom=2)
+        row = u.col(trigger, body, margin_bottom=4)
+        row._unmet_rule_hints = [hint["id"] for hint in hints]
+        return row
 
     @staticmethod
     def _unmet_rule_hint_row(hint):

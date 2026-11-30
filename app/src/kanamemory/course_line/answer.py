@@ -18,7 +18,7 @@ from ..answer_result_ui import answer_text, asked_text, known_wrong_note, shown_
 from ..learning_questions import correction_partial_refusal, grade_learning_answer
 from ..pitch_practice import answer_label as pitch_answer_label, editor_draft as pitch_editor_draft, is_pitch_question
 from ..question_support import clean_prompt_preferences, learning_text_role, prompt_support
-from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes
+from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes_parts
 from .answer_display import (ANSWER_COMPARISON, ANSWER_LABEL, ANSWER_PITCH, ANSWER_SEQUENCE, ASK_AI, DETAIL,
                              FEEDBACK_PAGE, FEEDBACK_TITLE, NEED_ANSWER, NEED_AUDIO, NEED_COMPLETE, NEEDS_TEACHING,
                              PROBE_REDUCED_NOTE, RATINGS, SAVE_AND_CONTINUE, SPELLING_UNRESOLVED, STRUCTURE_OTHER,
@@ -322,7 +322,7 @@ class CourseAnswering:
         note = known_wrong_note(question, result)
         known_wrong = shown_explanation(question, note) if note else None
         shown_exp = shown_course_explanation(question, explanation)
-        opt_notes = shown_option_notes(question, entered)
+        opt_notes, extra_opt_notes = shown_option_notes_parts(question, entered)
         unresolved = None
         if result.get("outcome") in {"unresolved", "device_failure", "invalid"}:
             from ..assessment_policy import unresolved_message
@@ -330,15 +330,20 @@ class CourseAnswering:
                           if structure_error else
                           SPELLING_UNRESOLVED if result.get("error_category") == "spelling"
                           else unresolved_message(result))
+        asked_role = None
+        if asked:
+            asked_role = ("study" if question.get("kind") in {"listening_comprehension", "vocab_audio_meaning"}
+                          else learning_text_role(question, "prompt"))
         return session, FeedbackModel(
             page=FEEDBACK_PAGE, title=FEEDBACK_TITLE, question=question, result=result,
             structure_error=structure_error, answer_kind=answer_kind,
             answer_text=shown_answer(question) if answer_kind == ANSWER_LABEL else None,
             answer_role=learning_text_role(question, "answer"), entered=entered,
-            asked=asked, asked_role=learning_text_role(question, "prompt") if asked else None,
+            asked=asked, asked_role=asked_role,
             needs_teaching=NEEDS_TEACHING if result.get("diagnostic_needs_teaching") else None,
             entered_shown=entered_shown, diagnosis=diagnosis, known_wrong=known_wrong,
             explanation=shown_exp or None, option_notes=opt_notes or None,
+            extra_option_notes=extra_opt_notes or None,
             tutor=AnswerButton(ASK_AI, AnswerAction(AnswerActionKind.TUTOR, question_id=question["id"])),
             detail=AnswerButton(DETAIL, AnswerAction(AnswerActionKind.DETAIL)),
             unresolved=unresolved,
