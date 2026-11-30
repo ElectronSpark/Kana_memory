@@ -40,6 +40,8 @@ from . import course_answer_runtime
 from . import course_teaching_runtime as teaching
 from . import browse_bank_runtime as _browse_bank_rt
 from . import learning_runtime as _learning_rt
+from . import swipe_runtime as _swipe_rt
+from .swipe_navigation import SWIPE_NEXT, SWIPE_PREVIOUS, adjacent_ids
 from .learning import display as _learning_display
 from .learning.ui import detail_pages as _detail_pages
 from .learning.ui import kana_intro_pages as _kana_intro_pages
@@ -486,17 +488,23 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             category_control=handles.category_control,
             owner_control=handles.owner_control,
         )
+        _learning_rt.set_detail_browse_ids(self, model.matched_ids)
         self.screen("learning_library", "学习库", *handles.children)
         self.retention_checks().expose_many(list(model.exposed_summary_items), "summary")
 
     @page_view(detail=True)
     def show_learning_detail(self, item, *, answer_context=None):
+        self._render_learning_detail(item, answer_context=answer_context)
+
+    def _render_learning_detail(self, item, *, answer_context=None):
         svc = _learning_rt.service(self)
         item = svc.resolve_detail_item(
             item,
             available_views_fn=lambda: self.learning_items_available(views=True),
             get_catalogue_item=get_learning_item,
         )
+        if item is None:
+            return False
         _learning_rt.set_detail_item(self, item)
         verified_teaching, enrolled = svc.prepare_detail(item)
         card = {}  # a verdict on the page: every card reading (design 02, teaching cards)
@@ -524,12 +532,24 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         personal_notes: list = []
         from .personal_content_notes_ui import append_notes
         append_notes(self, u, personal_notes, "lesson", item, page="learning_detail")
+        pos_line, prev_id, next_id = None, None, None
+        if answer_context is None:
+            idx, total, prev_id, next_id = adjacent_ids(_learning_rt.detail_browse_ids(self), item["id"])
+            if idx >= 0:
+                pos_line = f"第 {idx + 1} / {total} 项 · 可左右滑动切换"
         model = _learning_display.build_detail_page_model(
             item,
             title_role=lesson_title_role(item),
             verified_teaching=verified_teaching,
             enrolled=bool(enrolled),
+            position_line=pos_line,
+            previous_content_id=prev_id,
+            next_content_id=next_id,
         )
+
+        def move_item(cid: str) -> None:
+            self._render_learning_detail(cid)
+
         children = _detail_pages.build_detail_page(
             model,
             feedback_nodes=fb_nodes,
@@ -547,9 +567,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_diagnostic=lambda _w: self.show_diagnostic_scope(scope_ids=[item["id"]]),
             on_open_references=lambda _w: self.show_learning_sources(item),
             on_open_question_bank=lambda _w: self.show_question_bank_item(item["id"]),
+            on_move_item=move_item if (prev_id is not None or next_id is not None) else None,
         )
         self.screen("learning_detail", model.page_title, *children)
+        _swipe_rt.sync_inplace_view_key(self, "show_learning_detail", item["id"])
+        if prev_id is not None or next_id is not None:
+            def on_step(direction: int) -> bool:
+                target = next_id if direction == SWIPE_NEXT else (prev_id if direction == SWIPE_PREVIOUS else None)
+                if target is None:
+                    return False
+                return bool(self._render_learning_detail(target))
+
+            _swipe_rt.bind(self, on_step)
+        else:
+            _swipe_rt.bind(self, None)
         self.retention_checks().expose_many([{"id": item["id"], "abilities": item.get("abilities", [])}], "instruction")
+        return True
 
     @page_view()
     def show_question_bank(self, widget=None, *, family=None, query=None, selected_kind=None, offset=None, **kwargs):
@@ -1175,11 +1208,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.append(u.button(READ_ONLY_DONE, lambda w, value=item: self.finish_read_only_lesson(value),
                                      primary=True))
         else:
-            from .learning_questions import practice_templates
-            has_practice = any(raw.get("practice") for variants in (practice_templates(item) or {}).values()
-                               for raw in variants)
-            children.append(u.button("跟着练习" if has_practice else "跟着做一题", self.start_learning_guide,
-                                     primary=True))
+            children.append(u.button("开始练习", self.start_learning_guide, primary=True))
         if not compact or focused:
             children.append(self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card["known_ids"])))
         if focused:
@@ -1269,9 +1298,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             u.button("返回讲解", lambda w: self.show_learning_instruction(teaching.item(self)), primary=True))
 
     def start_learning_guide(self, widget=None, **kwargs):
-        # A review can become due while the introduction is being read. Finish
-        # the guide the user explicitly opened before interleaving other work.
-        self.show_learning_instruction(teaching.service(self).start_guide(teaching.item(self)))
+        # Guided/demonstrated questions are retired: move straight from the explanation into normal practice.
+        item = teaching.item(self)
+        if item is None:
+            return
+        if item.get("introduction_id") and item.get("units"):
+            teaching.service(self).start_guide(item)
+            self.continue_added_learning()
+        else:
+            self.leave_learning()
 
     def answer_learning_guide(self, answer, *, draft=None, question_id=None, expected_question=None):
         guide = teaching.guide(self)

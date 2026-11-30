@@ -1,6 +1,7 @@
 """One answer composer for course, guides, tutoring and retention checks."""
 from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana, public_characters, japanese_text
-from .answer_input import TEXT_MODES, has_latin, romaji_reading_input, reading_input_conversion
+from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, prepare_invalid_romaji_text,
+                           reading_input_conversion, romaji_reading_input)
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
 from .typography import configure_text_role
@@ -62,7 +63,10 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
             return False, answer
         return True, answer
     if not result["complete"]:
-        _refuse(INCOMPLETE_ROMAJI, status, field)
+        if invalid_romaji_submission(question, answer) is not None:
+            script = getattr(field, "kana_script", None) or "hiragana"
+            return True, prepare_invalid_romaji_text(question, answer, script=script)
+        _refuse(INCOMPLETE_ROMAJI, status, field, near_field=True)
         return False, answer
     prepared = katakana(result["text"]) if getattr(field, "kana_script", None) == "katakana" else result["text"]
     if not _check_partial_correction(question, prepared, status, field, revealed=revealed):
@@ -124,10 +128,15 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     typed = u.col()
 
     def refresh_preview():
-        result = reading_input_conversion(question, field.value or "")
+        raw = field.value or ""
+        result = reading_input_conversion(question, raw)
         text = result["text"] if result else ""
         preview.text = katakana(text) if state["script"] == "katakana" else text
-        pending.text = "未完成：" + result["pending"][:40] if result and not result["complete"] else ""
+        if result and not result["complete"]:
+            label_prefix = "无效罗马音：" if invalid_romaji_submission(question, raw) is not None else "未完成："
+            pending.text = label_prefix + result["pending"][:40]
+        else:
+            pending.text = ""
         if native:
             # An empty label still takes a line; keep Submit close to the keyboard.
             wanted = [w for w in (preview, pending) if w.text] if state["group"] == "罗马音" else []

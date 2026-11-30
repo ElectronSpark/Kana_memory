@@ -8,6 +8,7 @@ app/native/java/org/example/kanamemory/KanaInkTouchListener.java
 app/native/java/org/example/kanamemory/KanaKeyboardInsets.java
 app/native/java/org/example/kanamemory/KanaLinkSpan.java
 app/native/java/org/example/kanamemory/KanaSelectionAdapter.java
+app/native/java/org/example/kanamemory/KanaSwipeHandler.java
 app/native/java/org/example/kanamemory/KanaTreeCheckBox.java
 app/native/java/org/example/kanamemory/KanaTtsListener.java
 app/native/java/org/example/kanamemory/KanaTextShareActivity.java
@@ -1336,3 +1337,7 @@ app/src/kanamemory/browse_bank/ui/__init__.py
 app/src/kanamemory/browse_bank/ui/pages.py
 app/src/kanamemory/browse_bank_runtime.py
 tests/test_browse_bank.py
+app/src/kanamemory/swipe_navigation.py
+app/src/kanamemory/swipe_runtime.py
+tests/test_swipe_navigation.py
+tests/test_no_guide_and_no_consolidation.py

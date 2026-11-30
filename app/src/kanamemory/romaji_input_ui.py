@@ -1,5 +1,5 @@
 """Romaji utility and word-spelling composer using the same offline parser."""
-from .romaji_input import convert_romaji
+from .romaji_input import convert_romaji, romaji_pending_status
 
 CONVENTIONS = {"本 App 罗马音": "reading", "输入法拼写": "keyboard"}
 SCRIPTS = {"平假名": "hiragana", "片假名": "katakana"}
@@ -36,8 +36,14 @@ class RomajiComposer:
             self.commit.enabled = False
             return False
         self.preview.text = result["text"]
-        self.status.text = ("输入过长。" if len(source) > 10000 else
-                            "未完成：" + result["pending"][:40] if result["pending"] else "")
+        if len(source) > 10000:
+            self.status.text = "输入过长。"
+        elif result["pending"]:
+            prefix = ("无效罗马音：" if romaji_pending_status(result["pending"], convention=convention) == "invalid"
+                      else "未完成：")
+            self.status.text = prefix + result["pending"][:40]
+        else:
+            self.status.text = ""
         self.commit.enabled = len(source) <= 10000 and complete["complete"] and bool(complete["text"])
         return True
 

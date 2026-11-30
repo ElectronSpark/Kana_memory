@@ -130,9 +130,6 @@ class HomeOverviewService:
             next_section = offer[1] if offer is not None and offer[0] == current else None
             serveable = bool(ready or counts["instruction"] or availability.blocked_count or counts["blocked"]
                              or counts.get('blocked_material') or counts.get('blocked_input'))
-            if serve.limits_to_scope and not serveable:
-                # 继续学习 serves a ready consolidation deck of the allowed work before its end page (N5).
-                serveable = bool(arrangement.consolidation.due_deck(_utc(None), nothing_else=True))
             has_work = serveable or bool(waiting)
             scope_done = ends_in_scope_done(serve, can_serve=serveable,
                                             waiting=waits_within(next_change_at, app_clock.localize(_utc(None))),

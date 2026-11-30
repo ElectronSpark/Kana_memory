@@ -350,13 +350,8 @@ class ExtraPracticeFlow:
             return False
 
     def _consolidation_due(self):
-        """Design 12 N8: a consolidation deck that is due is scheduled work extra practice serves first."""
-        from .study_path_runtime import StudyPathRuntimeMixin
-        try:
-            return bool(StudyPathRuntimeMixin.study_arrangement(self.app).consolidation.due_deck(_now()))
-        except Exception as exc:   # a busy database: extra practice goes on
-            _record(exc)
-            return False
+        """Same-day consolidation decks are retired per owner feedback (2026-11-30)."""
+        return False
 
 
 # --- what the pages call ----------------------------------------------------------------------------------

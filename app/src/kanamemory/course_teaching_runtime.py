@@ -25,8 +25,8 @@ from dataclasses import replace
 
 from .course_line import teaching_display
 from .course_line.teaching import CourseTeaching
-from .course_line.teaching_model import (BatchOwns, Guide, GuideBlocked, GuidePaused, GuideUnavailable, Introduce,
-                                         MaterialNotReady, OpenAbility, OpenNewScope, ScopeError, ScopeProbe,
+from .course_line.teaching_model import (BatchOwns, Guide, GuideBlocked, GuidePaused, GuideSkipped, GuideUnavailable,
+                                         Introduce, MaterialNotReady, OpenAbility, OpenNewScope, ScopeError, ScopeProbe,
                                          ScopeTeach, ScopeWait, TeachingActionKind, TeachingSession)
 
 
@@ -142,6 +142,9 @@ def perform_teaching(app, step) -> None:
         return
     if isinstance(step, Guide):
         app._draw_learning_guide(step)
+        return
+    if isinstance(step, GuideSkipped):
+        app.continue_added_learning()
         return
     if isinstance(step, Introduce):
         app._draw_learning_intro(step)

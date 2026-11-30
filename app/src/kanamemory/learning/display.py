@@ -310,6 +310,7 @@ def build_learning_library_model(
         ),
         unavailable_rows=tuple(unavail_rows),
         exposed_summary_items=tuple({"id": item["id"], "abilities": ["understanding"]} for item in page_slice),
+        matched_ids=tuple(str(item["id"]) for item in items),
     )
 
 
@@ -319,6 +320,9 @@ def build_detail_page_model(
     title_role: str,
     verified_teaching: bool,
     enrolled: bool,
+    position_line: str | None = None,
+    previous_content_id: str | None = None,
+    next_content_id: str | None = None,
 ) -> LearningDetailPageModel:
     notice = None
     if not verified_teaching:
@@ -339,6 +343,9 @@ def build_detail_page_model(
         verified_teaching=verified_teaching,
         enrolled=enrolled,
         action_label="继续学习" if enrolled else "学习这一用法",
+        position_line=position_line,
+        previous_content_id=previous_content_id,
+        next_content_id=next_content_id,
     )
 
 

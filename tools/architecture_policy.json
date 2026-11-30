@@ -1469,6 +1469,11 @@
       "kanamemory.typography",
       "kanamemory.ui_components",
       "..model"
+    ],
+    "app/src/kanamemory/swipe_navigation.py": [
+      "__future__",
+      "collections.abc",
+      "time"
     ]
   },
   "page_coupling": {

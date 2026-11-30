@@ -417,6 +417,7 @@ class AndroidPlatform:
         self.last_audio_status = "idle"
         self._listeners = {}
         self._back_native = self._back_events = None
+        self._swipe_native = self._swipe_events = None
         self._index_preview = None
         self._backup_native = self._backup_events = None
         self._recording = None
@@ -833,6 +834,55 @@ class AndroidPlatform:
         if self._back_native is not None:
             self._back_native.unregister()
         self._back_native = self._back_events = None
+
+    def register_swipe_handler(self, callback, *, target=None):
+        """Register one UI-thread horizontal swipe listener on the Activity window.
+
+        Starts disabled; pages opt in via set_swipe_enabled(True).
+        """
+        self._check_open()
+        if not callable(callback):
+            raise TypeError("Swipe handler must be callable and return a bool.")
+        self.remove_swipe_handler()
+        c = self._jclass
+
+        platform = self
+
+        class SwipeEvents(self._dynamic_proxy(c("org.example.kanamemory.KanaSwipeHandler$Handler"))):
+            def onSwipe(self, direction):
+                if platform._closed or platform._swipe_events is not self:
+                    return False
+                try:
+                    return bool(callback(int(direction)))
+                except Exception as exc:
+                    record_error("platform_swipe", "callback", exc)
+                    return False
+
+        activity = c("org.beeware.android.MainActivity").singletonThis
+        if activity is None:
+            raise PlatformError("Android 窗口尚未准备完成，无法注册滑动处理。")
+        density = float(activity.getResources().getDisplayMetrics().density)
+        if not math.isfinite(density) or density <= 0:
+            density = 1.0
+        target_native = target._impl.native if target is not None and hasattr(target, "_impl") else None
+        self._swipe_events = SwipeEvents()
+        self._swipe_native = c("org.example.kanamemory.KanaSwipeHandler")(
+            activity, self._swipe_events, target_native, density
+        )
+
+    def set_swipe_enabled(self, enabled):
+        """Enable horizontal swipe detection only on browse pages that opt in."""
+        self._check_open()
+        if not isinstance(enabled, bool):
+            raise TypeError("Swipe enabled state must be a bool.")
+        if self._swipe_native is not None:
+            self._swipe_native.setSwipeEnabled(enabled)
+
+    def remove_swipe_handler(self):
+        """Call on the UI thread; safe when no swipe handler is registered."""
+        if getattr(self, "_swipe_native", None) is not None:
+            self._swipe_native.unregister()
+        self._swipe_native = self._swipe_events = None
 
     def link_kana_label(self, widget, spans, on_open):
         """Link only supplied content ranges on an existing Toga Label, on the UI thread.
@@ -1738,6 +1788,7 @@ class AndroidPlatform:
         backup, self._backup_native = getattr(self, "_backup_native", None), None
         if backup is not None:
             backup.cancel()
+        self.remove_swipe_handler()
         self.remove_back_handler()
         self.stop()
         if self._tts is not None:

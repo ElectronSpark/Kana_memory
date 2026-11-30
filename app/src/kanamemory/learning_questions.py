@@ -2026,13 +2026,18 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         question, answer, value, normal, accepted, known_wrong, typed=typed, reading_forms=reading_forms)
     if spliced_status == "correct":
         return {"status": "correct", "correct": True, "message": question.get("feedback", "正确。"), "scorable": True}
-    if question.get("strict") or value in known_wrong or spliced_status == "known_wrong":
+    from .answer_input import invalid_romaji_submission
+    invalid_romaji = invalid_romaji_submission(question, answer) if typed else None
+    if question.get("strict") or value in known_wrong or spliced_status == "known_wrong" or invalid_romaji is not None:
         message = question.get("feedback", "请核对答案。")
         lookup = spliced_value if spliced_status == "known_wrong" else value
         own = answer_overlay.row_feedback(policy, lookup, normal) if policy is not None else ""
         if own:
             # The row's feedback for this very wrong answer comes before the template's own.
             message = own + ("\n" + message if isinstance(message, str) and message.strip() else "")
+        elif invalid_romaji is not None:
+            prefix = f"包含无效罗马音组合（{invalid_romaji[:24]}）。"
+            message = prefix + ("\n" + message if isinstance(message, str) and message.strip() else "")
         result = {"status": "incorrect", "correct": False, "message": message, "scorable": True}
         if grader is not None:
             result.update(grader.incorrect_fields)

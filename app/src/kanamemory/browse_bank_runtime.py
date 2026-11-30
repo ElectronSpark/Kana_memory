@@ -4,8 +4,10 @@ No Toga or ui_components imports: keeps all store reads and app state outside UI
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from . import swipe_runtime as _swipe_rt
 from .browse_bank.model import (
     ALL_FAMILIES,
     ALL_KINDS,
@@ -16,6 +18,25 @@ from .browse_bank.model import (
     RecordsBrowseState,
 )
 from .browse_bank.service import QuestionBankService, ReadOnlyRecordsService
+from .swipe_navigation import SWIPE_NEXT, SWIPE_PREVIOUS
+
+
+def _make_id_stepper(
+    previous_id: str | None,
+    next_id: str | None,
+    navigate: Callable[[str], Any],
+) -> Callable[[int], bool] | None:
+    if previous_id is None and next_id is None:
+        return None
+
+    def on_step(direction: int) -> bool:
+        target = next_id if direction == SWIPE_NEXT else (previous_id if direction == SWIPE_PREVIOUS else None)
+        if target is None:
+            return False
+        navigate(target)
+        return True
+
+    return on_step
 
 
 def bank_state(app: Any) -> QuestionBankState:
@@ -77,6 +98,7 @@ def show_question_bank_lessons(
         offset=st.offset,
     )
     st.offset = model.offset
+    st.lesson_ids = model.matched_ids
     open_lesson = getattr(app, "show_question_bank_item", None)
     handles = pages.build_question_bank_lessons_page(
         model,
@@ -115,15 +137,22 @@ def show_question_bank_item(
     if offset is not None:
         st.item_offset = max(0, offset)
 
-    model, entries = question_bank_service(app).list_item_questions(
+    svc = question_bank_service(app)
+    lesson_ids = st.lesson_ids if content_id in st.lesson_ids else svc.all_lesson_ids()
+    model, entries = svc.list_item_questions(
         content_id,
         query=st.item_query,
         selected_kind=st.item_kind or ALL_KINDS,
         offset=st.item_offset,
+        lesson_ids=lesson_ids,
     )
     st.item_offset = model.offset
     st.item_entries = entries
     open_detail = getattr(app, "show_question_bank_detail", None)
+
+    def move_lesson(cid: str) -> None:
+        show_question_bank_item(app, cid, query="", selected_kind=ALL_KINDS, offset=0)
+
     handles = pages.build_question_bank_item_page(
         model,
         on_filter=lambda q, kind: show_question_bank_item(app, content_id, query=q, selected_kind=kind, offset=0),
@@ -133,8 +162,11 @@ def show_question_bank_item(
             else (lambda idx: show_question_bank_detail(app, content_id, idx))
         ),
         on_page_move=lambda off: show_question_bank_item(app, content_id, offset=off),
+        on_move_lesson=move_lesson,
     )
     app.screen("question_bank_item", f"题库 · {model.item_title}", *handles.children)
+    _swipe_rt.sync_inplace_view_key(app, "show_question_bank_item", content_id)
+    _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_lesson))
 
 
 def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
@@ -155,6 +187,19 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
         on_speak=speak if callable(speak) else None,
     )
     app.screen("question_bank_detail", "题目详情（只读）", *children)
+    if model.has_previous or model.has_next:
+        def on_step(direction: int) -> bool:
+            if direction == SWIPE_NEXT and model.has_next:
+                show_question_bank_detail(app, content_id, model.next_index)
+                return True
+            if direction == SWIPE_PREVIOUS and model.has_previous:
+                show_question_bank_detail(app, content_id, model.previous_index)
+                return True
+            return False
+
+        _swipe_rt.bind(app, on_step)
+    else:
+        _swipe_rt.bind(app, None)
 
 
 def show_records_browse(
@@ -192,6 +237,10 @@ def show_records_browse(
     )
     st.offset = model.offset
     st.status_filter = model.status_filter
+    if model.active_tab == "course":
+        st.course_ids = model.matched_course_ids
+    elif model.active_tab == "kana":
+        st.kana_ids = model.matched_kana_ids
     open_course = getattr(app, "show_records_browse_item_detail", None)
     open_kana = getattr(app, "show_records_browse_kana_detail", None)
     handles = pages.build_records_browse_page(
@@ -208,8 +257,15 @@ def show_records_browse(
 def show_records_browse_item_detail(app: Any, content_id: str) -> None:
     from .browse_bank.ui import pages
 
-    model = records_browse_service(app).course_item_detail(content_id)
+    st = records_state(app)
+    svc = records_browse_service(app)
+    course_ids = st.course_ids if content_id in st.course_ids else svc.all_course_ids()
+    model = svc.course_item_detail(content_id, browse_ids=course_ids)
     open_bank = getattr(app, "show_question_bank_item", None)
+
+    def move_item(cid: str) -> None:
+        show_records_browse_item_detail(app, cid)
+
     children = pages.build_records_browse_item_detail_page(
         model,
         on_open_question_bank=(
@@ -217,13 +273,25 @@ def show_records_browse_item_detail(app: Any, content_id: str) -> None:
             if callable(open_bank)
             else (lambda cid: show_question_bank_item(app, cid, query="", selected_kind=ALL_KINDS, offset=0))
         ),
+        on_move_item=move_item,
     )
     app.screen("records_browse_item_detail", "课程记录详情（只读）", *children)
+    _swipe_rt.sync_inplace_view_key(app, "show_records_browse_item_detail", content_id)
+    _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_item))
 
 
 def show_records_browse_kana_detail(app: Any, content_id: str) -> None:
     from .browse_bank.ui import pages
 
-    model = records_browse_service(app).kana_detail(content_id)
-    children = pages.build_records_browse_kana_detail_page(model)
+    st = records_state(app)
+    svc = records_browse_service(app)
+    kana_ids = st.kana_ids if content_id in st.kana_ids else svc.all_kana_ids()
+    model = svc.kana_detail(content_id, browse_ids=kana_ids)
+
+    def move_kana(cid: str) -> None:
+        show_records_browse_kana_detail(app, cid)
+
+    children = pages.build_records_browse_kana_detail_page(model, on_move_kana=move_kana)
     app.screen("records_browse_kana_detail", "假名记录详情（只读）", *children)
+    _swipe_rt.sync_inplace_view_key(app, "show_records_browse_kana_detail", content_id)
+    _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_kana))

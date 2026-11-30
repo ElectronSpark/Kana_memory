@@ -104,6 +104,41 @@ def reading_input_conversion(question, value):
     return convert_romaji(value, convention="keyboard", final=True)
 
 
+def invalid_romaji_submission(question, value):
+    """Return the first invalid unconverted romaji fragment when ``value`` cannot be completed into valid kana.
+
+    Valid incomplete prefixes (e.g. trailing ``k``, ``sh``, ``ts``) and over-length drafts return None
+    so submission-time refusal keeps protecting unfinished typing, while impossible consonant pairs
+    (e.g. ``sj`` in ``omoimasj``, or ``qxx``) return the offending fragment to grade wrong on submit.
+    """
+    if not romaji_reading_input(question) or not isinstance(value, str):
+        return None
+    if not has_latin(value) or len(value) > 10000:
+        return None
+    from .romaji_input import convert_romaji, romaji_pending_status
+    if _romaji_style(question) != "reading":
+        for match in re.finditer(r"[a-zA-Zａ-ｚＡ-ＺāīūēōĀĪŪĒŌ'’＇\-－]+", value):
+            if not has_latin(match.group()):
+                continue
+            result = convert_romaji(match.group(), convention="keyboard", final=True)
+            if not result["complete"]:
+                return result["pending"] if romaji_pending_status(result["pending"], convention="keyboard") == "invalid" else None
+        return None
+    result = convert_romaji(value, convention="keyboard", final=True)
+    if not result["complete"] and romaji_pending_status(result["pending"], convention="keyboard") == "invalid":
+        return result["pending"]
+    return None
+
+
+def prepare_invalid_romaji_text(question, value, *, script="hiragana"):
+    """Render partially converted kana plus the invalid unconverted tail for wrong-answer submission."""
+    result = reading_input_conversion(question, value)
+    if result is None:
+        return value
+    converted = katakana(result["text"]) if script == "katakana" else result["text"]
+    return converted + result["pending"]
+
+
 def public_characters(question):
     """All visible Han characters, in public order, not answer-selected hints."""
     prompt_visible = question.get("prompt_visible") is not False and not any(question.get(k) for k in (

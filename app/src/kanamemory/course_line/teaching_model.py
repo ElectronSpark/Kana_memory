@@ -73,6 +73,13 @@ class GuideUnavailable:
 
 
 @dataclass(frozen=True)
+class GuideSkipped:
+    """The guided/demonstrated step is retired: the lesson bridged straight to normal formal practice."""
+
+    item: dict
+
+
+@dataclass(frozen=True)
 class Guide:
     """The guide page: the lesson, its frozen guide question and what the page is built from."""
 

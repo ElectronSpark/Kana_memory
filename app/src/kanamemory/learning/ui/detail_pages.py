@@ -33,6 +33,7 @@ def build_detail_page(
     on_open_diagnostic: Callable[[Any], Any],
     on_open_references: Callable[[Any], Any],
     on_open_question_bank: Callable[[Any], Any] | None = None,
+    on_move_item: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [
         u.label(model.item["title"], size=25, bold=True, color=u.GREEN, text_role=model.title_role),
@@ -60,6 +61,27 @@ def build_detail_page(
     if on_open_question_bank is not None:
         children.append(u.button("查看本课题库（只读）", on_open_question_bank, compact=True))
     children.append(u.button("资料", on_open_references, compact=True))
+    if on_move_item is not None and (
+        model.previous_content_id is not None or model.next_content_id is not None
+    ):
+        prev_btn = u.button(
+            "上一项",
+            lambda _w, cid=model.previous_content_id: on_move_item(cid) if cid is not None else None,
+            compact=True,
+            flex=1,
+            margin_right=6,
+        )
+        next_btn = u.button(
+            "下一项",
+            lambda _w, cid=model.next_content_id: on_move_item(cid) if cid is not None else None,
+            compact=True,
+            flex=1,
+        )
+        prev_btn.enabled = model.previous_content_id is not None
+        next_btn.enabled = model.next_content_id is not None
+        if model.position_line:
+            children.append(u.label(model.position_line, size=12, color=u.MUTED))
+        children.append(u.row(prev_btn, next_btn))
     return tuple(children)
 
 

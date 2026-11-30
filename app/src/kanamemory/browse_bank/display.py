@@ -77,6 +77,7 @@ def build_lessons_model(
     kind_choices: Sequence[str],
     offset: int,
     limit: int = LESSONS_PAGE_SIZE,
+    matched_ids: Sequence[str] = (),
 ) -> QuestionBankLessonsModel:
     rows: list[QuestionBankLessonRow] = []
     for entry in entries:
@@ -114,6 +115,7 @@ def build_lessons_model(
         previous_offset=max(0, offset - limit),
         next_offset=offset + limit,
         range_text=_pagination_range(total, offset, limit),
+        matched_ids=tuple(matched_ids),
     )
 
 
@@ -128,6 +130,9 @@ def build_item_questions_model(
     kind_choices: Sequence[str],
     offset: int,
     limit: int = QUESTIONS_PAGE_SIZE,
+    lesson_position_line: str | None = None,
+    previous_content_id: str | None = None,
+    next_content_id: str | None = None,
 ) -> QuestionBankItemModel:
     rows: list[QuestionBankQuestionRow] = []
     for entry in page_entries:
@@ -171,6 +176,9 @@ def build_item_questions_model(
         previous_offset=max(0, offset - limit),
         next_offset=offset + limit,
         range_text=_pagination_range(total, offset, limit),
+        lesson_position_line=lesson_position_line,
+        previous_content_id=previous_content_id,
+        next_content_id=next_content_id,
     )
 
 
@@ -234,6 +242,8 @@ def build_records_browse_model(
     kana_entries: Sequence[Mapping[str, Any]] = (),
     history_entries: Sequence[Mapping[str, Any]] = (),
     tz: tzinfo | None = None,
+    matched_course_ids: Sequence[str] = (),
+    matched_kana_ids: Sequence[str] = (),
 ) -> RecordsBrowseModel:
     if active_tab == "course":
         choices = COURSE_STATUS_CHOICES
@@ -313,6 +323,8 @@ def build_records_browse_model(
         previous_offset=max(0, offset - limit),
         next_offset=offset + limit,
         range_text=_pagination_range(total, offset, limit),
+        matched_course_ids=tuple(matched_course_ids),
+        matched_kana_ids=tuple(matched_kana_ids),
     )
 
 
@@ -321,6 +333,9 @@ def build_records_item_detail_model(
     *,
     tz: tzinfo | None,
     has_question_bank: bool,
+    position_line: str | None = None,
+    previous_content_id: str | None = None,
+    next_content_id: str | None = None,
 ) -> RecordsBrowseItemDetailModel:
     dom = domain_label(item)
     stage = STAGE_LABELS.get(str(item.get("stage", "")), str(item.get("stage", "")))
@@ -371,6 +386,9 @@ def build_records_item_detail_model(
         unavailable_note=unavailable_note,
         abilities=tuple(abilities),
         has_question_bank=has_question_bank,
+        position_line=position_line,
+        previous_content_id=previous_content_id,
+        next_content_id=next_content_id,
     )
 
 
@@ -379,6 +397,9 @@ def build_records_kana_detail_model(
     *,
     tz: tzinfo | None,
     skill_titles: Mapping[str, str] = (),
+    position_line: str | None = None,
+    previous_content_id: str | None = None,
+    next_content_id: str | None = None,
 ) -> RecordsBrowseKanaDetailModel:
     titles = dict(skill_titles) if isinstance(skill_titles, Mapping) else {}
     state_label = str(detail.get("state_label") or "")
@@ -419,4 +440,7 @@ def build_records_kana_detail_model(
         status_line=status_line,
         cards=tuple(cards),
         history_lines=tuple(history_lines),
+        position_line=position_line,
+        previous_content_id=previous_content_id,
+        next_content_id=next_content_id,
     )

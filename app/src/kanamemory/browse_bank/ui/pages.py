@@ -60,6 +60,39 @@ def _pagination_rows(
     return rows
 
 
+def _adjacent_nav_rows(
+    *,
+    position_line: str | None,
+    prev_label: str,
+    next_label: str,
+    previous_id: str | None,
+    next_id: str | None,
+    on_move: Callable[[str], Any] | None,
+) -> list[Any]:
+    if on_move is None or (previous_id is None and next_id is None):
+        return []
+    prev_btn = u.button(
+        prev_label,
+        lambda _w, cid=previous_id: on_move(cid) if cid is not None else None,
+        compact=True,
+        flex=1,
+        margin_right=6,
+    )
+    next_btn = u.button(
+        next_label,
+        lambda _w, cid=next_id: on_move(cid) if cid is not None else None,
+        compact=True,
+        flex=1,
+    )
+    prev_btn.enabled = previous_id is not None
+    next_btn.enabled = next_id is not None
+    rows: list[Any] = []
+    if position_line:
+        rows.append(u.label(position_line, size=12, color=u.MUTED))
+    rows.append(u.row(prev_btn, next_btn))
+    return rows
+
+
 # ------------------------------------------------------------------ Question Bank Pages
 
 
@@ -145,12 +178,23 @@ def build_question_bank_item_page(
     on_filter: Callable[[str, str], Any],
     on_open_question: Callable[[int], Any],
     on_page_move: Callable[[int], Any],
+    on_move_lesson: Callable[[str], Any] | None = None,
 ) -> QuestionBankFilterHandles:
     children: list[Any] = [
         u.label(model.notice, size=12, color=u.MUTED),
         u.label(model.item_title, size=22, bold=True, color=u.GREEN, text_role="study"),
         u.label(model.item_subtitle, size=13, color=u.MUTED),
     ]
+    children.extend(
+        _adjacent_nav_rows(
+            position_line=model.lesson_position_line,
+            prev_label="上一项",
+            next_label="下一项",
+            previous_id=model.previous_content_id,
+            next_id=model.next_content_id,
+            on_move=on_move_lesson,
+        )
+    )
     query_input = u.toga.TextInput(
         value=model.query,
         placeholder="筛选本题库题干、答案或解析",
@@ -276,6 +320,8 @@ def build_question_bank_detail_page(
     toggle_btn = u.button("收起答案与解析", toggle_answer, compact=True)
     children.extend([toggle_btn, answer_box])
 
+    if model.has_previous or model.has_next:
+        children.append(u.label("可左右滑动切换上一题 / 下一题", size=12, color=u.MUTED))
     prev_btn = u.button("上一题", lambda _w: on_move_question(model.previous_index), compact=True, flex=1, margin_right=6)
     next_btn = u.button("下一题", lambda _w: on_move_question(model.next_index), compact=True, flex=1)
     prev_btn.enabled = model.has_previous
@@ -391,6 +437,7 @@ def build_records_browse_item_detail_page(
     model: RecordsBrowseItemDetailModel,
     *,
     on_open_question_bank: Callable[[str], Any] | None = None,
+    on_move_item: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [
         u.label(model.notice, size=12, color=u.MUTED),
@@ -421,11 +468,23 @@ def build_records_browse_item_detail_page(
                 compact=True,
             )
         )
+    children.extend(
+        _adjacent_nav_rows(
+            position_line=model.position_line,
+            prev_label="上一项",
+            next_label="下一项",
+            previous_id=model.previous_content_id,
+            next_id=model.next_content_id,
+            on_move=on_move_item,
+        )
+    )
     return tuple(children)
 
 
 def build_records_browse_kana_detail_page(
     model: RecordsBrowseKanaDetailModel,
+    *,
+    on_move_kana: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [
         u.label(model.notice, size=12, color=u.MUTED),
@@ -449,4 +508,14 @@ def build_records_browse_kana_detail_page(
         children.append(u.label("最近作答（只读）", size=15, bold=True))
         for line in model.history_lines:
             children.append(u.label(line, size=12, color=u.MUTED))
+    children.extend(
+        _adjacent_nav_rows(
+            position_line=model.position_line,
+            prev_label="上一项",
+            next_label="下一项",
+            previous_id=model.previous_content_id,
+            next_id=model.next_content_id,
+            on_move=on_move_kana,
+        )
+    )
     return tuple(children)

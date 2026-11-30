@@ -94,6 +94,8 @@ class FeedbackLifecycleMixin:
         if refresh_return(self, previous): return
         self._page_scroll = previous.scroll
         mount_retained_content(self, previous)
+        from . import swipe_runtime as _swipe_rt
+        _swipe_rt.sync(self)
         KanaMemory._update_chrome(self)
         self._sync_back_handler()
         token = self._page_token

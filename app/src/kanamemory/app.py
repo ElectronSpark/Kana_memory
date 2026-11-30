@@ -73,6 +73,7 @@ from . import feedback_runtime as _feedback_rt
 from . import practice_setup_runtime as _setup_rt
 from . import app_views_runtime as _views_rt
 from . import ink_runtime as _ink_rt
+from . import swipe_runtime as _swipe_rt
 from .kana_practice.model import KanaStepKind
 from .home_counts import practice_header
 from .kana_learning_intro import should_introduce
@@ -305,6 +306,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.main_window.show()
         self.platform.fit_content_above_keyboard()
         self.platform.register_back_handler(self.go_back)
+        _swipe_rt.register(self)
         register_visibility = getattr(self.platform, 'register_activity_visibility', None)
         if callable(register_visibility):
             register_visibility(lambda visible, at: self.loop.call_soon_threadsafe(
@@ -440,6 +442,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             container = body
         self._page_scroll = container if scroll else None
         self.content_slot.add(container)
+        _swipe_rt.sync(self)
         self._checkpoint()
         return body
 
@@ -633,6 +636,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.title_label.text = previous.title
         mount_retained_content(self, previous)
         self._page_scroll = previous.scroll
+        _swipe_rt.sync(self)
         cur_question = _kana_rt.kana_session(self).question
         if (self.page in QUESTION_PAGES | {"feedback"} and cur_question is not None
                 and not _kana_rt.is_content_available(self, cur_question.content_id)):

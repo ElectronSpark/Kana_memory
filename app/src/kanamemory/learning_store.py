@@ -455,11 +455,7 @@ def free_retrieval(question):
 
 
 def _paused_practice_guide(content, enabled_kinds):
-    if enabled_kinds is None or content["stage"] != "guide":
-        return False
-    checkpoint = _load(content["checkpoint_json"])
-    q = checkpoint.get("guide_question")
-    return bool(isinstance(q, dict) and "practice" in q and q.get("kind") not in enabled_kinds)
+    return False
 
 
 def ensure_schema(db):
@@ -1806,7 +1802,8 @@ class LearningStore:
                 raise KeyError((content_id, ability))
         return self.get_unit(content_id, ability)
 
-    def advance_instruction(self, content_id, checkpoint, now=None, *, state=None, fair_new=False, instruction_scope=None):
+    def advance_instruction(self, content_id, checkpoint, now=None, *, state=None, fair_new=False,
+                            instruction_scope=None, skip_guide=False):
         """Idempotent teaching transitions. No scheduler or review event here."""
         now = _utc(now)
         if checkpoint not in {"intro_done", "guide_correct", "guide_failed", "prerequisite", "intro", "guide", "bridge", "check"}:
@@ -1820,8 +1817,9 @@ class LearningStore:
             if checkpoint in {"intro_done", "guide", "guide_correct", "bridge", "check"} and self.prerequisite_status(content_id, instruction_scope)["blocked"]:
                 raise ValueError("请先学习前置内容，或明确选择已有前置知识。")
             draft = _load(row["checkpoint_json"])
-            from .learning_replacement import guide_write_guard
-            guide_write_guard(draft, state, checkpoint, orientation=self.arrangement_orientation)
+            if not (skip_guide and checkpoint == "bridge"):
+                from .learning_replacement import guide_write_guard
+                guide_write_guard(draft, state, checkpoint, orientation=self.arrangement_orientation)
             # A guide verdict is new when this write gives one the record does not hold yet (design 03).
             judged_now = isinstance(state, dict) and "guide_correct" in state and any(
                 state.get(key) != draft.get(key) for key in ("guide_correct", "guide_answer", "guide_question"))
@@ -1850,7 +1848,8 @@ class LearningStore:
                                     judged_now=judged_now)
             if checkpoint in {"intro_done", "guide"} and row["stage"] == "intro":
                 _teaching.update(self._db, row, stage='guide')
-            elif checkpoint in {"guide_correct", "bridge"} and row["stage"] == "guide":
+            elif (checkpoint == "bridge" and row["stage"] in {"intro", "guide"}
+                  or checkpoint == "guide_correct" and row["stage"] == "guide"):
                 _teaching.update(self._db, row, stage='bridge', guided_at_utc=now.isoformat(),
                     retrieval_at_utc=(now+timedelta(seconds=_retrieval_delay(draft))).isoformat())
                 _teaching.ready_units(self._db, row)

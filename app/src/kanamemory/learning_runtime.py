@@ -226,6 +226,15 @@ def set_detail_item(app: Any, item: dict[str, Any] | None) -> None:
     state(app).detail_item = item
 
 
+def detail_browse_ids(app: Any) -> tuple[str, ...]:
+    current = peek_state(app)
+    return current.detail_browse_ids if current is not None else ()
+
+
+def set_detail_browse_ids(app: Any, ids: Any) -> None:
+    state(app).detail_browse_ids = tuple(str(cid) for cid in (ids or ()) if cid)
+
+
 # --- Course queue, context support & exit lifecycle (S7.7c) ---
 
 

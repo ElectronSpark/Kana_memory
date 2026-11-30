@@ -16,6 +16,7 @@ from ..practice_archive import archived_attempts
 from ..practice_preferences import PRACTICE_KINDS, WORD_PRACTICE_KINDS
 from ..question_presentation import question_presentation
 from ..result_explanations import course_explanation, shown_option_notes
+from ..swipe_navigation import adjacent_ids
 from ..word_blocks import reorder_cue_index
 from .display import (
     build_item_questions_model,
@@ -49,6 +50,18 @@ from .model import (
 
 def _kind_label(kind: str) -> str:
     return learning_questions.KIND_LABELS.get(kind, kind)
+
+
+def _position_nav(
+    sequence: Sequence[str],
+    current_id: str,
+    *,
+    unit: str = "项",
+) -> tuple[str | None, str | None, str | None]:
+    idx, total, prev_id, next_id = adjacent_ids(sequence, current_id)
+    if idx < 0:
+        return None, None, None
+    return f"第 {idx + 1} / {total} {unit} · 可左右滑动切换", prev_id, next_id
 
 
 def _label_to_kind(label: str) -> str | None:
@@ -122,6 +135,9 @@ class QuestionBankService:
 
     def _all_items(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._items_provider()]
+
+    def all_lesson_ids(self) -> tuple[str, ...]:
+        return tuple(str(item["id"]) for item in self._all_items())
 
     def get_item(self, content_id: str) -> dict[str, Any] | None:
         found = learning_content.get_learning_item(content_id)
@@ -202,6 +218,7 @@ class QuestionBankService:
             kind_choices=kind_choices,
             offset=safe_offset,
             limit=limit,
+            matched_ids=[str(item["id"]) for item in filtered],
         )
 
     def list_item_questions(
@@ -212,6 +229,7 @@ class QuestionBankService:
         selected_kind: str = ALL_KINDS,
         offset: int = 0,
         limit: int = QUESTIONS_PAGE_SIZE,
+        lesson_ids: Sequence[str] = (),
     ) -> tuple[QuestionBankItemModel, tuple[dict[str, Any], ...]]:
         item = self.get_item(content_id)
         if item is None:
@@ -252,6 +270,7 @@ class QuestionBankService:
         total = len(filtered)
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
         page_entries = filtered[safe_offset : safe_offset + limit]
+        lesson_pos, prev_id, next_id = _position_nav(lesson_ids, content_id, unit="项")
         model = build_item_questions_model(
             item,
             page_entries,
@@ -262,6 +281,9 @@ class QuestionBankService:
             kind_choices=kind_choices,
             offset=safe_offset,
             limit=limit,
+            lesson_position_line=lesson_pos,
+            previous_content_id=prev_id,
+            next_content_id=next_id,
         )
         return model, tuple(filtered)
 
@@ -444,7 +466,7 @@ class ReadOnlyRecordsService:
 
         if active_tab == "course":
             chosen = status_filter if status_filter in COURSE_STATUS_CHOICES else COURSE_STATUS_CHOICES[0]
-            rows, total, safe_offset = self._load_course_rows(needle, chosen, offset, now)
+            rows, total, safe_offset, matched_ids = self._load_course_rows(needle, chosen, offset, now)
             return build_records_browse_model(
                 summary_line=summary_line,
                 kana_summary_line=kana_summary_line,
@@ -455,11 +477,12 @@ class ReadOnlyRecordsService:
                 offset=safe_offset,
                 course_entries=rows,
                 tz=tz,
+                matched_course_ids=matched_ids,
             )
 
         if active_tab == "kana":
             chosen = status_filter if status_filter in KANA_STATUS_CHOICES else KANA_STATUS_CHOICES[0]
-            rows, total, safe_offset = self._load_kana_rows(query, chosen, offset)
+            rows, total, safe_offset, matched_ids = self._load_kana_rows(query, chosen, offset)
             return build_records_browse_model(
                 summary_line=summary_line,
                 kana_summary_line=kana_summary_line,
@@ -470,6 +493,7 @@ class ReadOnlyRecordsService:
                 offset=safe_offset,
                 kana_entries=rows,
                 tz=tz,
+                matched_kana_ids=matched_ids,
             )
 
         chosen = status_filter if status_filter in HISTORY_SOURCE_CHOICES else HISTORY_SOURCE_CHOICES[0]
@@ -486,11 +510,27 @@ class ReadOnlyRecordsService:
             tz=tz,
         )
 
+    def all_course_ids(self) -> tuple[str, ...]:
+        if self._learning_store is None:
+            return ()
+        return tuple(str(cid) for cid in self._learning_store.store.queries.course_ids())
+
+    def all_kana_ids(self) -> tuple[str, ...]:
+        if self._store is None or self._repo is None:
+            return ()
+        mgr = self._card_manager_cls(self._repo, self._store)
+        probe = mgr.list_items(query="", status="all", kind="kana", offset=0, limit=1)
+        total = int(probe.get("total", 0))
+        if total <= 0:
+            return ()
+        full = mgr.list_items(query="", status="all", kind="kana", offset=0, limit=total)
+        return tuple(str(item["content_id"]) for item in full.get("items") or ())
+
     def _load_course_rows(
         self, needle: str, chosen: str, offset: int, now: datetime
-    ) -> tuple[list[dict[str, Any]], int, int]:
+    ) -> tuple[list[dict[str, Any]], int, int, tuple[str, ...]]:
         if self._learning_store is None:
-            return [], 0, 0
+            return [], 0, 0, ()
         queries = self._learning_store.store.queries
         prefs = self._learning_store.store.get_setting("learning_preferences_v1", {})
         enabled = set(learning_questions.stored_enabled_kinds(prefs))
@@ -547,11 +587,14 @@ class ReadOnlyRecordsService:
         total = len(all_rows)
         limit = RECORDS_PAGE_SIZE
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
-        return all_rows[safe_offset : safe_offset + limit], total, safe_offset
+        matched_ids = tuple(str(row["id"]) for row in all_rows)
+        return all_rows[safe_offset : safe_offset + limit], total, safe_offset, matched_ids
 
-    def _load_kana_rows(self, query: str, chosen: str, offset: int) -> tuple[list[dict[str, Any]], int, int]:
+    def _load_kana_rows(
+        self, query: str, chosen: str, offset: int
+    ) -> tuple[list[dict[str, Any]], int, int, tuple[str, ...]]:
         if self._store is None or self._repo is None:
-            return [], 0, 0
+            return [], 0, 0, ()
         status_map = {
             "全部状态": "all",
             "已到期": "due",
@@ -561,9 +604,11 @@ class ReadOnlyRecordsService:
             "今日暂缓": "buried",
         }
         limit = RECORDS_PAGE_SIZE
-        page = self._card_manager_cls(self._repo, self._store).list_items(
+        status_code = status_map.get(chosen, "all")
+        mgr = self._card_manager_cls(self._repo, self._store)
+        page = mgr.list_items(
             query=query or "",
-            status=status_map.get(chosen, "all"),
+            status=status_code,
             kind="kana",
             offset=max(0, offset),
             limit=limit,
@@ -571,9 +616,9 @@ class ReadOnlyRecordsService:
         total = int(page.get("total", 0))
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
         if safe_offset != max(0, offset) and total > 0:
-            page = self._card_manager_cls(self._repo, self._store).list_items(
+            page = mgr.list_items(
                 query=query or "",
-                status=status_map.get(chosen, "all"),
+                status=status_code,
                 kind="kana",
                 offset=safe_offset,
                 limit=limit,
@@ -591,7 +636,20 @@ class ReadOnlyRecordsService:
             }
             for item in page.get("items") or ()
         ]
-        return rows, total, safe_offset
+        if total <= 0:
+            matched_ids: tuple[str, ...] = ()
+        elif safe_offset == 0 and total <= limit:
+            matched_ids = tuple(str(r["content_id"]) for r in rows)
+        else:
+            full = mgr.list_items(
+                query=query or "",
+                status=status_code,
+                kind="kana",
+                offset=0,
+                limit=total,
+            )
+            matched_ids = tuple(str(item["content_id"]) for item in full.get("items") or ())
+        return rows, total, safe_offset, matched_ids
 
     def _load_history_rows(self, needle: str, chosen: str, offset: int) -> tuple[list[dict[str, Any]], int, int]:
         events: list[dict[str, Any]] = []
@@ -671,7 +729,13 @@ class ReadOnlyRecordsService:
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
         return events[safe_offset : safe_offset + limit], total, safe_offset
 
-    def course_item_detail(self, content_id: str, *, now: datetime | None = None) -> RecordsBrowseItemDetailModel:
+    def course_item_detail(
+        self,
+        content_id: str,
+        *,
+        now: datetime | None = None,
+        browse_ids: Sequence[str] = (),
+    ) -> RecordsBrowseItemDetailModel:
         if self._learning_store is None:
             raise ValueError("Course learning store unavailable")
         now = _utc(now)
@@ -699,9 +763,17 @@ class ReadOnlyRecordsService:
             unit["awaiting_rating"] = awaiting
         cat_item = self._bank.get_item(content_id)
         has_bank = bool(cat_item is not None and self._bank.lesson_question_count(cat_item) > 0)
-        return build_records_item_detail_model(item, tz=tz, has_question_bank=has_bank)
+        pos_line, prev_id, next_id = _position_nav(browse_ids, content_id, unit="项")
+        return build_records_item_detail_model(
+            item,
+            tz=tz,
+            has_question_bank=has_bank,
+            position_line=pos_line,
+            previous_content_id=prev_id,
+            next_content_id=next_id,
+        )
 
-    def kana_detail(self, content_id: str) -> RecordsBrowseKanaDetailModel:
+    def kana_detail(self, content_id: str, *, browse_ids: Sequence[str] = ()) -> RecordsBrowseKanaDetailModel:
         if self._store is None or self._repo is None:
             raise ValueError("Kana store unavailable")
         detail = self._card_manager_cls(self._repo, self._store).detail(content_id, include_research=True)
@@ -709,4 +781,12 @@ class ReadOnlyRecordsService:
             raise KeyError(f"Unknown kana card {content_id!r}")
         tz = getattr(self._store, "zone", None)
         titles = {value: title for title, value in PRACTICE_KINDS.items()}
-        return build_records_kana_detail_model(detail, tz=tz, skill_titles=titles)
+        pos_line, prev_id, next_id = _position_nav(browse_ids, content_id, unit="项")
+        return build_records_kana_detail_model(
+            detail,
+            tz=tz,
+            skill_titles=titles,
+            position_line=pos_line,
+            previous_content_id=prev_id,
+            next_content_id=next_id,
+        )

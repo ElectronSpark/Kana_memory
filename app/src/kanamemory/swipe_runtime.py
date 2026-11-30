@@ -1,0 +1,80 @@
+"""Shell runtime coordinator for debounced horizontal swipe navigation across browse pages.
+
+No Toga or ui_components imports: keeps swipe state outside UI pages and app.py state ceilings.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from .swipe_navigation import SWIPE_COOLDOWN_SECONDS, SwipeNavigator
+
+
+def _navigator(app: Any) -> SwipeNavigator:
+    nav = getattr(app, "_swipe_navigator", None)
+    if nav is None:
+        nav = SwipeNavigator(cooldown_seconds=SWIPE_COOLDOWN_SECONDS)
+        app._swipe_navigator = nav
+    return nav
+
+
+def _active_container(app: Any) -> Any:
+    slot = getattr(app, "content_slot", None)
+    children = getattr(slot, "children", None)
+    return children[0] if children else None
+
+
+def _active_step(app: Any) -> Callable[[int], bool] | None:
+    container = _active_container(app)
+    if container is None:
+        return None
+    step = getattr(container, "_swipe_step", None)
+    return step if callable(step) else None
+
+
+def register(app: Any) -> None:
+    """Register the app-level swipe listener once during startup when the platform supports it."""
+    platform = getattr(app, "platform", None)
+    reg = getattr(platform, "register_swipe_handler", None)
+    if not callable(reg):
+        return
+    target = getattr(app, "content_slot", None)
+    reg(lambda direction: handle_swipe(app, direction), target=target)
+    sync(app)
+
+
+def sync(app: Any) -> None:
+    """Enable native horizontal swipe only when the currently mounted page has a swipe handler."""
+    enabled = _active_step(app) is not None
+    platform = getattr(app, "platform", None)
+    setter = getattr(platform, "set_swipe_enabled", None)
+    if callable(setter):
+        setter(enabled)
+
+
+def bind(app: Any, on_step: Callable[[int], bool] | None) -> None:
+    """Attach (or clear) the horizontal swipe step handler on the currently mounted page container."""
+    container = _active_container(app)
+    if container is not None:
+        container._swipe_step = on_step if callable(on_step) else None
+    sync(app)
+
+
+def sync_inplace_view_key(app: Any, method_name: str, identity: Any) -> None:
+    """Keep app._view_key aligned after an in-place swipe/prev/next render without pushing back_stack."""
+    if not getattr(app, "_navigating", False) and hasattr(app, "_view_key"):
+        app._view_key = (method_name, identity)
+
+
+def handle_swipe(app: Any, direction: int) -> bool:
+    """Dispatch a horizontal swipe (-1 previous, +1 next) through the page-token & cooldown guard."""
+    step = _active_step(app)
+    if step is None:
+        return False
+    token = getattr(app, "_page_token", 0)
+    return _navigator(app).trigger(
+        int(direction),
+        token=token,
+        current_token=lambda: getattr(app, "_page_token", 0),
+        on_step=step,
+    )

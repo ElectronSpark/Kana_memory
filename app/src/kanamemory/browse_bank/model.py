@@ -87,6 +87,7 @@ class QuestionBankLessonsModel:
     previous_offset: int
     next_offset: int
     range_text: str | None
+    matched_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,9 @@ class QuestionBankItemModel:
     previous_offset: int
     next_offset: int
     range_text: str | None
+    lesson_position_line: str | None = None
+    previous_content_id: str | None = None
+    next_content_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +198,8 @@ class RecordsBrowseModel:
     previous_offset: int
     next_offset: int
     range_text: str | None
+    matched_course_ids: tuple[str, ...] = ()
+    matched_kana_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -214,6 +220,9 @@ class RecordsBrowseItemDetailModel:
     unavailable_note: str | None
     abilities: tuple[RecordsBrowseAbilityDetail, ...]
     has_question_bank: bool
+    position_line: str | None = None
+    previous_content_id: str | None = None
+    next_content_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +241,9 @@ class RecordsBrowseKanaDetailModel:
     status_line: str
     cards: tuple[RecordsBrowseKanaCard, ...]
     history_lines: tuple[str, ...]
+    position_line: str | None = None
+    previous_content_id: str | None = None
+    next_content_id: str | None = None
 
 
 # --- Runtime Shell State (non-UI) ---
@@ -243,6 +255,7 @@ class QuestionBankState:
     query: str = ""
     selected_kind: str = ALL_KINDS
     offset: int = 0
+    lesson_ids: tuple[str, ...] = ()
     item_id: str | None = None
     item_query: str = ""
     item_kind: str = ALL_KINDS
@@ -257,3 +270,5 @@ class RecordsBrowseState:
     query: str = ""
     status_filter: str = COURSE_STATUS_CHOICES[0]
     offset: int = 0
+    course_ids: tuple[str, ...] = ()
+    kana_ids: tuple[str, ...] = ()

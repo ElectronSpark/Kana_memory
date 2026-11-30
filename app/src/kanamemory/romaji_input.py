@@ -58,6 +58,33 @@ for _vowel, _small in zip("auo", "ゃゅょ"):
     _KEYBOARD["dy" + _vowel] = "ぢ" + _small
 
 
+def _proper_prefixes(table):
+    prefixes = set()
+    for key in (*table, "tch"):
+        for size in range(1, len(key)):
+            prefixes.add(key[:size])
+    return frozenset(prefixes)
+
+
+_PREFIXES = {"keyboard": _proper_prefixes(_KEYBOARD), "reading": _proper_prefixes(_READING)}
+
+
+def is_valid_romaji_prefix(pending, *, convention="keyboard"):
+    """Whether ``pending`` can still become valid kana by typing more Latin letters."""
+    if convention not in _PREFIXES:
+        raise ValueError("Unknown romaji input convention")
+    if not isinstance(pending, str) or not pending:
+        return False
+    return pending in _PREFIXES[convention]
+
+
+def romaji_pending_status(pending, *, convention="keyboard"):
+    """Classify unconverted romaji tail: 'empty', 'incomplete' (valid prefix), or 'invalid'."""
+    if not isinstance(pending, str) or not pending:
+        return "empty"
+    return "incomplete" if is_valid_romaji_prefix(pending, convention=convention) else "invalid"
+
+
 def convert_romaji(source, *, script="hiragana", convention="keyboard", final=False):
     if not isinstance(source, str) or len(source) > 10000:
         raise ValueError("罗马音不能超过10000字。")

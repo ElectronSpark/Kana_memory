@@ -15,12 +15,12 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .. import intro_batch
-from ..learning_questions import KIND_ABILITIES, LISTENING_KINDS, grade_learning_answer, question_kinds
+from ..learning_questions import grade_learning_answer
 from ..pitch_practice import is_pitch_question
 from .teaching_display import GUIDE_EMPTY, PASS_GUIDE, PASS_STEP, SCOPE_OPEN_FAILED
-from .teaching_model import (BatchOwns, Guide, GuideAnswered, GuideBlocked, GuideEmpty, GuideFinished, GuideNext,
-                             GuidePaused, GuideSaveFailed, GuideUnavailable, Introduce, MaterialNotReady, OpenAbility,
-                             OpenNewScope, ScopeContinue, ScopeError, ScopeProbe, ScopeTeach, ScopeWait)
+from .teaching_model import (BatchOwns, GuideAnswered, GuideEmpty, GuideFinished, GuideNext, GuideSaveFailed,
+                             GuideSkipped, Introduce, MaterialNotReady, OpenAbility, OpenNewScope, ScopeContinue,
+                             ScopeError, ScopeProbe, ScopeTeach, ScopeWait)
 
 
 class CourseTeaching:
@@ -49,10 +49,6 @@ class CourseTeaching:
         caller's session holds, at every moment and on every path, what it always held there.
         """
         from ..assessment_policy import teaching_allowed
-        from ..personal_content_versions import question_blocked
-        frozen_guide = item.get('checkpoint', {}).get('guide_question') if item.get('stage') == 'guide' else None
-        if frozen_guide and question_blocked(self.store, item, frozen_guide):
-            return GuideBlocked(item)
         if not teaching_allowed(item, store=self.store):
             return MaterialNotReady(item, item.get("instruction_status") == "instruction_missing")
         keep(item=item)
@@ -76,11 +72,10 @@ class CourseTeaching:
         # without a profile is started by the store: a probe question, teaching
         # (this page) or an ordinary first check. A failed probe (route full,
         # diagnostic_state needs_teaching, stage intro again) falls back to the
-        # ordinary intro -> guide route below, as a failed "我已经会了" check did.
+        # explanation page below, then goes straight to normal formal practice.
         if enrolled and stage == "intro" and not familiarity:
             return OpenNewScope(item)
-        # Familiarity belongs to each ability; reopening the same overview does
-        # not. Keep the first introduction and every frozen guide/draft intact.
+        # Familiarity belongs to each ability; reopening the same overview does not.
         shared_intro = (enrolled and len(item.get('enrolled_abilities', [])) == 1
             and self.learning_store.has_other_instruction_exposure(item['id'],
                 instruction_scope=item.get('instruction_scope'), personal_revision=item.get('personal_revision')))
@@ -88,72 +83,23 @@ class CourseTeaching:
         if (stage == 'intro' and shared_intro
                 and not any(k in checkpoint for k in ('guide_question', 'guide_sequence', 'guide_draft', 'guide_answer'))
                 and not self.learning_store.prerequisite_status(item['id'], item.get('instruction_scope'))['blocked']):
-            # This is teaching, not a successful review or permission to skip
-            # the current ability's own guided example and delayed retrieval.
             self.learning_store.mark_instruction_exposed(item['id'],
                 expected_introduction_id=item['introduction_id'], instruction_scope=item.get('instruction_scope'))
-            item = self.learning_store.advance_instruction(item['id'], 'intro_done',
-                instruction_scope=item.get('instruction_scope'))
+            item = self.learning_store.advance_instruction(item['id'], 'bridge', fair_new=self._fair_new(),
+                instruction_scope=item.get('instruction_scope'), skip_guide=True)
             keep(item=item)
-            stage = item['stage']
+            return GuideSkipped(item)
         if stage == "guide":
-            enabled = set(self._enabled_kinds())
-            admitted = item.get("enrolled_abilities", item.get("abilities", []))
-            guide_kinds = [kind for kind in question_kinds(item)
-                           if kind in enabled and KIND_ABILITIES[kind] in admitted]
-            levels = (familiarity or {}).get("levels", {})
-            unfamiliar = [kind for kind in guide_kinds
-                          if levels.get(KIND_ABILITIES[kind]) in {"new", "some"}]
-            if unfamiliar:
-                guide_kinds = unfamiliar
-            checkpoint = item.get("checkpoint", {})
-            from ..course_planning import known_ids
-            known = {item["id"], *known_ids(self.store.queries)}
-            sequence = self.learning_store.guided_sequence(item, guide_kinds, known_background_ids=known)
-            if sequence and "guide_sequence" not in checkpoint:
-                item = self.learning_store.advance_instruction(item["id"], "guide", state={
-                    "guide_sequence": sequence, "guide_index": 0, "guide_completed_ids": [],
-                    "guide_question": sequence[0], "guide_draft": {}}, instruction_scope=item.get("instruction_scope"))
+            # Guided/demonstrated questions are retired (owner feedback 2026-11-30):
+            # bridge any legacy guide-stage lesson straight into normal formal practice.
+            if enrolled and not self.learning_store.prerequisite_status(
+                    item["id"], item.get("instruction_scope"))["blocked"]:
+                item = self.learning_store.advance_instruction(
+                    item["id"], "bridge", fair_new=self._fair_new(),
+                    instruction_scope=item.get("instruction_scope"), skip_guide=True)
                 keep(item=item)
-                checkpoint = item["checkpoint"]
-            if not guide_kinds:
-                return GuidePaused()
-            guide_kind = ("pronunciation_rule" if item.get("domain") == "pronunciation" else
-                          "vocab_meaning" if item["family"] == "word" else "grammar_meaning")
-            if any(raw.get("input_mode") == "pitch_fill" for raw in
-                   item.get("question_templates", {}).get("pronunciation_application", [])):
-                guide_kind = "pronunciation_application"
-            candidates = []
-            if "familiar" in levels.values():
-                candidates = [kind for kind in guide_kinds
-                    if levels.get(KIND_ABILITIES[kind]) in {"new", "some"}
-                    and kind in enabled and kind not in LISTENING_KINDS]
-                if candidates:
-                    guide_kind = candidates[0]
-            # Unopened legacy guides may follow enabled alternatives, but an
-            # existing answer/draft always belongs to its frozen question.
-            if (guide_kind not in guide_kinds and guide_kinds
-                    and not any(key in checkpoint for key in ("guide_question", "guide_answer", "guide_draft"))):
-                guide_kind = next((kind for kind in guide_kinds if kind not in LISTENING_KINDS), guide_kinds[0])
-            # Same preference order; a kind whose only example is retired
-            # (no background-ready replacement) yields None: try the next.
-            q = None
-            for kind in dict.fromkeys([guide_kind, *candidates,
-                                       *(k for k in guide_kinds if k not in LISTENING_KINDS)]):
-                q = self.learning_store.guided_question(item, kind, variant=1)
-                if q is not None:
-                    break
-            if q is None:
-                return GuideUnavailable(item)
-            keep(guide=q)
-            if q["kind"] not in enabled:
-                return GuidePaused()
-            if q.get("practice") and "guide_question" not in checkpoint:
-                item = self.learning_store.advance_instruction(item["id"], "guide", state={
-                    "guide_question": deepcopy(q), "guide_draft": {}}, instruction_scope=item.get("instruction_scope"))
-                keep(item=item)
-                checkpoint = item["checkpoint"]
-            return Guide(item, q, checkpoint, known, shared_intro)
+                return GuideSkipped(item)
+            return Introduce(item, familiarity, enrolled)
         if enrolled:
             self.learning_store.mark_instruction_exposed(item["id"], expected_introduction_id=item["introduction_id"],
                                                          instruction_scope=item.get("instruction_scope"))
@@ -204,9 +150,11 @@ class CourseTeaching:
         return self.learning_store.instruction_item(item["id"], item.get("instruction_scope"))
 
     def start_guide(self, item):
-        """The learner opens the guide from the introduction: the lesson moves on to its guide; the lesson as
-        stored afterwards."""
-        self.learning_store.advance_instruction(item["id"], "intro_done", instruction_scope=item.get("instruction_scope"))
+        """Complete the introduction directly into independent practice without a guided/demonstrated question."""
+        self.learning_store.advance_instruction(
+            item["id"], "bridge", fair_new=self._fair_new(),
+            instruction_scope=item.get("instruction_scope"), skip_guide=True,
+        )
         return self.learning_store.instruction_item(item["id"], item.get("instruction_scope"))
 
     def checkpoint_guide(self, item, state):

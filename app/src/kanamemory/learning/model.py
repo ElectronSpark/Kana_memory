@@ -146,6 +146,7 @@ class LearningLibraryPageModel:
     unavailable_heading: str | None
     unavailable_rows: tuple[LibraryUnavailableRowModel, ...]
     exposed_summary_items: tuple[dict[str, Any], ...]
+    matched_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,9 @@ class LearningDetailPageModel:
     verified_teaching: bool
     enrolled: bool
     action_label: str
+    position_line: str | None = None
+    previous_content_id: str | None = None
+    next_content_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +197,7 @@ class UnverifiedReferenceModel:
 class LearningViewState:
     kana_intro_question: Any = None
     detail_item: dict[str, Any] | None = None
+    detail_browse_ids: tuple[str, ...] = ()
     group_switches: dict[str, Any] = field(default_factory=dict)
     system_input: Any = None
     word_size_picker: Any = None

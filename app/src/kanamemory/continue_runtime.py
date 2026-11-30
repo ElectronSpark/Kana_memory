@@ -377,13 +377,13 @@ def continue_failed(app, error, *, source):
 
 
 def _before_share(app, source, now):
-    """Design 12 N4 (revised) (ii) and (iii) under breadth first, once no head is in tiers 0-2."""
+    """Design 12 N4 (revised) (ii) under breadth first, once no head is in tiers 0-2.
+
+    Same-day consolidation decks (practice_deck "巩固") are retired per owner feedback (2026-11-30).
+    """
     head = source.first_recent_review()
     if head is not None:
         return (None, "course") if source.course_head() is head else (("course", head), None)
-    items = StudyPathRuntimeMixin.study_arrangement(app).consolidation.due_deck(now)
-    if items:
-        return Consolidate(items), None
     return None
 
 
@@ -658,11 +658,6 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
         StudyPathRuntimeMixin.study_arrangement(app).probe_memo.rearranged(outside)
         mark_finished(app.store)
         return RoundEnd()
-    # Design 12 N5: as long as freshly learned items still haven't passed same-day consolidation
-    # (and the learner has not tapped 先到这里), keep practising them instead of ending the round.
-    items = StudyPathRuntimeMixin.study_arrangement(app).consolidation.due_deck(now, nothing_else=True)
-    if items:
-        return Consolidate(items, after_empty=True)
     return _decide_after_nothing_else(app, pending, read, service, prepared_kana,
                                       sealed_before=sealed_before, availability=availability,
                                       serve=serve, current=current, token=token)
@@ -710,11 +705,6 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
             return protected
     else:
         protected = None
-        if not any(priority is not None and priority[0] <= 3 for priority in (kana_priority, course_priority)):
-            # Design 12 N5 under 深度优先: after the due reviews, before new lessons.
-            items = StudyPathRuntimeMixin.study_arrangement(app).consolidation.due_deck(now)
-            if items:
-                protected = Consolidate(items)
     if isinstance(protected, Consolidate):
         seal(app.store)
         return protected

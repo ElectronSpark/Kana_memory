@@ -97,6 +97,8 @@ class DesktopPlatform:
     def __init__(self):
         self._back_handler = None
         self._back_enabled = False
+        self._swipe_handler = None
+        self._swipe_enabled = False
         self._closed = False
         self._preview_task = None
         self.tts_voice_inventory = []
@@ -121,6 +123,22 @@ class DesktopPlatform:
     def remove_back_handler(self):
         self._back_handler = None
         self._back_enabled = False
+
+    def register_swipe_handler(self, callback, *, target=None):
+        """Keep the shared lifecycle API; desktop uses buttons instead of touch swipes."""
+        if not callable(callback):
+            raise TypeError("Swipe handler must be callable and return a bool.")
+        self._swipe_handler = callback
+        self._swipe_enabled = False
+
+    def set_swipe_enabled(self, enabled):
+        if not isinstance(enabled, bool):
+            raise TypeError("Swipe enabled state must be a bool.")
+        self._swipe_enabled = enabled and self._swipe_handler is not None
+
+    def remove_swipe_handler(self):
+        self._swipe_handler = None
+        self._swipe_enabled = False
 
     def link_kana_label(self, widget, spans, on_open):
         """No inline native links here; the caller can show content-only buttons."""
@@ -308,6 +326,7 @@ class DesktopPlatform:
 
     def close(self):
         self._closed = True
+        self.remove_swipe_handler()
         self.remove_back_handler()
 
     # Closing the window ends the desktop process; the app offers no restart of its own here.

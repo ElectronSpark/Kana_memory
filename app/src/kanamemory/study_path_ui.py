@@ -4,10 +4,12 @@ Sections select content. They do not own review schedules or duplicate cards.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import sqlite3
 from typing import Any, NamedTuple
 
 from . import admission_runtime as _adm_rt
+from . import learning_runtime as _learning_rt
 from . import study_path_view_runtime as _view_rt
 from .admission import display as add_text
 from .admission.ui.add_page import AddPage
@@ -108,6 +110,24 @@ def node_focus_scope(route_id, node_id):
     from .arrangement.model import FocusScope
 
     return FocusScope.node(route_id or CORE_ROUTE_ID, node_id)
+
+
+def _route_learning_item_ids(overview: Mapping[str, Any] | None) -> tuple[str, ...]:
+    if not isinstance(overview, Mapping):
+        return ()
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for stage in overview.get("stages", ()):
+        for unit in stage.get("units", ()):
+            for section in unit.get("sections", ()):
+                for entry in section.get("entries", ()):
+                    if entry.get("kind") in {"kana", "reference"}:
+                        continue
+                    cid = entry.get("content_id")
+                    if isinstance(cid, str) and cid and cid not in seen:
+                        seen.add(cid)
+                        ordered.append(cid)
+    return tuple(ordered)
 
 
 class StudyPathUIMixin:
@@ -549,6 +569,9 @@ class StudyPathUIMixin:
         if kind == "kana":
             self.show_kana_detail(content_id)
         else:
+            showing = _adm_rt.peek_showing(self)
+            overview = showing.operations.session.selection.overview if showing is not None else None
+            _learning_rt.set_detail_browse_ids(self, _route_learning_item_ids(overview))
             self.show_learning_detail(content_id)
 
     def advance_study_path(self, widget=None, **kwargs):
