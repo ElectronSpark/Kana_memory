@@ -1357,3 +1357,11 @@ app/src/kanamemory/web/shell.py
 tests/test_web_shell.py
 tests/test_m1_audit_fixes.py
 tests/test_web_m1_loop.py
+app/src/kanamemory/web/handlers_ai.py
+app/src/kanamemory/web/handlers_browse.py
+app/src/kanamemory/web/handlers_examples.py
+app/src/kanamemory/web/handlers_retention.py
+app/src/kanamemory/web/handlers_settings.py
+app/src/kanamemory/web/handlers_system.py
+tests/test_web_m2_browse.py
+tests/test_web_m3_m4_system.py

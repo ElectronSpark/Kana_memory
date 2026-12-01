@@ -263,8 +263,7 @@ class WebRuntime:
         if self._content_library_service is None:
             self._content_library_service = ContentLibraryService(
                 self.store,
-                library_root=self.data_dir / "content_libraries",
-                bundled_resources=self.resources_dir,
+                root=self.data_dir / "content_libraries",
             )
         return self._content_library_service
 
@@ -321,7 +320,7 @@ class WebRuntime:
 
     def feedback_store(self) -> FeedbackStore:
         if self._feedback_store is None:
-            self._feedback_store = FeedbackStore(self.data_dir)
+            self._feedback_store = FeedbackStore(self.data_dir / "feedback.sqlite3")
         return self._feedback_store
 
     def learning_preferences(self) -> dict[str, Any]:

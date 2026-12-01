@@ -45,7 +45,7 @@ from ..practice_preferences import (
 )
 from ..practice_setup.service import PracticeSetupService, WordDrillSetupService
 from ..romaji_input import convert_romaji
-from ..spelling_display import build_spelling_comparison
+from ..spelling_display import spelling_pairs
 from ..word_keyboard import keyboard_grid, normalize_word_keyboard_options
 from ..word_romaji_practice import (
     WORD_DRILL_DIRECTIONS,
@@ -75,6 +75,37 @@ def _pos_int(value: Any, default: int) -> int:
         return parsed if parsed > 0 else default
     except (TypeError, ValueError):
         return default
+
+
+def _resolve_pref_code(mapping: dict[str, Any], value: Any, default: str) -> str:
+    raw = str(value or "")
+    if raw in mapping.values():
+        return raw
+    if raw in mapping:
+        return str(mapping[raw])
+    return default
+
+
+def _resolved_practice_config(prefs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": _resolve_pref_code(PRACTICE_KINDS, prefs.get("kind"), "mixed"),
+        "script": _resolve_pref_code(PRACTICE_SCRIPTS, prefs.get("script"), "both"),
+        "schedule_mode": _resolve_pref_code(PRACTICE_SCHEDULES, prefs.get("schedule_mode"), "spaced"),
+        "word_table": _resolve_pref_code(WORD_TABLES, prefs.get("word_table"), "partial"),
+        "word_collection": (
+            PRACTICE_WORD_COLLECTIONS.get(
+                prefs.get("word_collection"),
+                prefs.get("word_collection")
+                if prefs.get("word_collection") in PRACTICE_WORD_COLLECTIONS.values()
+                else next(iter(PRACTICE_WORD_COLLECTIONS.values())),
+            )
+        ),
+        "count": _pos_int(prefs.get("count"), 10),
+        "rounds": _pos_int(prefs.get("rounds", prefs.get("batches")), 1),
+        "include_research": bool(prefs.get("include_research", False)),
+        "new_only": bool(prefs.get("new_only", False)),
+        "categories": [cat for scope in prefs.get("scopes", ()) for cat in PRACTICE_SCOPES.get(scope, ())],
+    }
 
 
 def _due_text(due) -> str:
@@ -112,12 +143,14 @@ def register_kana_handlers(shell: WebShellController) -> None:
 
     def _show_step(runtime: WebRuntime, *, restoring: bool = False) -> None:
         svc = _session_svc(runtime)
-        session, step = svc.next_step(
+        session, step = svc.prepare_open(
             state.session,
             state.attempts,
             regular_kinds=_regular_kinds(runtime),
-            has_learning_store=True,
+            audio_available=bool(runtime.platform.tts_ready),
+            handwriting_available=runtime.model_state == "ready",
             study_path_available=True,
+            has_learning_store=True,
             should_introduce_fn=lambda q: should_introduce(runtime.store, q),
             restoring=restoring,
         )
@@ -223,9 +256,10 @@ def register_kana_handlers(shell: WebShellController) -> None:
             rec = runtime.repo.get_kana(q.content_id)
             if isinstance(rec, dict):
                 audio_text = kana_audio_plan(rec).text
-        ev = session.evidence.begin_question(
+        ev = session.evidence.for_question(
+            revealed=state.attempts.is_assisted(session.attempt_key),
             audio_ok=not needs_audio,
-            started_monotonic=time.monotonic(),
+            started_at=time.monotonic(),
         )
         session = replace(session, evidence=ev, word_used_conversion=False)
 
@@ -325,20 +359,17 @@ def register_kana_handlers(shell: WebShellController) -> None:
         svc = PracticeSetupService(runtime.store, runtime.repo)
         prefs = clean_preferences(runtime.practice_preferences)
         runtime.practice_preferences = prefs
-        kind = prefs.get("kind", "mixed")
+        cfg = _resolved_practice_config(prefs)
         kinds = enabled_preference_kinds(prefs)
-        categories = [cat for scope in prefs["scopes"] for cat in PRACTICE_SCOPES.get(scope, ())]
-        count_val = _pos_int(prefs.get("count"), 10)
-        rounds_val = _pos_int(prefs.get("rounds", prefs.get("batches")), 1)
         summary = svc.plan_summary(
-            (kind, prefs["script"], prefs.get("include_research", False), prefs.get("word_table", "partial"), categories, count_val),
+            (cfg["kind"], cfg["script"], cfg["include_research"], cfg["word_table"], cfg["categories"], cfg["count"]),
             kinds=kinds,
-            rounds=rounds_val,
-            schedule_mode=prefs.get("schedule_mode", "spaced"),
+            rounds=cfg["rounds"],
+            schedule_mode=cfg["schedule_mode"],
             handwriting_available=runtime.model_state == "ready",
             audio_available=bool(runtime.platform.tts_ready),
-            word_collection=prefs.get("word_collection"),
-            new_only=bool(prefs.get("new_only", False)),
+            word_collection=cfg["word_collection"],
+            new_only=cfg["new_only"],
         )
         pending = svc.load_progress()
         shell.navigate(
@@ -346,7 +377,7 @@ def register_kana_handlers(shell: WebShellController) -> None:
             "practice_setup",
             "假名练习设置",
             {
-                "preferences": prefs,
+                "preferences": {**prefs, **cfg},
                 "summary": to_jsonable(summary),
                 "has_pending": bool(pending and not pending.get("completed")),
                 "options": {
@@ -365,7 +396,20 @@ def register_kana_handlers(shell: WebShellController) -> None:
         )
 
     def update_practice_setup(runtime: WebRuntime, params: dict[str, Any]) -> None:
-        merged = {**runtime.practice_preferences, **params}
+        normalized = dict(params)
+        for field_name, mapping in (
+            ("script", PRACTICE_SCRIPTS),
+            ("kind", PRACTICE_KINDS),
+            ("schedule_mode", PRACTICE_SCHEDULES),
+            ("word_table", WORD_TABLES),
+            ("word_collection", PRACTICE_WORD_COLLECTIONS),
+        ):
+            if field_name in normalized and normalized[field_name] in mapping.values():
+                label = next(k for k, v in mapping.items() if v == normalized[field_name])
+                normalized[field_name] = label
+        if "count" in normalized:
+            normalized["count"] = str(normalized["count"])
+        merged = {**runtime.practice_preferences, **normalized}
         cleaned = clean_preferences(merged)
         runtime.practice_preferences = cleaned
         runtime.store.set_setting("practice_preferences", cleaned)
@@ -375,31 +419,29 @@ def register_kana_handlers(shell: WebShellController) -> None:
         runtime.store.practice_lane = "main"
         svc = PracticeSetupService(runtime.store, runtime.repo)
         prefs = clean_preferences(runtime.practice_preferences)
+        cfg = _resolved_practice_config(prefs)
         kinds = list(enabled_preference_kinds(prefs))
         if not kinds:
             shell.toast("请至少启用一种题型。")
             return
-        categories = [cat for scope in prefs["scopes"] for cat in PRACTICE_SCOPES.get(scope, ())]
         seed = random.randint(1, 2**31 - 1)
-        count_val = _pos_int(prefs.get("count"), 10)
-        rounds_val = _pos_int(prefs.get("rounds", prefs.get("batches")), 1)
         questions = build_practice_batch(
             runtime.repo,
             runtime.store,
             kinds=kinds,
-            rounds=rounds_val,
-            schedule_mode=prefs.get("schedule_mode", "spaced"),
-            adaptive=prefs.get("kind") in MIXED_PRACTICE_KINDS or prefs["script"] == "both",
+            rounds=cfg["rounds"],
+            schedule_mode=cfg["schedule_mode"],
+            adaptive=cfg["kind"] in MIXED_PRACTICE_KINDS or cfg["script"] == "both",
             handwriting_available=runtime.model_state == "ready",
             audio_available=bool(runtime.platform.tts_ready),
-            script=prefs["script"],
-            limit=count_val,
+            script=cfg["script"],
+            limit=cfg["count"],
             seed=seed,
-            include_research=prefs.get("include_research", False),
-            word_table=prefs.get("word_table", "partial"),
-            kana_categories=categories,
-            word_collection=prefs.get("word_collection"),
-            new_only=bool(prefs.get("new_only", False)),
+            include_research=cfg["include_research"],
+            word_table=cfg["word_table"],
+            kana_categories=cfg["categories"],
+            word_collection=cfg["word_collection"],
+            new_only=cfg["new_only"],
         )
         if not questions:
             shell.toast("当前范围内暂无可生成的练习题。")
@@ -578,7 +620,10 @@ def register_kana_handlers(shell: WebShellController) -> None:
         assert isinstance(outcome, Graded)
         model = outcome.model
         state.last_feedback_model = model
-        comparison = build_spelling_comparison(model.expected_answer, model.answered_text)
+        comparison = [
+            {"expected": exp, "actual": act, "match": exp == act}
+            for exp, act in spelling_pairs(model.expected_answer, model.answered_text)
+        ]
         shell.navigate(
             runtime,
             "feedback",

@@ -1,0 +1,670 @@
+"""Web handlers for M2 Browse, Library, Dictionary, Question Bank & Records.
+
+Covers: practice_hub, romaji_tool, learning_library, learning_detail (+swipe),
+learning_sources, learning_dependencies, kana, kana_detail (+origin images & audio),
+kana_readings, words, word_detail (+pitch), word_references, character_catalog,
+character_readings, source, question_bank_lessons/item/detail (strictly read-only +swipe),
+records_browse/item_detail/kana_detail (strictly read-only +swipe),
+learning_data, learning_records, progress, cards, card_detail.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..app_views.display import CARD_STATES, WORD_COLLECTION_MAP
+from ..app_views.service import BrowseService, CardsViewService, PitchSettingsService, ProgressResetService
+from ..audio_overview import kana_audio_choices
+from ..browse_bank.model import ALL_FAMILIES, ALL_KINDS
+from ..browse_bank.service import QuestionBankService, ReadOnlyRecordsService
+from ..detail_content import dialect_entry, sense_entries
+from ..detail_enrichment import history_entries, japanese_entries, reference_entries, source_cards
+from ..enrichment_presentation import external_word_blocks, historical_blocks, word_enrichment_blocks
+from ..kana_audio import kana_audio_plan
+from ..learning.service import LearningViewService
+from ..learning_content import get_learning_item, learning_items
+from ..practice_round import restart as restart_main_round
+from ..presentation import CATEGORY_LABELS, origin_source_ids, payload
+from ..records.service import RecordsService
+from ..romaji_input import convert_romaji
+from ..swipe_navigation import adjacent_ids
+from .actor import WebRuntime
+from .serialize import serialize_lesson_diagram, serialize_pitch_block, to_jsonable
+from .shell import WebShellController
+
+
+@dataclass
+class _BrowseState:
+    library_ids: list[str] = field(default_factory=list)
+    kana_ids: list[str] = field(default_factory=list)
+    word_ids: list[str] = field(default_factory=list)
+    bank_lesson_ids: list[str] = field(default_factory=list)
+    bank_item_entries: tuple[dict[str, Any], ...] = ()
+    bank_item_cid: str = ""
+    records_course_ids: list[str] = field(default_factory=list)
+    records_kana_ids: list[str] = field(default_factory=list)
+
+
+def _swipe_meta(sequence: list[str], current_id: str, action: str, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    idx, total, prev_id, next_id = adjacent_ids(sequence, current_id)
+    if idx < 0 or total < 2:
+        return None
+    return {
+        "index": idx,
+        "total": total,
+        "prev_id": prev_id,
+        "next_id": next_id,
+        "action": action,
+        "params": dict(extra or {}),
+    }
+
+
+def register_browse_handlers(shell: WebShellController) -> None:
+    state = _BrowseState()
+
+    # --- Practice Hub & Romaji Tool ---
+
+    def show_practice_hub(runtime: WebRuntime, _identity: Any = None) -> None:
+        pending_main = runtime.store.load_session_progress(lane="main", lazy_questions=True)
+        pending_word = runtime.store.load_session_progress(lane="word_romaji", lazy_questions=True)
+        shell.navigate(
+            runtime,
+            "practice_hub",
+            "练习",
+            {
+                "has_main_pending": bool(pending_main and not pending_main.get("completed")),
+                "word_remaining": runtime.word_drill_remaining(pending_word),
+                "tts_ready": bool(runtime.platform.tts_ready),
+            },
+            view_key=("show_practice_hub", None),
+            replace=True,
+        )
+
+    def show_romaji_tool(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        source = str(params.get("source") or "")
+        script = str(params.get("script") or "hiragana")
+        convention = str(params.get("convention") or "keyboard")
+        if script not in {"hiragana", "katakana"}:
+            script = "hiragana"
+        if convention not in {"keyboard", "reading"}:
+            convention = "keyboard"
+        converted = convert_romaji(source, script=script, convention=convention, final=bool(params.get("final", False))) if source else {"text": "", "pending": "", "complete": True}
+        shell.navigate(
+            runtime,
+            "romaji_tool",
+            "罗马音转假名",
+            {
+                "source": source,
+                "script": script,
+                "convention": convention,
+                "result": converted,
+            },
+            view_key=("romaji_tool", None),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    # --- Learning Library & Detail ---
+
+    def show_learning_library(runtime: WebRuntime, params: dict[str, Any] | None = None) -> None:
+        opts = params if isinstance(params, dict) else {}
+        family = str(opts.get("family") or "全部")
+        query = str(opts.get("query") or "")
+        category = str(opts.get("category") or "全部分类")
+        library = str(opts.get("library") or "全部库")
+        offset = max(0, int(opts.get("offset") or 0))
+        lsvc = LearningViewService(runtime.store, runtime.learning_store, repo=runtime.repo)
+        loaded = lsvc.items_available(family=None if family == "全部" else family, list_catalogue=learning_items)
+        model = lsvc.build_library_page_model(
+            loaded,
+            family=family,
+            offset=offset,
+            query=query,
+            category=category,
+            library=library,
+        )
+        entries = list(getattr(model, "entries", None) or getattr(model, "items", ()) or ())
+        state.library_ids = [
+            str(e.id if hasattr(e, "id") else e.get("id", ""))
+            for e in entries
+            if (e.id if hasattr(e, "id") else e.get("id"))
+        ]
+        shell.navigate(
+            runtime,
+            "learning_library",
+            "学习库",
+            {
+                "model": to_jsonable(model),
+                "filters": {"family": family, "query": query, "category": category, "library": library, "offset": offset},
+            },
+            view_key=("show_learning_library", None),
+            replace=True,
+        )
+
+    def show_learning_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        item = runtime.learning_store.get_item(cid) or get_learning_item(cid)
+        if not item:
+            shell.toast("未找到该学习条目。")
+            return
+        enrolled = runtime.learning_store.get_item(cid) is not None
+        dep_status = runtime.learning_store.prerequisite_status(cid) if enrolled else None
+        diagram = serialize_lesson_diagram(
+            item.get("diagram"),
+            width=min(560, runtime.platform.capabilities.viewport_width - 32),
+            font_scale=runtime.platform.capabilities.font_scale,
+        )
+        swipe = _swipe_meta(state.library_ids, cid, "browse.learning_detail")
+        shell.navigate(
+            runtime,
+            "learning_detail",
+            str(item.get("title") or cid),
+            {
+                "item": to_jsonable(item),
+                "enrolled": enrolled,
+                "dependency_status": to_jsonable(dep_status),
+                "diagram": diagram,
+            },
+            view_key=("learning_detail", cid),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    def enroll_learning_item(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        if not cid:
+            return
+        svc = runtime.study_path_service()
+        entry_id = next((eid for eid, e in svc.entries.items() if e.get("content_id") == cid), None)
+        if entry_id:
+            svc.add_entries([entry_id], start_learning=True)
+            restart_main_round(runtime.store)
+            shell.bump_content_generation()
+            shell.toast("已加入学习。")
+            show_learning_detail(runtime, {"id": cid, "in_place": True})
+        else:
+            shell.toast("该条目不在当前学习路线中。")
+
+    def show_learning_sources(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        item = runtime.learning_store.get_item(cid) or get_learning_item(cid) or {}
+        src_ids = list(item.get("source_ids") or ())
+        sources = [runtime.source_map[sid] for sid in src_ids if sid in runtime.source_map]
+        shell.navigate(
+            runtime,
+            "learning_sources",
+            f"资料来源 · {item.get('title', cid)}",
+            {"content_id": cid, "sources": to_jsonable(sources)},
+            view_key=("learning_sources", cid),
+        )
+
+    def show_learning_dependencies(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        item = runtime.learning_store.get_item(cid) or get_learning_item(cid) or {}
+        status = runtime.learning_store.prerequisite_status(cid)
+        shell.navigate(
+            runtime,
+            "learning_dependencies",
+            f"前置依赖 · {item.get('title', cid)}",
+            {"content_id": cid, "title": item.get("title", cid), "status": to_jsonable(status)},
+            view_key=("learning_dependencies", cid),
+        )
+
+    # --- Kana Table & Detail ---
+
+    def show_kana_list(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        filter_val = str(params.get("filter") or "基础假名（含浊音、半浊音）")
+        items = BrowseService(runtime.repo).kana_items(filter_val)
+        state.kana_ids = [str(it["id"]) for it in items]
+        filters = ["基础假名（含浊音、半浊音）", "全部假名", *CATEGORY_LABELS.values()]
+        shell.navigate(
+            runtime,
+            "kana",
+            "假名表",
+            {
+                "filter": filter_val,
+                "filters": list(dict.fromkeys(filters)),
+                "items": [
+                    {
+                        "id": it["id"],
+                        "hiragana": it.get("hiragana") or "",
+                        "katakana": it.get("katakana") or "",
+                        "romaji": it.get("romaji") or "",
+                        "category": it.get("category") or "",
+                        "category_label": CATEGORY_LABELS.get(it.get("category", ""), it.get("category", "")),
+                    }
+                    for it in items
+                ],
+            },
+            view_key=("kana", filter_val),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def show_kana_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        kana_id = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        item = runtime.repo.get_kana(kana_id)
+        if not item:
+            shell.toast("未找到该假名。")
+            return
+        data = {**(payload(item) or {}), **item}
+        plan = kana_audio_plan(item)
+        choices = kana_audio_choices(item, (), (), available=lambda _a: False)
+        origins = [
+            {
+                "script": img.script,
+                "han_character": img.han_character,
+                "label": img.label,
+                "url": f"/api/origin-image/{img.path.name}",
+                "review_note": img.review_note,
+                "width": img.width,
+                "height": img.height,
+            }
+            for img in runtime.origin_images.for_kana(item)
+        ] if hasattr(runtime.origin_images, "for_kana") else []
+        words = runtime.repo.words_for_kana(kana_id)[:12] if hasattr(runtime.repo, "words_for_kana") else []
+        src_ids = origin_source_ids(data)
+        sources = [runtime.source_map[sid] for sid in src_ids if sid in runtime.source_map]
+        swipe = _swipe_meta(state.kana_ids, kana_id, "browse.kana_detail")
+        shell.navigate(
+            runtime,
+            "kana_detail",
+            f"{item.get('hiragana') or ''} {item.get('katakana') or ''} · {item.get('romaji') or ''}".strip(),
+            {
+                "item": to_jsonable(data),
+                "audio_text": plan.text if plan.playable else "",
+                "audio_label": plan.label,
+                "audio_choices": to_jsonable(choices),
+                "origin_images": origins,
+                "words": [
+                    {"id": w["id"], "form": w.get("form", ""), "reading": w.get("reading", ""), "gloss": w.get("gloss", "")}
+                    for w in words
+                ],
+                "sources": to_jsonable(sources),
+            },
+            view_key=("kana_detail", kana_id),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    def show_kana_readings(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        kana_id = str(params.get("id") or "")
+        item = runtime.repo.get_kana(kana_id)
+        if not item:
+            shell.toast("未找到该假名。")
+            return
+        data = {**(payload(item) or {}), **item}
+        blocks = [{"title": title, "lines": [str(part) for part in parts]} for title, parts in historical_blocks(data)]
+        dialects = [to_jsonable(dialect_entry(d)) for d in data.get("dialect_readings", ())]
+        shell.navigate(
+            runtime,
+            "kana_readings",
+            f"历史与方言读音 · {item.get('hiragana') or item.get('katakana') or kana_id}",
+            {"kana_id": kana_id, "historical": blocks, "dialects": dialects},
+            view_key=("kana_readings", kana_id),
+        )
+
+    # --- Words Dictionary & Detail ---
+
+    def show_words_list(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        query = str(params.get("query") or "")
+        collection = str(params.get("collection") or next(iter(WORD_COLLECTION_MAP)))
+        offset = max(0, int(params.get("offset") or 0))
+        page = BrowseService(runtime.repo).word_page(query=query, collection_label=collection, offset=offset, limit=30)
+        items = list(page.get("items") or ())
+        state.word_ids = [str(w["id"]) for w in items]
+        shell.navigate(
+            runtime,
+            "words",
+            "词典浏览",
+            {
+                "query": query,
+                "collection": collection,
+                "collections": list(WORD_COLLECTION_MAP.keys()),
+                "offset": offset,
+                "total": int(page.get("total") or len(items)),
+                "has_previous": offset > 0,
+                "has_next": offset + len(items) < int(page.get("total") or 0),
+                "items": [
+                    {"id": w["id"], "form": w.get("form", ""), "reading": w.get("reading", ""), "gloss": w.get("gloss", "")}
+                    for w in items
+                ],
+            },
+            view_key=("words", f"{collection}:{query}:{offset}"),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def show_word_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        word_id = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        word = runtime.repo.get_word(word_id)
+        if not word:
+            shell.toast("未找到该词条。")
+            return
+        data = {**(payload(word) or {}), **word}
+        pitch_prefs = PitchSettingsService(runtime.store).preferences()
+        pitch = serialize_pitch_block(data, pitch_prefs)
+        senses = to_jsonable(sense_entries(data))
+        enrichment = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in word_enrichment_blocks(data)]
+        external = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in external_word_blocks(data)]
+        examples = runtime.repo.examples_for_word(word_id)[:10] if hasattr(runtime.repo, "examples_for_word") else []
+        swipe = _swipe_meta(state.word_ids, word_id, "browse.word_detail")
+        shell.navigate(
+            runtime,
+            "word_detail",
+            str(word.get("form") or word.get("reading") or word_id),
+            {
+                "word": to_jsonable(data),
+                "pitch": pitch,
+                "senses": senses,
+                "enrichment": enrichment,
+                "external": external,
+                "examples": to_jsonable(examples),
+            },
+            view_key=("word_detail", word_id),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    def show_word_references(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        word_id = str(params.get("id") or "")
+        word = runtime.repo.get_word(word_id) or {}
+        data = {**(payload(word) or {}), **word}
+        shell.navigate(
+            runtime,
+            "word_references",
+            f"词源与参考 · {word.get('form', word_id)}",
+            {
+                "word_id": word_id,
+                "references": to_jsonable(reference_entries(data)),
+                "japanese": to_jsonable(japanese_entries(data)),
+                "history": to_jsonable(history_entries(data)),
+                "sources": to_jsonable(source_cards(data, runtime.source_map)),
+            },
+            view_key=("word_references", word_id),
+        )
+
+    def show_source(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        sid = str(params.get("id") or "")
+        src = runtime.source_map.get(sid)
+        if not src:
+            shell.toast("未找到该资料来源。")
+            return
+        shell.navigate(
+            runtime,
+            "source",
+            str(src.get("title") or "资料来源"),
+            {"source": to_jsonable(src)},
+            view_key=("source", sid),
+        )
+
+    # --- Strictly Read-Only Question Bank Browser (zero DB writes!) ---
+
+    def show_bank_lessons(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        family = str(params.get("family") or ALL_FAMILIES)
+        query = str(params.get("query") or "")
+        selected_kind = str(params.get("selected_kind") or ALL_KINDS)
+        offset = max(0, int(params.get("offset") or 0))
+        svc = QuestionBankService()
+        model = svc.list_lessons(family=family, query=query, selected_kind=selected_kind, offset=offset)
+        state.bank_lesson_ids = list(model.matched_ids)
+        shell.navigate(
+            runtime,
+            "question_bank_lessons",
+            "题库浏览（只读）",
+            {"model": to_jsonable(model)},
+            view_key=("question_bank_lessons", f"{family}:{selected_kind}:{query}:{offset}"),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def show_bank_item(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        query = str(params.get("query") or "")
+        selected_kind = str(params.get("selected_kind") or ALL_KINDS)
+        offset = max(0, int(params.get("offset") or 0))
+        svc = QuestionBankService()
+        lesson_ids = state.bank_lesson_ids or list(svc.all_lesson_ids())
+        model, entries = svc.list_item_questions(
+            cid, query=query, selected_kind=selected_kind, offset=offset, lesson_ids=lesson_ids
+        )
+        state.bank_item_cid = cid
+        state.bank_item_entries = entries
+        swipe = _swipe_meta(lesson_ids, cid, "bank.open_item")
+        title_str = str(getattr(model, "item_title", getattr(model, "title", cid)))
+        shell.navigate(
+            runtime,
+            "question_bank_item",
+            f"题库 · {title_str}",
+            {"model": to_jsonable(model)},
+            view_key=("question_bank_item", cid),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    def show_bank_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("content_id") or state.bank_item_cid)
+        index = int(params.get("index") if "index" in params else params.get("id", 0))
+        in_place = bool(params.get("in_place", False))
+        svc = QuestionBankService()
+        entries = state.bank_item_entries
+        if not entries or state.bank_item_cid != cid:
+            _, entries = svc.list_item_questions(cid)
+            state.bank_item_cid = cid
+            state.bank_item_entries = entries
+        model = svc.question_detail(cid, entries, index)
+        total = len(entries)
+        clamped = max(0, min(index, total - 1))
+        swipe = (
+            {
+                "index": clamped,
+                "total": total,
+                "prev_id": str(clamped - 1) if clamped > 0 else None,
+                "next_id": str(clamped + 1) if clamped + 1 < total else None,
+                "action": "bank.open_detail",
+                "params": {"content_id": cid},
+                "prev_label": "上一题",
+                "next_label": "下一题",
+            }
+            if total > 1
+            else None
+        )
+        shell.navigate(
+            runtime,
+            "question_bank_detail",
+            f"题目详情 ({clamped + 1}/{total})",
+            {"model": to_jsonable(model), "content_id": cid, "index": clamped},
+            view_key=("question_bank_detail", f"{cid}:{clamped}"),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    # --- Strictly Read-Only Records Browser (zero DB writes!) ---
+
+    def show_records_browse(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        tab = str(params.get("tab") or "course")
+        query = str(params.get("query") or "")
+        status_filter = str(params.get("status_filter") or "")
+        offset = max(0, int(params.get("offset") or 0))
+        svc = ReadOnlyRecordsService(runtime.store, runtime.learning_store, runtime.repo)
+        model = svc.load_page(active_tab=tab, query=query, status_filter=status_filter, offset=offset)
+        if getattr(model, "matched_course_ids", None):
+            state.records_course_ids = list(model.matched_course_ids)
+        if getattr(model, "matched_kana_ids", None):
+            state.records_kana_ids = list(model.matched_kana_ids)
+        shell.navigate(
+            runtime,
+            "records_browse",
+            "学习记录浏览（只读）",
+            {"model": to_jsonable(model)},
+            view_key=("records_browse", f"{tab}:{status_filter}:{query}:{offset}"),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def show_records_item_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        svc = ReadOnlyRecordsService(runtime.store, runtime.learning_store, runtime.repo)
+        ids = state.records_course_ids or list(svc.all_course_ids())
+        model = svc.course_item_detail(cid, browse_ids=ids)
+        swipe = _swipe_meta(ids, cid, "records_browse.open_item")
+        shell.navigate(
+            runtime,
+            "records_browse_item_detail",
+            f"记录详情 · {model.title}",
+            {"model": to_jsonable(model)},
+            view_key=("records_browse_item_detail", cid),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    def show_records_kana_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        in_place = bool(params.get("in_place", False))
+        svc = ReadOnlyRecordsService(runtime.store, runtime.learning_store, runtime.repo)
+        ids = state.records_kana_ids or list(svc.all_kana_ids())
+        model = svc.kana_detail(cid, browse_ids=ids)
+        swipe = _swipe_meta(ids, cid, "records_browse.open_kana")
+        shell.navigate(
+            runtime,
+            "records_browse_kana_detail",
+            f"假名记录 · {model.title}",
+            {"model": to_jsonable(model)},
+            view_key=("records_browse_kana_detail", cid),
+            replace=in_place,
+            swipe=swipe,
+        )
+
+    # --- Mutable Records, Progress & Cards Management ---
+
+    def show_learning_records(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        offset = max(0, int(params.get("offset") or 0))
+        actual_offset, model = RecordsService(runtime.store, runtime.learning_store).load_page(offset=offset)
+        shell.navigate(
+            runtime,
+            "learning_records",
+            "课程学习记录",
+            {"offset": actual_offset, "model": to_jsonable(model)},
+            view_key=("learning_records", actual_offset),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def toggle_ability_suspended(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params["content_id"])
+        ability = str(params["ability"])
+        paused = bool(params["paused"])
+        offset = max(0, int(params.get("offset") or 0))
+        RecordsService(runtime.store, runtime.learning_store).set_suspended(cid, ability, paused)
+        shell.toast("已更新能力状态。")
+        show_learning_records(runtime, {"offset": offset, "in_place": True})
+
+    def show_progress(runtime: WebRuntime, _params: dict[str, Any]) -> None:
+        svc = ProgressResetService(runtime.store, runtime.repo)
+        shell.navigate(
+            runtime,
+            "progress",
+            "学习统计与数据",
+            {
+                "stats": to_jsonable(svc.stats()),
+                "recent": [
+                    {"title": t, "skill": sk, "rating": r, "when": w}
+                    for t, sk, r, w in svc.recent_kana_events(limit=20)
+                ],
+            },
+            view_key=("progress", None),
+        )
+
+    def request_clear_data(runtime: WebRuntime, _params: dict[str, Any]) -> None:
+        del runtime
+        shell.open_dialog(
+            dialog_id="confirm_clear_learning_data",
+            title="清空学习记录",
+            message="将清空当前学习库中的所有复习记录与队列进度，此操作不可撤销。确定继续吗？",
+            confirm_label="确定清空",
+            cancel_label="取消",
+            destructive=True,
+            on_response=_on_clear_data_confirm,
+        )
+
+    def _on_clear_data_confirm(runtime: WebRuntime, choice: str) -> None:
+        if choice == "confirm":
+            ProgressResetService(runtime.store, runtime.repo).clear_learning_data()
+            shell.bump_content_generation()
+            shell.toast("学习记录已清空。")
+            show_progress(runtime, {})
+
+    def show_cards(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        query = str(params.get("query") or "")
+        status_label = str(params.get("status") or next(iter(CARD_STATES)))
+        if status_label not in CARD_STATES:
+            status_label = next(iter(CARD_STATES))
+        offset = max(0, int(params.get("offset") or 0))
+        data = CardsViewService(runtime.store, runtime.repo).list_items(
+            query=query, status_label=status_label, offset=offset, limit=20
+        )
+        shell.navigate(
+            runtime,
+            "cards",
+            "卡片管理",
+            {
+                "query": query,
+                "status": status_label,
+                "statuses": list(CARD_STATES.keys()),
+                "offset": offset,
+                "data": to_jsonable(data),
+            },
+            view_key=("cards", f"{status_label}:{query}:{offset}"),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def show_card_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params.get("id") or "")
+        detail = CardsViewService(runtime.store, runtime.repo).detail(cid)
+        if not detail:
+            shell.toast("未找到该卡片。")
+            return
+        shell.navigate(
+            runtime,
+            "card_detail",
+            str(detail.get("title") or cid),
+            {"content_id": cid, "detail": to_jsonable(detail)},
+            view_key=("card_detail", cid),
+            replace=bool(params.get("in_place", False)),
+        )
+
+    def set_card_status(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        cid = str(params["id"])
+        action = str(params["action"])
+        CardsViewService(runtime.store, runtime.repo).set_status(cid, action)
+        shell.toast("卡片状态已更新。")
+        show_card_detail(runtime, {"id": cid, "in_place": True})
+
+    shell.register_rebuilder("show_practice_hub", show_practice_hub)
+    shell.register_rebuilder("show_learning_library", show_learning_library)
+    shell.register_action("browse.practice_hub", show_practice_hub)
+    shell.register_action("browse.romaji_tool", show_romaji_tool)
+    shell.register_action("browse.learning_library", show_learning_library)
+    shell.register_action("browse.learning_detail", show_learning_detail)
+    shell.register_action("browse.learning_enroll", enroll_learning_item)
+    shell.register_action("browse.learning_sources", show_learning_sources)
+    shell.register_action("browse.learning_dependencies", show_learning_dependencies)
+    shell.register_action("browse.kana", show_kana_list)
+    shell.register_action("browse.kana_detail", show_kana_detail)
+    shell.register_action("browse.kana_readings", show_kana_readings)
+    shell.register_action("browse.words", show_words_list)
+    shell.register_action("browse.word_detail", show_word_detail)
+    shell.register_action("browse.word_references", show_word_references)
+    shell.register_action("browse.source", show_source)
+    shell.register_action("bank.open", show_bank_lessons)
+    shell.register_action("bank.open_item", show_bank_item)
+    shell.register_action("bank.open_detail", show_bank_detail)
+    shell.register_action("records_browse.open", show_records_browse)
+    shell.register_action("records_browse.open_item", show_records_item_detail)
+    shell.register_action("records_browse.open_kana", show_records_kana_detail)
+    shell.register_action("records.open", show_learning_records)
+    shell.register_action("records.toggle_suspended", toggle_ability_suspended)
+    shell.register_action("progress.open", show_progress)
+    shell.register_action("progress.clear_request", request_clear_data)
+    shell.register_action("cards.open", show_cards)
+    shell.register_action("cards.detail", show_card_detail)
+    shell.register_action("cards.set_status", set_card_status)

@@ -27,6 +27,7 @@ from ..course_line.answer_model import (
     Refused,
 )
 from ..course_line.batch import BatchIntroduction
+from ..course_line.queue import CourseQueueService
 from ..course_line.batch_model import (
     BatchClosed,
     BatchOver,
@@ -582,7 +583,15 @@ def register_course_handlers(shell: WebShellController) -> None:
                         handwriting_available=hw_ok,
                         lazy_questions=True,
                     )
-                runtime.learning_store.queue_missing_questions(enabled_course, fair_new=True)
+                qsvc = CourseQueueService(runtime.store, runtime.learning_store)
+                qsvc.queue_missing_questions(
+                    replace_withdrawn_fn=qsvc.replace_withdrawn_questions,
+                    queue_item_fn=lambda item, **kw: qsvc.queue_questions(
+                        item,
+                        plans_fn=lambda it, facts=None: qsvc.question_plans(it, enabled_kinds=enabled_course, facts=facts),
+                        **kw,
+                    ),
+                )
 
             pending_kana = runtime.store.load_session_progress(lane="main", lazy_questions=True)
             kana_head = None

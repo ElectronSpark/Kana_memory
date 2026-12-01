@@ -89,7 +89,7 @@ def test_practice_setup_start_answer_rate_and_anti_spoiler(m1_shell):
     assert r2["screen"]["payload"]["preferences"]["script"] == "hiragana"
 
     r3 = m1_shell.dispatch_action("practice.setup_start", {}, client_token=r2["screen"]["page_token"])
-    assert r3["ok"] is True
+    assert r3["ok"] is True, r3
     page = r3["screen"]["page"]
     assert page in {"kana_introduction", "question", "word_question"}
 

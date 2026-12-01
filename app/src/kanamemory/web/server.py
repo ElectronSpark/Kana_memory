@@ -89,14 +89,24 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _check_csrf(self) -> bool:
         token = self.headers.get("X-KM-Token", "")
-        if not secrets.compare_digest(token, self.web_server.session_token):
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "会话令牌无效，请刷新页面。"})
-            return False
         sec_site = self.headers.get("Sec-Fetch-Site")
-        if sec_site and sec_site not in {"same-origin", "same-site", "none"}:
+        valid_token = secrets.compare_digest(token, self.web_server.session_token)
+        valid_site = not sec_site or sec_site in {"same-origin", "same-site", "none"}
+        if valid_token and valid_site:
+            return True
+        # Drain small request body before replying 403 so HTTP/1.1 clients on Windows
+        # receive the 403 status cleanly instead of TCP RST (WinError 10053).
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if 0 < length <= 65536:
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
+        if not valid_token:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "会话令牌无效，请刷新页面。"})
+        else:
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝跨站请求。"})
-            return False
-        return True
+        return False
 
     def _read_json(self) -> dict[str, Any] | None:
         try:
@@ -189,7 +199,62 @@ class _RequestHandler(BaseHTTPRequestHandler):
             result = self.web_server.shell.update_capabilities(body)
             self._send_json(HTTPStatus.OK, result)
             return
+        if path == "/api/upload/backup":
+            self._handle_backup_upload()
+            return
+        if path == "/api/upload/library":
+            self._handle_library_upload()
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "API 接口不存在。"})
+
+    def _read_bounded_bytes(self, limit: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "无效的上传长度。"})
+            return None
+        if length <= 0 or length > limit:
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "上传文件大小超出限制。"})
+            return None
+        return self.rfile.read(length)
+
+    def _handle_backup_upload(self) -> None:
+        data = self._read_bounded_bytes(MAX_BACKUP_UPLOAD)
+        if data is None:
+            return
+        hook = getattr(self.web_server.shell, "_stage_backup_bytes", None)
+        if not callable(hook):
+            self._send_json(HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "备份上传未启用。"})
+            return
+        try:
+            summary = self.web_server.actor.call(lambda rt: hook(rt, data))
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:240]})
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "summary": summary, "screen": self.web_server.shell.current_screen()},
+        )
+
+    def _handle_library_upload(self) -> None:
+        data = self._read_bounded_bytes(MAX_BACKUP_UPLOAD)
+        if data is None:
+            return
+        filename = unquote(self.headers.get("X-KM-Filename") or "library.kmlib").strip()
+        filename = Path(filename).name or "library.kmlib"
+        hook = getattr(self.web_server.shell, "_stage_library_pack", None)
+        if not callable(hook):
+            self._send_json(HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "内容库上传未启用。"})
+            return
+        try:
+            info = self.web_server.actor.call(lambda rt: hook(rt, filename, data))
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:240]})
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "info": info, "screen": self.web_server.shell.current_screen()},
+        )
 
     def _serve_sse(self) -> None:
         self.send_response(HTTPStatus.OK)
