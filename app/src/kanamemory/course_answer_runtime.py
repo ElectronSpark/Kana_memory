@@ -265,8 +265,19 @@ def admit_urgent_followup(app, question, *, item=None) -> bool:
     return practice_round.admit_course_question(app.store, qid, cross_priority)
 
 
-def _probe_again_explanation_item(app, session, rating):
-    """When an initial probe answered right is rated 'again' (1), mark explanation exposed and return its item."""
+def _is_lesson_probing(app, question):
+    cid = question.get("target_id") if isinstance(question, dict) else None
+    if not cid or question.get("day0_practice"):
+        return False
+    from .learning_probe import LessonView
+    try:
+        return bool(LessonView(app.learning_store, cid).probing)
+    except Exception:
+        return False
+
+
+def _probe_again_explanation_item(app, session, rating, *, was_probing=False):
+    """When an unassisted right answer during probing is rated 'again' (1), expose explanation and return its item."""
     question = session.question
     if rating != "again" or not question or question.get("day0_practice"):
         return None
@@ -276,7 +287,8 @@ def _probe_again_explanation_item(app, session, rating):
     if result is None and qid:
         stored = app.learning_store.get_question(qid)
         result = (stored or {}).get("result")
-    if (not isinstance(result, dict) or result.get("initial_diagnostic") is not True
+    if (not isinstance(result, dict)
+            or (result.get("initial_diagnostic") is not True and not was_probing)
             or result.get("outcome") != "correct" or result.get("assisted")
             or result.get("diagnostic_needs_teaching")):
         return None
@@ -300,6 +312,7 @@ def rate(app, rating):
         else:
             app.continue_learning()
         return
+    was_probing = _is_lesson_probing(app, session.question)
     rated = service(app).rate(session, rating)
     if isinstance(rated, Busy):
         app.alert(answer_display.BUSY_RATING)
@@ -307,7 +320,7 @@ def rate(app, rating):
     from .extra_practice_runtime import early_queue
     app._queue_learning_questions(rated.item, **early_queue(app, session.question))
     admit_urgent_followup(app, session.question, item=rated.item)
-    explanation_item = _probe_again_explanation_item(app, session, rating)
+    explanation_item = _probe_again_explanation_item(app, session, rating, was_probing=was_probing)
     if explanation_item is not None:
         app.show_learning_instruction(explanation_item)
         return

@@ -504,13 +504,16 @@ class TutorUIMixin:
         current = _tutor_rt.current(self)
         q, row_id = current["question"], current["id"]
         pitch = is_pitch_question(q)
+        text = self._learning_answer_audio_text(q)
         answer = (
             answer_diagram(self, q, reveal=True)
             if pitch
-            else answer_furigana_block(self, q, size=20, flex=1, text_role=learning_text_role(q, "answer"))
+            else answer_furigana_block(
+                self, q, size=20, flex=1, reserved_width=60 if text else 0,
+                text_role=learning_text_role(q, "answer"),
+            )
         )
         answer._feedback_fragment = {"kind": "tutor_feedback", "question": deepcopy(q), "result": deepcopy(result)}
-        text = self._learning_answer_audio_text(q)
 
         def play_answer(widget=None, **kwargs):
             if self.page == "tutor_feedback" and _tutor_rt.current(self)["id"] == row_id:

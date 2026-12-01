@@ -81,12 +81,13 @@ def distinct_explanation(explanation, answer):
                      if line.strip() != str(answer).strip()).strip()
 
 
-def answer_furigana_block(app, question, answer=None, *, text_role, size, bold=False, **style):
+def answer_furigana_block(app, question, answer=None, *, text_role, size, bold=False, reserved_width=0, **style):
     """The answer line of a result page: the answer's standard spelling with kana above its kanji words.
 
     Owner 2026-11-18 (answer_furigana): one format for the answer; the content's display form is looked
     up here, when the result is shown. Drawn by furigana_ui.cells_widget (one label when nothing has kana).
     size and text_role are the caller's: each page keeps the size its answer label had.
+    reserved_width: horizontal dp reserved for an adjacent speaker button in the same row.
     Both imports stay inside: this module's other helpers are pure and are used without Toga.
     The pitch marks (answer_furigana.answer_pitch) follow the learner's switches; none without the app.
     """
@@ -94,7 +95,7 @@ def answer_furigana_block(app, question, answer=None, *, text_role, size, bold=F
     from .furigana_ui import cells_widget
     pitch = answer_pitch(getattr(app, "store", None), getattr(app, "learning_store", None), question)
     return cells_widget(app, answer_cells(question, answer, pitch=pitch), size=size, text_role=text_role,
-                        bold=bold, **style)
+                        bold=bold, reserved_width=reserved_width, **style)
 
 
 def entered_answer_row(u, text, *, text_role):

@@ -1485,15 +1485,20 @@ class LearningStore:
 
         probe_rules.reduced_result: the lesson is still probing and another
         ability of it than the question's own has a probe open or one that can
-        be opened now, whether or not the question is itself a probe.
+        be opened now, whether or not the question is itself a probe. Never
+        withholds explanation once this unit is repeating after Again/Hard or
+        has already been reviewed twice (prevents probe-reduced loop lock).
         """
         from .learning_probe import LessonView, next_probe_available
         from .probe_rules import reduced_result
         from .course_planning import known_ids
         from .answer_input import system_japanese_enabled
-        unit = self._db.execute("""SELECT u.* FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
+        unit = self._db.execute("""SELECT u.*,
+            EXISTS(SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id
+                   AND e.role='primary' AND e.rating IN (1, 2)) AS struggled
+            FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
             WHERE q.question_id=?""", (question_id,)).fetchone()
-        if unit is None:
+        if unit is None or unit["review_count"] >= 2 or (unit["review_count"] >= 1 and unit["struggled"]):
             return False
         view = LessonView(self, unit["content_id"])
         if not view.probing or view.track != "word":
@@ -3439,7 +3444,16 @@ class LearningStore:
                 probe_due_at_utc=?,last_unassisted_success_at_utc=CASE WHEN ? THEN ? ELSE last_unassisted_success_at_utc END
                 WHERE unit_id=?""", (_dump(after), updated.due.isoformat(), probe,
                 int(free and rating > 1 and not answer["assisted"]), submitted_at.isoformat(), unit["unit_id"]))
-            _teaching.update(self._db, self.ability_instruction_row(unit['content_id'], unit['ability']), stage='done')
+            scope_row = self.ability_instruction_row(unit["content_id"], unit["ability"])
+            scope_fields = {"stage": "done"}
+            if rating == 1:
+                from .learning_probe import LessonView
+                if LessonView(self, unit["content_id"]).probing:
+                    cp = _load(scope_row["checkpoint_json"])
+                    if not cp.get("instruction_exposed_at_utc"):
+                        cp["instruction_exposed_at_utc"] = now.isoformat()
+                        scope_fields["checkpoint_json"] = _dump(cp)
+            _teaching.update(self._db, scope_row, **scope_fields)
         result = {"question_id": question_id, "unit_id": unit["unit_id"], "target_id": unit["content_id"],
             "ability": unit["ability"], "scheduled": scheduled, "rating": rating,
             "due_at_utc": after["due"] if after else None,

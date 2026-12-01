@@ -715,7 +715,12 @@ def _display_prompt_audio_text(question):
             or question.get("has_gap") is True or question.get("tests_reading") is True
             or question.get("tests_pitch") is True):
         return None
-    return question["prompt"]
+    prompt = question["prompt"]
+    from .answer_speech import extract_quoted_japanese, is_chinese_narrative
+    if is_chinese_narrative(prompt):
+        quoted = extract_quoted_japanese(prompt)
+        return quoted or None
+    return prompt
 
 
 def _aligned_segments(question, support):
@@ -1094,7 +1099,8 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
     gap answers are read in their completed Japanese context so particles such as は/へ are not
     pronounced as isolated kana names. ``lookup_item(target_id)`` supplies a word lesson's reading.
     """
-    from .answer_speech import clean_utterance, completed_cloze_utterance, pronunciation_utterance
+    from .answer_speech import (clean_utterance, completed_cloze_utterance, extract_quoted_japanese,
+                                is_chinese_narrative, pronunciation_utterance)
     from .learning_questions import LISTENING_KINDS, PRONUNCIATION_KINDS, READING_CHOICE_KIND
     from .multi_cloze import is_cloze_question
     from .pitch_practice import is_pitch_question
@@ -1142,5 +1148,7 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
                 return clean_utterance(item["reading"])
         return ""
     if public_text and not _ANSWER_GAP.search(public_text):
+        if is_chinese_narrative(public_text):
+            return extract_quoted_japanese(public_text)
         return clean_utterance(re.sub(r"／| / ", "、", public_text))
     return ""

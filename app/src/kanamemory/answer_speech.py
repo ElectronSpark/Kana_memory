@@ -15,7 +15,11 @@ from .multi_cloze import answer_label, is_cloze_question, specification
 
 _KANA = r"ぁ-ゖァ-ヺーゝゞヽヾ"
 _HAN = r"\u3400-\u4dbf\u4e00-\u9fff々〆"
-_PUNCTUATION = "。、，,.！？!?「」『』・… 　"
+_PUNCTUATION = "。、,.！？!?「」『』・… 　"
+_CHINESE_PUNCT = re.compile(r"[，；“”‘’]")
+_QUOTED_EXPR = re.compile(r"「([^「」]+)」|『([^『』]+)』")
+_ANY_KANA = re.compile(rf"[{_KANA}]")
+_ANY_HAN = re.compile(rf"[{_HAN}]")
 _GAP = re.compile(r"（\s*）|\(\s*\)|_{2,}|＿{2,}|（[①-⑥1-6]）|［[1-6]］")
 _ACCENT = re.compile(r"\[[0-9０-９]+\]|［[0-9０-９]+］|[⓪①-⑳]")
 _RUBY_WORD = re.compile(rf"([{_HAN}]+[{_KANA}]*)[（(]([{_KANA}]+)[）)]\Z")
@@ -28,6 +32,42 @@ _SPEAKER_INLINE = re.compile(r"(?<=[。！？!?])[ \t　]*[A-ZＡ-Ｚ][：:][ \t
 _KANA_UTTERANCE = re.compile(rf"[{_KANA}{re.escape(_PUNCTUATION)}]+\Z")
 
 
+def is_chinese_narrative(value: str) -> bool:
+    """True when ``value`` is Chinese prose (optionally quoting a Japanese expression in 「...」).
+
+    Guards Japanese TTS against Chinese scenario prompts such as:
+    ``谈完事情准备起身离开老师的办公室，出门告别时对老师说「失礼ですが」。``
+    Pure Japanese sentences (even with long kanji compounds like 毎日二時間勉強します) contain
+    kana outside quotes, and short pure-kanji words/dialogues (三百, 先生、乾杯！) carry either
+    fewer than 6 Hanzi or the Japanese enumeration comma ``、``.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if _CHINESE_PUNCT.search(value):
+        return True
+    outside = _QUOTED_EXPR.sub("", value)
+    outside = _SPEAKER.sub("", outside)
+    outside = _SPEAKER_INLINE.sub(" ", outside)
+    return not _ANY_KANA.search(outside) and "、" not in outside and len(_ANY_HAN.findall(outside)) >= 6
+
+
+def extract_quoted_japanese(value: str) -> str:
+    """Extract spoken Japanese phrase(s) inside 「...」/『...』 from a Chinese scenario prompt."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    parts = []
+    for match in _QUOTED_EXPR.finditer(value):
+        inner = (match.group(1) or match.group(2) or "").strip()
+        if not inner or _CHINESE_PUNCT.search(inner):
+            continue
+        if not _ANY_KANA.search(inner) and len(_ANY_HAN.findall(inner)) > 3:
+            continue
+        cleaned = clean_utterance(inner)
+        if cleaned:
+            parts.append(cleaned)
+    return "、".join(dict.fromkeys(parts))
+
+
 def clean_utterance(value: str) -> str:
     """Remove known display marks, or stay silent on unresolved notation.
 
@@ -37,6 +77,8 @@ def clean_utterance(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
     value = normalize("NFC", value).strip()
+    if is_chinese_narrative(value):
+        return ""
     # A short dialogue is read line after line without its speaker labels.
     value = _SPEAKER.sub("", value)
     value = _SPEAKER_INLINE.sub(" ", value)

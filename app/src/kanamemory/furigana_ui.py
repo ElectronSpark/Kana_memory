@@ -90,13 +90,15 @@ def _prompt_lines(segments, available, size, scale):
     return lines
 
 
-def furigana_block(app, segments, *, size=20, available_width=None, text_role="study", margin_bottom=8,
-                   bold=False, **style):
+def furigana_block(app, segments, *, size=20, available_width=None, reserved_width=0, text_role="study",
+                   margin_bottom=8, bold=False, **style):
     """(widget, lines, available width, font scale): word cells with their kana above, wrapped natively.
 
     segments: [{"surface", "reading"?, "accent_number"?}]. The one cell renderer of the question prompt
     and of a result's answer; plain Toga labels, both backends. A width that cannot be read falls back
-    to a phone's. bold: the surfaces are bold (an emphasised answer); the kana above stay regular.
+    to a phone's. reserved_width: horizontal space taken by a sibling control in the same row (such as
+    the result-page speaker button) so wrapped furigana lines never push that control off screen.
+    bold: the surfaces are bold (an emphasised answer); the kana above stay regular.
     """
     from .ui_components import label, col, row, INK, MUTED
     from .text_layout import font_scale
@@ -114,6 +116,13 @@ def furigana_block(app, segments, *, size=20, available_width=None, text_role="s
             available_width = 328
     if not isfinite(available_width) or available_width < 1:
         available_width = 328
+    if reserved_width:
+        try:
+            reserved = float(reserved_width)
+        except (TypeError, ValueError):
+            reserved = 0
+        if isfinite(reserved) and reserved > 0:
+            available_width = max(1, available_width - reserved)
     lines = _prompt_lines(segments, available_width, size, scale)
     rows = []
     for line in lines:
@@ -147,7 +156,8 @@ def cell_segment(cell):
     return segment
 
 
-def cells_widget(app, cells, *, size=20, text_role="study", bold=False, available_width=None, **style):
+def cells_widget(app, cells, *, size=20, text_role="study", bold=False, available_width=None,
+                 reserved_width=0, **style):
     """[(surface, kana or "")] or [(surface, kana, pitch)] drawn as furigana_block; without any kana or
     pitch, one label as before.
 
@@ -163,7 +173,8 @@ def cells_widget(app, cells, *, size=20, text_role="study", bold=False, availabl
     else:
         margin_bottom = style.pop("margin_bottom", 8)
         widget, _, _, _ = furigana_block(app, [cell_segment(cell) for cell in cells],
-                                         size=size, available_width=available_width, text_role=text_role,
+                                         size=size, available_width=available_width,
+                                         reserved_width=reserved_width, text_role=text_role,
                                          margin_bottom=margin_bottom, bold=bold, **style)
     widget._answer_cells = cells
     return widget

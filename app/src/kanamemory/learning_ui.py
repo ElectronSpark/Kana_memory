@@ -1408,6 +1408,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     self.finish_learning_guide(expected_question=expected), primary=True))
         else:
             answer = answer_furigana_block(self, guide, size=14, bold=True, flex=1 if speaker else 0,
+                reserved_width=60 if speaker else 0,
                 text_role=learning_text_role(guide, "answer"))
             # J6 R7: a choice guide shows the learner's own pick as the formal result page does (我的回答：).
             mine = []
@@ -1886,6 +1887,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if model.answer_kind == ANSWER_PITCH:
             return answer_diagram(self, q, reveal=True)
         return answer_furigana_block(self, q, size=20, flex=1 if speaker else 0,
+                                     reserved_width=60 if speaker else 0,
                                      text_role=learning_text_role(q, "answer"))
 
     def _learning_near_miss_block(self, model):
