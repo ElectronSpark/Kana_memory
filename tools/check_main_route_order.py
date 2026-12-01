@@ -17,32 +17,42 @@ other non-word lessons (reading rules).
 The question floor: for every lesson of the beginning, every ability and every
 choice key (the abilities over the kinds switched on by default), the gated
 questions at its place in the route built with the order are compared with
-those at its place in the route built without it (route_mix readiness, as the
-mix counts them). Fewer than min(count without the order, floor) is an error
-(floor: MixParams.floor, choice_floor for a choice key); the report names the
-requirements that block the most questions (the lessons to bring forward).
+those at its place in the route built without it (or with --baseline-order
+FILE, against that previous MAIN_ROUTE_ORDER). Fewer than min(baseline count,
+floor) is an error (floor: MixParams.floor, choice_floor for a choice key);
+for a lesson not present in --baseline-order (a new lesson), the absolute
+floor applies (every expected ability needs at least floor gated questions,
+even if its count without the order was 0). With --min-first-contact N, every
+lesson of the beginning must also reach N total gated questions across
+abilities (absolute for new lessons or without a baseline; min(baseline total,
+N) for lessons already in --baseline-order). The report names the requirements
+that block the most questions (the lessons to bring forward).
 --readiness-report FILE writes every row as a TSV.
 
 Runs: the longest run of word lessons and of other lessons in the beginning (in
 lessons and sections); a warning when the word run exceeds 2 x
 MixParams.word_target or the other run 4 x MixParams.nonword_target (the mix
-never breaks up the given beginning). --strict makes warnings fail, and it also
+never breaks up the given beginning). --word-run-limit N overrides the
+beginning's word-run cap and fails directly when a run exceeds N consecutive
+word lessons (e.g. 12 for Month 1). --strict makes warnings fail, and it also
 computes the route_mix plan of the route built with the order (mix_route: the
 readiness of the installed templates and question dependencies, as the app and
 tests/test_route_mix_core_content.py compute it) and fails when a mixable stage
-of the mixed route has a run of WORD_RUN_LIMIT (100) or more consecutive word
-lessons, naming its length and its first and last lesson (mixed_word_runs, the
-measure that test asserts). For an order that is not installed this is exact as
-long as the templates and question_dependencies it is installed with are the
-installed ones: the order changes only the tree; content landing with it changes
-the readiness too, so check it on the tree that holds that content.
+of the mixed route has a run of --mixed-word-run-limit (default WORD_RUN_LIMIT
+= 100) or more consecutive word lessons, naming its length and its first and
+last lesson (mixed_word_runs, the measure that test asserts). For an order
+that is not installed this is exact as long as the templates and
+question_dependencies it is installed with are the installed ones: the order
+changes only the tree; content landing with it changes the readiness too, so
+check it on the tree that holds that content.
 
 The order is read from, in this priority: --order FILE (a .tsv: its ``id``
-column as a flat list; a .json: either form), --namespace FILE (an authored
-study_path_catalog namespace document, e.g.
-data/content_packs/full/teaching/study_path_catalog.json), else the installed
-study_path_catalog namespace. Exit status 1 when there is an error, 0 otherwise
-(notes, such as a lesson of the sounds stage keeping its place, do not fail).
+column as a flat list; a .json: either form, or a study_path_catalog namespace
+document), --namespace FILE (an authored study_path_catalog namespace document,
+e.g. data/content_packs/full/teaching/study_path_catalog.json), else the
+installed study_path_catalog namespace. Exit status 1 when there is an error,
+0 otherwise (notes, such as a lesson of the sounds stage keeping its place,
+do not fail).
 """
 from __future__ import annotations
 
@@ -69,7 +79,11 @@ def read_order(order_file=None, namespace_file=None):
         if path.suffix.lower() == ".tsv":
             with path.open(encoding="utf-8", newline="") as handle:
                 return [row.get("id", "") for row in csv.DictReader(handle, delimiter="\t")]
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("payload"), dict):
+            from kanamemory.content_pack import decode_value
+            return decode_value(data["payload"]).get(ORDER_KEY)
+        return data
     if namespace_file is not None:
         from kanamemory.content_pack import decode_value
         document = json.loads(Path(namespace_file).read_text(encoding="utf-8"))
@@ -85,11 +99,12 @@ def default_params():
     return MixParams(kinds=switched_kinds(questions.stored_enabled_kinds({})))
 
 
-def given_routes(value, items, kana=()):
-    """(route built with the order, route built without it) of the catalogue ``items``."""
+def given_routes(value, items, kana=(), baseline_order=None):
+    """(route built with the order, route built with baseline_order or without an order)."""
     from kanamemory.study_path_catalog import build_study_path
+    baseline = [] if baseline_order is None else baseline_order
     return (build_study_path(kana, items, main_route_order=value),
-            build_study_path(kana, items, main_route_order=[]))
+            build_study_path(kana, items, main_route_order=baseline))
 
 
 def _flat(tree):
@@ -135,39 +150,108 @@ def blocking_requirements(templates, known, limit=None) -> tuple:
 
 @dataclass(frozen=True)
 class FloorRow:
-    """One (lesson, key) of the beginning: gated questions without and with the order, the
-    requirement (min(without, floor)) and the unmet requirement ids that block the most questions
-    at the lesson's place with the order ((id, questions blocked), most first)."""
+    """One (lesson, key) of the beginning: gated questions without/in baseline and with the order, the
+    requirement (min(baseline, floor), or absolute floor for a new lesson absent from baseline_ids) and
+    the unmet requirement ids that block the most questions at the lesson's place with the order
+    ((id, questions blocked), most first)."""
     lesson: str
     key: str
     without: int
     with_order: int
     required: int
     blockers: tuple
+    new_lesson: bool = False
 
     @property
     def short(self) -> bool:
         return self.with_order < self.required
 
 
-def floor_rows(with_tree, without_tree, readiness, params) -> list:
+@dataclass(frozen=True)
+class FirstContactRow:
+    """Total first-contact gated questions across non-choice abilities for one lesson of the beginning."""
+    lesson: str
+    baseline: int
+    with_order: int
+    required: int
+    blockers: tuple
+    new_lesson: bool = False
+
+    @property
+    def short(self) -> bool:
+        return self.with_order < self.required
+
+
+def _expected_new_abilities(item, readiness) -> tuple:
+    """Non-sound abilities expected for a new lesson so 0-template / all-OOV abilities are still checked."""
+    if not item or item.get("domain") == "pronunciation":
+        return ()
+    abilities = item.get("abilities")
+    if not isinstance(abilities, list) or not abilities:
+        return ()
+    cid = item.get("id")
+    existing = set(readiness.abilities(cid)) if cid in readiness else set()
+    if item.get("family") == "word":
+        # Words' listening ability is normally covered by generated vocab_audio_word (excluded from Readiness).
+        return tuple(ab for ab in abilities if isinstance(ab, str) and (ab != "listening" or ab in existing))
+    return tuple(ab for ab in abilities if isinstance(ab, str))
+
+
+def floor_rows(with_tree, without_tree, readiness, params, *, baseline_ids=None, items_by_id=None) -> list:
     """FloorRow of every lesson of the given beginning (route order) and every key the readiness
-    table has for it (abilities and choice keys)."""
+    table has for it (abilities and choice keys). When ``baseline_ids`` is given, lessons absent from
+    it are treated as new lessons and held to the absolute ``key_floor`` (including expected abilities
+    whose templates are all OOV / missing from readiness)."""
     new, old = route_positions(with_tree), route_positions(without_tree)
     rows = []
     for section in given_sections(with_tree):
         for entry in section["entries"]:
             cid = entry["id"]
-            if cid not in readiness:
+            is_new = baseline_ids is not None and cid not in baseline_ids
+            expected = (_expected_new_abilities(items_by_id.get(cid), readiness)
+                        if is_new and items_by_id else ())
+            if cid not in readiness and not expected:
                 continue
             here, there = new[cid], old.get(cid, new[cid])
             known = lambda r, at=here: new.get(r, at) < at  # noqa: E731
-            now = counts_before(readiness, cid, new, here)
-            then = counts_before(readiness, cid, old, there)
-            for key in sorted(set(now) | set(then)):
-                top = blocking_requirements(readiness.abilities(cid).get(key, ()), known, _BLOCKERS)
-                rows.append(FloorRow(cid, key, then.get(key, 0), now.get(key, 0),
-                                     required_count(key, then.get(key, 0), params), top))
+            now = counts_before(readiness, cid, new, here) if cid in readiness else {}
+            then = counts_before(readiness, cid, old, there) if cid in readiness else {}
+            keys = set(now) | set(then) | set(expected)
+            for key in sorted(keys):
+                req = key_floor(key, params) if is_new else required_count(key, then.get(key, 0), params)
+                templates = readiness.abilities(cid).get(key, ()) if cid in readiness else ()
+                top = blocking_requirements(templates, known, _BLOCKERS)
+                rows.append(FloorRow(cid, key, then.get(key, 0), now.get(key, 0), req, top, new_lesson=is_new))
+    return rows
+
+
+def first_contact_rows(with_tree, without_tree, readiness, min_first_contact, *,
+                       baseline_ids=None, items_by_id=None) -> list:
+    """FirstContactRow of every lesson of the given beginning against a minimum total first-contact count
+    across non-choice abilities. New lessons (or all lessons without ``baseline_ids``) require the full
+    ``min_first_contact``; existing baseline lessons require ``min(baseline_total, min_first_contact)``."""
+    from kanamemory.route_mix.readiness import is_choice_key
+    new, old = route_positions(with_tree), route_positions(without_tree)
+    rows = []
+    for section in given_sections(with_tree):
+        for entry in section["entries"]:
+            cid = entry["id"]
+            is_new = baseline_ids is not None and cid not in baseline_ids
+            expected = (_expected_new_abilities(items_by_id.get(cid), readiness)
+                        if is_new and items_by_id else ())
+            if cid not in readiness and not expected:
+                continue
+            here, there = new[cid], old.get(cid, new[cid])
+            known = lambda r, at=here: new.get(r, at) < at  # noqa: E731
+            now_counts = counts_before(readiness, cid, new, here) if cid in readiness else {}
+            then_counts = counts_before(readiness, cid, old, there) if cid in readiness else {}
+            now_total = sum(v for k, v in now_counts.items() if not is_choice_key(k))
+            then_total = sum(v for k, v in then_counts.items() if not is_choice_key(k))
+            req = min_first_contact if (baseline_ids is None or is_new) else min(then_total, min_first_contact)
+            all_templates = [row for k, rows_k in (readiness.abilities(cid).items() if cid in readiness else ())
+                             if not is_choice_key(k) for row in rows_k]
+            top = blocking_requirements(all_templates, known, _BLOCKERS)
+            rows.append(FirstContactRow(cid, then_total, now_total, req, top, new_lesson=is_new))
     return rows
 
 
@@ -182,6 +266,20 @@ def beginning_runs(with_tree) -> dict:
             len(section["entries"]), 1)
         family = kind
         best[kind] = max(best[kind], current)
+    return best
+
+
+def beginning_word_run(with_tree) -> WordRun:
+    """The longest run of consecutive word lessons in the given beginning, with its first and last lesson."""
+    best, length, first = WordRun("beginning", 0, None, None), 0, None
+    for section in given_sections(with_tree):
+        for entry in section["entries"]:
+            if entry.get("family") == "word":
+                length, first = length + 1, first if length else entry["id"]
+                if length > best.length:
+                    best = WordRun("beginning", length, first, entry["id"])
+            else:
+                length = 0
     return best
 
 
@@ -279,16 +377,19 @@ class Evaluation:
     (FloorRow, route order; empty without listed ids), the beginning's runs (beginning_runs; None
     without listed ids), the params used and, when asked for (mix=True), the longest word run of every mixable
     stage of the route mixed with the order (mixed_word_runs; () when the plan does not apply, None when not
-    computed)."""
+    computed). Optional fields carry total first-contact rows (when min_first_contact is set) and the
+    beginning's longest word run span."""
     problems: dict
     rows: tuple
     runs: dict | None
     params: object
     mixed_runs: tuple | None = None
+    first_contact: tuple = ()
+    beginning_word_span: WordRun | None = None
 
 
 def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None,
-             params=None, mix=False) -> Evaluation:
+             params=None, mix=False, baseline_order=None, min_first_contact: int | None = None) -> Evaluation:
     """The findings of ``check`` (``value`` not None; arguments as there), unformatted. mix: also compute the
     route_mix plan of the route built with the order (mix_route; with a given ``readiness`` that table is the
     plan's too) and its longest word runs."""
@@ -306,32 +407,46 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
     params = default_params() if params is None else params
     if not given.order_ids(value):
         return Evaluation(problems, (), None, params)
-    with_tree, without_tree = given_routes(value, items, kana)
+    with_tree, without_tree = given_routes(value, items, kana, baseline_order=baseline_order)
     given_readiness = readiness
     if readiness is None:
         readiness = read_given_readiness(with_tree, items, params)
-    rows = tuple(floor_rows(with_tree, without_tree, readiness, params))
+    baseline_ids = set(given.order_ids(baseline_order)) if baseline_order is not None else None
+    items_by_id = {item["id"]: item for item in items}
+    rows = tuple(floor_rows(with_tree, without_tree, readiness, params,
+                            baseline_ids=baseline_ids, items_by_id=items_by_id))
+    fc_rows = (tuple(first_contact_rows(with_tree, without_tree, readiness, min_first_contact,
+                                        baseline_ids=baseline_ids, items_by_id=items_by_id))
+               if min_first_contact is not None else ())
     mixed_runs = None
     if mix:
         mixed, mixable = mix_route(with_tree, items, params, library_of, given_readiness)
         mixed_runs = () if mixed is None else mixed_word_runs(mixed, mixable)
-    return Evaluation(problems, rows, beginning_runs(with_tree), params, mixed_runs)
+    return Evaluation(problems, rows, beginning_runs(with_tree), params, mixed_runs,
+                      first_contact=fc_rows, beginning_word_span=beginning_word_run(with_tree))
 
 
 def check(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None, params=None,
-          strict=False, report=None):
+          strict=False, report=None, baseline_order=None, min_first_contact: int | None = None,
+          word_run_limit: int | None = None, mixed_word_run_limit: int | None = None):
     """(error count, report lines) of an order over the catalogue (default: the installed one).
 
     kana: the kana rows of the routes (default: the installed ones with the installed catalogue, none
     with ``items``); readiness: route_mix Readiness of the beginning's lessons (default: read with the
     app's adapter); library_of: content id -> extension library or None (default: the installed
     catalogue's providers); params: MixParams (default: a learner with the default switches); strict:
-    warnings count as errors; report: a path for the TSV of every floor row."""
+    warnings count as errors; report: a path for the TSV of every floor row; baseline_order: previous
+    MAIN_ROUTE_ORDER to compare moves against (lessons absent from it use absolute floors);
+    min_first_contact: minimum total gated questions across abilities per lesson; word_run_limit:
+    maximum consecutive word lessons allowed in the given beginning (fails directly when exceeded);
+    mixed_word_run_limit: maximum consecutive word lessons on mixable stages under --strict (default
+    WORD_RUN_LIMIT)."""
     from kanamemory import main_route_order as given
     from kanamemory.study_path_catalog import STAGES
     if value is None:
         return 0, [f"{given.ORDER_KEY}: absent (the route is built as before)"]
-    found = evaluate(value, items, kana=kana, readiness=readiness, library_of=library_of, params=params, mix=strict)
+    found = evaluate(value, items, kana=kana, readiness=readiness, library_of=library_of, params=params,
+                     mix=strict, baseline_order=baseline_order, min_first_contact=min_first_contact)
     problems, params = found.problems, found.params
     errors = given.problem_count(problems)
     lines = given.describe_problems(problems)
@@ -344,12 +459,37 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
             if row.short:
                 errors += 1
                 blockers = ", ".join(f"{r} ({n})" for r, n in row.blockers) or "nothing on the route"
-                lines.append(f"{row.lesson}: {row.with_order} gated {row.key} questions at its place, "
-                             f"{row.without} without the order, needs {row.required}; blocked most by {blockers}")
+                if baseline_order is None:
+                    ref = f", {row.without} without the order, needs {row.required}"
+                elif row.new_lesson:
+                    ref = f" (new lesson, needs {row.required})"
+                else:
+                    ref = f", {row.without} in baseline, needs {row.required}"
+                lines.append(f"{row.lesson}: {row.with_order} gated {row.key} questions at its place"
+                             f"{ref}; blocked most by {blockers}")
+        for row in found.first_contact:
+            if row.short:
+                errors += 1
+                blockers = ", ".join(f"{r} ({n})" for r, n in row.blockers) or "nothing on the route"
+                if baseline_order is None:
+                    ref = f" (needs {row.required})"
+                elif row.new_lesson:
+                    ref = f" (new lesson, needs {row.required})"
+                else:
+                    ref = f" ({row.baseline} in baseline, needs {row.required})"
+                lines.append(f"{row.lesson}: {row.with_order} gated first-contact questions total at its place"
+                             f"{ref}; blocked most by {blockers}")
         (words, word_sections), (others, other_sections) = found.runs["word"], found.runs["other"]
         lines.append(f"longest runs in the beginning: {words} word lessons ({word_sections} sections), "
                      f"{others} other lessons ({other_sections} sections)")
-        if words > 2 * params.word_target:
+        if word_run_limit is not None:
+            if words > word_run_limit:
+                errors += 1
+                span = found.beginning_word_span
+                where = f", from {span.first} to {span.last}" if span and span.first and span.last else ""
+                lines.append(f"error: a run of {words} word lessons in the beginning{where} "
+                             f"(limit {word_run_limit})")
+        elif words > 2 * params.word_target:
             warnings += 1
             lines.append(f"warning: a run of {words} word lessons, more than 2 x {params.word_target} "
                          "(the mix never breaks up the beginning)")
@@ -357,6 +497,7 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
             warnings += 1
             lines.append(f"warning: a run of {others} other lessons, more than 4 x {params.nonword_target} "
                          "(the mix never breaks up the beginning)")
+    mixed_limit = WORD_RUN_LIMIT if mixed_word_run_limit is None else mixed_word_run_limit
     if found.mixed_runs == ():
         errors += 1
         lines.append("the route_mix plan does not apply to the route built with this order: the longest word run "
@@ -364,12 +505,12 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
     elif found.mixed_runs:
         longest = max(found.mixed_runs, key=lambda run: (run.length, -found.mixed_runs.index(run)))
         lines.append(f"longest run of word lessons on the mixed route: {longest.length} (stage {longest.stage_id}, "
-                     f"{longest.first} … {longest.last}; limit {WORD_RUN_LIMIT})")
+                     f"{longest.first} … {longest.last}; limit {mixed_limit})")
         for run in found.mixed_runs:
-            if run.length >= WORD_RUN_LIMIT:
+            if run.length >= mixed_limit:
                 errors += 1
                 lines.append(f"error: stage {run.stage_id} of the mixed route has a run of {run.length} word lessons, "
-                             f"from {run.first} to {run.last} (must stay under {WORD_RUN_LIMIT})")
+                             f"from {run.first} to {run.last} (must stay under {mixed_limit})")
     if strict:
         errors += warnings
     form = "units" if given.is_structured(value) else "a flat list"
@@ -381,12 +522,28 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--order", type=Path, help="a .tsv with an id column or a .json list")
+    parser.add_argument("--order", type=Path, help="a .tsv with an id column or a .json list/namespace")
     parser.add_argument("--namespace", type=Path, help="an authored study_path_catalog namespace document")
+    parser.add_argument("--baseline-order", type=Path,
+                        help="previous MAIN_ROUTE_ORDER (.tsv, .json, or study_path_catalog.json) to compare "
+                             "against; lessons absent from it use absolute floors")
+    parser.add_argument("--min-first-contact", type=int, default=None, metavar="N",
+                        help="minimum total gated first-contact questions across abilities per lesson "
+                             "(e.g. 5 for content rule R-C5)")
+    parser.add_argument("--word-run-limit", type=int, default=None, metavar="N",
+                        help="maximum consecutive word lessons allowed in the given beginning "
+                             "(e.g. 12 for Month 1; fails directly when exceeded)")
+    parser.add_argument("--mixed-word-run-limit", type=int, default=None, metavar="N",
+                        help=f"maximum consecutive word lessons on mixable stages under --strict "
+                             f"(default {WORD_RUN_LIMIT})")
     parser.add_argument("--readiness-report", type=Path, help="write every (lesson, key) floor row as a TSV")
     parser.add_argument("--strict", action="store_true", help="warnings (long runs) fail too")
     args = parser.parse_args(argv)
-    errors, lines = check(read_order(args.order, args.namespace), strict=args.strict, report=args.readiness_report)
+    baseline = read_order(args.baseline_order) if args.baseline_order is not None else None
+    errors, lines = check(read_order(args.order, args.namespace), strict=args.strict,
+                          report=args.readiness_report, baseline_order=baseline,
+                          min_first_contact=args.min_first_contact, word_run_limit=args.word_run_limit,
+                          mixed_word_run_limit=args.mixed_word_run_limit)
     print("\n".join(lines))
     return 1 if errors else 0
 

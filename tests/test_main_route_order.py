@@ -618,3 +618,106 @@ def test_renewing_follows_a_merge_of_other_neighbours():
     same = _tree(("unit:u", [("section:a", ["a"], []), ("section:new", ["c"], [])]))
     assert given.renew_rest_ids(deepcopy(same), _tree(("unit:u", [("section:a", ["a"], []),
                                                                   ("section:bc", ["c"], [])]))) == same
+
+
+# --- A3: --baseline-order, new-lesson absolute floor, --min-first-contact, --word-run-limit ------
+
+def test_baseline_order_catches_retained_drops_and_holds_new_lessons_to_absolute_floor(fixture_rules, tmp_path):
+    from check_main_route_order import check, read_order
+    # Items with explicit abilities so a new lesson whose ability has 0 non-OOV templates is still caught.
+    items = [
+        *catalogue(),
+        {"id": "grammar:expr:new", "title": "服を着る", "family": "grammar", "domain": "expression",
+         "category": "表达", "level": "入门", "depends_on": [], "abilities": ["understanding", "application"]},
+    ]
+    # 水 has 3 meaning templates needing 駅: without any order (main_route_order=[]), 駅 comes AFTER 水
+    # (stage 2 food vs stage 1 places? No, 駅 is stage 1 so let's use 本 (stage 2) which comes before 水 (stage 2):
+    # put 猫 after 水 in default order, so without any order 水 has 0 templates needing 猫!).
+    # Default order: 駅 学校 (places), 本 犬 猫 (things), 水 茶 肉 魚 米 (food).
+    # So 水 needing 米 has 0 gated questions without any order!
+    readiness = Readiness({
+        "word:水": {
+            "meaning": [(sha(1), ["word:米"]), (sha(2), ["word:米"]), (sha(3), ["word:米"])],
+            "on:meaning": [(sha(1), ["word:米"])],
+        },
+        "word:米": {"meaning": [(sha(4), []), (sha(5), []), (sha(6), [])]},
+        # New expression lesson: 2 understanding templates (< floor 3) and 0 application templates (all OOV -> absent).
+        "grammar:expr:new": {
+            "understanding": [(sha(10), []), (sha(11), [])],
+            "on:understanding": [(sha(10), [])],
+        },
+    })
+    baseline = ["word:米", "word:水"]
+    # Without baseline, moving 水 before 米 slips past because without_order count for 水 is 0!
+    assert check(["word:水", "word:米"], items, readiness=readiness, library_of=lambda cid: None,
+                 params=MixParams(floor=3))[0] == 0
+    # With baseline, 水 had 3 meaning + 1 on:meaning in baseline -> dropping to 0 is caught!
+    # And grammar:expr:new is absent from baseline -> held to absolute floor 3 on BOTH understanding (2 < 3)
+    # and application (0 < 3, even though absent from Readiness)!
+    errors, lines = check(["word:水", "word:米", "grammar:expr:new"], items, readiness=readiness,
+                          library_of=lambda cid: None, params=MixParams(floor=3), baseline_order=baseline)
+    text = "\n".join(lines)
+    assert errors == 4
+    assert "word:水: 0 gated meaning questions at its place, 3 in baseline, needs 3; blocked most by word:米 (3)" in text
+    assert "word:水: 0 gated on:meaning questions at its place, 1 in baseline, needs 1; blocked most by word:米 (1)" in text
+    assert "grammar:expr:new: 2 gated understanding questions at its place (new lesson, needs 3)" in text
+    assert "grammar:expr:new: 0 gated application questions at its place (new lesson, needs 3)" in text
+    # read_order(order_file=...) also reads a study_path_catalog namespace document directly (for --baseline-order).
+    ns = tmp_path / "study_path_catalog.json"
+    ns.write_text(json.dumps({"format": "x", "version": 1, "name": "study_path_catalog",
+                              "payload": {given.ORDER_KEY: baseline}}), encoding="utf-8")
+    assert read_order(ns) == baseline
+
+
+def test_min_first_contact_checks_total_across_non_choice_abilities(fixture_rules):
+    from check_main_route_order import check
+    items = catalogue()
+    # word:駅 has 2 meaning + 2 use = 4 total (and on:meaning=2, on:use=2 -> must NOT double-count choice keys!).
+    # word:学校 has 3 meaning + 3 use = 6 total.
+    readiness = Readiness({
+        "word:駅": {
+            "meaning": [(sha(1), []), (sha(2), [])],
+            "on:meaning": [(sha(1), []), (sha(2), [])],
+            "use": [(sha(3), []), (sha(4), [])],
+            "on:use": [(sha(3), []), (sha(4), [])],
+        },
+        "word:学校": {
+            "meaning": [(sha(5), []), (sha(6), []), (sha(7), [])],
+            "use": [(sha(8), []), (sha(9), []), (sha(10), [])],
+        },
+    })
+    # Without baseline: min_first_contact=5 flags word:駅 (4 < 5), passes word:学校 (6 >= 5).
+    errors, lines = check(["word:駅", "word:学校"], items, readiness=readiness, library_of=lambda cid: None,
+                          params=MixParams(floor=2), min_first_contact=5)
+    assert errors == 1
+    assert any("word:駅: 4 gated first-contact questions total at its place (needs 5)" in line for line in lines)
+    # With baseline containing word:駅 (already 4) and NOT containing word:学校 (6 >= 5):
+    # word:駅 keeps its baseline floor min(4, 5) = 4, while a new lesson with 4 fails < 5.
+    errors, lines = check(["word:駅", "word:学校"], items, readiness=readiness, library_of=lambda cid: None,
+                          params=MixParams(floor=2), baseline_order=["word:駅"], min_first_contact=5)
+    assert errors == 0
+    errors, lines = check(["word:学校", "word:駅"], items, readiness=readiness, library_of=lambda cid: None,
+                          params=MixParams(floor=2), baseline_order=["word:学校"], min_first_contact=5)
+    assert errors == 1
+    assert any("word:駅: 4 gated first-contact questions total at its place (new lesson, needs 5)" in line
+               for line in lines)
+
+
+def test_word_run_limit_governs_beginning_independently_of_mixed_route_limit(fixture_rules):
+    from check_main_route_order import check
+    items = catalogue()
+    order = ["word:駅", "word:学校", "word:本", "word:犬", "word:猫"]  # 5 consecutive words
+    opts = dict(readiness=Readiness({}), library_of=lambda cid: None, params=MixParams())
+    # Default MixParams(word_target=12) allows 24 words in the beginning -> 0 errors even in --strict.
+    assert check(order, items, strict=True, **opts)[0] == 0
+    # --word-run-limit 4 fails directly (even without --strict) and names the offending span.
+    errors, lines = check(order, items, word_run_limit=4, **opts)
+    assert errors == 1
+    assert "error: a run of 5 word lessons in the beginning, from word:駅 to word:猫 (limit 4)" in lines
+    # --word-run-limit 5 passes (<= 5 allowed), and --strict keeps mixed-route limit at WORD_RUN_LIMIT (100).
+    assert check(order, items, strict=True, word_run_limit=5, **opts)[0] == 0
+    # --mixed-word-run-limit tightens the mixed-route check under --strict independently.
+    errors, lines = check(["word:駅"], items, strict=True, mixed_word_run_limit=2, **opts)
+    assert errors >= 1
+    assert any("mixed route has a run of" in line and "must stay under 2" in line for line in lines)
+
