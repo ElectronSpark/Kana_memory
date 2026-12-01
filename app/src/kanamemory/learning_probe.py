@@ -53,17 +53,22 @@ class LessonView:
         state = _teaching.read(db, content_id)
         original = _load(row["checkpoint_json"]) if row else {}
         self.batch_route = original.get("intro_route") == "batch_v1"
+        from .read_only_lessons import retired_ability
         self.scopes = {}   # ability -> (scope or None, stage, checkpoint)
         originals = state["original_abilities"] if state else [r[0] for r in db.execute(
             "SELECT ability FROM learning_unit WHERE content_id=? ORDER BY rowid", (content_id,))]
         for ability in originals:
-            self.scopes[ability] = (None, row["stage"], original)
+            if not retired_ability(content_id, ability):
+                self.scopes[ability] = (None, row["stage"], original)
         for ability, value in ((state or {}).get("additions") or {}).items():
-            self.scopes[ability] = (ability, value["stage"], json.loads(value["checkpoint_json"]))
+            if not retired_ability(content_id, ability):
+                self.scopes[ability] = (ability, value["stage"], json.loads(value["checkpoint_json"]))
         self.checkpoints = [original, *(json.loads(value["checkpoint_json"])
-                                        for value in ((state or {}).get("additions") or {}).values())]
+                                        for ability, value in ((state or {}).get("additions") or {}).items()
+                                        if not retired_ability(content_id, ability))]
         self.units = {unit["ability"]: dict(unit) for unit in db.execute(
-            "SELECT * FROM learning_unit WHERE content_id=?", (content_id,))}
+            "SELECT * FROM learning_unit WHERE content_id=?", (content_id,))
+            if not retired_ability(content_id, unit["ability"])}
         latest = db.execute("""SELECT COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc) AS at
             FROM learning_event e JOIN learning_unit u ON u.unit_id=e.unit_id WHERE u.content_id=?
             ORDER BY julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc)) DESC
@@ -393,8 +398,11 @@ def open_scope_in_transaction(learning, content_id, *, instruction_scope, expect
     checkpoint = _load(row["checkpoint_json"]) or {}
     if checkpoint.get("initial_familiarity") or row["stage"] != "intro":
         return {"route": "existing"}
+    from .read_only_lessons import retired_ability
     view = LessonView(learning, content_id)
-    abilities = list(_teaching.abilities(db, row))
+    abilities = [ability for ability in _teaching.abilities(db, row) if not retired_ability(content_id, ability)]
+    if not abilities:
+        return {"route": "existing"}
     from .personal_content_versions import teaching_source, resolve
     source = resolve(learning.store, teaching_source(_load(row["content_json"])))
     track = view.track
@@ -435,10 +443,10 @@ def open_scope_in_transaction(learning, content_id, *, instruction_scope, expect
                         row = learning.instruction_row(content_id, None)
                     _teaching.separate_untouched(db, row, first_ability=ability)
                     row = learning.instruction_row(content_id, None)
-                    if list(_teaching.abilities(db, row)) != [ability]:
+                    if [a for a in _teaching.abilities(db, row) if not retired_ability(content_id, a)] != [ability]:
                         break   # the abilities could not be given their own starts: teach the lesson
                 return start_probe(row, ability, kept, planned)
-            abilities = list(_teaching.abilities(db, row))
+            abilities = [a for a in _teaching.abilities(db, row) if not retired_ability(content_id, a)]
         # Nothing to probe, the explanation was already shown, or its page was just read (N15): the lesson is taught.
         _write_profile(db, row, probe_rules.plain_profile(abilities, now))
         _claim(db, row, now)

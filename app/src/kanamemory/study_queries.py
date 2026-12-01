@@ -134,16 +134,16 @@ class StudyQueries:
             FROM learning_unit u WHERE u.suspended=0 AND u.review_count>0""").fetchall()), exclude)
 
     def pending_course_headers(self, enabled: Iterable[str]) -> list[sqlite3.Row]:
-        """Visible course queue headers; includes retained diagnostic reservations."""
+        """Visible course queue headers; includes retained diagnostic reservations, excludes retired abilities."""
         kinds = tuple(enabled)
         if not kinds:
             return []
         placeholders = ",".join("?" for _ in kinds)
-        return self._connection.execute(f"""SELECT DISTINCT u.content_id,u.ability,c.stage
+        return _listed(self._connection.execute(f"""SELECT DISTINCT u.content_id,u.ability,c.stage
             FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
             JOIN learning_content c ON c.content_id=u.content_id
             WHERE q.status='pending' AND u.suspended=0
-            AND q.kind IN ({placeholders})""", kinds).fetchall()
+            AND q.kind IN ({placeholders})""", kinds).fetchall())
 
     def unqueued_course_ids(self, abilities: Iterable[str]) -> list[sqlite3.Row]:
         """Unsuspended abilities with no pending question of any kind.
@@ -201,8 +201,10 @@ class StudyQueries:
         return self._connection.execute("SELECT COUNT(*) FROM learning_content").fetchone()[0]
 
     def reviewed_course_count(self) -> int:
-        return self._connection.execute(
-            "SELECT COUNT(DISTINCT content_id) FROM learning_unit WHERE review_count>0").fetchone()[0]
+        from .read_only_lessons import retired_ability
+        return len({row[0] for row in self._connection.execute(
+            "SELECT DISTINCT content_id,ability FROM learning_unit WHERE review_count>0")
+            if not retired_ability(row[0], row[1])})
 
     def course_ids_page(self, limit: int, offset: int) -> tuple[str, ...]:
         """Insertion order, independently of content-id sorting or due dates."""
@@ -237,16 +239,21 @@ class StudyQueries:
             WHERE unit_id=? AND role='primary' ORDER BY rowid DESC LIMIT 1""", (unit_id,)).fetchone()
 
     def learned_members(self) -> frozenset[str]:
-        """The review filter's members with a formally rated state: lesson content ids with a rated unit and kana
-        entry ids ("kana:<id>:<script>") with a reviewed card (design 12 E11: what 加练 may serve)."""
+        """The review filter's members with a formally rated state: lesson content ids with a rated listed unit
+        and kana entry ids ("kana:<id>:<script>") with a reviewed card (design 12 E11: what 加练 may serve)."""
+        from .read_only_lessons import retired_ability
         found = set()
-        for sql, member in (("SELECT DISTINCT content_id FROM learning_unit WHERE review_count>0", lambda row: row[0]),
-                            ("SELECT DISTINCT content_id,script FROM study_card WHERE review_count>0",
-                             lambda row: f"kana:{row[0]}:{row[1]}")):
-            try:
-                found.update(member(row) for row in self._connection.execute(sql))
-            except sqlite3.OperationalError:   # a store without that lane's tables has nothing learned there
-                continue
+        try:
+            found.update(row[0] for row in self._connection.execute(
+                "SELECT DISTINCT content_id,ability FROM learning_unit WHERE review_count>0")
+                if not retired_ability(row[0], row[1]))
+        except sqlite3.OperationalError:
+            pass
+        try:
+            found.update(f"kana:{row[0]}:{row[1]}" for row in self._connection.execute(
+                "SELECT DISTINCT content_id,script FROM study_card WHERE review_count>0"))
+        except sqlite3.OperationalError:
+            pass
         return frozenset(found)
 
     def rated_unit_rows(self) -> Iterator[sqlite3.Row]:
@@ -267,22 +274,46 @@ class StudyQueries:
             "SELECT question_id FROM learning_question WHERE unit_id=? AND status='pending'", (unit_id,)).fetchone()
         return row[0] if row else None
 
-    def diagnostic_scope_rows(self, *, exclude: Iterable[str] = ()) -> list[sqlite3.Row]:
-        """Lessons with an unsuspended ability, in the order they were introduced.
+    def diagnostic_scope_rows(self, *, exclude: Iterable[str] = ()) -> list[dict]:
+        """Lessons with an unsuspended listed ability, in the order they were introduced.
 
-        The abilities are summed per lesson BEFORE the lesson row is joined: grouping the join
-        itself puts every lesson's whole content_json into SQLite's sorter once per ability, and a
-        few large lessons then need a temp file ("disk I/O error" on Android, native8).
+        The abilities are aggregated per lesson in Python before joining content metadata:
+        grouping the join in SQL puts every lesson's whole content_json into SQLite's sorter
+        once per ability (which hit temp-file limits on Android, native8), and Python-side
+        filtering excludes abilities retired by a content update (J6 R4).
         """
-        return _without(self._connection.execute("""SELECT c.content_id,c.family,
-            json_extract(c.content_json,'$.title') AS title,
-            json_extract(c.content_json,'$.domain') AS domain,
-            u.reviews,u.stability
-            FROM learning_content c JOIN (
-                SELECT content_id,SUM(review_count) AS reviews,
-                COALESCE(AVG(json_extract(scheduler_state_json,'$.stability')),0) AS stability
-                FROM learning_unit WHERE suspended=0 GROUP BY content_id) u ON u.content_id=c.content_id
-            ORDER BY c.introduced_at_utc,c.content_id""").fetchall(), exclude)
+        from .read_only_lessons import retired_ability
+        excluded = frozenset(exclude)
+        stats: dict[str, list] = {}
+        for cid, ability, review_count, stability in self._connection.execute("""SELECT content_id,ability,
+                review_count,json_extract(scheduler_state_json,'$.stability')
+                FROM learning_unit WHERE suspended=0"""):
+            if cid in excluded or retired_ability(cid, ability):
+                continue
+            acc = stats.setdefault(cid, [0, 0.0, 0])
+            acc[0] += int(review_count or 0)
+            if stability is not None:
+                acc[1] += float(stability)
+                acc[2] += 1
+        if not stats:
+            return []
+        result = []
+        for row in self._connection.execute("""SELECT content_id,family,
+                json_extract(content_json,'$.title') AS title,
+                json_extract(content_json,'$.domain') AS domain
+                FROM learning_content ORDER BY introduced_at_utc,content_id"""):
+            acc = stats.get(row["content_id"])
+            if acc is None:
+                continue
+            result.append({
+                "content_id": row["content_id"],
+                "family": row["family"],
+                "title": row["title"],
+                "domain": row["domain"],
+                "reviews": acc[0],
+                "stability": (acc[1] / acc[2]) if acc[2] else 0,
+            })
+        return result
 
     def recent_evidence_rows(self) -> list[sqlite3.Row]:
         """Bounded raw 64-row tail; callers keep eligibility/retraction policy."""
@@ -422,10 +453,16 @@ class StudyQueries:
                                         (identities[0],)).fetchone() if identities else None
 
     def first_pending_course(self, enabled) -> sqlite3.Row | None:
-        return self._connection.execute("""SELECT u.content_id FROM learning_question q
+        from .read_only_lessons import retired_ability
+        kinds = tuple(enabled)
+        if not kinds:
+            return None
+        for row in self._connection.execute("""SELECT u.content_id,u.ability FROM learning_question q
         JOIN learning_unit u USING(unit_id) WHERE q.status='pending' AND u.suspended=0
-        AND q.kind IN (""" + ",".join("?" for _ in enabled) + ") ORDER BY q.created_at_utc,q.rowid LIMIT 1",
-        enabled).fetchone()
+        AND q.kind IN (""" + ",".join("?" for _ in kinds) + ") ORDER BY q.created_at_utc,q.rowid", kinds):
+            if not retired_ability(row["content_id"], row["ability"]):
+                return row
+        return None
 
     def review_counts_between(self, course: bool, start: str, end: str, now: datetime) -> Iterator[sqlite3.Row]:
         table, identity = ("learning_event", "unit_id") if course else ("review_event", "card_id")

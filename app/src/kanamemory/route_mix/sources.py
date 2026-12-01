@@ -184,9 +184,12 @@ def _item_templates(item, varied, provided, providers, identity) -> dict:
         for kind, variants in base.items():
             if isinstance(variants, list):
                 templates[kind] = list(variants)
+    templates = questions._listed_kinds(item, templates)
     binding = _binding(item, varied, identity)
     if binding:
         for kind, additions in (binding.get("templates") or {}).items():
+            if not questions.practice_kind_allowed(item, kind):
+                continue
             if isinstance(additions, list):
                 templates.setdefault(kind, []).extend(additions)
     abilities = item.get("abilities")

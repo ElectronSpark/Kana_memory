@@ -888,7 +888,8 @@ class LearningStore:
             if expected_introduction_id is not None and expected_introduction_id != row["introduction_id"]:
                 raise ValueError("The introduction is no longer current")
             self.require_available(content_id)
-            abilities = set(_teaching.abilities(self._db, row))
+            abilities = {ability for ability in _teaching.abilities(self._db, row)
+                         if not retired_ability(content_id, ability)}
             if set(levels) != abilities:
                 raise ValueError("Choose familiarity separately for every enrolled ability")
             checkpoint = _load(row["checkpoint_json"])
@@ -2978,12 +2979,12 @@ class LearningStore:
         for content_id, ability, is_reserved in self._db.execute("""SELECT u.content_id,u.ability,
                 EXISTS (SELECT 1 FROM app_setting a WHERE a.key='retention_reservation_v1:' || q.unit_id)
                 FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id WHERE q.status='pending'"""):
-            if is_reserved:
+            if retired_ability(content_id, ability):
+                retired += 1   # J6 R4: an ability the lesson no longer lists counts nowhere
+            elif is_reserved:
                 reserved += 1
             elif content_id in library_unavailable:
                 hidden += 1
-            elif retired_ability(content_id, ability):
-                retired += 1   # J6 R4: an ability the lesson no longer lists counts nowhere
         counts["pending"] -= retired
         if reserved: counts['diagnostic'] = reserved
         counts["library_unavailable"] = len(library_unavailable)

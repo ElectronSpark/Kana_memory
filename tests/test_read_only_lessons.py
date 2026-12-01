@@ -399,3 +399,94 @@ def test_the_read_only_pass_reads_one_statement_once_its_candidates_are_known(le
     finally:
         db.set_trace_callback(None)
     assert (cold, warm) == (3, 2)   # key + candidates + the read-only lesson's row; then key + row
+
+
+def test_partial_ability_shrink_filters_route_mix_probe_queries_and_reservations(learning_app, catalogue, monkeypatch):
+    """C1 / land50 hardening: shrinking abilities (e.g. understanding+application -> understanding)
+    is respected by route_mix._item_templates, learning_probe.LessonView/open_scope,
+    set_initial_familiarity, diagnostic reservations in counts(), and StudyQueries helpers."""
+    from kanamemory import learning_questions as lq
+    from kanamemory.learning_probe import LessonView, open_scope_in_transaction
+    from kanamemory.material_review import item_fingerprint
+    from kanamemory.route_mix import sources as mix_sources
+
+    app = learning_app
+    two = lesson(AID, abilities=("understanding", "application"))
+    two["question_templates"]["grammar_cloze"] = [choice("本（　）。", "です", "だ")]
+    catalogue(two)
+    enroll(app, two)
+
+    # Shrink to understanding only while keeping leftover grammar_cloze in both base and varied_practice.
+    one = lesson(AID, abilities=("understanding",))
+    one["question_templates"]["grammar_cloze"] = [choice("本（　）。", "です", "だ")]
+    catalogue(one)
+    varied = {"schema_version": 1, "items": {AID: {
+        "item_fingerprint": item_fingerprint(one), "item_revision": one["revision"],
+        "templates": {"grammar_cloze": LEFTOVER}, "contexts": {},
+    }}}
+    mix_tpls = mix_sources._item_templates(one, varied, {}, (), lambda: item_fingerprint(one))
+    assert set(mix_tpls) == {"grammar_meaning"}
+
+    # LessonView & open_scope_in_transaction ignore retired application.
+    view = LessonView(app.learning_store, AID)
+    assert set(view.units) == {"understanding"}
+    assert set(view.scopes) == {"understanding"}
+    assert set(view.abilities()) == {"understanding"}
+
+    # StudyQueries: pending_course_headers & first_pending_course skip retired application.
+    assert {(r["content_id"], r["ability"]) for r in app.store.queries.pending_course_headers(KINDS)} == {
+        (AID, "understanding")}
+    assert app.store.queries.first_pending_course(("grammar_cloze",)) is None
+    assert app.store.queries.first_pending_course(KINDS)["content_id"] == AID
+
+    # Diagnostic reservation on a retired ability does not inflate counts()['diagnostic'] or pending.
+    app_unit = app.learning_store.get_unit(AID, "application")
+    with app.learning_store._db:
+        app.learning_store._db.execute(
+            "INSERT OR REPLACE INTO app_setting(key, value_json) VALUES (?, ?)",
+            (f"retention_reservation_v1:{app_unit['unit_id']}", '{"episode_id":"ep1"}'),
+        )
+    counts = app.learning_store.counts(KINDS)
+    assert counts.get("diagnostic", 0) == 0 and counts["pending"] == 1
+
+    # Reviewed/learned/diagnostic_scope_rows ignore reviews on retired abilities only.
+    with app.learning_store._db:
+        app.learning_store._db.execute(
+            "UPDATE learning_unit SET review_count=2, scheduler_state_json=? WHERE unit_id=?",
+            ('{"stability": 5.0}', app_unit["unit_id"]),
+        )
+    assert app.store.queries.reviewed_course_count() == 0
+    assert AID not in app.store.queries.learned_members()
+    scope_rows = [r for r in app.store.queries.diagnostic_scope_rows() if r["content_id"] == AID]
+    assert len(scope_rows) == 1 and scope_rows[0]["reviews"] == 0 and scope_rows[0]["stability"] == 0
+
+    # set_initial_familiarity accepts only the remaining listed ability; open_scope_in_transaction sees existing.
+    item = app.learning_store.get_item(AID)
+    app.learning_store.set_initial_familiarity(
+        AID, {"understanding": "new"}, expected_introduction_id=item["introduction_id"])
+    with app.learning_store._db:
+        opened = open_scope_in_transaction(
+            app.learning_store, AID, instruction_scope=None,
+            expected_introduction_id=item["introduction_id"],
+            now=app._test_clock[0], enabled_kinds=KINDS, known=frozenset(), system_japanese=True)
+    assert opened["route"] == "existing"
+    assert lq.question_kinds(one) == ["grammar_meaning"]
+
+    # Untouched intro lesson whose application ability retired: open_scope_in_transaction never probes application.
+    bid = "grammar:test:shrunk_probe"
+    two_b = lesson(bid, abilities=("understanding", "application"))
+    two_b["question_templates"]["grammar_cloze"] = [choice("本（　）。", "です", "だ")]
+    catalogue(two_b)
+    enroll(app, two_b)
+    one_b = lesson(bid, abilities=("understanding",))
+    one_b["question_templates"]["grammar_cloze"] = [choice("本（　）。", "です", "だ")]
+    catalogue(one_b)
+    item_b = app.learning_store.get_item(bid)
+    with app.learning_store._db:
+        opened_b = open_scope_in_transaction(
+            app.learning_store, bid, instruction_scope=None,
+            expected_introduction_id=item_b["introduction_id"],
+            now=app._test_clock[0], enabled_kinds=KINDS, known=frozenset(), system_japanese=True)
+    assert opened_b["route"] in {"probe", "teach"}
+    assert opened_b.get("ability") != "application"
+
