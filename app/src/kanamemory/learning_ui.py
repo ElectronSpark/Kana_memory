@@ -1102,13 +1102,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     save({"answer": context["input"].value})
             from .answer_input_ui import answer_controls
             from .answer_input import available
+            system_input = course_answer_runtime.service(self).system_japanese()
+            can_submit = available(question, system_japanese=system_input)
             context["input"], controls = answer_controls(u, question,
                 context["draft"].get("answer", ""), changed, active,
-                system_japanese=course_answer_runtime.service(self).system_japanese())
+                system_japanese=system_input, on_submit=submit if can_submit else None)
             context["submit"] = u.button("提交", submit, primary=True)
             controls.append(context["submit"])
             context["buttons"] = [context["input"], context["submit"]]
-            if not available(question, system_japanese=course_answer_runtime.service(self).system_japanese()):
+            if not can_submit:
                 def demonstrate(widget=None):
                     if active():
                         original = context["draft"].get("input_unavailable_draft", deepcopy(context["draft"]))
@@ -1577,12 +1579,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             from .answer_input_ui import answer_controls
             from .answer_input import available
             system_input = answering.system_japanese()
+            can_submit = available(q, system_japanese=system_input)
             answer_input, controls = answer_controls(u, q, answer_session(self).answer,
                 self.save_learning_input, lambda: self.page == "learning_question"
-                and answer_session(self).question is q, system_japanese=system_input)
+                and answer_session(self).question is q, system_japanese=system_input,
+                on_submit=(lambda w, qid=q["id"]: self.submit_learning_answer(
+                    course_answer_runtime.input_control(self).value, question_id=qid)) if can_submit else None)
             course_answer_runtime.set_input_control(self, answer_input)
             children.extend(controls)
-            if available(q, system_japanese=system_input):
+            if can_submit:
                 children.append(u.button("提交", lambda w, qid=q["id"]: self.submit_learning_answer(
                     course_answer_runtime.input_control(self).value, question_id=qid), primary=True))
             else:

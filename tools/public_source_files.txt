@@ -1366,3 +1366,4 @@ app/src/kanamemory/web/handlers_settings.py
 app/src/kanamemory/web/handlers_system.py
 tests/test_web_m2_browse.py
 tests/test_web_m3_m4_system.py
+tests/test_enter_submit_ui.py

@@ -317,6 +317,15 @@ class TeachingQueries:
         ).fetchone()
         return int(row[0]) if row and row[0] is not None else None
 
+    def recent_hard_units(self, since: datetime) -> Iterator[sqlite3.Row]:
+        """Latest primary Hard (rating=2) event per unit at or after ``since``."""
+        return (row for row in self._connection.execute('''SELECT u.unit_id,u.content_id,u.ability,
+            MAX(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc)) AS at
+            FROM learning_event e JOIN learning_unit u ON u.unit_id=e.unit_id
+            WHERE e.role='primary' AND e.rating=2
+              AND julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc))>=julianday(?)
+            GROUP BY u.unit_id,u.content_id,u.ability''', (since.isoformat(),)))
+
     def formal_course_answers_since(self, since: datetime) -> Iterator[sqlite3.Row]:
         """Primary formal course answers at or after ``since`` (design 12 N5 Day-0 pass gate).
 

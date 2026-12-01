@@ -194,6 +194,23 @@ def _build_reinforcement_question(
     return fallback
 
 
+def _recent_hard_marks(store, now: datetime, scope) -> dict[str, tuple[str, datetime]]:
+    """Read units formally rated Hard (2) within TAUGHT_WINDOW: unit_id -> (content_id, hard_at)."""
+    reader = getattr(store.teaching_queries, "recent_hard_units", None)
+    if not callable(reader):
+        return {}
+    marks: dict[str, tuple[str, datetime]] = {}
+    for row in reader(now - TAUGHT_WINDOW):
+        cid = row["content_id"]
+        if scope is not None and cid not in scope:
+            continue
+        at = _instant(row["at"])
+        if at is None or not (timedelta(0) <= now - at < TAUGHT_WINDOW):
+            continue
+        marks[row["unit_id"]] = (cid, at)
+    return marks
+
+
 def next_day0_practice_head(
     store,
     learning_store,
@@ -202,28 +219,34 @@ def next_day0_practice_head(
     *,
     scope: frozenset[str] | set[str] | None = None,
 ) -> dict | None:
-    """Return the highest-priority ready Day-0 interactive reinforcement head, or None."""
+    """Return the highest-priority ready Day-0 / post-Hard interactive reinforcement head, or None."""
     enabled = tuple(enabled_kinds or ())
     if not enabled or not store.queries.has_course_table():
         return None
     marks, exposed = _teaching_marks(store, now, scope)
-    if not marks:
+    hard_marks = _recent_hard_marks(store, now, scope)
+    if not marks and not hard_marks:
         return None
     from .answer_input import system_japanese_enabled
     from .arrangement.sources.recent import RecentFirsts, last_rated
-    from .course_planning import PassFacts
+    from .course_planning import PassFacts, known_ids
+    from .learning_probe import LessonView, next_probe_available
     from .read_only_lessons import retired_ability
 
     unavailable = learning_store.availability().unavailable_ids
-    since = min(at for at, _ in marks.values())
+    since = min([*(at for at, _ in marks.values()), *(at for _, at in hard_marks.values())])
     day0_map = _day0_exposures(store, since)
     firsts = RecentFirsts(store)
     formal_kinds: dict[tuple[str, str], list[tuple[str, int | None]]] = {}
     for row in store.teaching_queries.formal_course_answers_since(since):
         formal_kinds.setdefault((row["content_id"], row["ability"]), []).append((row["kind"] or "", None))
 
+    system_japanese = bool(system_japanese_enabled(store))
+    views: dict[str, LessonView] = {}
+    known = None
     candidates = []
-    for cid in sorted({content_id for content_id, _ in marks}):
+    candidate_cids = sorted({content_id for content_id, _ in marks} | {cid for cid, _ in hard_marks.values()})
+    for cid in candidate_cids:
         if cid in unavailable:
             continue
         item = learning_store.get_item(cid)
@@ -235,18 +258,31 @@ def next_day0_practice_head(
             ability = unit["ability"]
             if retired_ability(cid, ability):
                 continue
+            taught_at = None
             mark = marks.get((cid, ability)) or marks.get((cid, None))
-            if mark is None:
+            if mark is not None:
+                mark_at, via_guided = mark
+                first = firsts.first(unit["unit_id"])
+                if first is not None and (
+                    (via_guided and first >= mark_at)
+                    or (not via_guided and _first_formal_rating(store, unit["unit_id"]) == 1)
+                ):
+                    taught_at = mark_at
+            hard_entry = hard_marks.get(unit["unit_id"])
+            hard_at = hard_entry[1] if hard_entry is not None else None
+            if taught_at is None and hard_at is None:
                 continue
-            taught_at, via_guided = mark
-            first = firsts.first(unit["unit_id"])
-            if first is None:
-                continue
-            if via_guided:
-                if first < taught_at:
-                    continue
-            else:
-                if _first_formal_rating(store, unit["unit_id"]) != 1:
+            anchor_at = max(t for t in (taught_at, hard_at) if t is not None)
+            if cid not in views:
+                views[cid] = LessonView(learning_store, cid)
+            view = views[cid]
+            if view.probing and view.track == "word":
+                if known is None:
+                    known = known_ids(store.queries)
+                if next_probe_available(
+                    learning_store, view, ability,
+                    enabled_kinds=list(enabled), known=known, system_japanese=system_japanese,
+                ):
                     continue
             raw_state = unit.get("scheduler_state") or (
                 json.loads(unit["scheduler_state_json"]) if unit.get("scheduler_state_json") else None
@@ -258,12 +294,12 @@ def next_day0_practice_head(
             last_at = last_rated(unit)
             due_iso = learning_store.scheduled_question_due(unit, {}, now)
             due_at = _instant(due_iso)
-            entries = [e for e in day0_map.get((cid, ability), ()) if e["at"] >= taught_at]
+            entries = [e for e in day0_map.get((cid, ability), ()) if e["at"] >= anchor_at]
             passes = sum(1 for e in entries if e["outcome"] == "correct" and not e["assisted"])
             attempts = len(entries)
             last_entry = entries[-1] if entries else None
             ready = day0_ready_at(
-                taught_at,
+                anchor_at,
                 last_at,
                 due_at,
                 in_step=in_step,
@@ -284,7 +320,6 @@ def next_day0_practice_head(
     if not candidates:
         return None
     candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2], entry[3]))
-    system_japanese = bool(system_japanese_enabled(store))
     pass_facts = PassFacts(store.queries)
     for _, _, _, _, item, unit, recent_pairs in candidates:
         q = _build_reinforcement_question(

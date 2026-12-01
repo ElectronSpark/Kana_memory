@@ -15,7 +15,7 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
 from .presentation import wrapped as fixed_wrapped
-from .text_layout import configure_text, font_scale, text_style
+from .text_layout import configure_enter_submit, configure_text, font_scale, text_style
 from .typography import font_family, configure_text_role
 from .selection_layout import configure_selection
 from .ui_theme import GREEN, INK, MUTED, PAPER, WHITE, ENTRY_BACKGROUNDS, NEUTRAL, SELECTED_TINT
@@ -27,7 +27,7 @@ install_toga_hook()
 
 __all__ = [
     "col", "row", "wrapped", "switch", "selection", "label", "button", "speaker_button",
-    "activity_indicator",
+    "activity_indicator", "bind_enter_submit",
     "GREEN", "INK", "MUTED", "PAPER", "WHITE", "ENTRY_BACKGROUNDS",
     "toga", "Pack", "text_style", "font_scale", "current_platform",
 ]
@@ -75,6 +75,23 @@ def use_done_key(control: toga.Widget) -> None:
         return
     # 6 is android.view.inputmethod.EditorInfo.IME_ACTION_DONE.
     control._impl.native.setImeOptions(6)
+
+
+def bind_enter_submit(
+    control: toga.Widget,
+    handler: Callable[..., Any],
+    *,
+    active: Callable[[], bool] | None = None,
+) -> None:
+    """Submit ``control`` when the user presses Enter / Done on desktop or Android IME."""
+    configure_enter_submit(
+        control,
+        handler,
+        active=active,
+        is_android=lambda: current_platform == "android",
+        use_done_key=use_done_key,
+        dismiss_keyboard=dismiss_keyboard,
+    )
 
 
 def selection(*args: Any, style: Any = None, **kwargs: Any) -> toga.Selection:

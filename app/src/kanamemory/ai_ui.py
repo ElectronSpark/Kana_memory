@@ -1214,6 +1214,7 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
                 self.save_ai_answer,
                 lambda: self.page == "ai_question" and _ai_rt.current_question_id(self) == current["id"],
                 system_japanese=svc.system_japanese_enabled(),
+                on_submit=lambda w: self.submit_ai_answer(_ai_rt.answer_input(self).value),
             )
         model = _display.build_question_page_model(
             current,

@@ -285,6 +285,7 @@ class TutorUIMixin:
             from .answer_input_ui import answer_controls
 
             sys_ja = svc.system_japanese_enabled()
+            can_submit = svc.input_available(q, system_japanese=sys_ja)
             answer_input, controls = answer_controls(
                 u,
                 q,
@@ -292,10 +293,13 @@ class TutorUIMixin:
                 self.save_tutor_answer,
                 lambda: self.page == "tutor_question" and _tutor_rt.current(self)["id"] == row_id,
                 system_japanese=sys_ja,
+                on_submit=(
+                    lambda w: self.submit_tutor_answer(_tutor_rt.answer_input(self).value or "", row_id=row_id)
+                ) if can_submit else None,
             )
             _tutor_rt.set_answer_input(self, answer_input)
             children.extend(controls)
-            if svc.input_available(q, system_japanese=sys_ja):
+            if can_submit:
                 children.append(
                     u.button(
                         "提交",

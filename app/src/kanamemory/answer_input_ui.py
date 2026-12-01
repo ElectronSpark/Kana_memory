@@ -5,7 +5,7 @@ from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, pre
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
 from .typography import configure_text_role
-from .ui_components import dismiss_keyboard
+from .ui_components import bind_enter_submit, dismiss_keyboard
 
 INCOMPLETE_ROMAJI = "请补全罗马音，或切换假名按键修改。"
 # Latin letters typed into a kana keypad field (via ABC) when the kind has no
@@ -102,7 +102,7 @@ def _input_placeholder(question, *, native: bool, romaji: bool = False, group: s
     return "输入罗马音或假名，例如 a・ka・sa" if romaji else "输入答案"
 
 
-def answer_controls(u, question, value, changed, active, *, system_japanese=False):
+def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
@@ -171,6 +171,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             clear_refusal()
             refresh_preview()
     field.on_change = on_change
+    if on_submit is not None:
+        bind_enter_submit(field, on_submit, active=active)
     if not native:
         if romaji:
             field.placeholder = _input_placeholder(question, native=False, romaji=True)

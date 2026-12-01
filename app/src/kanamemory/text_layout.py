@@ -5,7 +5,9 @@ therefore expands its parent horizontally and reports only its unwrapped height.
 Measure at Pack's allocated width instead, without rewriting text or link spans.
 """
 from decimal import ROUND_UP
+import time
 from types import MethodType
+import weakref
 
 from toga.platform import current_platform
 from toga.style import Pack
@@ -72,3 +74,95 @@ def configure_text(widget, minimum_height=0):
     impl.rehint = MethodType(measure, impl)
     widget.refresh()
     return widget
+
+
+_SUBMIT_IME_ACTIONS = frozenset({2, 3, 4, 5, 6})  # GO, SEARCH, SEND, NEXT, DONE
+_ENTER_KEYCODES = frozenset({66, 160})  # KEYCODE_ENTER, KEYCODE_NUMPAD_ENTER
+
+
+def _is_editor_submit_action(action_id: int, event) -> bool:
+    action = int(action_id) & 0xFF
+    if action in _SUBMIT_IME_ACTIONS:
+        return event is None or int(event.getAction()) in (0, 1)
+    if action != 0:
+        return False
+    if event is None:
+        return True
+    return int(event.getKeyCode()) in _ENTER_KEYCODES and int(event.getAction()) in (0, 1)
+
+
+def _install_android_editor_action(control) -> None:
+    """Forward Android soft-keyboard Done/Enter actions to ``control.on_confirm``.
+
+    Toga Android's TextInput only binds View.OnKeyListener (hardware / raw KeyEvent),
+    which many Android soft keyboards never fire when tapping Done/Enter.
+    """
+    impl = getattr(control, "_impl", None)
+    native = getattr(impl, "native", None)
+    if native is None or not hasattr(native, "setOnEditorActionListener"):
+        return
+    try:
+        from android.widget import TextView
+        from java import dynamic_proxy
+    except ImportError:
+        return
+
+    class EditorActionListener(dynamic_proxy(TextView.OnEditorActionListener)):
+        def __init__(self, owner):
+            super().__init__()
+            self.owner = weakref.proxy(owner)
+
+        def onEditorAction(self, _view, action_id, event):
+            if not _is_editor_submit_action(action_id, event):
+                return False
+            try:
+                owner = self.owner
+                if hasattr(owner, "_on_confirm"):
+                    owner._on_confirm()
+                else:
+                    handler = getattr(owner.interface, "on_confirm", None)
+                    if callable(handler):
+                        handler(owner.interface)
+            except ReferenceError:
+                return False
+            return True
+
+    listener = EditorActionListener(impl)
+    impl._kana_editor_action_listener = listener
+    native.setOnEditorActionListener(listener)
+
+
+def configure_enter_submit(
+    control,
+    handler,
+    *,
+    active=None,
+    is_android=None,
+    use_done_key=None,
+    dismiss_keyboard=None,
+) -> None:
+    """Submit ``control`` when the user presses Enter / Done on desktop or Android IME."""
+    last_confirm = [None, None]
+    android_check = is_android if callable(is_android) else (lambda: current_platform == "android")
+
+    def confirm(widget=None, **kwargs):
+        target = control if widget is None else widget
+        if not getattr(control, "enabled", True):
+            return None
+        if active is not None and not active():
+            return None
+        if android_check():
+            now = time.monotonic()
+            text = str(getattr(control, "value", "") or "")
+            if last_confirm[0] is not None and now - last_confirm[0] < 0.25 and last_confirm[1] == text:
+                return None
+            last_confirm[0], last_confirm[1] = now, text
+            if callable(dismiss_keyboard):
+                dismiss_keyboard(control)
+        return handler(target)
+
+    control.on_confirm = confirm
+    if android_check():
+        if callable(use_done_key):
+            use_done_key(control)
+        _install_android_editor_action(control)

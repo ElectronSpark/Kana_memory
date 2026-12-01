@@ -201,23 +201,32 @@ def test_course_result_page_passes_reserved_width_for_furigana_answer_with_speak
 
 # ------------------------------------------------------------------ 3. Probe reduced-result loop lock
 
-def test_probe_hard_rating_unlocks_full_result_on_next_review(learning_app):
-    """Attempt 1 right -> Hard (2) -> Attempt 2 right must show full result (explanation + 详细), not loop-lock."""
+def test_probe_hard_rating_keeps_concise_result_instead_of_forcing_details(learning_app):
+    """Hard (2) means 'needs more practice', NOT 'show full details like Again/don't know'."""
     app = learning_app
     _probe_start(app)
     _cs.press(app, "词一")
     assert "还有待测项，暂不展开讲解。" in text_of(app.body)
     _cs.press(app, "有些困难")
+    assert app.page != "learning_intro"
     _probe_later(app)
     app.continue_learning()
     q2 = _cs.course_question(app)
     assert q2["kind"] == "vocab_meaning"
     assert app.learning_store.get_unit(CID, "understanding")["review_count"] == 1
-    assert not app.learning_store.probe_result_reduced(q2["id"], enabled_kinds=KINDS)
+    assert app.learning_store.probe_result_reduced(q2["id"], enabled_kinds=KINDS)
     _cs.press(app, "词一")
     shown = text_of(app.body)
-    assert "还有待测项，暂不展开讲解。" not in shown
-    assert "词一的说明" in shown and "详细" in shown
+    assert "还有待测项，暂不展开讲解。" in shown
+    assert "词一的说明" not in shown
+    # Even a second Hard (review_count -> 2) stays concise while sibling probes remain.
+    _cs.press(app, "有些困难")
+    _probe_later(app)
+    app.continue_learning()
+    q3 = _cs.course_question(app)
+    assert q3["kind"] == "vocab_meaning"
+    assert app.learning_store.get_unit(CID, "understanding")["review_count"] == 2
+    assert app.learning_store.probe_result_reduced(q3["id"], enabled_kinds=KINDS)
 
 
 def test_probe_again_rating_on_second_attempt_exits_probing_and_opens_explanation(learning_app):
@@ -238,8 +247,8 @@ def test_probe_again_rating_on_second_attempt_exits_probing_and_opens_explanatio
     assert not app.learning_store.probe_result_reduced(q2["id"], enabled_kinds=KINDS)
 
 
-def test_preexisting_stuck_unit_with_review_count_ge_2_immediately_gets_full_page(learning_app):
-    """Even if an existing DB already has review_count == 2 while probing (device feedback #6), never reduce."""
+def test_preexisting_stuck_again_unit_immediately_gets_full_page(learning_app):
+    """A pre-0.36.49 DB unit that previously rated Again (1) while still probing unlocks full result immediately."""
     app = learning_app
     _probe_start(app)
     _cs.press(app, "词一")
@@ -247,10 +256,11 @@ def test_preexisting_stuck_unit_with_review_count_ge_2_immediately_gets_full_pag
     _probe_later(app)
     app.continue_learning()
     q2 = _cs.course_question(app)
-    # Simulate an existing DB where understanding already reached review_count == 2 while other probes are 0.
+    # Simulate an existing DB where understanding had a prior rating=1 primary event while probing remained open.
     with app.learning_store._db:
         app.learning_store._db.execute(
-            "UPDATE learning_unit SET review_count=2 WHERE content_id=? AND ability='understanding'", (CID,)
+            "UPDATE learning_event SET rating=1 WHERE unit_id=(SELECT unit_id FROM learning_unit WHERE content_id=? AND ability='understanding')",
+            (CID,),
         )
     assert not app.learning_store.probe_result_reduced(q2["id"], enabled_kinds=KINDS)
     _cs.press(app, "词一")

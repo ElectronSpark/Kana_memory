@@ -404,3 +404,151 @@ def test_day0_ready_at_pure_edge_cases():
                          in_step=False, passes=0, attempts=0, last_attempt_at=None,
                          last_attempt_passed=False, lesson_exposed_at=None,
                          now=t0 + timedelta(minutes=35)) == t0 + timedelta(minutes=35)
+
+
+# --- Hard (rating=2) behavior: stays incomplete on new items, schedules extra practice, no detail spam ----
+
+def test_hard_rating_on_new_item_stays_incomplete_and_triggers_extra_practice_after_graduation(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    items = _enroll_words(app, 1, prefix="hard_new", abilities=("understanding",))
+    cid = items[0]["id"]
+    service = app.study_path_service()
+    entry = {"id": f"learning:{cid}", "kind": "learning", "content_id": cid}
+
+    def status():
+        return service._entry_status(service._state_context(), entry)
+
+    # Attempt 1 (probe): right -> Hard (2). Stays in State.Learning, NOT completed, does NOT open intro!
+    app.continue_study_path()
+    q1 = _cs.course_question(app)
+    app.submit_learning_answer(q1["answer"], question_id=q1["id"])
+    _press(app, "有些困难")
+    assert app.page != "learning_intro"
+    assert "instruction_exposed_at_utc" not in app.learning_store.instruction_item(cid)["checkpoint"]
+    assert json.loads(app.learning_store.get_unit(cid, "understanding")["scheduler_state_json"])["state"] == 1
+    assert status() == "started"
+
+    # Attempt 2 (+6m): right -> Hard (2) again -> STILL learning (NOT completed), no intro jump.
+    app._test_clock[0] += timedelta(minutes=6)
+    app.continue_study_path()
+    q2 = _cs.course_question(app)
+    app.submit_learning_answer(q2["answer"], question_id=q2["id"])
+    _press(app, "有些困难")
+    assert app.page != "learning_intro"
+    assert json.loads(app.learning_store.get_unit(cid, "understanding")["scheduler_state_json"])["state"] == 1
+    assert status() == "started"
+
+    # Attempt 3 (+6m): right -> Good (3) -> step 1 (+10m), STILL started (NOT completed).
+    app._test_clock[0] += timedelta(minutes=6)
+    app.continue_study_path()
+    q3 = _cs.course_question(app)
+    app.submit_learning_answer(q3["answer"], question_id=q3["id"])
+    _press(app, "记住了")
+    assert json.loads(app.learning_store.get_unit(cid, "understanding")["scheduler_state_json"])["state"] == 1
+    assert status() == "started"
+
+    # Attempt 4 (+11m): right -> Good (3) -> graduates to State.Review (2), NOW completed!
+    app._test_clock[0] += timedelta(minutes=11)
+    app.continue_study_path()
+    q4 = _cs.course_question(app)
+    app.submit_learning_answer(q4["answer"], question_id=q4["id"])
+    _press(app, "记住了")
+    unit_grad = app.learning_store.get_unit(cid, "understanding")
+    assert json.loads(unit_grad["scheduler_state_json"])["state"] == 2
+    assert status() == "completed"
+
+    # Even though this probe-first item was NEVER taught via intro/guide and NEVER rated Again (1),
+    # rating Hard (2) today schedules 2 extra interactive reinforcement rounds (+15m and +30m)!
+    events_before = app.store._db.execute("SELECT COUNT(*) FROM learning_event").fetchone()[0]
+    app._test_clock[0] += DAY0_PASS_GAPS[0]
+    head1 = next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, app._test_clock[0])
+    assert head1 is not None and head1["day0_practice"] is True
+    app.continue_study_path()
+    assert app.page == "learning_question" and "当日加强" in app.title
+    dq1 = _cs.course_question(app)
+    app.submit_learning_answer(dq1["answer"], question_id=dq1["id"])
+    _press(app, "继续")
+
+    app._test_clock[0] += DAY0_PASS_GAPS[1]
+    app.continue_study_path()
+    assert app.page == "learning_question" and "当日加强" in app.title
+    dq2 = _cs.course_question(app)
+    app.submit_learning_answer(dq2["answer"], question_id=dq2["id"])
+    _press(app, "继续")
+
+    app._test_clock[0] += timedelta(hours=1)
+    assert next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, app._test_clock[0]) is None
+    assert app.learning_store.get_unit(cid, "understanding")["due_at_utc"] == unit_grad["due_at_utc"]
+    assert app.store._db.execute("SELECT COUNT(*) FROM learning_event").fetchone()[0] == events_before
+    validate_backup_rows(app.learning_store._db)
+    validate_evidence_rows(app.store._db)
+
+
+def test_hard_rating_on_graduated_review_card_schedules_same_day_reinforcement(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    cid = "word:fix:hard_review:0"
+    item = _word(cid, "復習", "ふくしゅう", "复习", abilities=("understanding",))
+    t0 = NOW - timedelta(days=5)
+    app.learning_store.enroll(item, now=t0)
+    taught_not_probed(app.learning_store, cid)
+    app.learning_store.advance_instruction(cid, "bridge", now=t0, skip_guide=True)
+
+    # Graduate 5 days ago (outside the 24h taught window).
+    for idx, mins in enumerate((11, 22)):
+        at = t0 + timedelta(minutes=mins)
+        q = build_learning_question(item, "vocab_meaning", variant=0)
+        q["id"] = f"hr:grad:{idx}"
+        app.learning_store.append_questions(q, now=at)
+        app.learning_store.submit(q["id"], q["answer"], True, now=at)
+        app.learning_store.finalize(q["id"], 3, now=at)
+
+    # Review today at NOW and rate Hard (2) -> FSRS pushes due many days out, no intro jump.
+    q_rev = build_learning_question(item, "vocab_meaning", variant=0)
+    q_rev["id"] = "hr:today:hard"
+    app.learning_store.append_questions(q_rev, now=NOW)
+    app.learning_store.submit(q_rev["id"], q_rev["answer"], True, now=NOW)
+    app.learning_store.finalize(q_rev["id"], 2, now=NOW)
+    unit_after_hard = app.learning_store.get_unit(cid, "understanding")
+    assert json.loads(unit_after_hard["scheduler_state_json"])["state"] == 2
+    assert datetime.fromisoformat(unit_after_hard["due_at_utc"]) > NOW + timedelta(days=2)
+
+    # Not ready at +10m, ready at +15m for interactive reinforcement pass #1!
+    assert next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, NOW + timedelta(minutes=10)) is None
+    head1 = next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, NOW + DAY0_PASS_GAPS[0])
+    assert head1 is not None and head1["content"]["id"] == cid and head1["day0_practice"] is True
+
+
+def test_hard_reinforcement_waits_while_word_still_has_unprobed_sibling_ability(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    items = _enroll_words(app, 1, prefix="hard_probe_wait", abilities=("understanding", "reading"))
+    cid = items[0]["id"]
+
+    # Open understanding probe -> Hard -> Good -> Good -> graduated while reading is still unprobed.
+    app.continue_study_path()
+    q1 = _cs.course_question(app)
+    assert q1["ability"] == "understanding"
+    app.submit_learning_answer(q1["answer"], question_id=q1["id"])
+    _press(app, "有些困难")
+
+    for delta in (6, 11):
+        app._test_clock[0] += timedelta(minutes=delta)
+        app.continue_study_path()
+        q_next = _cs.course_question(app)
+        assert q_next["ability"] == "understanding"
+        app.submit_learning_answer(q_next["answer"], question_id=q_next["id"])
+        _press(app, "记住了")
+
+    assert json.loads(app.learning_store.get_unit(cid, "understanding")["scheduler_state_json"])["state"] == 2
+    # While reading is still unprobed, day0 reinforcement waits so it never leaks reading furigana.
+    check_at = app._test_clock[0] + DAY0_PASS_GAPS[0]
+    assert next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, check_at) is None
+
+    # Once reading has been reviewed (no more unprobed abilities), reinforcement immediately becomes ready!
+    app._test_clock[0] = check_at - timedelta(minutes=2)
+    app.continue_study_path()
+    q_read = _cs.course_question(app)
+    assert q_read["ability"] == "reading"
+    app.submit_learning_answer(q_read["answer"], question_id=q_read["id"])
+    _press(app, "记住了")
+    head = next_day0_practice_head(app.store, app.learning_store, WORD_KINDS, check_at)
+    assert head is not None and head["content"]["id"] == cid and head["question"]["ability"] == "understanding"

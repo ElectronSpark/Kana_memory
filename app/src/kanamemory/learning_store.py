@@ -1485,9 +1485,10 @@ class LearningStore:
 
         probe_rules.reduced_result: the lesson is still probing and another
         ability of it than the question's own has a probe open or one that can
-        be opened now, whether or not the question is itself a probe. Never
-        withholds explanation once this unit is repeating after Again/Hard or
-        has already been reviewed twice (prevents probe-reduced loop lock).
+        be opened now, whether or not the question is itself a probe. Unlocks
+        the full result page if this unit was previously rated Again (1)
+        (preventing probe-reduced loop lock for pre-0.36.49 DBs), while Hard (2)
+        stays in the concise practice loop without forcing repeated detail views.
         """
         from .learning_probe import LessonView, next_probe_available
         from .probe_rules import reduced_result
@@ -1495,10 +1496,10 @@ class LearningStore:
         from .answer_input import system_japanese_enabled
         unit = self._db.execute("""SELECT u.*,
             EXISTS(SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id
-                   AND e.role='primary' AND e.rating IN (1, 2)) AS struggled
+                   AND e.role='primary' AND e.rating=1) AS again_rated
             FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
             WHERE q.question_id=?""", (question_id,)).fetchone()
-        if unit is None or unit["review_count"] >= 2 or (unit["review_count"] >= 1 and unit["struggled"]):
+        if unit is None or (unit["review_count"] >= 1 and unit["again_rated"]):
             return False
         view = LessonView(self, unit["content_id"])
         if not view.probing or view.track != "word":

@@ -120,6 +120,7 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
 
             from .answer_input_ui import answer_controls
 
+            can_submit = svc.input_available(q, system_japanese=sys_ja)
             field, controls = answer_controls(
                 u,
                 q,
@@ -127,10 +128,11 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
                 save,
                 lambda: self.page == "retention_question" and _ret_rt.retention_context(self) is context,
                 system_japanese=sys_ja,
+                on_submit=(lambda w: self.submit_retention_check(context, w.value or "")) if can_submit else None,
             )
             context["field"] = field
             children.extend(controls)
-            if svc.input_available(q, system_japanese=sys_ja):
+            if can_submit:
                 children.append(
                     u.button("提交", lambda w: self.submit_retention_check(context, field.value or ""), primary=True)
                 )

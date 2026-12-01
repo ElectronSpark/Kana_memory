@@ -134,6 +134,7 @@ class _QuestionForm:
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         elif model.mode is DeckAnswerMode.TEXT:
             self.field = u.toga.TextInput(placeholder=model.input_hint, style=u.text_style(font_size=18, margin_bottom=8))
+            u.bind_enter_submit(self.field, lambda widget: self._submit())
             rows.extend([self.field,
                          u.button(model.submit_caption, lambda widget: self._submit(), primary=True),
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])

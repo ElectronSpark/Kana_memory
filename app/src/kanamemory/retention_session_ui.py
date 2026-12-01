@@ -562,6 +562,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                 save,
                 lambda: self.page == "diagnostic_question" and _ret_rt.diagnostic_context(self) is context,
                 system_japanese=sys_ja,
+                on_submit=lambda w: self.submit_diagnostic(context, w.value or ""),
             )
             context["field"] = field
             children.extend(controls)

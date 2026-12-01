@@ -2550,7 +2550,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if current_platform == "android":
                 romaji_field._impl.native.setInputType(1 | 0x80000)
             romaji_field.on_change = self.change_romaji_answer
-            romaji_field.on_confirm = lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None
+            ui.bind_enter_submit(
+                romaji_field,
+                lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer),
+                active=lambda question=question: _kana_rt.kana_session(self).question is question,
+            )
             self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
                         answer_hint(self), romaji_field,
