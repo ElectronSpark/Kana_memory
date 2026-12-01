@@ -41,6 +41,28 @@ _REFERENCE_STAGE = 6
 # several topics, and a unit without a grammar lesson ("{}": its number among such units).
 ORDER_WORDS_TITLE = "词汇"
 ORDER_OPENING_TITLE = "开头 · 第 {} 组"
+LEGACY_NODE_SNAPSHOTS_KEY = "LEGACY_NODE_SNAPSHOTS"
+
+
+def legacy_node_snapshot(node_id: str) -> dict | None:
+    """Pre-reorder core node snapshot ({kind, title, members}) from study_path_catalog, or None."""
+    table = _PATH.get(LEGACY_NODE_SNAPSHOTS_KEY)
+    if not isinstance(table, dict):
+        return None
+    row = table.get(node_id)
+    if not isinstance(row, dict):
+        return None
+    kind = row.get("kind")
+    title = row.get("title")
+    members = row.get("members")
+    if (kind not in ("stage", "unit", "section")
+            or not isinstance(title, str) or not title.strip()
+            or not isinstance(members, list)):
+        return None
+    clean_members = [m for m in dict.fromkeys(members) if isinstance(m, str) and m]
+    if not clean_members:
+        return None
+    return {"kind": kind, "title": title.strip(), "members": clean_members}
 
 
 def _loan_stage(script):

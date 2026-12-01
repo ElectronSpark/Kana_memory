@@ -16,8 +16,13 @@ REVIEW_FILTER_KEY = "study_review_filter_v1"
 # The line tilt between words and grammar (design 12 LS4): its own key, so that study_focus_v1 keeps the
 # shape an older app validates; a missing key means 正常 (LineTilt.EVEN).
 LINES_KEY = "study_lines_v1"
+# Member snapshots of saved node focus/pause scopes so future route reorderings remap or preserve members
+# automatically while study_focus_v1 keeps its v1 shape.
+SCOPE_SNAPSHOTS_KEY = "study_scope_snapshots_v1"
 MAX_EXCLUDED = 20   # scopes 暂不复习 can hold (design 12 H9)
 MAX_EXCLUDED_MEMBERS = 20000   # individual member ids paused via study-path tree checkboxes
+MAX_SCOPE_SNAPSHOTS = 32
+NODE_SNAPSHOT_KINDS = ("stage", "unit", "section")
 VERSION = 1
 
 
@@ -165,3 +170,50 @@ def review_filter_value(setting: ReviewFilterSetting) -> dict:
     if setting.excluded_members:
         value["excluded_members"] = list(setting.excluded_members)
     return value
+
+
+def validate_scope_snapshots(value) -> dict:
+    """Return a clean copy of stored node-scope snapshots or raise ValueError.
+
+    {"version": 1, "nodes": {"<route_id>|<node_id>": {"kind": "stage"|"unit"|"section",
+    "title": str, "members": [str, ...]}}}.
+    """
+    _version(value, {"version", "nodes"}, "study scope snapshots")
+    raw_nodes = value["nodes"]
+    if not isinstance(raw_nodes, dict) or len(raw_nodes) > MAX_SCOPE_SNAPSHOTS:
+        raise ValueError("Invalid study scope snapshots")
+    clean_nodes = {}
+    for scope_id, entry in raw_nodes.items():
+        if (not isinstance(scope_id, str) or not 1 <= len(scope_id) <= 1024
+                or FocusScope.split_node(scope_id) is None):
+            raise ValueError("Invalid scope snapshot identity")
+        if not isinstance(entry, dict) or set(entry) != {"kind", "title", "members"}:
+            raise ValueError("Invalid scope snapshot entry")
+        kind, title, raw_members = entry["kind"], entry["title"], entry["members"]
+        if kind not in NODE_SNAPSHOT_KINDS:
+            raise ValueError("Unknown scope snapshot node kind")
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 512:
+            raise ValueError("Invalid scope snapshot title")
+        if not isinstance(raw_members, list) or len(raw_members) > MAX_EXCLUDED_MEMBERS:
+            raise ValueError("Invalid scope snapshot members")
+        members, seen = [], set()
+        for member in raw_members:
+            if not isinstance(member, str) or not 1 <= len(member) <= 1024:
+                raise ValueError("Invalid scope snapshot member")
+            if member in seen:
+                raise ValueError("A scope snapshot member is listed twice")
+            seen.add(member)
+            members.append(member)
+        clean_nodes[scope_id] = {"kind": kind, "title": title.strip(), "members": members}
+    return {"version": VERSION, "nodes": clean_nodes}
+
+
+def scope_snapshots_of(value) -> dict[str, dict]:
+    """The stored node snapshots ({scope_id: {kind, title, members}}); empty when missing."""
+    if value is None:
+        return {}
+    return validate_scope_snapshots(value)["nodes"]
+
+
+def scope_snapshots_value(nodes: dict[str, dict]) -> dict:
+    return validate_scope_snapshots({"version": VERSION, "nodes": nodes})

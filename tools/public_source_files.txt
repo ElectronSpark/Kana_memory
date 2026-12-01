@@ -467,6 +467,7 @@ tests/test_study_lines_pages.py
 tools/check_architecture.py
 tools/check_main_route_order.py
 tools/arrange_main_route_order.py
+tools/snapshot_route_nodes.py
 tests/test_arrange_main_route_order.py
 tools/architecture_policy.json
 tests/test_architecture.py

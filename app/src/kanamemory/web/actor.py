@@ -249,6 +249,12 @@ class WebRuntime:
         self.card_manager = CardManager(self.store, self.repo)
         self.practice_preferences = clean_preferences(self.store.get_setting("practice_preferences", {}))
         self._suspended = False
+        try:
+            self.study_arrangement().reconcile_scopes()
+        except Exception as error:  # noqa: BLE001
+            from ..diagnostic_events import record_error
+
+            record_error("arrangement_scopes", "reconcile", error)
 
     def content_profile(self) -> str:
         try:

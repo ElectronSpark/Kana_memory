@@ -199,6 +199,133 @@ class StoreArrangement:
         self.review_filter.touch(now)
         return self.review_filter.current(now)
 
+    def reconcile_scopes(self) -> dict:
+        """Migrate volatile node scopes across route reorderings and capture snapshots for future updates.
+
+        Fast no-op (zero route reads, zero writes) when neither focus nor paused scopes hold a ``node``
+        scope. Otherwise:
+        - Live node focus: captures/refreshes its member snapshot in ``study_scope_snapshots_v1``.
+        - Missing node focus on a usable route: recovers members from ``study_scope_snapshots_v1`` (or
+          ``study_path_catalog.LEGACY_NODE_SNAPSHOTS`` for pre-snapshot upgrades); if a unique strong
+          match exists on the new route (exact or Jaccard >= 0.5), remaps ``study_focus_v1.scope`` to
+          the new node id; otherwise persists surviving members in ``study_scope_snapshots_v1`` so focus
+          and ``只做范围内`` stay active on the exact original lessons.
+        - Volatile node pauses (unit/section, live or vanished on a usable route): expands surviving
+          members into ``study_review_filter_v1.excluded_members`` and removes the volatile node from
+          ``excluded``; immutable stage pauses remain in ``excluded`` with snapshots captured.
+        """
+        from dataclasses import replace as _replace
+        from ..study_path_catalog import legacy_node_snapshot
+        from ..study_routes import CORE_ROUTE_ID
+        from .model import FocusScope
+        from .settings import MAX_EXCLUDED_MEMBERS
+
+        focus = self.preferences.focus()
+        rf = self.preferences.review_filter()
+        has_node_focus = focus.scope is not None and focus.scope.kind == "node"
+        has_node_pause = any(scope.kind == "node" for scope in rf.excluded)
+        existing_snapshots = self.preferences.scope_snapshots()
+        if not has_node_focus and not has_node_pause:
+            if existing_snapshots:
+                self.preferences.set_scope_snapshots({})
+            return {"focus": "unchanged", "paused_expanded": 0}
+
+        snapshots = dict(existing_snapshots)
+        focus_outcome = "unchanged"
+        active_focus = focus
+
+        # 1. Reconcile focus node scope.
+        if has_node_focus:
+            scope = focus.scope
+            live_snap = self.catalog.node_snapshot(scope)
+            if live_snap is not None:
+                snapshots[scope.id] = live_snap
+            else:
+                parts = FocusScope.split_node(scope.id)
+                route_id, old_node_id = parts if parts else (None, None)
+                live_members = None if route_id is None else self.catalog.live_route_members(route_id)
+                if live_members is not None:
+                    old_snap = snapshots.get(scope.id)
+                    if old_snap is None and route_id == CORE_ROUTE_ID:
+                        old_snap = legacy_node_snapshot(old_node_id)
+                    if old_snap is not None:
+                        surviving = [m for m in old_snap["members"] if m in live_members]
+                        if surviving:
+                            matched = self.catalog.match_node(route_id, old_snap["kind"], surviving)
+                            if matched is not None:
+                                new_node_id, new_snap = matched
+                                new_scope = FocusScope.node(route_id, new_node_id)
+                                active_focus = self.preferences.set_focus(_replace(focus, scope=new_scope))
+                                snapshots.pop(scope.id, None)
+                                snapshots[new_scope.id] = new_snap
+                                focus_outcome = "remapped"
+                            else:
+                                snapshots[scope.id] = {
+                                    "kind": old_snap["kind"],
+                                    "title": old_snap["title"],
+                                    "members": sorted(set(surviving)),
+                                }
+                                focus_outcome = "preserved_members"
+
+        # 2. Reconcile paused node scopes (expand volatile unit/section pauses into excluded_members).
+        paused_expanded = 0
+        if has_node_pause:
+            kept_excluded = []
+            extra_members = []
+            for scope in rf.excluded:
+                if scope.kind != "node":
+                    kept_excluded.append(scope)
+                    continue
+                live_snap = self.catalog.node_snapshot(scope)
+                if live_snap is not None:
+                    if live_snap["kind"] == "stage":
+                        kept_excluded.append(scope)
+                        snapshots[scope.id] = live_snap
+                    else:
+                        extra_members.extend(live_snap["members"])
+                        paused_expanded += 1
+                    continue
+                parts = FocusScope.split_node(scope.id)
+                route_id, old_node_id = parts if parts else (None, None)
+                live_members = None if route_id is None else self.catalog.live_route_members(route_id)
+                if live_members is None:
+                    kept_excluded.append(scope)
+                    continue
+                old_snap = snapshots.get(scope.id)
+                if old_snap is None and route_id == CORE_ROUTE_ID:
+                    old_snap = legacy_node_snapshot(old_node_id)
+                if old_snap is None:
+                    kept_excluded.append(scope)
+                    continue
+                surviving = [m for m in old_snap["members"] if m in live_members]
+                extra_members.extend(surviving)
+                paused_expanded += 1
+            if paused_expanded:
+                kept_covered: set[str] = set()
+                for kept in kept_excluded:
+                    kept_covered |= self.catalog.members(kept) or frozenset()
+                merged_members: list[str] = []
+                seen_members: set[str] = set()
+                for member in (*rf.excluded_members, *extra_members):
+                    if member not in kept_covered and member not in seen_members:
+                        seen_members.add(member)
+                        merged_members.append(member)
+                if len(merged_members) <= MAX_EXCLUDED_MEMBERS:
+                    rf = self.preferences.set_review_filter(
+                        _replace(rf, excluded=tuple(kept_excluded), excluded_members=tuple(merged_members))
+                    )
+                else:
+                    paused_expanded = 0
+
+        # 3. Prune snapshots to active node focus + surviving node pauses.
+        keep_ids = {scope.id for scope in rf.excluded if scope.kind == "node"}
+        if active_focus.scope is not None and active_focus.scope.kind == "node":
+            keep_ids.add(active_focus.scope.id)
+        pruned = {key: value for key, value in snapshots.items() if key in keep_ids}
+        if pruned != existing_snapshots:
+            self.preferences.set_scope_snapshots(pruned)
+        return {"focus": focus_outcome, "paused_expanded": paused_expanded}
+
 
 def practice_credit(store, learning=None) -> PracticeCredit:
     """PracticeCredit over ``store`` (``learning``: the caller's LearningStore of it, else a new one)."""

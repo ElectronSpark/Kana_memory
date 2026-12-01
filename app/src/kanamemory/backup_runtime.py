@@ -227,5 +227,12 @@ def refresh_restored_app(app: Any) -> None:
     clear_session(app)
     app.back_stack.pages.clear()
     app._practice_preferences = app._clean_preferences(app.store.get_setting("practice_preferences", {}))
+    try:
+        arrangement = getattr(app, "study_arrangement", None)
+        if callable(arrangement):
+            arrangement().reconcile_scopes()
+    except Exception as error:
+        from .diagnostic_events import record_error
+        record_error("arrangement_scopes", "reconcile", error)
     app.show_home()
     app.back_stack.pages.clear()

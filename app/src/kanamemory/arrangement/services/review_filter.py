@@ -101,9 +101,19 @@ class ReviewFilterService:
         return self._store(replace(self.setting(), only=on))
 
     def pause(self, scope: FocusScope) -> ReviewFilterSetting:
-        """Add ``scope`` to 暂不复习 (nothing when it is listed already); ValueError beyond MAX_EXCLUDED."""
+        """Add ``scope`` to 暂不复习 (nothing when it is listed already); ValueError beyond MAX_EXCLUDED.
+
+        Volatile unit and section node scopes expand directly into ``excluded_members`` so future route
+        reorderings never lose paused items; immutable scopes (stages, routes, libraries, families) stay
+        in ``excluded``.
+        """
         if not isinstance(scope, FocusScope):
             raise ValueError("A scope is required")
+        if scope.kind == "node":
+            kind_reader = getattr(self._focus.catalog, "node_kind", None)
+            if callable(kind_reader) and kind_reader(scope) in {"unit", "section"}:
+                members = self._focus.catalog.members(scope) or frozenset()
+                return self.set_members_paused(sorted(members), True)
         setting = self.setting()
         if scope in setting.excluded:
             return setting
@@ -114,7 +124,9 @@ class ReviewFilterService:
             covered = self._focus.catalog.members(scope) or frozenset()
             if covered:
                 excluded_members = tuple(item for item in excluded_members if item not in covered)
-        return self._store(replace(setting, excluded=(*setting.excluded, scope), excluded_members=excluded_members))
+        stored = self._store(replace(setting, excluded=(*setting.excluded, scope), excluded_members=excluded_members))
+        self._sync_paused_snapshots(stored)
+        return stored
 
     def restore(self, scope: FocusScope) -> ReviewFilterSetting:
         """恢复: take ``scope`` off 暂不复习 (and any individually paused members inside it); states stay intact."""
@@ -125,7 +137,28 @@ class ReviewFilterService:
             covered = self._focus.catalog.members(scope) or frozenset()
             if covered:
                 excluded_members = tuple(item for item in excluded_members if item not in covered)
-        return self._store(replace(setting, excluded=excluded, excluded_members=excluded_members))
+        stored = self._store(replace(setting, excluded=excluded, excluded_members=excluded_members))
+        self._sync_paused_snapshots(stored)
+        return stored
+
+    def _sync_paused_snapshots(self, setting: ReviewFilterSetting) -> None:
+        """Capture snapshots for live node scopes in ``excluded`` and prune unreferenced ones."""
+        existing = self._preferences.scope_snapshots()
+        updated = dict(existing)
+        reader = getattr(self._focus.catalog, "node_snapshot", None)
+        if callable(reader):
+            for item in setting.excluded:
+                if item.kind == "node":
+                    snap = reader(item)
+                    if snap is not None:
+                        updated[item.id] = snap
+        focus_scope = self._preferences.focus().scope
+        keep = {item.id for item in setting.excluded if item.kind == "node"}
+        if focus_scope is not None and focus_scope.kind == "node":
+            keep.add(focus_scope.id)
+        updated = {key: value for key, value in updated.items() if key in keep}
+        if updated != existing:
+            self._preferences.set_scope_snapshots(updated)
 
     def set_members_paused(self, member_ids: Collection[str], paused: bool) -> ReviewFilterSetting:
         """Pause or restore individual member ids (used by study-path tree review checkboxes).

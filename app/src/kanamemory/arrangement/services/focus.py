@@ -74,9 +74,27 @@ class FocusService:
         if focus == self.focus():
             return focus
         stored = self._preferences.set_focus(focus)
+        self._sync_node_snapshot(stored.scope)
         if self._restart is not None:
             self._restart()
         return stored
+
+    def _sync_node_snapshot(self, scope: FocusScope | None) -> None:
+        """Keep study_scope_snapshots_v1 in sync with any active node focus (never writes when unused)."""
+        existing = self._preferences.scope_snapshots()
+        updated = dict(existing)
+        if scope is not None and scope.kind == "node":
+            reader = getattr(self._catalog, "node_snapshot", None)
+            if callable(reader):
+                snap = reader(scope)
+                if snap is not None:
+                    updated[scope.id] = snap
+        keep = {item.id for item in self._preferences.review_filter().excluded if item.kind == "node"}
+        if scope is not None and scope.kind == "node":
+            keep.add(scope.id)
+        updated = {key: value for key, value in updated.items() if key in keep}
+        if updated != existing:
+            self._preferences.set_scope_snapshots(updated)
 
     def with_scope(self, scope: FocusScope | None) -> Focus:
         """change() to the stored focus with another scope (the tilts kept); None removes the scope."""

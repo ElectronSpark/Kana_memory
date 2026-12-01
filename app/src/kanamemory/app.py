@@ -258,6 +258,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         # Android re-created the window in a process that still serves the old content while a library
         # change is pending: restart the process before any page is built (process_restart; once).
         KanaMemory.restart_for_pending_library_change(self)
+        try:
+            self.study_arrangement().reconcile_scopes()
+        except Exception as error:
+            from .diagnostic_events import record_error
+            record_error("arrangement_scopes", "reconcile", error)
         self.kana_links = KanaLinkIndex(self.repo.kana_list())
         self.source_map = {s["id"]: s for s in self.repo.sources()}
         self.origin_images = OriginImageCatalog(Path(__file__).parent / "resources" / "glyph_origins")

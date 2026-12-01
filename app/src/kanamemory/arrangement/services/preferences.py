@@ -15,17 +15,19 @@ from __future__ import annotations
 
 from ..model import Focus, LineTilt, Orientation, ReviewFilterSetting
 from ..rules.depth import KanaDepth
-from ..settings import (FOCUS_KEY, LINES_KEY, ORIENTATION_KEY, REVIEW_FILTER_KEY, focus_of, focus_value, lines_of,
-                        lines_value, orientation_of, orientation_value, review_filter_of, review_filter_value,
-                        validate_focus, validate_lines, validate_orientation, validate_review_filter)
+from ..settings import (FOCUS_KEY, LINES_KEY, ORIENTATION_KEY, REVIEW_FILTER_KEY, SCOPE_SNAPSHOTS_KEY, focus_of,
+                        focus_value, lines_of, lines_value, orientation_of, orientation_value, review_filter_of,
+                        review_filter_value, scope_snapshots_of, scope_snapshots_value, validate_focus, validate_lines,
+                        validate_orientation, validate_review_filter, validate_scope_snapshots)
 from .kana_depth import KanaDepthSetting
 
 _MISSING = object()
 
-# The four keys and their strict validators: the backup validation chain and the
+# The arrangement keys and their strict validators: the backup validation chain and the
 # feedback settings snapshot use these (design 12 section 10 (1), (5), (7), (8)).
 _VALIDATORS = {ORIENTATION_KEY: validate_orientation, FOCUS_KEY: validate_focus,
-               REVIEW_FILTER_KEY: validate_review_filter, LINES_KEY: validate_lines}
+               REVIEW_FILTER_KEY: validate_review_filter, LINES_KEY: validate_lines,
+               SCOPE_SNAPSHOTS_KEY: validate_scope_snapshots}
 KEYS = tuple(_VALIDATORS)
 
 
@@ -109,6 +111,18 @@ class ArrangementPreferences:
         value = validate_review_filter(review_filter_value(setting))
         self._store.set_setting(REVIEW_FILTER_KEY, value)
         return review_filter_of(value)
+
+    def scope_snapshots(self) -> dict[str, dict]:
+        """Saved node-scope snapshots ({scope_id: {kind, title, members}}); empty when missing."""
+        return scope_snapshots_of(self._read(SCOPE_SNAPSHOTS_KEY))
+
+    def set_scope_snapshots(self, nodes: dict[str, dict]) -> dict[str, dict]:
+        """Store node-scope snapshots; when empty and key is absent, writes nothing."""
+        value = scope_snapshots_value(nodes)
+        if not value["nodes"] and self._read(SCOPE_SNAPSHOTS_KEY) is None:
+            return {}
+        self._store.set_setting(SCOPE_SNAPSHOTS_KEY, value)
+        return value["nodes"]
 
     def kana_depth(self) -> KanaDepth | None:
         """The level the stored mixed kind switches match, None when they match no preset (D1)."""

@@ -22,11 +22,11 @@ read while no scope is asked about.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 from ..model import FocusScope
-from .scope_kinds import FAMILIES, KINDS, FamilyScope
+from .scope_kinds import FAMILIES, KINDS, FamilyScope, RouteScope, _node_members, match_migrated_node
 from .scope_prerequisites import enrolled_prerequisites
 from .scope_reads import ScopeReads
 
@@ -91,6 +91,38 @@ class StoreScopeCatalog:
     def title(self, scope: FocusScope) -> str | None:
         """The scope's name to show (route, node, library or family title); None when it does not resolve."""
         return self._cached("title", scope, lambda reads: KINDS[scope.kind].title(scope.id, reads))
+
+    def node_snapshot(self, scope: FocusScope) -> dict | None:
+        """{kind, title, members} of a live node scope; None for non-node scopes or missing nodes."""
+        if scope.kind != "node":
+            return None
+        return self._cached("node_snapshot", scope, lambda reads: KINDS["node"].snapshot(scope.id, reads))
+
+    def node_kind(self, scope: FocusScope) -> str | None:
+        """'stage', 'unit', or 'section' of a live node scope; None for non-node scopes or missing nodes."""
+        if scope.kind != "node":
+            return None
+        return self._cached("node_kind", scope, lambda reads: KINDS["node"].node_kind(scope.id, reads))
+
+    def live_route_members(self, route_id: str) -> frozenset[str] | None:
+        """All members on an enabled route tree plus enrolled lessons; None when the route is unusable."""
+        reads = self._state()
+        tree = RouteScope.tree(route_id, reads)
+        if tree is None:
+            return None
+        return _node_members(tree) | frozenset(reads.lessons())
+
+    def match_node(self, route_id: str, old_kind: str, old_members: Collection[str]) -> tuple[str, dict] | None:
+        """(new_node_id, {kind, title, members}) for a unique strong overlap match on ``route_id``, else None."""
+        reads = self._state()
+        tree = RouteScope.tree(route_id, reads)
+        if tree is None:
+            return None
+        found = match_migrated_node(tree, old_kind, frozenset(old_members))
+        if found is None:
+            return None
+        node_id, kind, title, members = found
+        return node_id, {"kind": kind, "title": title, "members": sorted(members)}
 
     def next_section(self, scope: FocusScope) -> NextSection | None:
         """B10 inside the scope: its first required section with content not yet added, in route order.

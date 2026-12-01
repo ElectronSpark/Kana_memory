@@ -88,6 +88,12 @@ def register_system_handlers(shell: WebShellController) -> None:
         result = import_backup(runtime.store, state.staged_backup_bytes)
         state.staged_backup_bytes = None
         state.staged_backup_summary = None
+        try:
+            runtime.study_arrangement().reconcile_scopes()
+        except Exception as error:  # noqa: BLE001
+            from ..diagnostic_events import record_error
+
+            record_error("arrangement_scopes", "reconcile", error)
         shell.bump_content_generation()
         shell.toast(f"恢复成功（已恢复 {result.get('cards', 0)} 张卡片与 {result.get('learning_content', 0)} 项课程）。")
         open_backup(runtime, {"in_place": True})

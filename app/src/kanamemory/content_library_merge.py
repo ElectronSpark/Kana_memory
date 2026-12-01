@@ -67,8 +67,9 @@ KEY_POLICIES = {
         "VERSION", "TE_FORMS", "NAI_FORMS", "VERB_PLAIN_FORMS", "PLAIN_FORMS", "NONPAST_FORMS", "FORM_BASES")},
     **{("study_path_catalog", key): "singleton" for key in (
         "PATH_VERSION", "STAGES", "COHERENCE_RULES", "GRAMMAR_ROUTE_CONFIG", "PRONUNCIATION_ROUTE_CONFIG",
-        # MAIN_ROUTE_ORDER: the given beginning of the core main route (main_route_order).
-        "COHERENCE_GROUPS", "EXAM_COHERENCE", "MAIN_ROUTE_ORDER")},
+        # MAIN_ROUTE_ORDER: the given beginning of the core main route (main_route_order);
+        # LEGACY_NODE_SNAPSHOTS: optional pre-reorder node -> {kind, title, members} migration bridge.
+        "COHERENCE_GROUPS", "EXAM_COHERENCE", "MAIN_ROUTE_ORDER", "LEGACY_NODE_SNAPSHOTS")},
     **{("vocabulary_lessons", key): "singleton" for key in ("VOCABULARY_REVISION", "SOURCE_ID")},
 }
 
