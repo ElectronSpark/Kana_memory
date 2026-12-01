@@ -289,25 +289,17 @@ class StudyPathService:
         tree, never a mixed one, and applies the current plan to it.
         """
         from .study_path_catalog import build_study_path, flatten_sections
+        from . import study_path_cache as _path_cache
         self.repo, self.store, self.learning = repo, store, learning_store
-        # Views: the service lives as long as the app and reads lessons; enrolment copies the ones it adds.
-        items = learning_item_views() if catalogue is None else list(catalogue)
-        saved = learning_store.list_items()
-        self.items = {item["id"]: item for item in items}
-        self.items.update({item["id"]: item for item in saved})
         # 08 section 8.2: content of a disabled/missing library is not in the
         # route; its progress and the saved path strings stay as they are.
         view = learning_store.availability() if callable(getattr(learning_store, "availability", None)) else None
         self.unavailable_ids = view.unavailable_ids if view is not None else frozenset()
-        if view is not None and view.registry is not None:
-            items = [item for item in items
-                     if item["id"] in view.states or view.available(item["id"], {"dictionary_only": item.get("dictionary_only") is True})]
-            items = [item for item in items if item["id"] not in self.unavailable_ids]
-        saved = [item for item in saved if item["id"] not in self.unavailable_ids]
-        kana_rows = repo.kana_list()
-        # Inputs of the other routes (design 10 section 6), built on first use.
-        self._route_inputs = (kana_rows, items, saved)
-        self._core_key_value = _UNREAD
+        try:
+            all_saved = learning_store.list_items(include_units=False)
+        except TypeError:
+            all_saved = learning_store.list_items()
+        saved = [item for item in all_saved if item["id"] not in self.unavailable_ids]
         # Design 11 section 16 M8: the provider of each lesson, from the effective catalogue (a core id stays
         # core even when an accepted override gives it to a library).
         if view is not None and view.registry is not None:
@@ -315,27 +307,117 @@ class StudyPathService:
             self.library_of = route_library_of(view.catalogue)
         else:
             self.library_of = None
-        earlier = getattr(previous, "core_key", None)
-        key = self.core_key() if callable(earlier) else None
-        handed = getattr(previous, "derivation_path", None)
-        self.derivation_path = (handed if handed is not None and key is not None and key == earlier()
-                                and (getattr(previous, "library_of", None) is None) == (self.library_of is None)
-                                else build_study_path(kana_rows, items, extra_items=saved, library_of=self.library_of))
+        self._route_catalogue = (getattr(view.catalogue, "effective", None)
+                                 if view is not None and view.registry is not None else None)
+        self._route_registry = view.registry if view is not None else None
+        self._default_catalogue = catalogue is None
+        self._catalogue_token = getattr(self._route_catalogue, "token", None)
+        self._builder_fn = build_study_path
+        # Fast warm handover: enrolling catalogue lessons never changes the catalogue, kana lexicon or
+        # derivation tree. Reuse previous's catalogue views, kana rows and derivation tree without
+        # re-copying 1,908 items or JSON-hashing them via _core_key().
+        can_fast_handover = (
+            catalogue is None
+            and previous is not None
+            and getattr(previous, "_default_catalogue", False)
+            and getattr(previous, "repo", None) is repo
+            and getattr(previous, "unavailable_ids", None) == self.unavailable_ids
+            and (getattr(previous, "library_of", None) is None) == (self.library_of is None)
+            and getattr(previous, "_catalogue_token", None) == self._catalogue_token
+            and getattr(previous, "_builder_fn", None) is build_study_path
+            and getattr(previous, "_route_inputs", None) is not None
+            and getattr(previous, "derivation_path", None) is not None
+        )
+        if can_fast_handover:
+            kana_rows, items, _ = previous._route_inputs
+            known_ids = getattr(previous, "_catalogue_item_ids", None)
+            if known_ids is None:
+                known_ids = frozenset(item["id"] for item in items)
+            extra_digest = _path_cache.extra_saved_digest(saved, known_ids)
+            if extra_digest != getattr(previous, "_extra_saved_digest", None):
+                can_fast_handover = False
+        if can_fast_handover:
+            self._catalogue_item_ids = known_ids
+            self._extra_saved_digest = extra_digest
+            base_items = getattr(previous, "_base_items", None)
+            self._base_items = base_items if base_items is not None else {item["id"]: item for item in items}
+            self.items = dict(self._base_items)
+            if all_saved:
+                self.items.update({item["id"]: item for item in all_saved})
+            self._route_inputs = (kana_rows, items, saved)
+            self._core_key_value = getattr(previous, "_core_key_value", _UNREAD)
+            self.derivation_path = previous.derivation_path
+            self._derivation_cache_key = getattr(previous, "_derivation_cache_key", None)
+            self._derivation_cache_dirty = getattr(previous, "_derivation_cache_dirty", False)
+        else:
+            # Shared read-only views for the default bundled/library catalogue (zero 1,908-item copies).
+            items = learning_item_views(shared=True) if catalogue is None else list(catalogue)
+            self._base_items = {item["id"]: item for item in items}
+            self.items = dict(self._base_items)
+            if all_saved:
+                self.items.update({item["id"]: item for item in all_saved})
+            if view is not None and view.registry is not None:
+                items = [item for item in items
+                         if item["id"] in view.states or view.available(item["id"], {"dictionary_only": item.get("dictionary_only") is True})]
+                items = [item for item in items if item["id"] not in self.unavailable_ids]
+            self._catalogue_item_ids = frozenset(item["id"] for item in items)
+            self._extra_saved_digest = _path_cache.extra_saved_digest(saved, self._catalogue_item_ids)
+            kana_rows = repo.kana_list()
+            # Inputs of the other routes (design 10 section 6), built on first use.
+            self._route_inputs = (kana_rows, items, saved)
+            self._core_key_value = _UNREAD
+            self._derivation_cache_key = None
+            self._derivation_cache_dirty = False
+            earlier = getattr(previous, "core_key", None)
+            key = self.core_key() if callable(earlier) else None
+            handed = getattr(previous, "derivation_path", None)
+            if (handed is not None and key is not None and key == earlier()
+                    and (getattr(previous, "library_of", None) is None) == (self.library_of is None)):
+                self.derivation_path = handed
+            else:
+                loaded = None
+                if catalogue is None and _path_cache.is_default_builder(build_study_path):
+                    cache_key = _path_cache.derivation_cache_key(
+                        kana_rows,
+                        unavailable_ids=self.unavailable_ids,
+                        has_library_of=self.library_of is not None,
+                        extra_digest=self._extra_saved_digest,
+                    )
+                    self._derivation_cache_key = cache_key
+                    loaded = _path_cache.get_memo(cache_key)
+                    if loaded is None:
+                        loaded = _path_cache.load_derivation_tree(getattr(store, "data_dir", None), cache_key)
+                        if loaded is not None:
+                            _path_cache.put_memo(cache_key, loaded)
+                    if loaded is None:
+                        loaded = build_study_path(kana_rows, items, extra_items=saved, library_of=self.library_of)
+                        _path_cache.put_memo(cache_key, loaded)
+                        self._derivation_cache_dirty = cache_key is not None
+                if loaded is not None:
+                    self.derivation_path = loaded
+                else:
+                    self.derivation_path = build_study_path(kana_rows, items, extra_items=saved, library_of=self.library_of)
         self.route_mix = route_mix
         mixed = route_mix.mixed(self.derivation_path, self.library_of) if route_mix is not None else None
         self.path = self.derivation_path if mixed is None else mixed
-        self._route_catalogue = (getattr(view.catalogue, "effective", None)
-                                 if view is not None and view.registry is not None else None)
         # Review B-05: library routes follow the live registry, like dispatch.
-        self._route_registry = view.registry if view is not None else None
         self._library_routes = None if library_routes is None else tuple(library_routes)
         self._route_set, self._route_enabled = None, {}
-        self.sections = flatten_sections(self.path)
-        self.by_id = {section["id"]: section for section in self.sections}
-        self.entries = {entry["id"]: entry for section in self.sections for entry in section["entries"]}
-        self.entry_sections = {entry["id"]: section["id"] for section in self.sections for entry in section["entries"]}
-        self.learning_entries = {entry["content_id"]: entry["id"] for entry in self.entries.values()
-                                 if entry["kind"] == "learning"}
+        if previous is not None and self.path is getattr(previous, "path", None) and hasattr(previous, "_section_lines"):
+            self.sections = previous.sections
+            self.by_id = previous.by_id
+            self.entries = previous.entries
+            self.entry_sections = previous.entry_sections
+            self.learning_entries = previous.learning_entries
+            self._section_lines = previous._section_lines
+        else:
+            self.sections = flatten_sections(self.path)
+            self.by_id = {section["id"]: section for section in self.sections}
+            self.entries = {entry["id"]: entry for section in self.sections for entry in section["entries"]}
+            self.entry_sections = {entry["id"]: section["id"] for section in self.sections for entry in section["entries"]}
+            self.learning_entries = {entry["content_id"]: entry["id"] for entry in self.entries.values()
+                                     if entry["kind"] == "learning"}
+            self._section_lines = {section["id"]: section_line(section) for section in self.sections}
 
     def kana_catalogue(self):
         """Detached copies of the kana entries a worker plan reads (cached per service).
@@ -380,6 +462,20 @@ class StudyPathService:
         if self._core_key_value is _UNREAD:
             self._core_key_value = _core_key(*self._route_inputs)
         return self._core_key_value
+
+    def persist_derivation_cache(self) -> bool:
+        """Persist the static derivation tree to <data_dir>/derived/ when freshly built (worker-safe)."""
+        if not getattr(self, "_derivation_cache_dirty", False):
+            return False
+        key = getattr(self, "_derivation_cache_key", None)
+        data_dir = getattr(self.store, "data_dir", None)
+        if key is None or data_dir is None:
+            return False
+        from . import study_path_cache as _path_cache
+        written = _path_cache.save_derivation_tree(data_dir, key, self.derivation_path)
+        if written:
+            self._derivation_cache_dirty = False
+        return written
 
     def route_mix_job(self):
         """Design 11 section 16 (M10): a worker-thread job computing the mix plan of this derivation
@@ -889,6 +985,7 @@ class StudyPathService:
         # The route's own nodes are this overview's (the learner's states and counts are set on them); the
         # static values below them are the route's, shared read-only (shared_tables.tree_copy).
         result = tree_copy(tree, ROUTE_LEVELS) if OVERVIEW_TREE_COPY else deepcopy(tree)
+        section_lines = getattr(self, "_section_lines", None) if rid == CORE_ROUTE_ID else None
         sections = []
         for stage in result["stages"]:
             stage_sections = []
@@ -900,7 +997,10 @@ class StudyPathService:
                     section["state"] = self._summary_state(section["progress"])
                     section["new_count"] = section["progress"]["total"] - section["progress"]["added"]
                     # The first part of the two-line design: the section's line, derived (study_lines).
-                    section["line"] = section_line(section)
+                    if section_lines is not None and section["id"] in section_lines:
+                        section["line"] = section_lines[section["id"]]
+                    else:
+                        section["line"] = section_line(section)
                 unit["progress"] = self._section_progress(unit["sections"])
                 stage_sections.extend(unit["sections"])
             stage["progress"] = self._section_progress(stage_sections)

@@ -26,7 +26,7 @@ from .crash_events import install_app_loop_hook, install_toga_hook
 install_toga_hook()
 
 __all__ = [
-    "col", "row", "wrapped", "switch", "selection", "label", "button", "speaker_button",
+    "col", "row", "sync_children", "wrapped", "switch", "selection", "label", "button", "speaker_button",
     "activity_indicator", "bind_enter_submit",
     "GREEN", "INK", "MUTED", "PAPER", "WHITE", "ENTRY_BACKGROUNDS",
     "toga", "Pack", "text_style", "font_scale", "current_platform",
@@ -39,6 +39,47 @@ def col(*children: toga.Widget, **style: Any) -> toga.Box:
 
 def row(*children: toga.Widget, **style: Any) -> toga.Box:
     return toga.Box(children=list(children), style=Pack(direction=ROW, **style))
+
+
+def sync_children(container: Any, desired: list[Any] | tuple[Any, ...]) -> None:
+    """Synchronize ``container``'s children to ``desired`` in-place with at most one layout refresh.
+
+    Retained children stay mounted in their native container (never detached or
+    recreated during their own click callbacks), removed children are detached
+    together, and newly inserted children are attached before a single refresh.
+    """
+    target = list(desired)
+    current = list(container.children)
+    if len(current) == len(target) and all(a is b for a, b in zip(current, target)):
+        return
+    impl = getattr(container, "_impl", None)
+    if impl is None or not isinstance(container, toga.Widget):
+        container.children[:] = target
+        return
+    desired_ids = {id(child) for child in target}
+    removed = [child for child in current if id(child) not in desired_ids]
+    for child in removed:
+        if child.parent is container:
+            super(toga.Widget, container).remove(child)
+            child.window = None
+            child.app = None
+            impl.remove_child(child._impl)
+    # Reorder retained children and attach only new ones, without per-child refresh().
+    ordered = []
+    for index, child in enumerate(target):
+        if child.parent is container:
+            ordered.append(child)
+            continue
+        if child.parent is not None:
+            child.parent.remove(child)
+        child.app = container.app
+        child.window = container.window
+        pos = min(index, len(container._children))
+        super(toga.Widget, container).insert(pos, child)
+        impl.insert_child(pos, child._impl)
+        ordered.append(child)
+    container._children[:] = ordered
+    container.refresh()
 
 
 def wrapped(text: object, columns: int = 44) -> str:
@@ -141,7 +182,6 @@ def button(text: str, handler: Callable[..., Any], *, primary: bool = False, sel
         if compact:
             native.setPadding(0, native.getPaddingTop(), 0, native.getPaddingBottom())
         configure_text(widget, minimum_height=minimum_height)
-        widget.refresh()
         if start_aligned:
             # android.view.Gravity.START (0x800003) | CENTER_VERTICAL (0x10); the native horizontal
             # padding around large-font CJK glyphs stays.

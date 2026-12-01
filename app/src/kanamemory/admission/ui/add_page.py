@@ -31,6 +31,7 @@ from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, C
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
+CHILD_PAGE_SIZE = 30   # direct children shown per page under a large expanded node (e.g. 176-unit stages)
 
 
 class Operations(Protocol):
@@ -47,6 +48,7 @@ class Operations(Protocol):
     def selection_feedback(self) -> dict | None: ...
     def refresh(self, *, expanded: Collection[Key], preview_text: str | None = None,
                 prerequisites_open: bool = False) -> AddPageModel: ...
+    def replan(self, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]: ...
 
 
 class AddPage:
@@ -103,6 +105,10 @@ class AddPage:
         self.route_title = None              # the title field, once the form was opened
         self.node_controls: dict = {}        # key -> (check, description, block, NodeModel), in display order
         self.review_controls: dict = {}      # key -> review checkbox widget (when review controls are enabled)
+        self._row_headings: dict = {}        # group key -> heading Button (updated in place on expand/collapse)
+        self._child_limits: dict[Key, int] = {}
+        self._child_page_size = CHILD_PAGE_SIZE
+        self._expanding = False
         # The tree is filled while detached: mounted per-row additions trigger whole-window layouts.
         self._draw_tree(model.nodes)
         self._draw_plan(model.plan, model.prerequisites)
@@ -149,10 +155,33 @@ class AddPage:
         if key in self.node_controls and all(row.key != key for row in delta.nodes):
             self._draw_row(key)   # the pressed box flipped natively although its state stayed: paint it back
 
-    def expand(self, key: Key) -> None:
-        self.expanded.symmetric_difference_update({key})
-        self._draw_tree(self._ops.rows(self.expanded))
-        self._draw_feedback()
+    def expand(self, key: Key, *, _widget=None) -> None:
+        if self._expanding:
+            return
+        if _widget is not None and self._row_headings.get(key) is not _widget:
+            return
+        self._expanding = True
+        try:
+            self.expanded.symmetric_difference_update({key})
+            if key not in self.expanded:
+                self._child_limits.pop(key, None)
+            self._sync_tree(self._ops.rows(self.expanded))
+            self._draw_feedback()
+        finally:
+            self._expanding = False
+
+    def show_more(self, parent_key: Key) -> None:
+        """Append the next page of direct children under a large expanded node in place."""
+        if self._expanding or parent_key not in self.expanded:
+            return
+        self._expanding = True
+        try:
+            current = self._child_limits.get(parent_key, self._child_page_size)
+            self._child_limits[parent_key] = current + self._child_page_size
+            self._sync_tree(self._ops.rows(self.expanded))
+            self._draw_feedback()
+        finally:
+            self._expanding = False
 
     def clear(self, widget=None) -> None:
         if not self._live():
@@ -254,6 +283,18 @@ class AddPage:
             return model
         return None
 
+    def refresh_plan(self) -> PlanModel | None:
+        """Redraw only the plan/lines (e.g. after background line readiness finishes) without rebuilding the tree."""
+        if not self._live():
+            return None
+        replan = getattr(self._ops, "replan", None)
+        if not callable(replan):
+            model = self.rebase()
+            return None if model is None else model.plan
+        plan, prerequisites = replan(prerequisites_open=self.prerequisites_open)
+        self._draw_plan(plan, prerequisites)
+        return plan
+
     def redraw(self, model: AddPageModel) -> None:
         """A whole page model (a rebase): the tree, the open preview and the plan."""
         self._draw_tree(model.nodes)
@@ -271,12 +312,115 @@ class AddPage:
                 *(u.button(choice.caption, lambda w, r=choice.route_id: self.switch_route(r), compact=True,
                            multiline=True) for choice in switch.choices)]
 
+    def _window_items(self, rows: tuple[NodeModel, ...]) -> list:
+        """Keep small groups complete; paginate huge expanded parents to bound native view count."""
+        page_size = self._child_page_size
+        if not rows or page_size <= 0:
+            return list(rows)
+        stack: list[Key] = []
+        parent_of: list[Key | None] = []
+        direct_children: dict[Key, list[int]] = {}
+        for index, row in enumerate(rows):
+            del stack[row.depth:]
+            parent = stack[-1] if stack else None
+            parent_of.append(parent)
+            if parent is not None:
+                direct_children.setdefault(parent, []).append(index)
+            stack.append(row.key)
+        limits: dict[Key, int] = {}
+        for parent, indices in direct_children.items():
+            total = len(indices)
+            if total <= page_size:
+                continue
+            limit = self._child_limits.get(parent, page_size)
+            for child_pos, row_index in enumerate(indices):
+                if rows[row_index].key in self.expanded and child_pos + 1 > limit:
+                    limit = child_pos + 1
+            if limit < total:
+                self._child_limits[parent] = limit
+                limits[parent] = limit
+        if not limits:
+            return list(rows)
+        items: list = []
+        seen_count: dict[Key, int] = {}
+        emitted_more: set[Key] = set()
+        skip_depth: int | None = None
+        for index, row in enumerate(rows):
+            if skip_depth is not None:
+                if row.depth > skip_depth:
+                    continue
+                skip_depth = None
+            parent = parent_of[index]
+            if parent in limits:
+                count = seen_count.get(parent, 0) + 1
+                seen_count[parent] = count
+                limit = limits[parent]
+                if count > limit:
+                    if parent not in emitted_more:
+                        emitted_more.add(parent)
+                        items.append((parent, limit, len(direct_children[parent]), row.depth))
+                    skip_depth = row.depth
+                    continue
+            items.append(row)
+        return items
+
+    def _more_block(self, parent_key: Key, shown: int, total: int, depth: int):
+        remaining = total - shown
+        step = min(self._child_page_size, remaining)
+        caption = f"展开更多（已显示 {shown}/{total} 项，再显示 {step} 项）"
+        button = u.button(caption, lambda w, p=parent_key: self.show_more(p),
+                          compact=True, multiline=True, flex=1, margin_bottom=0)
+        return u.row(button, align_items="center",
+                     margin_top=2, margin_right=4, margin_left=4 + depth * 12, margin_bottom=6)
+
     def _draw_tree(self, rows: tuple[NodeModel, ...]) -> None:
         self.node_controls = {}
         self.review_controls = {}
-        blocks = [self._row_block(row) for row in rows]
+        self._row_headings = {}
+        blocks = [
+            self._row_block(item) if isinstance(item, NodeModel) else self._more_block(*item)
+            for item in self._window_items(rows)
+        ]
         self.tree.clear()
         self.tree.add(*blocks)
+
+    def _sync_tree(self, rows: tuple[NodeModel, ...]) -> None:
+        """Incrementally sync tree rows in place without destroying unchanged rows or the clicked button."""
+        old_nodes = self.node_controls
+        old_reviews = self.review_controls
+        old_headings = self._row_headings
+        self.node_controls = {}
+        self.review_controls = {}
+        self._row_headings = {}
+        blocks = []
+        for item in self._window_items(rows):
+            if not isinstance(item, NodeModel):
+                blocks.append(self._more_block(*item))
+                continue
+            key = item.key
+            existing = old_nodes.get(key)
+            has_review = item.review_status is not None
+            if existing is not None and has_review == (key in old_reviews):
+                check, description, block, old_row = existing
+                self.node_controls[key] = (check, description, block, item)
+                if has_review:
+                    self.review_controls[key] = old_reviews[key]
+                heading = old_headings.get(key)
+                if heading is not None:
+                    self._row_headings[key] = heading
+                    expected = ("▾ " if key in self.expanded else "▸ ") + item.title
+                    if heading.text != expected:
+                        heading.text = expected
+                now_expanded = key in self.expanded
+                old_expanded = bool(getattr(block, "_feedback_fragment", {}).get("expanded"))
+                if item != old_row:
+                    self._draw_row(key, item)
+                elif old_expanded != now_expanded:
+                    block._feedback_fragment = item.feedback(now_expanded)
+                blocks.append(block)
+            else:
+                blocks.append(self._row_block(item))
+        u.sync_children(self.tree, blocks)
 
     def _row_block(self, row: NodeModel):
         has_review = row.review_status is not None
@@ -291,13 +435,15 @@ class AddPage:
             if has_review
             else None
         )
-        description = u.label("", size=12, color=u.MUTED, margin_bottom=3)
+        description = u.label(row.description, size=12, color=u.MUTED, margin_bottom=3)
         if row.detail is not None:
             heading = u.button(row.title, lambda w, d=row.detail: self.open_detail(d), multiline=True,
                                text_role="study" if row.study_text else "ui", margin_bottom=0, start_aligned=True)
         else:
             heading = u.button(("▾ " if row.key in self.expanded else "▸ ") + row.title,
-                               lambda w, k=row.key: self.expand(k), multiline=True, margin_bottom=0, start_aligned=True)
+                               lambda w, k=row.key: self.expand(k, _widget=w), multiline=True,
+                               margin_bottom=0, start_aligned=True)
+            self._row_headings[row.key] = heading
         row_children = [check]
         if review_check is not None:
             row_children.append(review_check)

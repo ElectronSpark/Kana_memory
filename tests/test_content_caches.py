@@ -50,6 +50,7 @@ CACHES = {
     "semantic_errors.py::_SHARED": REGISTERED,      # keyed by the pack file only, not by the library layers
     "semantic_errors.py::_LOCAL": "a per-thread flag while an entry is resolved; holds no content",
     "content_library_service.py::_DEPENDENCIES": REGISTERED,  # keyed by the catalogue ids only
+    "study_path_cache.py::_DERIVATION_MEMO": REGISTERED,
     "study_routes.py::_BUILT": REGISTERED,
     "answer_policy/source.py::_LOCATED": REGISTERED,  # its key does not name the lesson it was located in
     "answer_policy/source.py::lesson_forms": REGISTERED,
@@ -98,6 +99,7 @@ CACHES = {
     "learning_store.py::LearningStore._counts.dependency_item": "local to one counts() call",
     "word_blocks.py::structure_diagnostic.unique_order.visit": "local to one call",
     "ink_renderer.py::_android_path_type": "a platform class, not content",
+    "tree_checkbox.py::_ANDROID_TREE_SWITCH": "a platform class cache, not content",
     "app.py::_HEAP_FROZEN": "whether the start-up heap was frozen, not content",
     "app_clock.py::_provider": "the clock, not content",
     "learning_evidence.py::_REQUIRED_OBJECTS": "names of the learner database schema, not content",

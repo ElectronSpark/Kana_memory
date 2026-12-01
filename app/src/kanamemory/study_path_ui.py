@@ -528,7 +528,10 @@ class StudyPathUIMixin:
             except Exception:  # noqa: BLE001 - an optional hint: the page stays as drawn
                 return
             if self.page == "study_path" and _adm_rt.peek_showing(self) is showing:
-                showing.page.rebase()
+                plan = showing.page.refresh_plan()
+                if plan is not None:
+                    shown = showing.operations.session.route_id or CORE_ROUTE_ID
+                    self._refresh_study_path_header(shown, plan=plan)
 
         create_task_awake(self.loop, read())
 

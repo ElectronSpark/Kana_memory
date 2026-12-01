@@ -170,6 +170,12 @@ class AddContentService:
                             prerequisites=self.prerequisites(session, open=prerequisites_open),
                             has_review=session.review is not None)
 
+    def replan(self, session: AddSession, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]:
+        """Recompute only the current selection plan and lines (e.g. after background readiness loads)."""
+        with self._paths().read_operation() as read:
+            plan = self._plan(session, read)
+        return plan, self.prerequisites(session, open=prerequisites_open)
+
     # ------------------------------------------------------------ changing the selection
     def toggle(self, session: AddSession, key: NodeKey) -> AddDelta:
         """Tick or untick one node (all of its entries that are not enrolled yet)."""
@@ -411,6 +417,9 @@ class AddOperations:
                 prerequisites_open: bool = False) -> AddPageModel:
         return self._service.refresh(self.session, expanded=expanded, preview_text=preview_text,
                                      prerequisites_open=prerequisites_open)
+
+    def replan(self, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]:
+        return self._service.replan(self.session, prerequisites_open=prerequisites_open)
 
     # ------------------------------------------------------------ the outer layer's
     def submit(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,

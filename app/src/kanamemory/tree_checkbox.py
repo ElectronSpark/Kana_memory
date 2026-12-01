@@ -1,23 +1,55 @@
 """Native tree checkboxes with separate selection, enrollment, and review states."""
 
+_ANDROID_TREE_SWITCH = {}
+
+
+def _android_tree_checkbox_class(switch_cls):
+    cached = _ANDROID_TREE_SWITCH.get(switch_cls)
+    if cached is not None:
+        return cached
+    from org.example.kanamemory import KanaTreeCheckBox
+    from toga_android.widgets.label import TextViewWidget
+    from toga_android.widgets.switch import OnCheckedChangeListener
+    from travertino.size import at_least
+
+    class AndroidTreeSwitch(TextViewWidget):
+        """Fixed-size native CheckBox without ContainedWidget's extra wrapper RelativeLayout."""
+
+        focusable = False
+
+        def create(self):
+            self.native = KanaTreeCheckBox(self._native_activity)
+            self.native.setOnCheckedChangeListener(OnCheckedChangeListener(self))
+            self.cache_textview_defaults()
+
+        def get_text(self):
+            return str(self.native.getText())
+
+        def set_text(self, text):
+            self.native.setSingleLine(False)
+            self.native.setText(str(text))
+
+        def get_value(self):
+            return self.native.isChecked()
+
+        def set_value(self, value):
+            self.native.setChecked(bool(value))
+
+        def rehint(self):
+            # Tree checkboxes always carry explicit Pack(width=44..48, height=48); avoid JNI measure().
+            self.interface.intrinsic.width = at_least(44)
+            self.interface.intrinsic.height = 48
+
+    class TreeSwitch(switch_cls):
+        def _create(self):
+            return AndroidTreeSwitch(interface=self)
+
+    _ANDROID_TREE_SWITCH[switch_cls] = TreeSwitch
+    return TreeSwitch
+
 
 def tree_checkbox(u, on_change, *, width=48, margin_right=6):
-    factory = u.toga.Switch
-    if u.current_platform == "android":
-        from org.example.kanamemory import KanaTreeCheckBox
-        from toga_android.widgets.switch import Switch, OnCheckedChangeListener
-
-        class AndroidTreeSwitch(Switch):
-            def create(self):
-                self.native = KanaTreeCheckBox(self._native_activity)
-                self.native.setOnCheckedChangeListener(OnCheckedChangeListener(self))
-                self.cache_textview_defaults()
-
-        class TreeSwitch(u.toga.Switch):
-            def _create(self):
-                return AndroidTreeSwitch(interface=self)
-
-        factory = TreeSwitch
+    factory = _android_tree_checkbox_class(u.toga.Switch) if u.current_platform == "android" else u.toga.Switch
     return factory("", on_change=on_change,
                    style=u.Pack(width=width, height=48, margin_right=margin_right, margin_bottom=0))
 

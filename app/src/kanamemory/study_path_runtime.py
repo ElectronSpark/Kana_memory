@@ -421,7 +421,13 @@ class StudyPathRuntimeMixin:
         never while a backup runs or the app closes; a failure, getting the service included, returns False."""
         if not StudyPathRuntimeMixin._warm_up_allowed(self):
             return False
+        import asyncio
         from .route_mix.service import prepare_in_background
+        try:
+            service = self.study_path_service()
+            await asyncio.to_thread(service.persist_derivation_cache)
+        except Exception:  # noqa: BLE001 - optional derived cache write never blocks warm-up
+            pass
         saved = await prepare_in_background(self.study_path_service)
         # The two-line design: the readiness of each line's next section (read at the start of the warm-up;
         # here only what a new plan's next sections still lack).

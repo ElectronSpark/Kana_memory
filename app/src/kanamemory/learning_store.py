@@ -1746,20 +1746,22 @@ class LearningStore:
         result["attempt_count"] = self._db.execute("SELECT COUNT(*) FROM learning_event WHERE unit_id=?", (row["unit_id"],)).fetchone()[0]
         return result
 
-    def list_items(self):
+    def list_items(self, *, include_units=True):
         # Listing every enrolled lesson is on the continuation path. Count
         # attempts once, rather than scanning an ever-growing event history
         # separately for every ability of every lesson. No persistent cache:
         # imports, pauses and writes are visible on the next call.
-        attempts = {row[0]: row[1] for row in self._db.execute(
-            "SELECT unit_id,COUNT(*) FROM learning_event GROUP BY unit_id")}
         units = {}
-        for row in self._db.execute("SELECT * FROM learning_unit ORDER BY rowid"):
-            unit = self._unit(row)
-            unit["attempt_count"] = attempts.get(row["unit_id"], 0)
-            units.setdefault(row["content_id"], []).append(unit)
-        return [self._item(row, units.get(row["content_id"], [])) for row in self._db.execute(
-            "SELECT * FROM learning_content ORDER BY rowid")]
+        if include_units:
+            attempts = {row[0]: row[1] for row in self._db.execute(
+                "SELECT unit_id,COUNT(*) FROM learning_event GROUP BY unit_id")}
+            for row in self._db.execute("SELECT * FROM learning_unit ORDER BY rowid"):
+                unit = self._unit(row)
+                unit["attempt_count"] = attempts.get(row["unit_id"], 0)
+                units.setdefault(row["content_id"], []).append(unit)
+        rows = self._db.execute("SELECT * FROM learning_content ORDER BY rowid")
+        return ([self._item(row, units.get(row["content_id"], [])) for row in rows]
+                if include_units else [self._lesson_view(row) for row in rows])
 
     def withdrawn_pending_ids(self):
         """Unanswered queued questions of a task form the app no longer asks, the soonest answerable first.

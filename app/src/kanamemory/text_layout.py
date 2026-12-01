@@ -48,6 +48,9 @@ def text_style(**options):
     return (TextPack if current_platform == "android" else Pack)(**options)
 
 
+_NO_CONTAINER_ATTR = object()
+
+
 def configure_text(widget, minimum_height=0):
     """Configure only this widget; do not patch Toga's global widget factories."""
     if current_platform != "android":
@@ -60,19 +63,56 @@ def configure_text(widget, minimum_height=0):
     native.setMaxLines(2147483647)
     native.setEllipsize(None)
     impl._text_width = None
+    impl._measure_cache = None
+
+    def invalidate_cache():
+        impl._measure_cache = None
+
+    for setter_name in ("set_text", "set_font"):
+        original = getattr(impl, setter_name, None)
+        if callable(original) and getattr(original, "_kana_measure_wrapped", None) is not True:
+            def wrapped_setter(*args, _orig=original, **kwargs):
+                impl._measure_cache = None
+                return _orig(*args, **kwargs)
+            wrapped_setter._kana_measure_wrapped = True
+            setattr(impl, setter_name, wrapped_setter)
 
     def measure(owner, width=None):
         if width is not None:
             owner._text_width = width
+            cached = owner._measure_cache
+            if cached is not None and cached[0] == width:
+                owner.interface.intrinsic.width = at_least(0)
+                owner.interface.intrinsic.height = cached[1]
+                return
+            spec = View.MeasureSpec.makeMeasureSpec(max(1, owner.scale_in(width)), View.MeasureSpec.EXACTLY)
+            owner.native.measure(spec, View.MeasureSpec.UNSPECIFIED)
+            measured_height = max(minimum_height, owner.scale_out(owner.native.getMeasuredHeight(), ROUND_UP))
+            owner._measure_cache = (width, measured_height)
+            owner.interface.intrinsic.width = at_least(0)
+            owner.interface.intrinsic.height = measured_height
+            return
+        # Explicit rehint()/refresh(): clear any cached height first.
+        owner._measure_cache = None
+        # A detached native widget (container is None) is not laid out yet; avoid throwaway JNI measure().
+        if getattr(owner, "container", _NO_CONTAINER_ATTR) is None:
+            owner.interface.intrinsic.width = at_least(0)
+            owner.interface.intrinsic.height = minimum_height
+            return
         spec = (View.MeasureSpec.UNSPECIFIED if owner._text_width is None else
                 View.MeasureSpec.makeMeasureSpec(max(1, owner.scale_in(owner._text_width)), View.MeasureSpec.EXACTLY))
         owner.native.measure(spec, View.MeasureSpec.UNSPECIFIED)
+        measured_height = max(minimum_height, owner.scale_out(owner.native.getMeasuredHeight(), ROUND_UP))
+        if owner._text_width is not None:
+            owner._measure_cache = (owner._text_width, measured_height)
         owner.interface.intrinsic.width = at_least(0)
-        owner.interface.intrinsic.height = max(minimum_height, owner.scale_out(owner.native.getMeasuredHeight(), ROUND_UP))
+        owner.interface.intrinsic.height = measured_height
 
+    impl._invalidate_text_measure = invalidate_cache
     impl._measure_text_width = MethodType(measure, impl)
     impl.rehint = MethodType(measure, impl)
-    widget.refresh()
+    if getattr(impl, "container", _NO_CONTAINER_ATTR) is not None:
+        widget.refresh()
     return widget
 
 

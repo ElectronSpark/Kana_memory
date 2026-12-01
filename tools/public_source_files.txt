@@ -368,6 +368,7 @@ app/src/kanamemory/structured_lessons_grammar_b.py
 app/src/kanamemory/structured_lessons_pronunciation.py
 app/src/kanamemory/structured_lessons_words.py
 app/src/kanamemory/study_path.py
+app/src/kanamemory/study_path_cache.py
 app/src/kanamemory/kana_early_batch.py
 app/src/kanamemory/extra_practice_runtime.py
 app/src/kanamemory/study_path_catalog.py
@@ -1367,3 +1368,4 @@ app/src/kanamemory/web/handlers_system.py
 tests/test_web_m2_browse.py
 tests/test_web_m3_m4_system.py
 tests/test_enter_submit_ui.py
+tests/test_study_path_performance_and_stability.py
