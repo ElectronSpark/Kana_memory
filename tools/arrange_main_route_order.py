@@ -98,41 +98,126 @@ def read_wished(path) -> tuple:
 
 
 def extract_groups(value) -> dict[str, tuple[str, str]]:
-    """Extract ``{content_id: (unit_title, section_title)}`` from a structured order or cluster spec.
+    """Extract ``{content_id: (unit_title, section_title)}`` from a staged/structured order or cluster spec.
 
-    Accepts either:
+    Accepts:
+    - staged MAIN_ROUTE_ORDER: ``[{"id": "stage:...", "title": stage, "units": [...]}]``
     - structured MAIN_ROUTE_ORDER: ``[{"title": unit, "sections": [{"title": sec, "entries": [...]}]}]``
     - cluster spec dict ``{"clusters": [{"unit": unit, "section": sec, "entries": [...]}]}`` or list of
       cluster dicts ``[{"unit": unit, "section": sec, "entries": [...]}]``.
     """
     groups: dict[str, tuple[str, str]] = {}
     if isinstance(value, Mapping):
-        clusters = value.get("clusters")
-        if isinstance(clusters, list):
-            value = clusters
+        if isinstance(value.get("stages"), list):
+            value = value["stages"]
+        elif isinstance(value.get("clusters"), list):
+            value = value["clusters"]
         else:
             return groups
     if not isinstance(value, list):
         return groups
-    for unit in value:
-        if not isinstance(unit, Mapping):
+    for item in value:
+        if not isinstance(item, Mapping):
             continue
-        if isinstance(unit.get("sections"), list):
-            u_title = str(unit.get("title") or "").strip()
-            for section in unit["sections"]:
+        if isinstance(item.get("units"), list):
+            for cid, pair in extract_groups(item["units"]).items():
+                groups.setdefault(cid, pair)
+        elif isinstance(item.get("sections"), list):
+            u_title = str(item.get("title") or "").strip()
+            for section in item["sections"]:
                 if not isinstance(section, Mapping):
                     continue
                 s_title = str(section.get("title") or "").strip()
                 for cid in section.get("entries") or ():
                     if isinstance(cid, str) and cid and (u_title or s_title):
                         groups.setdefault(cid, (u_title, s_title))
-        elif isinstance(unit.get("entries"), list):
-            u_title = str(unit.get("unit") or unit.get("title") or "").strip()
-            s_title = str(unit.get("section") or "").strip()
-            for cid in unit["entries"]:
+        elif isinstance(item.get("entries"), list):
+            u_title = str(item.get("unit") or item.get("title") or "").strip()
+            s_title = str(item.get("section") or "").strip()
+            for cid in item["entries"]:
                 if isinstance(cid, str) and cid and (u_title or s_title):
                     groups.setdefault(cid, (u_title, s_title))
     return groups
+
+
+def extract_stages(value) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str]]]:
+    """Extract ``({content_id: (stage_id, stage_title)}, [(stage_id, stage_title), ...])`` from staged JSON or spec."""
+    stage_map: dict[str, tuple[str, str]] = {}
+    sequence: list[tuple[str, str]] = []
+    seen: dict[str, str] = {}
+    if isinstance(value, Mapping):
+        if isinstance(value.get("stages"), list):
+            value = value["stages"]
+        elif isinstance(value.get("clusters"), list):
+            value = value["clusters"]
+        else:
+            return stage_map, sequence
+    if not isinstance(value, list):
+        return stage_map, sequence
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        if isinstance(item.get("units"), list):
+            sid = str(item.get("id") or "").strip()
+            stitle = str(item.get("title") or "").strip()
+            if not sid:
+                continue
+            if sid not in seen:
+                seen[sid] = stitle
+                sequence.append((sid, stitle))
+            elif stitle and not seen[sid]:
+                seen[sid] = stitle
+                sequence = [(i, stitle if i == sid else t) for i, t in sequence]
+            for unit in item["units"]:
+                if not isinstance(unit, Mapping):
+                    continue
+                for section in unit.get("sections") or ():
+                    if not isinstance(section, Mapping):
+                        continue
+                    for cid in section.get("entries") or ():
+                        if isinstance(cid, str) and cid:
+                            stage_map.setdefault(cid, (sid, seen[sid]))
+        elif isinstance(item.get("entries"), list) and item.get("stage_id"):
+            sid = str(item.get("stage_id") or "").strip()
+            stitle = str(item.get("stage") or "").strip()
+            if not sid:
+                continue
+            if sid not in seen:
+                seen[sid] = stitle
+                sequence.append((sid, stitle))
+            for cid in item["entries"]:
+                if isinstance(cid, str) and cid:
+                    stage_map.setdefault(cid, (sid, seen[sid]))
+    return stage_map, sequence
+
+
+def read_wished_stages(path) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str]]]:
+    """Read optional stage hints from a TSV (``stage_id`` / ``stage`` columns) or staged JSON file."""
+    path = Path(path)
+    if path.suffix.lower() == ".tsv":
+        stage_map: dict[str, tuple[str, str]] = {}
+        sequence: list[tuple[str, str]] = []
+        seen: dict[str, str] = {}
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            if "stage_id" not in set(reader.fieldnames or ()):
+                return stage_map, sequence
+            for row in reader:
+                cid = (row.get("id") or "").strip()
+                sid = (row.get("stage_id") or "").strip()
+                stitle = (row.get("stage") or "").strip()
+                if not sid:
+                    continue
+                if sid not in seen:
+                    seen[sid] = stitle
+                    sequence.append((sid, stitle))
+                elif stitle and not seen[sid]:
+                    seen[sid] = stitle
+                    sequence = [(i, stitle if i == sid else t) for i, t in sequence]
+                if cid:
+                    stage_map.setdefault(cid, (sid, seen[sid]))
+        return stage_map, sequence
+    return extract_stages(json.loads(path.read_text(encoding="utf-8")))
 
 
 def read_wished_groups(path) -> dict[str, tuple[str, str]]:
@@ -262,6 +347,58 @@ def build_structured_order(
                 u_title = opening_title.format(auto_number + 1)
                 auto_number += 1
         output.append({"title": u_title, "sections": built_sections})
+    return output
+
+
+def build_staged_order(
+    order: Sequence[str],
+    base: Base,
+    *,
+    stage_map: Mapping[str, tuple[str, str]],
+    stage_sequence: Sequence[tuple[str, str]] = (),
+    groups: Mapping[str, tuple[str, str]] | None = None,
+    words_title: str = "词汇补充",
+    opening_title: str = "基础第 {} 单元",
+) -> list[dict]:
+    """Pack a verified flat ``order`` into a staged MAIN_ROUTE_ORDER list of stages, units and sections.
+
+    Preserves exact lesson order and canonical stage order without ever repeating a stage id: once the
+    sequence advances to a later stage, any lesson whose wished stage came earlier (pushed back by
+    readiness) stays in the active stage so ``order_problems`` is always empty.
+    """
+    ordered_stages: list[tuple[str, str]] = []
+    seen_ids: dict[str, int] = {}
+    for sid, stitle in stage_sequence:
+        if sid and sid not in seen_ids:
+            seen_ids[sid] = len(ordered_stages)
+            ordered_stages.append((sid, stitle))
+    for cid in order:
+        hint = stage_map.get(cid)
+        if hint and hint[0] and hint[0] not in seen_ids:
+            seen_ids[hint[0]] = len(ordered_stages)
+            ordered_stages.append((hint[0], hint[1]))
+    if not ordered_stages:
+        raise ValueError("--staged requires stage definitions (staged JSON input, TSV stage_id/stage, or --group-spec)")
+
+    buckets: list[list[str]] = [[] for _ in ordered_stages]
+    active = 0
+    for cid in order:
+        if cid not in base.lessons:
+            continue
+        hint = stage_map.get(cid)
+        if hint and hint[0] in seen_ids:
+            target = seen_ids[hint[0]]
+            if target > active:
+                active = target
+        buckets[active].append(cid)
+
+    output: list[dict] = []
+    for (sid, stitle), bucket in zip(ordered_stages, buckets):
+        if not bucket:
+            continue
+        units = build_structured_order(bucket, base, groups=groups, words_title=words_title, opening_title=opening_title)
+        if units:
+            output.append({"id": sid, "title": stitle or sid, "units": units})
     return output
 
 
@@ -565,7 +702,8 @@ class Result:
     state: State
     library_errors: list
     structured: bool = False        # the input had units (the flat result drops them unless structured_order is built)
-    structured_order: list | None = None  # structured MAIN_ROUTE_ORDER output when --structured is requested
+    structured_order: list | None = None  # structured or staged MAIN_ROUTE_ORDER output when requested
+    staged_input: bool = False      # the input had stages (the flat result drops them unless staged output is built)
 
 
 def _listed(base: Base, value, ranks):
@@ -591,7 +729,7 @@ def _listed(base: Base, value, ranks):
 
 
 def run(base: Base, value, ranks, *, add_blockers=0, limit=None) -> Result:
-    from kanamemory.main_route_order import beginning_sequence, is_structured
+    from kanamemory.main_route_order import beginning_sequence, is_staged, is_structured
     usable, dropped, library = _listed(base, value, ranks)
     records = list(base.lessons.values())
     sequence, lifted = beginning_sequence(usable, records, first_stage=base.first_stage,
@@ -622,7 +760,7 @@ def run(base: Base, value, ranks, *, add_blockers=0, limit=None) -> Result:
         order, beyond = order[:limit], order[limit:]
     wished = sorted(keys, key=keys.__getitem__)
     return Result(order, keys, wished, ranks, notes, dropped, waiting, beyond, ranking, chosen, state, library,
-                  is_structured(value))
+                  is_structured(value), staged_input=is_staged(value))
 
 
 # --- reports -------------------------------------------------------------------------------------
@@ -687,13 +825,23 @@ def summary_lines(base: Base, result: Result, found, errors, left) -> list:
     for _, _, reason in result.dropped:
         reason = "extension-library lesson (an error)" if reason.startswith("extension") else reason
         reasons[reason] = reasons.get(reason, 0) + 1
+    from kanamemory.main_route_order import is_staged
     median = statistics.median(moved.values()) if moved else 0
     if result.structured_order is not None:
-        sec_count = sum(len(unit["sections"]) for unit in result.structured_order)
-        lines = [f"structured output: {len(result.structured_order)} units, {sec_count} sections"]
+        if is_staged(result.structured_order):
+            unit_count = sum(len(stage["units"]) for stage in result.structured_order)
+            sec_count = sum(len(unit["sections"]) for stage in result.structured_order for unit in stage["units"])
+            lines = [f"staged output: {len(result.structured_order)} stages, {unit_count} units, {sec_count} sections"]
+        else:
+            sec_count = sum(len(unit["sections"]) for unit in result.structured_order)
+            lines = [f"structured output: {len(result.structured_order)} units, {sec_count} sections"]
     else:
-        lines = (["the input has units: the result is a flat list (units and titles are not kept)"]
-                 if result.structured else [])
+        if result.staged_input:
+            lines = ["the input has stages: the result is a flat list (stages, units and titles are not kept)"]
+        elif result.structured:
+            lines = ["the input has units: the result is a flat list (units and titles are not kept)"]
+        else:
+            lines = []
     lines += [f"wished lessons usable: {listed} listed + {lifted} unlisted prerequisites put in"
               + (f" + {added} added ({len(result.added)} blockers with their unlisted prerequisites)"
                  if result.added else ""),
@@ -808,14 +956,16 @@ class Outcome:
 
 
 def arrange_order(value, ranks=None, items=None, *, kana=None, readiness=None, library_of: Callable | None = None,
-                  params=None, add_blockers=0, limit=None, structured: bool = False,
-                  groups: Mapping[str, tuple[str, str]] | None = None) -> Outcome:
+                  params=None, add_blockers=0, limit=None, structured: bool = False, staged: bool = False,
+                  groups: Mapping[str, tuple[str, str]] | None = None,
+                  stages: tuple[Mapping[str, tuple[str, str]], Sequence[tuple[str, str]]] | None = None) -> Outcome:
     """Arrange a MAIN_ROUTE_ORDER value over a catalogue (default: the installed one; arguments as in
     check_main_route_order.check) and check the result. ranks: id -> wished rank label (default: the
     place in the value). ``structured=True`` packs the arranged order into a structured list of units
-    and sections (using ``groups`` or any unit/section structure in ``value``) and verifies that form."""
+    and sections; ``staged=True`` packs it into a staged list of stages, units and sections (using
+    ``stages`` / ``groups`` or the input's stage/unit/section structure) and verifies that form."""
     from kanamemory.learning_content import learning_items
-    from kanamemory.main_route_order import is_structured, order_ids
+    from kanamemory.main_route_order import is_staged, is_structured, order_ids
     if items is None:
         items = learning_items()
         kana = checker._installed_kana() if kana is None else kana
@@ -829,8 +979,22 @@ def arrange_order(value, ranks=None, items=None, *, kana=None, readiness=None, l
     base = load_base(items, kana=kana, library_of=library_of, params=params, readiness=readiness,
                      wanted=order_ids(value))
     result = run(base, value, ranks, add_blockers=add_blockers, limit=limit)
-    if structured or groups is not None:
-        merged_groups = extract_groups(value) if is_structured(value) else {}
+    if staged or stages is not None:
+        merged_groups = extract_groups(value) if (is_staged(value) or is_structured(value)) else {}
+        if groups:
+            merged_groups.update(groups)
+        in_map, in_seq = extract_stages(value) if is_staged(value) else ({}, [])
+        if stages is not None:
+            s_map, s_seq = stages
+            merged_stage_map = {**in_map, **s_map}
+            merged_stage_seq = list(s_seq) if s_seq else in_seq
+        else:
+            merged_stage_map, merged_stage_seq = in_map, in_seq
+        result.structured_order = build_staged_order(
+            result.order, base, stage_map=merged_stage_map, stage_sequence=merged_stage_seq, groups=merged_groups
+        )
+    elif structured or groups is not None:
+        merged_groups = extract_groups(value) if (is_staged(value) or is_structured(value)) else {}
         if groups:
             merged_groups.update(groups)
         result.structured_order = build_structured_order(result.order, base, groups=merged_groups)
@@ -852,14 +1016,17 @@ def write_outputs(outcome: Outcome, out=None, report_dir=None) -> list:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--order", type=Path, required=True, help="the wished order: .tsv (id, pos[, unit, section]) or .json")
+    parser.add_argument("--order", type=Path, required=True,
+                        help="the wished order: .tsv (id, pos[, stage_id, stage, unit, section]) or .json")
     parser.add_argument("--add-blockers", type=int, default=0, metavar="N",
                         help="add the first N blockers from outside the list")
     parser.add_argument("--limit", type=int, default=None, metavar="N", help="keep the first N lessons")
     parser.add_argument("--structured", action="store_true",
                         help="write structured MAIN_ROUTE_ORDER units/sections instead of a flat id list")
+    parser.add_argument("--staged", action="store_true",
+                        help="write staged MAIN_ROUTE_ORDER stages/units/sections instead of a flat id list")
     parser.add_argument("--group-spec", type=Path, default=None, metavar="FILE",
-                        help="optional JSON/TSV unit/section cluster spec (implies --structured)")
+                        help="optional JSON/TSV stage/unit/section cluster spec (implies --structured unless --staged)")
     parser.add_argument("--out", type=Path, help="write the result as a MAIN_ROUTE_ORDER JSON file")
     parser.add_argument("--report", type=Path, metavar="DIR",
                         help="write order.tsv, left_out.tsv, blockers.tsv and summary.txt")
@@ -868,12 +1035,22 @@ def main(argv=None):
         parser.error("--add-blockers and --limit take a number of lessons (0 or more)")
     started = time.perf_counter()
     value, ranks = read_wished(args.order)
-    want_structured = bool(args.structured or args.group_spec is not None)
-    groups = read_wished_groups(args.order) if want_structured else None
+    want_staged = bool(args.staged)
+    want_structured = bool(args.structured or args.group_spec is not None) and not want_staged
+    groups = read_wished_groups(args.order) if (want_structured or want_staged) else None
+    stages = None
+    if want_staged:
+        s_map, s_seq = read_wished_stages(args.order)
+        if args.group_spec is not None:
+            g_map, g_seq = read_wished_stages(args.group_spec)
+            s_map = {**s_map, **g_map}
+            if g_seq:
+                s_seq = g_seq
+        stages = (s_map, s_seq)
     if args.group_spec is not None:
         groups = {**(groups or {}), **read_wished_groups(args.group_spec)}
     outcome = arrange_order(value, ranks, add_blockers=args.add_blockers, limit=args.limit,
-                            structured=want_structured, groups=groups)
+                            structured=want_structured, staged=want_staged, groups=groups, stages=stages)
     print("\n".join(write_outputs(outcome, args.out, args.report)))
     print(f"time: {time.perf_counter() - started:.1f} s")
     return 1 if outcome.failed else 0

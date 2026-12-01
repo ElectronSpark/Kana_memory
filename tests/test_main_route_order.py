@@ -721,3 +721,124 @@ def test_word_run_limit_governs_beginning_independently_of_mixed_route_limit(fix
     assert errors >= 1
     assert any("mixed route has a run of" in line and "must stay under 2" in line for line in lines)
 
+
+# --- C3 Option B: staged MAIN_ROUTE_ORDER --------------------------------------------------------
+
+def stage_of(stage_id, title, *units):
+    return {"id": stage_id, "title": title, "units": list(units)}
+
+
+STAGED = [
+    stage_of("stage:foundation_1", "打招呼与介绍自己",
+             unit_of("吃喝", ("早饭", ["word:水", "word:茶"]), ("是什么", ["grammar:copula:plain"]))),
+    stage_of("stage:foundation_2", "问东西、时间和价钱",
+             unit_of("出门", ("地方", ["word:駅", "word:学校"]), ("话题", ["grammar:topic:wa"]))),
+]
+
+
+def test_staged_order_inserts_given_order_stages_before_daily_and_keeps_ids_on_title_edit(fixture_rules, monkeypatch):
+    items = catalogue()
+    before = diagnostics()
+    monkeypatch.setitem(catalog._PATH, given.ORDER_KEY, deepcopy(STAGED))
+    path = build_study_path([], items)
+    assert diagnostics() == before
+    assert given.is_staged(STAGED) and not given.is_structured(STAGED)
+
+    stage_ids = [s["id"] for s in path["stages"]]
+    assert stage_ids[:4] == [catalog.STAGES[0][0], "stage:foundation_1", "stage:foundation_2", catalog.STAGES[1][0]]
+    assert path["stages"][1][GIVEN_ORDER] is True and path["stages"][2][GIVEN_ORDER] is True
+    assert not path["stages"][0].get(GIVEN_ORDER) and not path["stages"][3].get(GIVEN_ORDER)
+    assert all(sec.get(GIVEN_ORDER) for st in path["stages"][1:3] for u in st["units"] for sec in u["sections"])
+    assert not any(sec.get(GIVEN_ORDER) for st in path["stages"][3:] for u in st["units"] for sec in u["sections"])
+
+    order = given.order_ids(STAGED)
+    ids = learning_ids(path)
+    assert ids[1:1 + len(order)] == list(order)
+    assert Counter(ids) == Counter(item["id"] for item in items)
+
+    # Renaming a stage title never changes stage, unit, or section ids inside that stage.
+    renamed = deepcopy(STAGED)
+    renamed[0]["title"] = "改过字的标题一"
+    renamed[1]["title"] = "改过字的标题二"
+    path_renamed = build_study_path([], items, main_route_order=renamed)
+    for orig, upd in zip(path["stages"][1:3], path_renamed["stages"][1:3]):
+        assert orig["id"] == upd["id"]
+        assert [(u["id"], [s["id"] for s in u["sections"]]) for u in orig["units"]] == [
+            (u["id"], [s["id"] for s in u["sections"]]) for u in upd["units"]]
+
+
+def test_route_mix_excludes_staged_given_order_stages_and_mixes_daily_onwards(fixture_rules):
+    items = catalogue()
+    path = build_study_path([], items, main_route_order=STAGED)
+    detached = snapshot(path)
+    assert detached["stages"][1][GIVEN_ORDER] is True and detached["stages"][2][GIVEN_ORDER] is True
+
+    mixable = mixable_stage_ids(detached)
+    assert "stage:foundation_1" not in mixable and "stage:foundation_2" not in mixable
+    assert catalog.STAGES[1][0] in mixable and catalog.STAGES[2][0] in mixable
+
+    needed = needed_items(detached, mixable, {})
+    assert not (set(given.order_ids(STAGED)) & set(needed))
+
+    # A word in the remaining mixable stages needing a lesson from foundation_2 sees it as learned in prefix!
+    table = {"word:本": {"use": [(sha(1), ["grammar:topic:wa"])]}}
+    plan = plan_mix(detached, Readiness(table), mixable=mixable, library_of={}, key={"test": 1}, params=MixParams())
+    assert all(sid not in {"stage:foundation_1", "stage:foundation_2"} for sid, _ in plan.stages)
+    mixed = apply_plan(path, plan, mixable=mixable, providers={})
+    assert mixed is not None
+    assert mixed["stages"][1] is path["stages"][1] and mixed["stages"][2] is path["stages"][2]
+    assert Counter(learning_ids(mixed)) == Counter(item["id"] for item in items)
+
+    # A forged plan attempting to touch a given_order stage is refused.
+    bad_stage_rows = tuple((s["id"], s["unit_id"]) for u in path["stages"][1]["units"] for s in u["sections"])
+    forged = MixPlan(plan.key, (("stage:foundation_1", bad_stage_rows), *plan.stages), plan.summary)
+    assert apply_plan(path, forged, mixable=mixable, providers={}) is None
+
+    # Dropping stage-level GIVEN_ORDER changes tree_digest.
+    plain = deepcopy(path)
+    plain["stages"][1].pop(GIVEN_ORDER, None)
+    assert tree_digest(plain) != tree_digest(path)
+
+
+def test_staged_order_validation_and_runtime_repair(fixture_rules):
+    items = catalogue()
+    records = study_path_records([], items)
+    reserved = tuple(sid for sid, _ in catalog.STAGES)
+    broken = [
+        {"id": "bad_id", "title": "", "units": [unit_of("第一", ("一", ["word:学生"]))]},  # bad id, empty title, missing prereq
+        {"id": "stage:daily", "title": "冲突", "units": []},                              # reserved id, empty units
+        {"id": "stage:foundation_1", "title": "重一", "units": [unit_of("二", ("二", ["word:水"]))]},
+        {"id": "stage:foundation_1", "title": "重二", "units": [unit_of("三", ("三", ["word:水", "word:茶"]))]},  # dup stage id + dup word
+        {"id": "stage:has|pipe", "title": "非法管道", "units": "not-a-list"},
+    ]
+    problems = given.order_problems(broken, records, reserved_stage_ids=reserved)
+    assert "stage 1" in problems["malformed"] and "stage 2" in problems["malformed"] and "stage 5" in problems["malformed"]
+    assert problems["empty_title"] == ["stage 1"]
+    assert problems["empty"] == ["stage 2"]
+    assert ("stage 4", "stage:foundation_1", "stage 3") in problems["repeated"]
+    assert ("stage 4 unit 1 section 1 entry 1", "word:水", "stage 3 unit 1 section 1 entry 1") in problems["repeated"]
+    assert ("stage 1 unit 1 section 1 entry 1", "word:学生", "grammar:topic:wa", None) in problems["prerequisite_after"]
+    assert any("stage 1: not readable" in line for line in given.describe_problems(problems))
+
+    # Runtime still builds a valid tree without dropping any lesson, recording exactly one diagnostic.
+    before = diagnostics()
+    repaired = build_study_path([], items, main_route_order=broken)
+    assert diagnostics() == before + 1
+    assert Counter(learning_ids(repaired)) == Counter(item["id"] for item in items)
+    repaired_stage_ids = [s["id"] for s in repaired["stages"]]
+    assert len(repaired_stage_ids) == len(set(repaired_stage_ids))
+
+
+def test_checker_supports_staged_order_and_baseline_from_unit_list(fixture_rules, tmp_path):
+    from check_main_route_order import check, read_order
+    items = catalogue()
+    staged_file = tmp_path / "staged.json"
+    staged_file.write_text(json.dumps(STAGED, ensure_ascii=False), encoding="utf-8")
+    assert read_order(staged_file) == STAGED
+    errors, lines = check(STAGED, items, readiness=Readiness({}), library_of=lambda cid: None,
+                          params=MixParams(), strict=True, baseline_order=STRUCTURED)
+    assert errors == 0
+    assert lines[0].startswith("MAIN_ROUTE_ORDER (2 stages): 6 lessons listed, 0 errors")
+    assert f"stands before stage {catalog.STAGES[1][1]}" in lines[0]
+
+

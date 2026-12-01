@@ -725,9 +725,24 @@ def _ordered_study_path(records, order):
     as before (their dependencies on the beginning are resolvable), a section
     or unit of theirs that now holds other lessons than the one of the same id
     in today's route gets a new id (main_route_order.renew_rest_ids), and the
-    beginning's units open the first stage after the sounds stage.
+    beginning opens the route after the sounds stage (either as independent
+    given_order stages before STAGES[1] in staged form, or at the start of
+    STAGES[1] in structured/flat form).
     """
     from . import main_route_order as given
+    stage_ids = [stage_id for stage_id, _ in STAGES]
+    if given.is_staged(order):
+        stages_layout, trouble = given.staged_layout(
+            order, records, words_title=ORDER_WORDS_TITLE, opening_title=ORDER_OPENING_TITLE,
+            first_stage=1, optional_stage=_REFERENCE_STAGE, reserved_stage_ids=stage_ids, digest=_digest)
+        chosen = {cid for _, _, units in stages_layout for _, sections in units for _, ids in sections for cid in ids}
+        if not chosen:
+            return assemble_study_path(records), trouble
+        rest = [record for record in records if record[5]["id"] not in chosen]
+        stages = given.beginning_stages(stages_layout, records, digest=_digest)
+        path = given.renew_rest_ids(assemble_study_path(rest, resolvable=frozenset(chosen)),
+                                    assemble_study_path(records), digest=_digest)
+        return given.join_beginning_stages(path, stages, STAGES[0][0]), trouble
     layout_of = given.structured_layout if given.is_structured(order) else given.flat_layout
     layout, trouble = layout_of(order, records, words_title=ORDER_WORDS_TITLE, opening_title=ORDER_OPENING_TITLE,
                                 first_stage=1, optional_stage=_REFERENCE_STAGE)
@@ -738,7 +753,7 @@ def _ordered_study_path(records, order):
     units = given.beginning_units(layout, records, STAGES[1], digest=_digest)
     path = given.renew_rest_ids(assemble_study_path(rest, resolvable=frozenset(chosen)),
                                 assemble_study_path(records), digest=_digest)
-    return given.join_beginning(path, units, STAGES[1], [stage_id for stage_id, _ in STAGES]), trouble
+    return given.join_beginning(path, units, STAGES[1], stage_ids), trouble
 
 
 def build_study_path(kana_rows, learning_items=None, extra_items=(), *, library_of=None, main_route_order=None):
@@ -758,16 +773,19 @@ def build_study_path(kana_rows, learning_items=None, extra_items=(), *, library_
     from . import main_route_order as given
     records = study_path_records(kana_rows, learning_items, extra_items)
     value = _PATH.get(given.ORDER_KEY) if main_route_order is None else main_route_order
-    order = value if given.is_structured(value) else given.order_ids(value)
+    order = value if (given.is_staged(value) or given.is_structured(value)) else given.order_ids(value)
     usable = given.order_ids(value) and len(STAGES) > 1
     path, trouble = _ordered_study_path(records, order) if usable else (assemble_study_path(records), False)
+    reserved = tuple(stage_id for stage_id, _ in STAGES)
     if value is not None and (trouble or given.problem_count(given.order_problems(
-            value, records, first_stage=1, optional_stage=_REFERENCE_STAGE, library_of=library_of))):
+            value, records, first_stage=1, optional_stage=_REFERENCE_STAGE,
+            library_of=library_of, reserved_stage_ids=reserved))):
         # A content error the check reports (tools/check_main_route_order.py): one diagnostic per build.
         from .diagnostic_events import record_error
         record_error("main_route_order", "read", ValueError())
     if library_of is None:
         return path
     from .route_mix.sections import split_library_sections
-    return split_library_sections(path, library_of, fixed_stage_ids=tuple(stage_id for stage_id, _ in STAGES[:1]),
-                                  digest=_digest)
+    fixed = tuple(dict.fromkeys([*(stage_id for stage_id, _ in STAGES[:1]),
+                                 *(stage["id"] for stage in path["stages"] if stage.get(given.GIVEN_ORDER))]))
+    return split_library_sections(path, library_of, fixed_stage_ids=fixed, digest=_digest)

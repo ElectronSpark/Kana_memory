@@ -48,7 +48,10 @@ def snapshot(tree) -> dict:
                     row[GIVEN_ORDER] = True
                 sections.append(row)
             units.append({"id": unit["id"], "sections": sections})
-        stages.append({"id": stage["id"], "optional": bool(stage.get("optional")), "units": units})
+        stage_row = {"id": stage["id"], "optional": bool(stage.get("optional")), "units": units}
+        if stage.get(GIVEN_ORDER):
+            stage_row[GIVEN_ORDER] = True
+        stages.append(stage_row)
     return {"stages": stages}
 
 
@@ -59,13 +62,16 @@ def tree_digest(tree) -> str:
     for stage in tree["stages"]:
         if stage.get("optional"):
             continue
-        # A given-beginning section adds its flag (absent everywhere else: the digest of a route
-        # without a given beginning is the one computed before).
-        rows.append([stage["id"], [[section["id"], section.get("unit_id", unit["id"]),
+        # A given-beginning stage or section adds its flag (absent everywhere else: the digest of a route
+        # without a given beginning or without staged given_order stages is the one computed before).
+        entry_row = [stage["id"], [[section["id"], section.get("unit_id", unit["id"]),
                                     bool(section.get("unresolved_dependencies")),
                                     [[entry.get(name) for name in _ENTRY_FIELDS] + [sorted(entry.get("depends_on", ()))]
                                      for entry in section["entries"]]] + ([GIVEN_ORDER] if section.get(GIVEN_ORDER) else [])
-                                   for unit in stage["units"] for section in unit["sections"]]])
+                                   for unit in stage["units"] for section in unit["sections"]]]
+        if stage.get(GIVEN_ORDER):
+            entry_row.append(GIVEN_ORDER)
+        rows.append(entry_row)
     encoded = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).hexdigest()
 

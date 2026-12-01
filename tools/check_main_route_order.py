@@ -395,7 +395,7 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
     plan's too) and its longest word runs."""
     from kanamemory import main_route_order as given
     from kanamemory.learning_content import learning_items
-    from kanamemory.study_path_catalog import _REFERENCE_STAGE, study_path_records
+    from kanamemory.study_path_catalog import STAGES, _REFERENCE_STAGE, study_path_records
     if items is None:
         items = learning_items()
         kana = _installed_kana() if kana is None else kana
@@ -403,7 +403,8 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
     library_of = _installed_library_of() if library_of is None else library_of
     records = study_path_records([], items)
     problems = given.order_problems(value, records, first_stage=1, optional_stage=_REFERENCE_STAGE,
-                                    library_of=library_of)
+                                    library_of=library_of,
+                                    reserved_stage_ids=tuple(stage_id for stage_id, _ in STAGES))
     params = default_params() if params is None else params
     if not given.order_ids(value):
         return Evaluation(problems, (), None, params)
@@ -513,10 +514,15 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
                              f"from {run.first} to {run.last} (must stay under {mixed_limit})")
     if strict:
         errors += warnings
-    form = "units" if given.is_structured(value) else "a flat list"
+    if given.is_staged(value):
+        form = f"{len(value)} stages"
+        place_note = f"stands before stage {STAGES[1][1]}"
+    else:
+        form = "units" if given.is_structured(value) else "a flat list"
+        place_note = f"opens stage {STAGES[1][1]}"
     head = (f"{given.ORDER_KEY} ({form}): {len(given.order_ids(value))} lessons listed, {errors} errors, "
             f"{warnings} warnings, {len(problems['kept_in_place']) + len(problems['lifted'])} notes; "
-            f"the beginning opens stage {STAGES[1][1]}")
+            f"the beginning {place_note}")
     return errors, [head, *lines]
 
 

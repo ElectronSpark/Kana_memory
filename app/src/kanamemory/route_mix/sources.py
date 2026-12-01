@@ -25,10 +25,11 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def mixable_stage_ids(tree) -> tuple:
-    """Stage 1 onwards, never an optional stage (M1)."""
+    """Stage 1 onwards, never an optional stage or a given-order stage (M1)."""
     from ..study_path_catalog import STAGES
     first = STAGES[0][0] if STAGES else None
-    return tuple(stage["id"] for stage in tree["stages"] if not stage.get("optional") and stage["id"] != first)
+    return tuple(stage["id"] for stage in tree["stages"]
+                 if not stage.get("optional") and not stage.get(GIVEN_ORDER) and stage["id"] != first)
 
 
 def route_library_of(catalogue) -> Callable[[str], str | None]:

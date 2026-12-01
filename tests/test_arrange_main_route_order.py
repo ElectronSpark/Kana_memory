@@ -7,7 +7,13 @@ import json
 
 import pytest
 
-from arrange_main_route_order import arrange_order, read_wished, read_wished_groups, write_outputs
+from arrange_main_route_order import (
+    arrange_order,
+    read_wished,
+    read_wished_groups,
+    read_wished_stages,
+    write_outputs,
+)
 from check_main_route_order import check
 from kanamemory import study_path_catalog as catalog
 from kanamemory.route_mix.params import MixParams
@@ -237,3 +243,48 @@ def test_structured_output_preserves_clusters_from_json_tsv_and_group_spec(fixtu
     assert len(outcome_mix.result.structured_order) == 1
     assert len(outcome_mix.result.structured_order[0]["sections"]) == 3
     assert passes(outcome_mix.result.structured_order, Readiness({}))
+
+
+def test_staged_output_preserves_stages_from_json_and_tsv_and_handles_reordered_lessons(fixture_rules, tmp_path):
+    staged_in = [
+        {"id": "stage:foundation_1", "title": "阶段一", "units": [
+            {"title": "饮食", "sections": [{"title": "茶水", "entries": ["word:茶", "word:駅"]}]}]},
+        {"id": "stage:foundation_2", "title": "阶段二", "units": [
+            {"title": "补水", "sections": [{"title": "水", "entries": ["word:水"]},
+                                           {"title": "判断", "entries": ["grammar:copula:plain"]}]}]},
+    ]
+    # 茶 needs 水 (from stage 2), so arrange_order pushes 茶 behind 水; monotonic stage assignment keeps
+    # stage IDs unique (no duplicate stage:foundation_1) and passes check_main_route_order with 0 errors.
+    outcome = arranged(staged_in, TEA, staged=True)
+    assert outcome.errors == 0 and not outcome.failed
+    assert outcome.result.order == ["word:駅", "word:水", "word:茶", "grammar:copula:plain"]
+    out_json = tmp_path / "staged_out.json"
+    lines = write_outputs(outcome, out_json, tmp_path / "rep_staged")
+    assert lines[0].startswith("staged output: 2 stages, ")
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert [s["id"] for s in loaded] == ["stage:foundation_1", "stage:foundation_2"]
+    assert [s["title"] for s in loaded] == ["阶段一", "阶段二"]
+    assert passes(loaded, TEA)
+
+    # TSV with stage_id, stage, unit, section columns produces valid staged JSON.
+    tsv = tmp_path / "staged.tsv"
+    tsv.write_text(
+        "pos\tid\tstage_id\tstage\tunit\tsection\n"
+        "0\tword:駅\tstage:foundation_1\t打招呼\t出门\t地点\n"
+        "1\tword:学校\tstage:foundation_1\t打招呼\t出门\t地点\n"
+        "2\tgrammar:copula:plain\tstage:foundation_2\t介绍\t判断\t基础\n",
+        encoding="utf-8",
+    )
+    value, ranks = read_wished(tsv)
+    groups = read_wished_groups(tsv)
+    stages = read_wished_stages(tsv)
+    outcome_tsv = arranged(value, Readiness({}), ranks=ranks, staged=True, groups=groups, stages=stages)
+    assert outcome_tsv.errors == 0 and not outcome_tsv.failed
+    assert outcome_tsv.result.structured_order == [
+        {"id": "stage:foundation_1", "title": "打招呼", "units": [
+            {"title": "出门", "sections": [{"title": "地点", "entries": ["word:駅", "word:学校"]}]}]},
+        {"id": "stage:foundation_2", "title": "介绍", "units": [
+            {"title": "判断", "sections": [{"title": "基础", "entries": ["grammar:copula:plain"]}]}]},
+    ]
+    assert passes(outcome_tsv.result.structured_order, Readiness({}))
+
