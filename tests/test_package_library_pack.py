@@ -235,3 +235,27 @@ def test_a_pack_with_a_lesson_that_is_only_read_gets_the_minimum_and_names_the_r
                          tmp_path / "plain.zip", library_id="author.plain", extension=True, namespaces=["lesson"],
                          typed_check=lambda db, ids: [])
     assert plain["app_min_version"] is None and plain["app_min_version_rule"] is None
+
+
+def test_staged_main_route_order_or_legacy_snapshots_raises_app_min_version_to_0_36_53():
+    tool = _tool()
+    unit_list = {"study_path_catalog": {"MAIN_ROUTE_ORDER": [
+        {"title": "打招呼", "sections": [{"title": "基础", "entries": ["word:a"]}]}
+    ]}}
+    staged = {"study_path_catalog": {"MAIN_ROUTE_ORDER": [
+        {"id": "stage:foundation_1", "title": "打招呼与介绍自己",
+         "units": [{"title": "打招呼", "sections": [{"title": "基础", "entries": ["word:a"]}]}]}
+    ]}}
+    snapshots = {"study_path_catalog": {
+        "MAIN_ROUTE_ORDER": unit_list["study_path_catalog"]["MAIN_ROUTE_ORDER"],
+        "LEGACY_NODE_SNAPSHOTS": {"unit:old": {"kind": "unit", "members": ["word:a"]}},
+    }}
+    # Unit-list MAIN_ROUTE_ORDER (land50 and earlier) does NOT bump app_min_version.
+    assert tool.minimum_app_version(unit_list, None) == (None, None)
+    # Staged MAIN_ROUTE_ORDER or LEGACY_NODE_SNAPSHOTS (land51+) automatically requires 0.36.53.
+    assert tool.minimum_app_version(staged, None) == (tool.STAGED_ROUTE_MIN_APP, "staged_main_route")
+    assert tool.minimum_app_version(snapshots, None) == (tool.STAGED_ROUTE_MIN_APP, "staged_main_route")
+    assert tool.STAGED_ROUTE_MIN_APP == "0.36.53"
+    assert tool.minimum_app_version(staged, "0.36.52") == ("0.36.53", "staged_main_route")
+    assert tool.minimum_app_version(staged, "0.36.53") == ("0.36.53", None)
+    assert tool.minimum_app_version(staged, "0.37.0") == ("0.37.0", None)

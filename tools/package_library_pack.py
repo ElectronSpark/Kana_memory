@@ -169,6 +169,9 @@ ANSWER_OVERLAY_MIN_APP = "0.36.17"
 # The first app version that serves lessons without abilities and ignores practice of an ability a lesson does not
 # list (read_only_lessons, learning_questions._listed_kinds); older apps break on such content (brief J11 F4).
 ABILITY_RULES_MIN_APP = "0.36.18"
+# The first app version that supports staged MAIN_ROUTE_ORDER (C3 Option B), LEGACY_NODE_SNAPSHOTS scope
+# migration (C2), and derived question_dependencies readers for decoupled practice.background_ids.
+STAGED_ROUTE_MIN_APP = "0.36.53"
 
 
 def minimum_app_version(values, given):
@@ -176,9 +179,11 @@ def minimum_app_version(values, given):
 
     answer_overlay: rows of that namespace (ANSWER_OVERLAY_MIN_APP); abilities: a packed lesson with
     ``abilities: []``, or a varied_practice entry of a packed lesson holding a kind whose ability
-    (question_kinds.REGISTRY) the lesson's list leaves out (ABILITY_RULES_MIN_APP). A given version at or above
-    the rule's is kept; the highest rule wins.
+    (question_kinds.REGISTRY) the lesson's list leaves out (ABILITY_RULES_MIN_APP); staged_main_route:
+    study_path_catalog carries staged MAIN_ROUTE_ORDER or LEGACY_NODE_SNAPSHOTS (STAGED_ROUTE_MIN_APP).
+    A given version at or above the rule's is kept; the highest rule wins.
     """
+    from kanamemory import main_route_order, study_path_catalog
     from kanamemory.question_kinds import REGISTRY
     lessons = {cid: item for value in values.values() for cid, item in _items(value)}
     abilities = REGISTRY.abilities()
@@ -195,6 +200,11 @@ def minimum_app_version(values, given):
     if (any(item.get("abilities") == [] for item in lessons.values())
             or isinstance(practice, dict) and any(unlisted(cid, entry) for cid, entry in practice.items())):
         rules_found.append((ABILITY_RULES_MIN_APP, "abilities"))
+    catalog = values.get("study_path_catalog")
+    if isinstance(catalog, dict) and (
+            main_route_order.is_staged(catalog.get(main_route_order.ORDER_KEY))
+            or bool(catalog.get(study_path_catalog.LEGACY_NODE_SNAPSHOTS_KEY))):
+        rules_found.append((STAGED_ROUTE_MIN_APP, "staged_main_route"))
     version, rule = given, None
     for minimum, name in rules_found:
         if version is None or rules.app_version_key(version) < rules.app_version_key(minimum):
