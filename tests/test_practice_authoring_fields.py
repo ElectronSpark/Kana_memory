@@ -438,8 +438,10 @@ def test_practice_floor_exemptions_follow_the_lessons_abilities():
     choice_only = [("grammar_meaning", {"choices": ["a", "b"], "practice": {"task_family": "meaning", "context_id": "c1"}})]
     every = [("task_families", 1, 3), ("input_modes", 1, 2), ("context_ids", 1, 3)]
     understanding = {"family": "grammar", "domain": "expression", "abilities": ["understanding"]}
+    understanding_word = {"family": "word", "abilities": ["understanding", "listening"]}
     read_only = {"family": "word", "abilities": []}
     assert practice_floor_exemptions(understanding) == {"input_modes"}
+    assert practice_floor_exemptions(understanding_word) == {"input_modes"}
     assert practice_floor_exemptions(read_only) == {"task_families", "input_modes", "context_ids"}
     for ordinary in ({"family": "word", "abilities": ["understanding", "use"]}, {"family": "word"},
                      {"family": "word", "abilities": ["use"]}):

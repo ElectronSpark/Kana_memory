@@ -431,14 +431,17 @@ def practice_floor_applies(item) -> bool:
 def practice_floor_exemptions(item) -> frozenset:
     """The floors a lesson is exempt from, by its abilities: every floor for a lesson whose abilities list is
     present and empty (a lesson that is only read has no practice); the two-input-mode floor for a lesson whose
-    abilities are exactly ["understanding"] (its kinds are all choice kinds); none otherwise (a lesson record
-    without an abilities field included). One rule for the whole-course test and the staging check."""
+    authored abilities are exactly ["understanding"] (its kinds are all choice kinds; for word lessons,
+    learning_content._extend_catalogue appends auto-derived "listening", which is also choice-only); none
+    otherwise (a lesson record without an abilities field included). One rule for the whole-course test and
+    the staging check."""
     abilities = item.get("abilities") if isinstance(item, dict) else None
     if not isinstance(abilities, (list, tuple)):
         return frozenset()
     if not abilities:
         return frozenset(name for name, _floor in PRACTICE_FLOORS)
-    return frozenset({"input_modes"}) if list(abilities) == ["understanding"] else frozenset()
+    authored = [a for a in abilities if not (item.get("family") == "word" and a == "listening")]
+    return frozenset({"input_modes"}) if authored == ["understanding"] else frozenset()
 
 
 def practice_floor_counts(rows) -> dict:
