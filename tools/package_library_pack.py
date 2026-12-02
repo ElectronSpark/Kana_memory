@@ -68,7 +68,9 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import hashlib
+import importlib.util
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
@@ -92,6 +94,75 @@ LEARNER_TABLES = {"study_card", "review_event", "session_checkpoint", "learning_
 # app that does not read one of them yet installs the pack and keeps its bundled copy (validate_library_pack accepts
 # any .sqlite3/.json/.txt member in those layers), so no minimum app version follows from them.
 SIDE_FILES = tuple(rules.SIDE_FILES)
+CARD_QUOTE_READINGS_FILE = "card_quote_readings.json"
+SPLIT_CARD_QUOTE_SUBPATH = Path("content_sources") / "full" / "side_files" / "card_quote_readings"
+
+
+def _load_split_tool():
+    name = "kanamemory_content_source_split"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / "content_source_split.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _find_card_quote_split_dir(resources, side_files_source=None):
+    """Locate the split directory for card_quote_readings.json, or None when absent."""
+    if side_files_source is not None:
+        base = Path(side_files_source)
+        if (base / "manifest.json").is_file():
+            return base
+        nested = base / "card_quote_readings"
+        if (nested / "manifest.json").is_file():
+            return nested
+        raise ValueError(f"Split card_quote_readings manifest not found under {base}")
+    resolved = Path(resources).resolve()
+    parts = tuple(p.lower() for p in resolved.parts)
+    if len(parts) >= 4 and parts[-4:] == ("app", "src", "kanamemory", "resources"):
+        candidate = resolved.parents[3] / SPLIT_CARD_QUOTE_SUBPATH
+        if (candidate / "manifest.json").is_file():
+            return candidate
+    return None
+
+
+def _verify_or_sync_card_quote_readings(resources, *, profile, side_files_source=None,
+                                        sync_side_files=False, skip_check=False):
+    """Verify (or with sync_side_files, auto-join) resources/card_quote_readings.json against split source.
+
+    Returns 'verified', 'synced', or None (when no split directory is in scope).
+    """
+    if skip_check:
+        return None
+    if side_files_source is None and profile != "personal":
+        return None
+    split_dir = _find_card_quote_split_dir(resources, side_files_source=side_files_source)
+    if split_dir is None:
+        return None
+    splitter = _load_split_tool()
+    expected = splitter.assemble(split_dir)
+    target = Path(resources) / CARD_QUOTE_READINGS_FILE
+    current = target.read_bytes() if target.is_file() else None
+    if current == expected:
+        return "verified"
+    if sync_side_files:
+        temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        temp.write_bytes(expected)
+        temp.replace(target)
+        return "synced"
+    if current is None:
+        raise ValueError(
+            f"{CARD_QUOTE_READINGS_FILE} is missing from {resources} while split source exists at {split_dir}; "
+            "run tools/content_source_split.py join or pass --sync-side-files"
+        )
+    raise ValueError(
+        f"{CARD_QUOTE_READINGS_FILE} in {resources} differs from split source at {split_dir}; "
+        "run tools/content_source_split.py split to commit resources edits, or "
+        "tools/content_source_split.py join / --sync-side-files to restore from content_sources"
+    )
 # The first app version that reads the answer_overlay namespace (design 08): set by the version bump that
 # ships it. An older app accepts a pack with the namespace and ignores it.
 ANSWER_OVERLAY_MIN_APP = "0.36.17"
@@ -345,7 +416,8 @@ def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_vers
             extension=False, namespaces=None, include_media=True, description="", rewrite_ids=False,
             depend_on_source=False, optional_references=(), retires=(), aliases=None, overrides=(),
             sign_seed=None, key_id=None, routes=(), with_sample_route=False, app_min_version=None, edition=None,
-            short=None, refuse_typed_without_kana=False, typed_check=None, report=None, stamp_resources=None):
+            short=None, refuse_typed_without_kana=False, typed_check=None, report=None, stamp_resources=None,
+            side_files_source=None, sync_side_files=False, skip_side_files_check=False):
     """Write the pack (see the module text). typed_check(teaching_db, content_ids) -> rows replaces the
     typed-answer check (tests); report(text) receives the warning (default: standard error).
     stamp_resources: a runtime resources folder that gets bundled_library.json for this (core) pack after it
@@ -436,7 +508,12 @@ def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_vers
                                     if cid not in fingerprints and not cid.startswith(rules.KANA_IDENTITY_PREFIX)
                                     and cid not in dependencies)
         route_references = sorted(set(route_references))
+    card_quote_readings_status = None
     if not extension:
+        card_quote_readings_status = _verify_or_sync_card_quote_readings(
+            resources, profile=metadata["profile"], side_files_source=side_files_source,
+            sync_side_files=sync_side_files, skip_check=skip_side_files_check,
+        )
         add(rules.TEACHING_PACK_FILE, _check_file(teaching_db, resources), "teaching")
         add(rules.LEXICON_FILE, _check_file(resources / "content.sqlite3", resources), "lexicon")
         for name in SIDE_FILES:
@@ -517,7 +594,8 @@ def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_vers
             "references": len(manifest["references"]), "provides": list(provides_items),
             "signature_status": checked.signature.status, "public_key_id": checked.signature.public_key_id,
             "routes": list(route_table), "typed_without_kana": len(typed_rows),
-            "app_min_version": manifest["requires"].get("app_min_version"), "app_min_version_rule": app_min_rule}
+            "app_min_version": manifest["requires"].get("app_min_version"), "app_min_version_rule": app_min_rule,
+            **({"card_quote_readings_source": card_quote_readings_status} if card_quote_readings_status else {})}
 
 
 def main():
@@ -560,6 +638,15 @@ def main():
                         "teaching database is not the one packed")
     parser.add_argument("--refuse-typed-without-kana", action="store_true",
                         help="Refuse the pack when a typed template has no kana answer (default: a warning list)")
+    parser.add_argument("--side-files-source", type=Path,
+                        help="Core only: split side-files directory (e.g. content_sources/full/side_files or "
+                        ".../card_quote_readings) to verify/sync resources/card_quote_readings.json against")
+    parser.add_argument("--sync-side-files", action="store_true",
+                        help="Core only: when split card_quote_readings source exists, auto-join it into resources "
+                        "if missing or stale instead of refusing")
+    parser.add_argument("--skip-side-files-check", action="store_true",
+                        help="Core only: skip automatic verification of resources/card_quote_readings.json against "
+                        "content_sources/full/side_files/card_quote_readings")
     args = parser.parse_args()
     if args.key_id and not args.sign_key:
         parser.error("--key-id needs --sign-key")
@@ -575,7 +662,10 @@ def main():
                      with_sample_route=args.sample_route, app_min_version=args.app_min_version,
                      edition=args.edition, short=args.short_id,
                      refuse_typed_without_kana=args.refuse_typed_without_kana,
-                     stamp_resources=args.stamp_resources)
+                     stamp_resources=args.stamp_resources,
+                     side_files_source=args.side_files_source,
+                     sync_side_files=args.sync_side_files,
+                     skip_side_files_check=args.skip_side_files_check)
     result.pop("provides")
     print(json.dumps(result, ensure_ascii=False))
 

@@ -444,6 +444,35 @@ def question_requires(item, question, *, apply_review=True):
     return None if located is None else template_requires(located[0], question.get("kind"), located[1])
 
 
+def template_background_ids(item, kind, raw):
+    """Lesson ids (word/grammar/pronunciation) a raw template needs besides its target.
+
+    Combines authored practice.background_ids with derived word/grammar entries
+    from question_dependencies (excluding kana ids and opaque oov tokens). Used
+    by callers that check lesson-level background readiness or content impact
+    when practice.background_ids carries only authored needs and assessed_ids.
+    """
+    requires = template_requires(item, kind, raw)
+    if requires is None:
+        return frozenset()
+    return frozenset(cid for cid in requires
+                     if not cid.startswith("kana:") and not cid.startswith(OOV_TOKEN_PREFIX))
+
+
+def question_background_ids(item, question, *, apply_review=True):
+    """template_background_ids for a built question (falling back to practice.background_ids)."""
+    target_id = (item.get("id") if isinstance(item, dict)
+                 else (question.get("target_id") if isinstance(question, dict) else None))
+    located = question_template(item, question, apply_review=apply_review) if isinstance(item, dict) else None
+    if located is not None:
+        return template_background_ids(located[0], question.get("kind"), located[1])
+    practice = question.get("practice") if isinstance(question, dict) else None
+    background = practice.get("background_ids") if isinstance(practice, dict) else None
+    if isinstance(background, list):
+        return frozenset(cid for cid in background if isinstance(cid, str) and cid != target_id)
+    return frozenset()
+
+
 def retired_practice_variants(item, templates):
     """Future selection exclusions, bound to exact lesson and raw template.
 
@@ -589,8 +618,15 @@ def _cognate_mapping_variants(item, templates):
               if not (isinstance(raw, dict) and "基本形是" in str(raw.get("task", "")))
               and (group != "S" or _recall_shows_form(item, raw))]
     def keep_order(pair):
-        practice = pair[1].get("practice") if isinstance(pair[1], dict) else None
-        return (bool(practice and practice.get("background_ids")), not practice, pair[0])
+        raw = pair[1]
+        practice = raw.get("practice") if isinstance(raw, dict) else None
+        if isinstance(raw, dict):
+            req = template_requires(item, "vocab_meaning", raw)
+            needs_background = (any(not cid.startswith("kana:") for cid in req)
+                                if req is not None else bool(practice and practice.get("background_ids")))
+        else:
+            needs_background = False
+        return (needs_background, not practice, pair[0])
     # A bare base task always exists and needs nothing, so the second place goes to it.
     ranked = [index for index, _ in sorted(enumerate(meaning), key=keep_order)]
     if group == "S":

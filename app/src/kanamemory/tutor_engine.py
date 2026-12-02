@@ -90,7 +90,8 @@ def _target_candidate(item, target, recent, state, now, patterns, *, system_japa
     # relaxed tier it refuses does not hide the next one it can serve.
     descriptors = list(practice_candidates(item, target["allowed_kinds"],
         known_background_ids=known_background_ids, system_japanese=system_japanese,
-        admit=lambda descriptor, template: practice_background_ready(template, known_background_ids, item["id"])))
+        admit=lambda descriptor, template: practice_background_ready(
+            template, known_background_ids, item["id"], item=item)))
     for kind in _kind_order(target, recent):
         # Once a fallback exists, unrelated directions cannot improve an exact
         # condition match. Avoid hydrating every template on ordinary turns.
@@ -112,7 +113,7 @@ def _target_candidate(item, target, recent, state, now, patterns, *, system_japa
                 continue
             # A relaxed descriptor (design 11, D4/D5) may name unmet practice
             # background; the tutor keeps requiring it independently known.
-            if not practice_background_ready(question, known_background_ids, item["id"]):
+            if not practice_background_ready(question, known_background_ids, item["id"], item=item):
                 continue
             if question_seen_recently(question, state, now=now):
                 continue

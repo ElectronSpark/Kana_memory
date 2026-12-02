@@ -143,6 +143,19 @@ class Inventory:
         target = q.get('target_id') or q.get('content_id') or ''
         practice = q.get('practice') or {}; meta = q.get('metadata') or {}
         example_ids = {q.get('learning_condition_source'), practice.get('example_id')}
+        backgrounds = set(practice.get('background_ids', []))
+        if target and q.get('kind'):
+            from .learning_content import get_learning_item
+            from .learning_questions import question_background_ids
+            items_map = self.inputs.get('items') if isinstance(self.inputs, dict) else None
+            item = items_map.get(target) if isinstance(items_map, dict) else None
+            if item is None:
+                item = get_learning_item(target)
+            if isinstance(item, dict):
+                try:
+                    backgrounds.update(question_background_ids(item, q))
+                except (ValueError, KeyError, TypeError):
+                    pass
         for key, change in self.roots.items():
             b = change['binding']; certainty, reason = '', ''
             original = change.get('resource') or {}
@@ -153,7 +166,7 @@ class Inventory:
                 reason = 'exact_question_identity'
             elif self.examples[key].intersection(example_ids):
                 certainty, reason = 'declared_resource', 'explicit_example_identity'
-            elif target in self.scope[key] or self.scope[key].intersection(practice.get('background_ids', [])):
+            elif target in self.scope[key] or self.scope[key].intersection(backgrounds):
                 certainty, reason = 'potential', 'target_without_field_provenance'
             # A broad scope hit must not mask stronger sense/field provenance.
             # Component adjudication needs the exact frozen word source to

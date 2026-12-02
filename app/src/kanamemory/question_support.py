@@ -155,9 +155,24 @@ def _background_span_safe(span, protected):
         if normal in other or other in normal or characters.intersection(_KANJI.findall(other)):
             return False
         other_sound = _hint_sound(other)
-        if other_sound and (sound in other_sound or other_sound in sound):
+        if other_sound and (sound == other_sound
+                            or (len(sound) >= 2 and sound in other_sound)
+                            or (len(other_sound) >= 2 and other_sound in sound)):
             return False
     return True
+
+
+def _is_unchanged_correction_context(question, surface):
+    """In targeted_correction, a prompt word copied verbatim into the canonical answer
+    is shared sentence context rather than the corrected target."""
+    if not isinstance(question, Mapping) or question.get("kind") != "targeted_correction":
+        return False
+    normal = _hint_normal(surface)
+    if not normal:
+        return False
+    prompt = _hint_normal(question.get("prompt"))
+    answer = _hint_normal(question.get("answer"))
+    return bool(prompt and answer and normal in prompt and normal in answer)
 
 
 def background_support(prompt, target, raw, kind, *, explicit=(), bundled=False, guided=False):
@@ -616,7 +631,8 @@ def glosses_showing(question, forms):
     plan = prompt_support(question, {"furigana": True, "number": True}, frozenset())
     for segment in plan["segments"]:
         reading = segment.get("reading")
-        if reading and _gloss_gives_away(segment["surface"], reading, "", forms):
+        if (reading and not _is_unchanged_correction_context(question, segment["surface"])
+                and _gloss_gives_away(segment["surface"], reading, "", forms)):
             found.append((segment["surface"], reading))
     return found
 
@@ -896,11 +912,14 @@ def prompt_support(question, preferences=None, known_ids=None):
                              **({"accent_phrases": visible_phrases} if visible_phrases else {})})
     added = _added_answer_forms(question)
     if added:
-        # An answer the overlay adds is never given away by a stored gloss or a reading (rule T2).
+        # An answer the overlay adds is never given away by a stored gloss or a reading (rule T2);
+        # unchanged prompt context words in targeted_correction stay visible as for the canonical answer.
         approved = [span for span in approved if span["reading"] is None
+                    or _is_unchanged_correction_context(question, span["surface"])
                     or _background_span_safe({"surface": span["surface"], "reading": span["reading"]}, added)]
         extra = tuple(span for span in extra
-                      if _background_span_safe({"surface": text[span[0]:span[1]], "reading": span[2]}, added))
+                      if _is_unchanged_correction_context(question, text[span[0]:span[1]])
+                      or _background_span_safe({"surface": text[span[0]:span[1]], "reading": span[2]}, added))
     if extra:
         # Kana of question_readings fills only words no reviewed segment annotates; it never carries an accent.
         added = [{"start": start, "end": end, "surface": text[start:end], "reading": reading, "accent_number": None}

@@ -231,3 +231,45 @@ def test_an_app_that_does_not_know_a_side_file_still_accepts_the_pack(world, tmp
             archive.writestr(name, data)
     report = rules.validate_library_pack(tmp_path / "future.zip")
     assert "annotations/future_side_file.json" in report.files
+
+
+def test_package_verifies_and_syncs_split_card_quote_readings(world, tmp_path):
+    import importlib.util
+    import sys
+    from package_library_pack import package
+    from support.paths import ROOT
+
+    spec = importlib.util.spec_from_file_location("test_side_split", ROOT / "tools" / "content_source_split.py")
+    splitter = importlib.util.module_from_spec(spec)
+    sys.modules["test_side_split"] = splitter
+    spec.loader.exec_module(splitter)
+
+    expected_bytes = _card_file("みず").encode("utf-8")
+    split_root = tmp_path / "side_files"
+    splitter.split_document(expected_bytes, split_root / "card_quote_readings")
+
+    # Missing resources/card_quote_readings.json refuses when split source is given without sync.
+    with pytest.raises(ValueError, match="missing from"):
+        package(world["resources"], tmp_path / "missing.zip", side_files_source=split_root)
+
+    # sync_side_files=True auto-joins into resources and packages it cleanly.
+    synced = package(world["resources"], tmp_path / "synced.zip",
+                     side_files_source=split_root, sync_side_files=True)
+    assert synced["card_quote_readings_source"] == "synced"
+    assert (world["resources"] / cards.FILE).read_bytes() == expected_bytes
+
+    # Matching resources verifies cleanly without sync.
+    verified = package(world["resources"], tmp_path / "verified.zip", side_files_source=split_root)
+    assert verified["card_quote_readings_source"] == "verified"
+
+    # Drift in resources refuses unless sync_side_files or skip_side_files_check is passed.
+    (world["resources"] / cards.FILE).write_text(_card_file("すい"), "utf-8")
+    with pytest.raises(ValueError, match="differs from split source"):
+        package(world["resources"], tmp_path / "drifted.zip", side_files_source=split_root)
+    skipped = package(world["resources"], tmp_path / "skipped.zip",
+                      side_files_source=split_root, skip_side_files_check=True)
+    assert "card_quote_readings_source" not in skipped
+    resynced = package(world["resources"], tmp_path / "resynced.zip",
+                       side_files_source=split_root, sync_side_files=True)
+    assert resynced["card_quote_readings_source"] == "synced"
+    assert (world["resources"] / cards.FILE).read_bytes() == expected_bytes

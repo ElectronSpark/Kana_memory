@@ -295,3 +295,40 @@ def test_a_non_strict_typed_template_with_a_strict_row_can_be_a_probe(catalogue)
     assert question.get("strict") is False  # the probe stays the question; only the check reads the row
     catalogue(dict(raw, strict=True), {"strict": False})
     assert not learning_probe.probe_qualifies(built(dict(raw, strict=True)), "grammar", "application")
+
+
+def test_gloss_guard_allows_single_mora_reading_and_unchanged_correction_context(catalogue, monkeypatch):
+    # (b) 1-mora prompt reading (行 -> い) must not falsely reject an unrelated overlay answer (すいません),
+    # while still rejecting exact match ("い") and kanji match ("行きます").
+    apology_raw = {"prompt": "今日は行きません。", "task": "补全。", "answer": "すみません",
+                   "accepted_answers": ["すみません"], "input_mode": "text", "strict": False}
+    iku_span = {"start": 3, "end": 4, "surface": "行", "reading": "い", "role": "background",
+                "reading_safe": True, "reading_source_id": "test"}
+    monkeypatch.setattr(question_support, "_reviewed", lambda q: {"reading_safe": True, "accent_safe": True})
+    monkeypatch.setattr(question_support, "_aligned_segments", lambda q, s: [dict(iku_span)])
+    monkeypatch.setattr(question_support, "_sentence_spans", lambda q, s, spans: list(spans))
+    monkeypatch.setattr(question_support, "_source", lambda value: True)
+    catalogue(apology_raw, kind="grammar_cloze")
+    apology_q = built(apology_raw, kind="grammar_cloze")
+    assert question_support.glosses_showing(apology_q, ["すいません"]) == []
+    assert question_support.glosses_showing(apology_q, ["い"]) == [("行", "い")]
+    assert question_support.glosses_showing(apology_q, ["行きます"]) == [("行", "い")]
+
+    # (a) targeted_correction: unchanged prompt context words (家, 掃除) copied into canonical answer
+    # do not block adding an alternate particle correction (家の掃除をする / いえのそうじをする).
+    corr_raw = {"prompt": "家を掃除をする。", "task": "改正错处。", "answer": "家で掃除をする",
+                "accepted_answers": ["家で掃除をする"], "input_mode": "text", "strict": False}
+    corr_spans = [
+        {"start": 0, "end": 1, "surface": "家", "reading": "いえ", "role": "background",
+         "reading_safe": True, "reading_source_id": "test"},
+        {"start": 2, "end": 4, "surface": "掃除", "reading": "そうじ", "role": "background",
+         "reading_safe": True, "reading_source_id": "test"},
+    ]
+    monkeypatch.setattr(question_support, "_aligned_segments", lambda q, s: [dict(s) for s in corr_spans])
+    catalogue(corr_raw, kind="targeted_correction")
+    corr_q = built(corr_raw, kind="targeted_correction")
+    assert question_support.glosses_showing(corr_q, ["家の掃除をする", "いえのそうじをする"]) == []
+    # When installed in the overlay, unchanged prompt context keeps its prompt furigana.
+    catalogue(corr_raw, {"accepted": ["家の掃除をする"]}, kind="targeted_correction")
+    shown = [s["reading"] for s in question_support.prompt_support(corr_q)["segments"] if s["reading"]]
+    assert shown == ["いえ", "そうじ"]

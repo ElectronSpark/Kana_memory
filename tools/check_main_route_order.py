@@ -121,6 +121,62 @@ def route_positions(tree) -> dict:
     return {entry["id"]: index for index, entry in enumerate(e for s in _flat(tree) for e in s["entries"])}
 
 
+def flatten_route_rows(tree) -> list[dict]:
+    """Flatten a built study-path tree into the route.json list accepted by derive_question_dependencies
+    (--route) and merge_question_batch (--route)."""
+    rows = []
+    unit_index = section_index = 0
+    for stage_index, stage in enumerate(tree["stages"]):
+        for unit in stage["units"]:
+            unit_index += 1
+            for section in unit["sections"]:
+                section_index += 1
+                for entry in section["entries"]:
+                    rows.append({
+                        "position": len(rows),
+                        "entry_id": entry["id"],
+                        "kind": entry["kind"],
+                        "content_id": entry.get("content_id"),
+                        "family": entry.get("family"),
+                        "domain": entry.get("domain"),
+                        "title": entry.get("title"),
+                        "script": entry.get("script"),
+                        "practice_retired": entry.get("practice_retired", False),
+                        "stage_index": stage_index,
+                        "stage_id": stage["id"],
+                        "stage_title": stage["title"],
+                        "stage_optional": bool(stage.get("optional")),
+                        "unit_index": unit_index,
+                        "unit_id": unit["id"],
+                        "unit_title": unit["title"],
+                        "section_index": section_index,
+                        "section_id": section["id"],
+                        "section_title": section["title"],
+                        "section_optional": bool(section.get("optional")),
+                        "depends_on": list(entry.get("depends_on", [])),
+                    })
+    return rows
+
+
+def export_route(value, dest, *, items=None, kana=None) -> int:
+    """Build the study path for ``value`` and write its flattened route rows to ``dest``."""
+    from kanamemory.content import ContentRepository
+    from kanamemory.content_pack import lexicon_path
+    from kanamemory.learning_content import learning_items
+    from kanamemory.study_path_catalog import build_study_path
+    if items is None:
+        items = learning_items()
+    if kana is None:
+        with ContentRepository(lexicon_path()) as repo:
+            kana = repo.kana_list()
+    tree = build_study_path(kana, items, main_route_order=value)
+    rows = flatten_route_rows(tree)
+    path = Path(dest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return len(rows)
+
+
 def key_floor(key, params) -> int:
     """The floor of one readiness key: MixParams.choice_floor for a choice key, else MixParams.floor."""
     from kanamemory.route_mix.readiness import is_choice_key
@@ -543,10 +599,19 @@ def main(argv=None):
                         help=f"maximum consecutive word lessons on mixable stages under --strict "
                              f"(default {WORD_RUN_LIMIT})")
     parser.add_argument("--readiness-report", type=Path, help="write every (lesson, key) floor row as a TSV")
+    parser.add_argument("--export-route", type=Path, default=None, metavar="FILE",
+                        help="export the flattened study-path route JSON (for derive_question_dependencies --route "
+                             "and merge_question_batch --route) and exit without running floor checks unless --strict")
     parser.add_argument("--strict", action="store_true", help="warnings (long runs) fail too")
     args = parser.parse_args(argv)
+    order = read_order(args.order, args.namespace)
+    if args.export_route is not None:
+        count = export_route(order, args.export_route)
+        print(f"exported route ({count} entries) to {args.export_route}")
+        if not args.strict and args.readiness_report is None and args.baseline_order is None:
+            return 0
     baseline = read_order(args.baseline_order) if args.baseline_order is not None else None
-    errors, lines = check(read_order(args.order, args.namespace), strict=args.strict,
+    errors, lines = check(order, strict=args.strict,
                           report=args.readiness_report, baseline_order=baseline,
                           min_first_contact=args.min_first_contact, word_run_limit=args.word_run_limit,
                           mixed_word_run_limit=args.mixed_word_run_limit)

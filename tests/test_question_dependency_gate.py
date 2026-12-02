@@ -505,3 +505,80 @@ def test_unmet_declared_word_is_glossed_from_its_own_lesson(monkeypatch):
     # A word whose sense would disclose the answer is not glossed.
     lessons[book["id"]] = dict(book, meaning="います")
     assert unmet_requirement_glosses(question, set()) == []
+
+
+# ------------------------------------------- derived-only background_ids decoupling
+
+def test_tutor_background_ready_reads_question_dependencies_when_practice_background_ids_empty(monkeypatch):
+    from kanamemory.learning_questions import build_learning_question
+    from kanamemory.tutor_store import practice_background_ready
+    item = bare_lesson()
+    tpl = raw("derived-only", background=[])
+    item["question_templates"] = {"grammar_cloze": [tpl]}
+    install(monkeypatch, namespace((CID, "grammar_cloze", tpl,
+                                    requirement(words=["word:bg"], grammar=["grammar:bg"],
+                                                kana=["kana:kana-3042:hiragana"]))))
+    # Built question: practice.background_ids is [], yet derived words/grammar still gate readiness.
+    built = build_learning_question(item, "grammar_cloze", variant=0)
+    assert built["practice"]["background_ids"] == []
+    assert not practice_background_ready(built, [], CID, item=item)
+    assert not practice_background_ready(built, ["word:bg"], CID, item=item)
+    # Independent ready ids never include kana: entries; meeting words+grammar suffices.
+    assert practice_background_ready(built, ["word:bg", "grammar:bg"], CID, item=item)
+    # Raw template passed to practice_candidates admit= has kind injected and no variant.
+    admitted_raw = dict(tpl, kind="grammar_cloze")
+    assert not practice_background_ready(admitted_raw, ["word:bg"], CID, item=item)
+    assert practice_background_ready(admitted_raw, ["word:bg", "grammar:bg"], CID, item=item)
+
+
+def test_cognate_mapping_variants_respects_question_dependencies_when_background_ids_empty(monkeypatch):
+    from kanamemory import learning_questions
+    item = dict(word("word:synthetic:cog"), title="学生", reading="がくせい", meaning="学生")
+    monkeypatch.setattr(learning_questions, "_SOUND_MIX", {
+        "cognate_words": {item["id"]: {"title": "学生", "reading": "がくせい", "class": "P"}},
+    })
+    t_with_dep = {"prompt": "友だちは学生です。", "task": "选义", "answer": "学生",
+                  "choices": ["学生", "老师"], "practice": {"schema_version": 1, "task_family": "meaning",
+                  "context_id": "ctx:dep", "scaffold": "recognition", "target_spans": [],
+                  "background_ids": [], "reviewed": True}}
+    t_kana_only = {"prompt": "学生です。", "task": "选义", "answer": "学生",
+                   "choices": ["学生", "老师"], "practice": {"schema_version": 1, "task_family": "meaning",
+                   "context_id": "ctx:clean", "scaffold": "recognition", "target_spans": [],
+                   "background_ids": [], "reviewed": True}}
+    t_bare = {"prompt": "学生", "task": "选义", "answer": "学生", "choices": ["学生", "老师"]}
+    install(monkeypatch, namespace(
+        (item["id"], "vocab_meaning", t_with_dep, requirement(words=["word:friend"], kana=["kana:kana-3042:hiragana"])),
+        (item["id"], "vocab_meaning", t_kana_only, requirement(kana=["kana:kana-3042:hiragana"])),
+    ))
+    templates = {"vocab_meaning": [t_with_dep, t_kana_only, t_bare]}
+    retired = set(learning_questions._cognate_mapping_variants(item, templates))
+    # t_kana_only (needs no other word/grammar, only kana) and t_bare are kept; t_with_dep is retired.
+    assert ("vocab_meaning", 0) in retired
+    assert ("vocab_meaning", 1) not in retired
+    assert ("vocab_meaning", 2) not in retired
+
+
+def test_content_impact_matches_derived_question_dependencies_without_background_ids(monkeypatch):
+    import sqlite3
+    from kanamemory.content_impact import Inventory
+    from kanamemory.learning_questions import build_learning_question
+    item = bare_lesson()
+    tpl = raw("impact-derived", background=[])
+    item["question_templates"] = {"grammar_cloze": [tpl]}
+    install(monkeypatch, namespace((CID, "grammar_cloze", tpl, requirement(words=["word:impacted"]))))
+    built = build_learning_question(item, "grammar_cloze", variant=0)
+    assert built["practice"]["background_ids"] == []
+    db = sqlite3.connect(":memory:")
+    inputs = {
+        "items": {CID: item},
+        "changes": [{
+            "binding": {"id": "chg-1", "target_id": "word:impacted", "resource_kind": "lesson",
+                        "resource_id": "word:impacted", "resource_revision": "r1", "field": "meaning",
+                        "value": "old", "version": 2, "source_sha256": ""},
+            "resource": {"id": "word:impacted", "family": "word"},
+        }],
+    }
+    inv = Inventory(db, inputs)
+    hits = inv.match_question(built)
+    assert len(hits) == 1
+    assert hits[0][:3] == ("chg-1", "potential", "target_without_field_provenance")

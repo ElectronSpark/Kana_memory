@@ -842,3 +842,19 @@ def test_checker_supports_staged_order_and_baseline_from_unit_list(fixture_rules
     assert f"stands before stage {catalog.STAGES[1][1]}" in lines[0]
 
 
+def test_export_route_writes_flattened_rows_compatible_with_route_tools(fixture_rules, tmp_path):
+    from check_main_route_order import export_route
+    items = catalogue()
+    out = tmp_path / "route.json"
+    count = export_route(STAGED, out, items=items, kana=[])
+    rows = json.loads(out.read_text(encoding="utf-8"))
+    assert count == len(rows) == len(items)
+    assert [r["position"] for r in rows] == list(range(len(rows)))
+    assert all(r["kind"] == "learning" and r["content_id"] == r["entry_id"] for r in rows)
+    assert rows[0]["stage_id"] == "stage:sounds"
+    assert [r["stage_id"] for r in rows[1:7]] == [
+        "stage:foundation_1", "stage:foundation_1", "stage:foundation_1",
+        "stage:foundation_2", "stage:foundation_2", "stage:foundation_2",
+    ]
+
+

@@ -633,3 +633,20 @@ def test_option_notes_and_expression_lesson_new_kinds_build_and_validate():
     assert q_cloze["ability"] == "application" and q_judge["practice"]["task_family"] == "usage_judgment"
     assert lq.grade_learning_answer(q_cloze, "しました")["status"] == "correct"
     assert lq.grade_learning_answer(q_judge, "不对，离开时才说")["status"] == "correct"
+
+
+def test_apology_set_expressions_do_not_trigger_polarity_conflict():
+    # すみません / すいません / 申し訳ありません end in ません but are neutral apology expressions.
+    for answers in (
+        ["ごめんなさい", "すみません", "すいません"],
+        ["すみませんでした", "ごめんなさい"],
+        ["申し訳ありません", "ごめんなさい"],
+        ["とんでもありません", "いいえ、大丈夫です"],
+    ):
+        assert bqb.polarity_conflict(answers) is None
+        variant, _ = build_one(entry("vocab_recall", target_id="word:test:sorry",
+                                     prompt="对不起。", answer=answers[0], accepted=answers[1:]))
+        assert variant["template"]["accepted_answers"] == answers
+    # Real verb negative vs affirmative (including 住みます / 住みません) still conflicts.
+    assert bqb.polarity_conflict(["住みます", "住みません"]) is not None
+    assert bqb.polarity_conflict(["行きます", "行きません"]) is not None

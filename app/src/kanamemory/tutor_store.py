@@ -112,19 +112,35 @@ def question_available(question, scope, enabled_kinds):
                 and KIND_ABILITIES.get(kind) in target.get("abilities", []))
 
 
-def practice_background_ready(question, ready_ids, target_id):
+def practice_background_ready(question, ready_ids, target_id, *, item=None):
     """The tutor's own admission rule for a reviewed practice context.
 
-    Its background must already be independently known. The selection's
-    relaxed tier (design 11 section 5, D4/D5, R1) keeps the formal course from
-    deadlocking; it does not widen this rule. The engine filters its local
-    candidates with the same check, so it never offers one the store refuses.
+    Its lesson background (authored practice.background_ids plus derived
+    word/grammar entries in question_dependencies) must already be
+    independently known. The selection's relaxed tier (design 11 section 5,
+    D4/D5, R1) keeps the formal course from deadlocking; it does not widen this
+    rule. The engine filters its local candidates with the same check, so it
+    never offers one the store refuses.
     """
     if "practice" not in question:
         return True
     from .learning_practice_policy import practice_metadata
     meta = practice_metadata(question)
-    return meta is not None and set(meta["background_ids"]) <= set(ready_ids) | {target_id}
+    if meta is None:
+        return False
+    needed = set(meta["background_ids"])
+    if isinstance(question, dict) and question.get("kind"):
+        if item is None and question.get("target_id") == target_id:
+            from .learning_content import get_learning_item
+            item = get_learning_item(target_id)
+        if isinstance(item, dict):
+            from .learning_questions import question_background_ids, template_background_ids
+            if "variant" in question:
+                needed.update(question_background_ids(item, question))
+            else:
+                raw = {key: value for key, value in question.items() if key != "kind"}
+                needed.update(template_background_ids(item, question["kind"], raw))
+    return needed <= set(ready_ids) | {target_id}
 
 
 def _question(question, source):
@@ -420,7 +436,7 @@ class AITutorStore:
         prefs = self.store.get_setting("learning_preferences_v1", {})
         from .learning_dependencies import independent_ready_ids
         if "practice" in question and not practice_background_ready(
-                question, independent_ready_ids(learning), item["id"]):
+                question, independent_ready_ids(learning), item["id"], item=item):
             return False
         from .learning_questions import stored_enabled_kinds
         if isinstance(prefs, dict) and isinstance(prefs.get("enabled"), list) and question["kind"] not in stored_enabled_kinds(prefs):
