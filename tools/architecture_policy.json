@@ -1778,18 +1778,6 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/learning_store.py",
-      "scope": "LearningStore._batch_gate_reader",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "LearningStore batch-introduction transaction owner",
-      "reason": "Read-only 四之二 ability gate of batch_v1 items (route marker, units, formal-evidence index); writes nothing and never moves a due time.",
-      "evidence": "tests/test_intro_batch_abilities.py; docs/design_current/07_engineering_structure.txt",
-      "exit_condition": "Retain only these named Store read/transaction boundaries; UI, planner and runtime call the public methods and have no database access."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_store.py",
       "scope": "LearningStore.is_batch_route",
       "shape": "self._db",
       "count": 1,

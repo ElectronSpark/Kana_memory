@@ -159,6 +159,15 @@ def test_check_writes_nothing_and_fails_on_a_refusal(table_tool, tmp_path, monke
     assert (teaching / "answer_overlay.json").read_bytes() == before
     table.write_text("sha\tkind\n", encoding="utf-8")
     assert table_tool.main(["--table", str(table), "--check", "--teaching", str(teaching)]) == 2
+    # --fail-on-removed refuses to silently drop an existing row whose template fingerprint disappeared.
+    stale_doc = content_pack.namespace_document(
+        "answer_overlay", {"schema_version": 1, "items": {SCHOOL: {"vocab_recall": {"9" * 64: {"strict": True}}}}}
+    )
+    (teaching / "answer_overlay.json").write_text(json.dumps(stale_doc, ensure_ascii=False), encoding="utf-8")
+    table.write_text(HEADER + f"{R_SHA}\t{SCHOOL}\tvocab_recall\t\t\t\t1\n", encoding="utf-8")
+    before_stale = (teaching / "answer_overlay.json").read_bytes()
+    assert table_tool.main(["--table", str(table), "--write", "--fail-on-removed", "--teaching", str(teaching)]) == 1
+    assert (teaching / "answer_overlay.json").read_bytes() == before_stale
 
 
 # ---------------------------------------------------------------- the pack check (T10)
@@ -261,3 +270,75 @@ def test_an_extension_librarys_rows_for_a_core_lesson_are_dropped_and_its_own_ro
     finally:
         store.close()
         content_pack.clear_cache()
+
+
+# ---------------------------------------------------------------- reorder multi-order overlays
+
+def test_reorder_overlay_accepts_valid_block_permutations_and_grades_them(table_tool, tmp_path, monkeypatch):
+    from kanamemory.learning_questions import grade_learning_answer
+
+    plain = {
+        "prompt": "全家一起做了晚饭。",
+        "task": "把词块排成自然句子。",
+        "answer": "家族で夕飯を作った。",
+        "accepted_answers": ["家族で夕飯を作った。"],
+        "choices": ["家族で", "夕飯を", "作った。"],
+        "input_mode": "reorder",
+        "strict": True,
+    }
+    cued = {
+        "prompt": "私は ＿＿ ＿＿ ＿＿",
+        "task": "把词块排成自然句子。",
+        "answer": "私は毎日日本語を勉強します。",
+        "accepted_answers": ["私は毎日日本語を勉強します。"],
+        "choices": ["私は", "毎日", "日本語を", "勉強します。"],
+        "input_mode": "reorder",
+        "strict": True,
+    }
+    p_sha, c_sha = template_fingerprint(plain), template_fingerprint(cued)
+    found = {
+        **templates(),
+        p_sha: [(ITEMS[SCHOOL], "vocab_usage", 0, plain)],
+        c_sha: [(ITEMS[TE], "grammar_reorder", 0, cued)],
+    }
+
+    def question(item, kind, variant):
+        raw = next(held[3] for held in found.values() for held in held
+                   if held[0]["id"] == item["id"] and held[1] == kind and held[2] == variant)
+        return {"id": "q", "target_id": item["id"], "content_id": item["id"], "family": item["family"],
+                "domain": item["domain"], "kind": kind, "variant": variant, "revision": "1", **copy.deepcopy(raw)}
+
+    monkeypatch.setattr(table_tool, "_question", question)
+    # Valid accepted_add (and known_wrong permutation) on both plain and cue-prefixed reorder templates.
+    result, _ = run(table_tool, tmp_path, [
+        [p_sha, SCHOOL, "vocab_usage", "", "夕飯を家族で作った。", "作った。家族で夕飯を=>谓语应放在句尾。", ""],
+        [c_sha, TE, "grammar_reorder", "", "私は日本語を毎日勉強します。", "", ""],
+    ], found=found)
+    assert result["refusals"] == []
+    p_row = result["namespace"]["items"][SCHOOL]["vocab_usage"][p_sha]
+    c_row = result["namespace"]["items"][TE]["grammar_reorder"][c_sha]
+    assert p_row["accepted"] == ["夕飯を家族で作った。"]
+    assert c_row["accepted"] == ["私は日本語を毎日勉強します。"]
+
+    # Runtime judge already grades overlaid reorder answers (including cue-omitted tap order).
+    q_plain = question(ITEMS[SCHOOL], "vocab_usage", 0)
+    p_policy = overlay.effective(q_plain, p_row)
+    assert grade_learning_answer(q_plain, ["夕飯を", "家族で", "作った。"], policy=p_policy)["correct"] is True
+    assert grade_learning_answer(q_plain, ["作った。", "家族で", "夕飯を"], policy=p_policy)["correct"] is False
+
+    q_cued = question(ITEMS[TE], "grammar_reorder", 0)
+    c_policy = overlay.effective(q_cued, c_row)
+    assert grade_learning_answer(q_cued, ["私は", "日本語を", "毎日", "勉強します。"], policy=c_policy)["correct"] is True
+    assert grade_learning_answer(q_cued, ["日本語を", "毎日", "勉強します。"], policy=c_policy)["correct"] is True
+
+    # Refusals: strict on reorder, non-permutation answer, cue violation, non-permutation known_wrong.
+    bad_cases = [
+        ([p_sha, SCHOOL, "vocab_usage", "1", "", "", ""], "strict needs a typed template"),
+        ([p_sha, SCHOOL, "vocab_usage", "", "夕飯を作った。", "", ""], "not a permutation"),
+        ([p_sha, SCHOOL, "vocab_usage", "", "夕飯を家族で作りました。", "", ""], "not a permutation"),
+        ([c_sha, TE, "grammar_reorder", "", "毎日私は日本語を勉強します。", "", ""], "must start with the preprinted block"),
+        ([p_sha, SCHOOL, "vocab_usage", "", "", "家族で作った。=>缺词块。", ""], "not a permutation"),
+    ]
+    for line, expected in bad_cases:
+        bad, _ = run(table_tool, tmp_path, [line], found=found)
+        assert any(expected in msg for msg in bad["refusals"]), (line, bad["refusals"])

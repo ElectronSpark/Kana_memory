@@ -858,3 +858,82 @@ def test_export_route_writes_flattened_rows_compatible_with_route_tools(fixture_
     ]
 
 
+def test_checker_reports_listed_ability_with_zero_selectable_templates(fixture_rules, tmp_path, monkeypatch):
+    from check_main_route_order import check
+    from kanamemory import content_caches, learning_questions as lq
+    from kanamemory.material_review import item_fingerprint
+
+    tpl_meaning = {
+        "prompt": "公園",
+        "answer": "公园",
+        "choices": ["公园", "学校", "车站", "家"],
+        "input_mode": "choice",
+        "task": "选出这个词的意思。",
+    }
+    tpl_reading = {
+        "prompt": "公園",
+        "answer": "こうえん",
+        "choices": ["こうえん", "がっこう", "えき", "いえ"],
+        "input_mode": "choice",
+        "task": "选出这个词的读法。",
+    }
+    park = {
+        "id": "word:park",
+        "title": "公園",
+        "reading": "こうえん",
+        "meaning": "公园",
+        "family": "word",
+        "domain": "places",
+        "abilities": ["understanding", "reading"],
+        "depends_on": [],
+        "instruction": {"summary": "公园", "example": "公園で遊ぶ。", "translation": "在公园玩。"},
+        "question_templates": {
+            "vocab_meaning": [tpl_meaning],
+            "vocab_reading": [tpl_reading],
+        },
+    }
+    items = [*catalogue(), park]
+    fp = item_fingerprint(park)
+    monkeypatch.setattr(lq, "_SOUND_MIX", {"cognate_words": {}})
+    monkeypatch.setattr(
+        lq,
+        "_PRACTICE",
+        {
+            "schema_version": 1,
+            "items": {},
+            "template_retirements": {
+                "word:park": {fp: {"vocab_meaning": [lq.template_fingerprint(tpl_meaning)]}}
+            },
+        },
+    )
+    content_caches.clear_all()
+
+    report_path = tmp_path / "readiness.tsv"
+    errors, lines = check(
+        ["word:park"],
+        items,
+        readiness=Readiness({"word:park": {"reading": [(sha(1), [])]}}),
+        library_of=lambda cid: None,
+        params=MixParams(floor=1),
+        report=report_path,
+        check_empty_abilities=True,
+    )
+    assert errors == 1
+    assert any("word:park: 0 selectable understanding templates (1 total; retired: 1)" in line for line in lines)
+    tsv = report_path.read_text(encoding="utf-8")
+    assert "word:park\tunderstanding\t0\t0\t1\tyes\tno_selectable_templates(retired:1)" in tsv
+
+    # Un-retiring restores selectability -> 0 errors.
+    monkeypatch.setattr(lq, "_PRACTICE", {"schema_version": 1, "items": {}, "template_retirements": {}})
+    content_caches.clear_all()
+    errors_ok, _ = check(
+        ["word:park"],
+        items,
+        readiness=Readiness({"word:park": {"understanding": [(sha(2), [])], "reading": [(sha(1), [])]}}),
+        library_of=lambda cid: None,
+        params=MixParams(floor=1),
+        check_empty_abilities=True,
+    )
+    assert errors_ok == 0
+
+

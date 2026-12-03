@@ -60,6 +60,7 @@ from . import content_caches
 from . import content_library_index as library_index
 from . import content_library_merge as library_merge
 from . import content_library_rules as library_rules
+from . import example_dependencies
 from . import loanword_origins
 from .answer_policy import overlay as answer_overlay
 
@@ -342,6 +343,21 @@ def _overlay_check(check):
     return checked
 
 
+# Optional teaching namespace with derived word/grammar/kana/oov dependencies of
+# shared examples, keyed by example_id. Checked by deep validation (builds) only:
+# a pack without it (or with a malformed entry) falls back to explicit references.
+EXAMPLE_DEPENDENCIES = example_dependencies.NAMESPACE
+
+
+def _example_dependency_check(check):
+    def checked(*args):
+        try:
+            return check(*args)
+        except example_dependencies.ExampleDependencyError as error:
+            raise ContentPackError("Invalid example dependencies: " + str(error)) from error
+    return checked
+
+
 # namespace -> (whole-value check, per-item check, name used in errors).
 _SHARD_CHECKS = {
     QUESTION_DEPENDENCIES: (validate_question_dependencies, validate_question_dependency_entry,
@@ -351,8 +367,13 @@ _SHARD_CHECKS = {
                      "answer overlay"),
     LOANWORD_ORIGINS: (_loanword_check(loanword_origins.validate_namespace),
                        _loanword_check(loanword_origins.validate_entry), "loanword origins"),
+    EXAMPLE_DEPENDENCIES: (
+        _example_dependency_check(example_dependencies.validate_namespace),
+        lambda _key, entry: _example_dependency_check(example_dependencies.validate_requirements)(entry),
+        "example dependencies",
+    ),
 }
-_DEEP_ONLY_CHECKS = frozenset({LOANWORD_ORIGINS})
+_DEEP_ONLY_CHECKS = frozenset({LOANWORD_ORIGINS, EXAMPLE_DEPENDENCIES})
 
 
 def _validate_shard_value(name, key, value, *, deep=True):

@@ -14,6 +14,7 @@ from .examples.display import (
     build_hint_rows,
     filter_redundant_explanation,
     resolve_detail_selection,
+    select_intro_card_examples,
     title_highlight,
     validate_editor_preview,
 )
@@ -313,23 +314,25 @@ class ExampleUIMixin(LexicalExampleUIMixin):
     def _title_highlight(item, text):
         return title_highlight(item, text)
 
-    def example_cards(self, item, *, limit=2, known_ids=None):
+    def example_cards(self, item, *, limit=2, known_ids=None, authored_only=False):
         """Ranked shared examples, else the lesson's own example."""
         if _example_rt.prewarm_running(self) and _example_rt.cache_key(self) is None:
             holder = u.col(u.label("例句准备中…", size=13, color=u.MUTED))
             holder._feedback_fragment = {"kind": "example_pending", "target_id": item["id"]}
-            _example_rt.enqueue_placeholder(self, (holder, item, limit, known_ids))
+            _example_rt.enqueue_placeholder(self, (holder, item, limit, known_ids, authored_only))
             return holder
-        return self._example_cards_now(item, limit=limit, known_ids=known_ids)
+        return self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only)
 
     def _fill_example_placeholders(self):
         """Replace waiting placeholders still on screen; runs on the UI thread."""
         waiting = _example_rt.take_waiting_placeholders(self)
-        for holder, item, limit, known_ids in waiting:
+        for entry in waiting:
+            holder, item, limit, known_ids, *rest = entry
+            authored_only = bool(rest[0]) if rest else False
             if getattr(holder, "window", True) is None:
                 continue  # its page is gone; a new render builds normally
             try:
-                cards = self._example_cards_now(item, limit=limit, known_ids=known_ids)
+                cards = self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only)
             except Exception as exc:  # the page stays usable; the label remains
                 _example_rt.set_prewarm_error(self, type(exc).__name__)
                 continue
@@ -338,19 +341,22 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             holder._feedback_fragment = getattr(cards, "_feedback_fragment", holder._feedback_fragment)
 
     @with_example_progress
-    def _example_cards_now(self, item, *, limit=2, known_ids=None):
+    def _example_cards_now(self, item, *, limit=2, known_ids=None, authored_only=False):
         page = self.example_store().for_item_page(item["id"], limit=limit if known_ids is None else None)
         entries = page["examples"]
         instruction = item.get("instruction", {})
         if known_ids is not None:
             known = {item["id"], *known_ids}
             fallback = instruction.get("example", "")
-            shown, excluded = [], []
-            for entry in entries:
-                if limit and len(shown) >= limit:
-                    break
-                (shown if self.example_background_known(entry["id"], item["id"], known) else excluded).append(entry)
-            entries = shown[:limit]
+            store = self.example_store()
+            entries, excluded = select_intro_card_examples(
+                item,
+                entries,
+                limit=limit,
+                is_background_known=lambda entry: self.example_background_known(entry["id"], item["id"], known),
+                other_targets=lambda entry: store.reference_targets(entry["id"]) - {item["id"]},
+                authored_only=authored_only,
+            )
             if not entries and any(e["text"] == fallback for e in excluded) or not entries and not fallback.strip():
                 result = u.col()
                 result._feedback_fragment = {
@@ -434,21 +440,42 @@ class ExampleUIMixin(LexicalExampleUIMixin):
         }
         return result
 
+    def _item_examples_known_ids(self):
+        """Read-only known set for all-examples dependency ranking and folding."""
+        if callable(getattr(self, "_intro_batch_known_ids", None)):
+            return self._intro_batch_known_ids()
+        queries = getattr(getattr(self, "store", None), "queries", None)
+        if queries is None:
+            return None
+        from .course_planning import known_ids
+
+        return known_ids(queries)
+
     @page_view(detail=True)
-    def show_item_examples(self, target_id, *, offset=0):
-        self._render_item_examples(target_id, offset)
+    def show_item_examples(self, target_id, *, offset=0, show_unlearned=False):
+        self._render_item_examples(target_id, offset, show_unlearned)
 
     @with_example_progress
-    def _render_item_examples(self, target_id, offset=0):
-        _example_rt.set_item_examples_state(self, (target_id, offset))
+    def _render_item_examples(self, target_id, offset=0, show_unlearned=False):
+        _example_rt.set_item_examples_state(self, (target_id, offset, bool(show_unlearned)))
         service = self.example_store()
         # The service already holds the current targets; list the catalogue
         # again only for a target it does not know (a dictionary reference).
         target = service.items.get(target_id) or next(
             x for x in self.example_targets_available(reference_ids={target_id}) if x["id"] == target_id
         )
-        page = service.for_item_page(target_id, offset=offset, limit=8)
+        known = self._item_examples_known_ids()
+        page = service.for_item_page(
+            target_id,
+            offset=offset,
+            limit=8,
+            known_ids=known,
+            include_unlearned=bool(show_unlearned),
+        )
         entries = page["examples"]
+        ready_total = page.get("ready_total", page["total"])
+        unlearned_total = page.get("unlearned_total", 0)
+        showing_unlearned = bool(page.get("showing_unlearned", show_unlearned))
         children = [u.label(target["title"], size=21, bold=True)]
         children[0]._feedback_fragment = {
             "kind": "example_collection",
@@ -456,41 +483,92 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             "ordered_example_ids": [e["id"] for e in entries],
             "total": page["total"],
             "offset": offset,
-            "sort": "learner_progress_weighted",
+            "sort": "learner_dependency_then_progress" if known is not None else "learner_progress_weighted",
             "limit": 8,
+            "ready_total": ready_total,
+            "unlearned_total": unlearned_total,
+            "show_unlearned": showing_unlearned,
         }
+        if ready_total == 0 and unlearned_total > 0:
+            children.append(
+                u.label(
+                    "暂无仅含已学内容的例句，以下按未学词或语法从少到多排序",
+                    size=12,
+                    color=u.MUTED,
+                )
+            )
+        unlearned_section_shown = False
         for index, entry in enumerate(entries):
             ref = entry["reference"]
+            unlearned_count = entry.get("unlearned_count", 0)
+            if ready_total > 0 and showing_unlearned and unlearned_count > 0 and not unlearned_section_shown:
+                unlearned_section_shown = True
+                children.append(
+                    u.label(
+                        f"以下例句含未学词或语法（共 {unlearned_total} 条，按生词从少到多排序）",
+                        size=12,
+                        color=u.MUTED,
+                    )
+                )
+            card_rows = [
+                self.example_text(entry, ref),
+                self.natural_translation_label(
+                    entry["text"], entry.get("translation", ""), resource=entry, color=u.MUTED
+                ),
+                *self.order_translation_rows(
+                    entry["text"], entry.get("translation", ""), explicit=entry.get("order_translation")
+                ),
+                *self.example_hint_rows(
+                    entry["hints"],
+                    already_shown=self.translation_display_values(
+                        entry["text"], entry.get("translation", ""), resource=entry
+                    ),
+                ),
+                *self.example_background_hints(entry["id"], ref),
+            ]
+            if unlearned_count > 0:
+                card_rows.append(u.label(f"含 {unlearned_count} 项未学词或语法", size=12, color=u.MUTED))
+            card_rows.append(
+                u.button(
+                    "例句详情",
+                    lambda w, eid=entry["id"], rid=ref["id"]: self.show_example_detail(eid, reference_id=rid),
+                    compact=True,
+                )
+            )
             children.append(
                 u.col(
-                    self.example_text(entry, ref),
-                    self.natural_translation_label(
-                        entry["text"], entry.get("translation", ""), resource=entry, color=u.MUTED
-                    ),
-                    *self.order_translation_rows(
-                        entry["text"], entry.get("translation", ""), explicit=entry.get("order_translation")
-                    ),
-                    *self.example_hint_rows(
-                        entry["hints"],
-                        already_shown=self.translation_display_values(
-                            entry["text"], entry.get("translation", ""), resource=entry
-                        ),
-                    ),
-                    *self.example_background_hints(entry["id"], ref),
-                    u.button(
-                        "例句详情",
-                        lambda w, eid=entry["id"], rid=ref["id"]: self.show_example_detail(eid, reference_id=rid),
-                        compact=True,
-                    ),
+                    *card_rows,
                     padding=10,
                     margin_bottom=10,
                     background_color=u.ENTRY_BACKGROUNDS[index % 3],
                 )
             )
         if offset:
-            children.append(u.button("上一页", lambda w: self._render_item_examples(target_id, offset - 8)))
+            children.append(
+                u.button("上一页", lambda w: self._render_item_examples(target_id, max(0, offset - 8), showing_unlearned))
+            )
         if offset + 8 < page["total"]:
-            children.append(u.button("下一页", lambda w: self._render_item_examples(target_id, offset + 8)))
+            children.append(
+                u.button("下一页", lambda w: self._render_item_examples(target_id, offset + 8, showing_unlearned))
+            )
+        if ready_total > 0 and unlearned_total > 0:
+            if not showing_unlearned:
+                expand_offset = (ready_total // 8) * 8
+                children.append(
+                    u.button(
+                        f"展开含未学词的例句（{unlearned_total}）",
+                        lambda w: self._render_item_examples(target_id, expand_offset, True),
+                        compact=True,
+                    )
+                )
+            else:
+                children.append(
+                    u.button(
+                        "收起含未学词的例句",
+                        lambda w: self._render_item_examples(target_id, 0, False),
+                        compact=True,
+                    )
+                )
         children.append(u.button("添加例句", lambda w: self.show_example_editor(target_id)))
         self.screen("item_examples", "例句", *children)
 

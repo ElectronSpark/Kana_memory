@@ -14,10 +14,12 @@ A table is UTF-8 TSV with a header row and the columns
     fold          1 (the Chinese hint waits behind the hint button) or empty
 A row with all five fields empty removes the template's row. The templates are the ones this tree's
 content holds (the bundled resources, or KANAMEMORY_TEACHING_PACK). A row is refused, naming its table
-and line, for: an unknown or ambiguous sha; a content id or kind that is not the template's; strict,
-accepted_add or known_wrong on a template that is not typed; an added form that is empty, already
+and line, for: an unknown or ambiguous sha; a content id or kind that is not the template's; strict on a
+template that is not typed; accepted_add or known_wrong on a template that is neither typed nor reorder;
+a reorder accepted_add/known_wrong that is not a permutation of the template's blocks (or an accepted_add
+that omits a preprinted cue block); an added form that is empty, already
 accepted, or equal (normalised as the judge compares) to a known-wrong form; a known-wrong form the
-judge accepts; fold on a question without a folded hint; an added form a gloss of the question shows.
+judge accepts; fold on a question without a folded hint; an added typed form a gloss of the question shows.
 --check reports and writes nothing (exit 1 with refusals). --write needs no refusal and stores the
 namespace document answer_overlay.json in the content source directory (--teaching, default
 data/content_packs/full/teaching, where question_readings.json is kept): the rows of the listed
@@ -150,23 +152,78 @@ def check_row(fields, templates):
         row["known_wrong"] = wrong
     if problems:
         return sha, item.get("id"), kind, None, problems
-    typed = raw.get("input_mode", "choice") == "text"
-    if not typed and set(row) & {"strict", "accepted", "known_wrong"}:
+    mode = raw.get("input_mode", "choice")
+    typed = mode == "text"
+    reorder = mode == "reorder"
+    if not typed and not reorder and set(row) & {"strict", "accepted", "known_wrong"}:
         problems.append("strict, accepted_add and known_wrong need a typed template")
+    elif reorder and "strict" in row:
+        problems.append("strict needs a typed template")
     try:
         question = _question(item, kind, variant)
     except (ValueError, KeyError, TypeError) as error:
         return sha, item.get("id"), kind, None, [*problems, f"the template does not build: {error}"]
     problems.extend(_policy_problems(question, row, added, wrong))
+    if reorder and (added or wrong):
+        problems.extend(_reorder_problems(question, added, wrong))
     if row.get("fold"):
         from kanamemory.question_presentation import question_presentation
         if not question_presentation(question)["folded_hint"]:
             problems.append("fold on a question without a folded hint")
-    if added:
+    if added and typed:
         from kanamemory.question_support import glosses_showing
         for surface, text in glosses_showing(question, added):
             problems.append(f"a gloss of the question shows an added answer: {surface} {text}")
     return sha, item.get("id"), kind, (row or None), problems
+
+
+def _is_block_permutation(target: str, blocks: tuple[str, ...]) -> bool:
+    """True when ``target`` equals the concatenation of every block in ``blocks`` exactly once."""
+    if not blocks or len(target) != sum(len(b) for b in blocks):
+        return False
+    from functools import lru_cache
+    full = (1 << len(blocks)) - 1
+
+    @lru_cache(maxsize=None)
+    def match(pos: int, used: int) -> bool:
+        if used == full:
+            return pos == len(target)
+        seen_here = set()
+        for i, block in enumerate(blocks):
+            if used & (1 << i) or block in seen_here:
+                continue
+            seen_here.add(block)
+            if target.startswith(block, pos) and match(pos + len(block), used | (1 << i)):
+                return True
+        return False
+
+    return match(0, 0)
+
+
+def _reorder_problems(question, added, wrong):
+    """Validate that reorder overlay answers are valid permutations of the question's blocks."""
+    from kanamemory.learning_questions import reorder_cue, typed_answer_normal
+    normal = typed_answer_normal(question)
+    choices = [c for c in (question.get("choices") or ()) if isinstance(c, str)]
+    blocks = tuple(normal(c) for c in choices if normal(c))
+    if len(blocks) < 2 or len(blocks) > 20:
+        return ["reorder template does not have a valid block list"]
+    cue = reorder_cue(question)
+    cue_norm = normal(cue) if cue else ""
+    problems = []
+    for form in added:
+        value = normal(form)
+        if not value:
+            continue
+        if not _is_block_permutation(value, blocks):
+            problems.append(f"the reorder answer {form} is not a permutation of the template's blocks")
+        elif cue_norm and not value.startswith(cue_norm):
+            problems.append(f"the added reorder answer {form} must start with the preprinted block {cue}")
+    for entry in wrong:
+        value = normal(entry["answer"])
+        if value and not _is_block_permutation(value, blocks):
+            problems.append(f"the reorder known-wrong answer {entry['answer']} is not a permutation of the template's blocks")
+    return problems
 
 
 def _policy_problems(question, row, added, wrong):
@@ -265,6 +322,9 @@ def main(argv=None):
     mode.add_argument("--write", action="store_true")
     parser.add_argument("--teaching", type=Path, default=DEFAULT_TEACHING,
                         help="content source directory of the namespace documents (default: %(default)s)")
+    parser.add_argument("--fail-on-removed", action="store_true",
+                        help="fail instead of writing if any existing overlay row would be dropped because its "
+                             "template fingerprint is no longer installed (prevents silent loss after lesson edits)")
     args = parser.parse_args(argv)
     try:
         result = build(args.table, args.teaching)
@@ -278,7 +338,7 @@ def main(argv=None):
         print("removed (template no longer installed) " + line, file=sys.stderr)
     summary = {"rows": rows, "listed": len(result["changed"]), "refusals": len(result["refusals"]),
                "removed_missing": len(result["removed_missing"])}
-    if result["refusals"]:
+    if result["refusals"] or (args.fail_on_removed and result["removed_missing"]):
         print(json.dumps(summary, ensure_ascii=False))
         return 1
     if args.write:

@@ -290,6 +290,41 @@ def test_card_example_uses_only_known_background_and_highlights_the_item(learnin
     assert result._feedback_fragment["kind"] == "example_withheld" and not result.children
 
 
+def test_intro_card_authored_only_blocks_unannotated_and_expansion_leaks(learning_app):
+    app = learning_app
+    item = {
+        **word(),
+        "id": CID,
+        "instruction": {**word()["instruction"], "example": "語一は大きい。"},
+        "examples": [{"text": "語一は大きい。"}, {"text": "語一は古い。"}],
+    }
+    first = example("e-auth-1", "語一は大きい。", "grammar:batch")
+    second = example("e-auth-2", "語一は古い。", "grammar:unknown")
+    unannotated = example("e-exp-0", "語一を確認しました。")  # zero other_targets
+    partial = example("e-exp-1", "語一は受付です。", "grammar:batch")  # partially annotated expansion
+    app.example_store = lambda: FakeExamples([partial, unannotated, second, first])
+
+    # First-contact intro card (authored_only=True): only known authored examples in authored order.
+    intro = app.example_cards(item, limit=2, known_ids={"grammar:batch"}, authored_only=True)
+    assert intro._feedback_fragment["ordered_example_ids"] == ["e-auth-1"]
+
+    # When all authored examples require unknown background, intro card withholds instead of leaking expansions.
+    intro_none = app.example_cards(item, limit=2, known_ids=set(), authored_only=True)
+    assert intro_none._feedback_fragment["kind"] == "example_withheld" and not intro_none.children
+
+    # Detail page (authored_only=False): authored comes first, can fill slot #2 with explicitly annotated known
+    # shared example, and still never admits unannotated expansion sentences.
+    detail = app.example_cards(item, limit=2, known_ids={"grammar:batch"}, authored_only=False)
+    assert detail._feedback_fragment["ordered_example_ids"] == ["e-auth-1", "e-exp-1"]
+    detail_unannotated_only = app.example_cards(
+        {**item, "examples": [{"text": "語一は大きい。"}]},
+        limit=2,
+        known_ids=set(),
+        authored_only=False,
+    )
+    assert detail_unannotated_only._feedback_fragment["kind"] == "example_withheld"
+
+
 def test_quiz_prefers_a_question_whose_background_is_known():
     item = {**word(abilities=("understanding",)), "question_templates": {
         "vocab_meaning": [raw("a"), raw("b", background=["word:synthetic:other"])],

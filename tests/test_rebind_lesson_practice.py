@@ -324,3 +324,168 @@ def test_rebind_refuses_repository_write_without_allow_repository(tmp_path):
     _setup_teaching_dir(teaching, word_item=old_word, grammar_item=_grammar_item())
     with pytest.raises(rebind.RebindError, match="Refusing to write inside repository"):
         rebind.rebind_teaching(teaching, apply=True, repo_roots=set())
+
+
+def test_rebind_carries_answer_overlay_rows_for_edited_record_templates_and_warns_otherwise(tmp_path):
+    before_dir = tmp_path / "before"
+    after_dir = tmp_path / "after"
+    recall_old = {
+        "prompt": "打电话",
+        "task": "写出本课学的单词。",
+        "answer": "電話をかける",
+        "accepted_answers": ["電話をかける", "でんわをかける"],
+        "input_mode": "text",
+        "strict": False,
+        "feedback": "旧例句译文。",
+    }
+    recall_feedback_only = {**recall_old, "feedback": "新例句译文。"}
+    recall_answer_changed = {**recall_old, "answer": "電話する", "accepted_answers": ["電話する"]}
+
+    old_word = {
+        **_word_item(revision="r1"),
+        "abilities": ["understanding", "use"],
+        "question_templates": {"vocab_recall": [recall_old, {**recall_old, "prompt": "第二个"}]},
+    }
+    grammar = _grammar_item(revision="r1")
+    _setup_teaching_dir(before_dir, word_item=old_word, grammar_item=grammar)
+    _setup_teaching_dir(after_dir, word_item=old_word, grammar_item=grammar)
+
+    sha0_old = rebind._template_digest(recall_old)
+    sha1_old = rebind._template_digest({**recall_old, "prompt": "第二个"})
+    overlay_payload = {
+        "schema_version": 1,
+        "items": {
+            old_word["id"]: {
+                "vocab_recall": {
+                    sha0_old: {"strict": True, "accepted": ["でんわする"]},
+                    sha1_old: {"strict": True},
+                }
+            }
+        },
+    }
+    # Write answer_overlay.json in build_answer_overlay style (indent=1, sort_keys=True).
+    doc = content_pack.namespace_document("answer_overlay", overlay_payload)
+    (after_dir / "answer_overlay.json").write_text(
+        json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    # Edit slot 0 feedback only (safe carry) and slot 1 answer (must NOT carry; warn).
+    new_word = {
+        **old_word,
+        "revision": "r2",
+        "question_templates": {"vocab_recall": [recall_feedback_only, recall_answer_changed]},
+    }
+    _write_ns(after_dir, "vocabulary_catalog", {"WORD_LESSONS": [new_word]})
+
+    # Without --before, dry-run reports both orphaned rows in overlay_warnings.
+    no_before = rebind.rebind_teaching(after_dir, apply=False, repo_roots=set())
+    assert no_before["counts"]["overlay_carried"] == 0
+    assert no_before["counts"]["overlay_warnings"] == 2
+    assert all(w["reason"] == "no_before_source" for w in no_before["overlay_warnings"])
+
+    # With --before, slot 0 carries cleanly to new fingerprint and slot 1 emits answer_changed warning.
+    applied = rebind.rebind_teaching(after_dir, before=before_dir, apply=True, repo_roots=set())
+    assert applied["counts"]["overlay_carried"] == 1
+    assert applied["counts"]["overlay_warnings"] == 1
+    assert applied["overlay_warnings"][0]["reason"] == "answer_changed"
+    assert str(after_dir / "answer_overlay.json") in applied["written_files"]
+
+    sha0_new = rebind._template_digest(recall_feedback_only)
+    after_overlay = _read_ns(after_dir, "answer_overlay")
+    rows = after_overlay["items"][old_word["id"]]["vocab_recall"]
+    assert sha0_old not in rows
+    assert rows[sha0_new] == {"strict": True, "accepted": ["でんわする"]}
+    assert sha1_old in rows  # uncarried row left intact with explicit warning
+
+
+def test_rebind_migrates_semantic_assessments_keys_and_warns_when_sentence_changes(tmp_path):
+    from kanamemory import semantic_errors as se
+
+    before_dir = tmp_path / "before"
+    after_dir = tmp_path / "after"
+    cloze_unchanged = {
+        "prompt": "食べて（　）。",
+        "task": "选择合适的一项。",
+        "answer": "みる",
+        "choices": ["みる", "いる", "ある"],
+        "input_mode": "choice",
+        "feedback": "〜てみる表示尝试。",
+    }
+    cloze_rewritten_old = {
+        "prompt": "飲んで（　）。",
+        "task": "选择合适的一项。",
+        "answer": "みる",
+        "choices": ["みる", "いる", "ある"],
+        "input_mode": "choice",
+        "feedback": "尝试喝一下。",
+    }
+    cloze_rewritten_new = {
+        **cloze_rewritten_old,
+        "prompt": "書いて（　）。",
+    }
+
+    old_gram = {
+        **_grammar_item(revision="r1"),
+        "abilities": ["understanding", "application"],
+        "question_templates": {"grammar_cloze": [cloze_unchanged, cloze_rewritten_old]},
+    }
+    old_word = _word_item(revision="r1")
+    _setup_teaching_dir(before_dir, word_item=old_word, grammar_item=old_gram)
+    _setup_teaching_dir(after_dir, word_item=old_word, grammar_item=old_gram)
+
+    # Compute exact runtime question keys under revision r1.
+    q0_old = learning_questions.build_learning_question(
+        old_gram["id"], "grammar_cloze", variant=0, item=old_gram, apply_review=False,
+        templates=old_gram["question_templates"],
+    )
+    q1_old = learning_questions.build_learning_question(
+        old_gram["id"], "grammar_cloze", variant=1, item=old_gram, apply_review=False,
+        templates=old_gram["question_templates"],
+    )
+    key0_old = se.question_key(q0_old)
+    key1_old = se.question_key(q1_old)
+    entry0 = {
+        "revision": "semantic-slot-v1",
+        "conditions": ["try_action"],
+        "source_id": f"course:{old_gram['id']}:grammar_cloze:0",
+        "opportunities": [{"code": "sub:いる:for:みる", "slot": "answer", "wrong_answers": ["いる"]}],
+    }
+    entry1 = {
+        "revision": "semantic-slot-v1",
+        "conditions": ["try_action"],
+        "source_id": f"course:{old_gram['id']}:grammar_cloze:1",
+        "opportunities": [{"code": "sub:ある:for:みる", "slot": "answer", "wrong_answers": ["ある"]}],
+    }
+    _write_ns(after_dir, "semantic_assessments", {"version": 1, "questions": {key0_old: entry0, key1_old: entry1}})
+
+    # Bump revision to r2; slot 0 stays identical, slot 1 changes prompt sentence.
+    new_gram = {
+        **old_gram,
+        "revision": "r2",
+        "question_templates": {"grammar_cloze": [cloze_unchanged, cloze_rewritten_new]},
+    }
+    _write_ns(after_dir, "grammar_curriculum", {"_ITEMS": [new_gram]})
+
+    # Dry-run without --before still detects slot 0 via pure revision bump and warns on slot 1!
+    dry = rebind.rebind_teaching(after_dir, apply=False, repo_roots=set())
+    assert dry["counts"]["semantic_migrated"] == 1
+    assert dry["semantic_migrated"][0]["method"] == "revision_bump"
+    assert dry["counts"]["semantic_warnings"] == 1
+    assert dry["semantic_warnings"][0]["reason"] == "unmatched"
+
+    # Apply with --before migrates slot 0 and reports question_changed warning on slot 1.
+    applied = rebind.rebind_teaching(after_dir, before=before_dir, apply=True, repo_roots=set())
+    assert applied["counts"]["semantic_migrated"] == 1
+    assert applied["counts"]["semantic_warnings"] == 1
+    assert applied["semantic_warnings"][0]["reason"] == "question_changed"
+    assert str(after_dir / "semantic_assessments.json") in applied["written_files"]
+
+    q0_new = learning_questions.build_learning_question(
+        new_gram["id"], "grammar_cloze", variant=0, item=new_gram, apply_review=False,
+        templates=new_gram["question_templates"],
+    )
+    key0_new = se.question_key(q0_new)
+    after_sem = _read_ns(after_dir, "semantic_assessments")["questions"]
+    assert key0_old not in after_sem
+    assert after_sem[key0_new] == entry0
+    assert key1_old in after_sem  # changed sentence left untouched for human review

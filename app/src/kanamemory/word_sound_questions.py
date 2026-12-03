@@ -223,8 +223,18 @@ def _audio_groups(count: int) -> list[list[int]]:
 
 def audio_word_templates(item: Mapping, pool) -> list[dict]:
     """Hear the lesson reading, then pick the written word (bank variants, bank_pool)."""
-    near = [title for title, _ in _audio_candidates(item, bank_pool(item, pool))]
-    if not near or not item.get("meaning"):
+    if not item.get("meaning"):
+        return []
+    needed = AUDIO_VARIANTS * (OPTION_COUNT - 1)
+    near: list[str] = []
+    seen: set[str] = set()
+    for title, _, _ in _sound_rows(item, bank_pool(item, pool)):
+        if title not in seen:
+            seen.add(title)
+            near.append(title)
+            if len(near) >= needed:
+                break
+    if not near:
         return []
     return [_audio_template(item, [near[index] for index in group]) for group in _audio_groups(len(near))]
 

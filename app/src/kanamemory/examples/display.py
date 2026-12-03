@@ -30,6 +30,89 @@ def title_highlight(item: dict, text: str) -> list[dict]:
     return [{"start": start, "end": start + len(title), "quote": title}] if start >= 0 else []
 
 
+def authored_example_order(item: dict) -> dict[str, int]:
+    """Ordered rank map of a lesson's own authored introductory examples.
+
+    Preserves primary teaching priority: instruction.example first, then item.examples
+    and instruction.examples in authored order, so shorter later examples never push
+    the primary examples off the intro card.
+    """
+    order: dict[str, int] = {}
+    if not isinstance(item, dict):
+        return order
+    instruction = item.get("instruction", {})
+    primary = instruction.get("example", "") if isinstance(instruction, dict) else ""
+    if isinstance(primary, str) and primary.strip():
+        order.setdefault(primary, len(order))
+    sources = (
+        item.get("examples", []),
+        instruction.get("examples", []) if isinstance(instruction, dict) else [],
+    )
+    for examples in sources:
+        if not isinstance(examples, list):
+            continue
+        for example in examples:
+            text = example.get("text", "") if isinstance(example, dict) else ""
+            if isinstance(text, str) and text.strip():
+                order.setdefault(text, len(order))
+    return order
+
+
+def select_intro_card_examples(
+    item: dict,
+    entries: list[dict],
+    *,
+    limit: int,
+    is_background_known,
+    other_targets,
+    authored_only: bool = False,
+) -> tuple[list[dict], list[dict]]:
+    """Choose card examples without leaking unannotated expansion sentences.
+
+    1. Authored lesson examples (instruction.example, examples[0..]) always rank first in
+       their authored order (immune to higher progress scores on uncurated expansion rows).
+    2. When ``authored_only=True`` (first-contact intro cards) and the lesson has authored
+       examples in ``entries``, return only authored examples passing ``is_background_known``
+       (never pad or fall back to expansion sentences that may contain unannotated later words).
+    3. Otherwise (detail pages filling remaining slots up to ``limit``, or synthetic/custom
+       catalogues with no authored example in ``entries``), admit non-authored examples only
+       when they have explicit background references and every referenced item is known.
+    """
+    intro_order = authored_example_order(item)
+    authored: list[tuple[int, int, dict]] = []
+    others: list[dict] = []
+    for index, entry in enumerate(entries):
+        rank = intro_order.get(entry.get("text", ""))
+        if rank is not None:
+            authored.append((rank, index, entry))
+        else:
+            others.append(entry)
+    authored.sort(key=lambda row: (row[0], row[1]))
+
+    shown: list[dict] = []
+    excluded: list[dict] = []
+    for _, _, entry in authored:
+        if is_background_known(entry):
+            if not limit or len(shown) < limit:
+                shown.append(entry)
+        else:
+            excluded.append(entry)
+    if authored and authored_only:
+        return (shown[:limit] if limit else shown), excluded
+    if limit and len(shown) >= limit:
+        return shown[:limit], excluded
+
+    for entry in others:
+        if limit and len(shown) >= limit:
+            break
+        targets = other_targets(entry)
+        if targets and is_background_known(entry):
+            shown.append(entry)
+        else:
+            excluded.append(entry)
+    return (shown[:limit] if limit else shown), excluded
+
+
 def build_hint_rows(hints: list[dict], *, already_shown=()) -> list[HintRowModel]:
     if isinstance(already_shown, str):
         already_shown = (already_shown,)

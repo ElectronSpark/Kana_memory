@@ -238,6 +238,70 @@ class FirstContactRow:
         return self.with_order < self.required
 
 
+@dataclass(frozen=True)
+class EmptyAbilityRow:
+    """A listed ability of a beginning lesson that currently has 0 selectable templates."""
+    lesson: str
+    ability: str
+    total_templates: int
+    reasons: tuple = ()
+
+
+def empty_ability_rows(with_tree, items_by_id) -> list[EmptyAbilityRow]:
+    """Listed abilities of beginning lessons that have 0 selectable templates under the App's rules.
+
+    Catches lessons where retiring or removing templates left an entire listed ability with no
+    selectable questions (which Readiness omits because there are 0 templates to index).
+    """
+    from kanamemory import learning_questions as lq
+    from kanamemory.answer_input import available
+    rows = []
+    for section in given_sections(with_tree):
+        for entry in section["entries"]:
+            cid = entry["id"]
+            item = items_by_id.get(cid)
+            if not item or item.get("domain") == "pronunciation":
+                continue
+            abilities = item.get("abilities")
+            if not isinstance(abilities, list) or not abilities:
+                continue
+            try:
+                templates = lq.practice_templates(item) or {}
+            except (ValueError, KeyError, TypeError):
+                continue
+            offered = set(lq.question_kinds(item, templates=templates))
+            retired = lq.retired_practice_variants(item, templates)
+            seen = set()
+            for ability in abilities:
+                if not isinstance(ability, str) or ability in seen:
+                    continue
+                seen.add(ability)
+                total = 0
+                selectable = 0
+                reasons = Counter()
+                for kind, kind_rows in templates.items():
+                    if lq.KIND_ABILITIES.get(kind) != ability or not isinstance(kind_rows, list):
+                        continue
+                    total += len(kind_rows)
+                    if kind not in offered:
+                        reasons["kind_not_offered"] += len(kind_rows)
+                        continue
+                    for variant, raw in enumerate(kind_rows):
+                        if (kind, variant) in retired:
+                            reasons["retired"] += 1
+                            continue
+                        if not available(
+                            dict(raw, kind=kind, family=item.get("family"), domain=item.get("domain")),
+                            system_japanese=False,
+                        ):
+                            reasons["needs_ime"] += 1
+                            continue
+                        selectable += 1
+                if selectable == 0:
+                    rows.append(EmptyAbilityRow(cid, ability, total, tuple(sorted(reasons.items()))))
+    return rows
+
+
 def _expected_new_abilities(item, readiness) -> tuple:
     """Non-sound abilities expected for a new lesson so 0-template / all-OOV abilities are still checked."""
     if not item or item.get("domain") == "pronunciation":
@@ -405,13 +469,20 @@ def read_given_readiness(with_tree, items, params):
     return sources.read_readiness(ids, {item["id"]: item for item in items}, kinds=params.kinds)
 
 
-def write_report(path, rows):
+def write_report(path, rows, empty_abilities=()):
     with Path(path).open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(["lesson", "key", "without_order", "with_order", "required", "short", "blocked_by"])
+        seen = set()
         for row in rows:
+            seen.add((row.lesson, row.key))
             writer.writerow([row.lesson, row.key, row.without, row.with_order, row.required,
                              "yes" if row.short else "", " ".join(f"{r}:{n}" for r, n in row.blockers)])
+        for row in empty_abilities:
+            if (row.lesson, row.ability) in seen:
+                continue
+            detail = " ".join(f"{reason}:{count}" for reason, count in row.reasons) or "no_templates"
+            writer.writerow([row.lesson, row.ability, 0, 0, 1, "yes", f"no_selectable_templates({detail})"])
 
 
 def _installed_kana():
@@ -433,8 +504,8 @@ class Evaluation:
     (FloorRow, route order; empty without listed ids), the beginning's runs (beginning_runs; None
     without listed ids), the params used and, when asked for (mix=True), the longest word run of every mixable
     stage of the route mixed with the order (mixed_word_runs; () when the plan does not apply, None when not
-    computed). Optional fields carry total first-contact rows (when min_first_contact is set) and the
-    beginning's longest word run span."""
+    computed). Optional fields carry total first-contact rows (when min_first_contact is set), the
+    beginning's longest word run span, and any listed ability with 0 selectable templates."""
     problems: dict
     rows: tuple
     runs: dict | None
@@ -442,10 +513,12 @@ class Evaluation:
     mixed_runs: tuple | None = None
     first_contact: tuple = ()
     beginning_word_span: WordRun | None = None
+    empty_abilities: tuple = ()
 
 
 def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None,
-             params=None, mix=False, baseline_order=None, min_first_contact: int | None = None) -> Evaluation:
+             params=None, mix=False, baseline_order=None, min_first_contact: int | None = None,
+             check_empty_abilities: bool | None = None) -> Evaluation:
     """The findings of ``check`` (``value`` not None; arguments as there), unformatted. mix: also compute the
     route_mix plan of the route built with the order (mix_route; with a given ``readiness`` that table is the
     plan's too) and its longest word runs."""
@@ -468,6 +541,8 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
     given_readiness = readiness
     if readiness is None:
         readiness = read_given_readiness(with_tree, items, params)
+    if check_empty_abilities is None:
+        check_empty_abilities = given_readiness is None
     baseline_ids = set(given.order_ids(baseline_order)) if baseline_order is not None else None
     items_by_id = {item["id"]: item for item in items}
     rows = tuple(floor_rows(with_tree, without_tree, readiness, params,
@@ -475,17 +550,20 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
     fc_rows = (tuple(first_contact_rows(with_tree, without_tree, readiness, min_first_contact,
                                         baseline_ids=baseline_ids, items_by_id=items_by_id))
                if min_first_contact is not None else ())
+    empty_ab = tuple(empty_ability_rows(with_tree, items_by_id)) if check_empty_abilities else ()
     mixed_runs = None
     if mix:
         mixed, mixable = mix_route(with_tree, items, params, library_of, given_readiness)
         mixed_runs = () if mixed is None else mixed_word_runs(mixed, mixable)
     return Evaluation(problems, rows, beginning_runs(with_tree), params, mixed_runs,
-                      first_contact=fc_rows, beginning_word_span=beginning_word_run(with_tree))
+                      first_contact=fc_rows, beginning_word_span=beginning_word_run(with_tree),
+                      empty_abilities=empty_ab)
 
 
 def check(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None, params=None,
           strict=False, report=None, baseline_order=None, min_first_contact: int | None = None,
-          word_run_limit: int | None = None, mixed_word_run_limit: int | None = None):
+          word_run_limit: int | None = None, mixed_word_run_limit: int | None = None,
+          check_empty_abilities: bool | None = None):
     """(error count, report lines) of an order over the catalogue (default: the installed one).
 
     kana: the kana rows of the routes (default: the installed ones with the installed catalogue, none
@@ -497,13 +575,15 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
     min_first_contact: minimum total gated questions across abilities per lesson; word_run_limit:
     maximum consecutive word lessons allowed in the given beginning (fails directly when exceeded);
     mixed_word_run_limit: maximum consecutive word lessons on mixable stages under --strict (default
-    WORD_RUN_LIMIT)."""
+    WORD_RUN_LIMIT); check_empty_abilities: report any listed ability of a beginning lesson with 0
+    selectable templates (default True when readiness is read from the catalogue)."""
     from kanamemory import main_route_order as given
     from kanamemory.study_path_catalog import STAGES
     if value is None:
         return 0, [f"{given.ORDER_KEY}: absent (the route is built as before)"]
     found = evaluate(value, items, kana=kana, readiness=readiness, library_of=library_of, params=params,
-                     mix=strict, baseline_order=baseline_order, min_first_contact=min_first_contact)
+                     mix=strict, baseline_order=baseline_order, min_first_contact=min_first_contact,
+                     check_empty_abilities=check_empty_abilities)
     problems, params = found.problems, found.params
     errors = given.problem_count(problems)
     lines = given.describe_problems(problems)
@@ -511,7 +591,7 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
     if found.runs is not None:
         rows = found.rows
         if report is not None:
-            write_report(report, rows)
+            write_report(report, rows, empty_abilities=found.empty_abilities)
         for row in rows:
             if row.short:
                 errors += 1
@@ -524,6 +604,11 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
                     ref = f", {row.without} in baseline, needs {row.required}"
                 lines.append(f"{row.lesson}: {row.with_order} gated {row.key} questions at its place"
                              f"{ref}; blocked most by {blockers}")
+        for row in found.empty_abilities:
+            errors += 1
+            detail = ", ".join(f"{reason}: {count}" for reason, count in row.reasons) or "no templates"
+            lines.append(f"{row.lesson}: 0 selectable {row.ability} templates "
+                         f"({row.total_templates} total; {detail})")
         for row in found.first_contact:
             if row.short:
                 errors += 1

@@ -245,6 +245,7 @@ app/src/kanamemory/enrichment_presentation.py
 app/src/kanamemory/exam_grammar_curriculum.py
 app/src/kanamemory/example_catalogue.py
 app/src/kanamemory/example_expansion.py
+app/src/kanamemory/example_dependencies.py
 app/src/kanamemory/example_expansion_grammar_a.py
 app/src/kanamemory/example_expansion_grammar_a_tail.py
 app/src/kanamemory/example_expansion_grammar_b.py
@@ -853,6 +854,7 @@ tests/test_domain.py
 tests/test_error_boundaries.py
 tests/test_example_browse_performance.py
 tests/test_example_exchange_size.py
+tests/test_example_dependencies.py
 tests/test_example_item_page.py
 tests/test_example_pack_copying.py
 tests/test_example_read_operation.py

@@ -267,13 +267,35 @@ match bundled teaching receive its corrected additive prerequisite overlay.
     if isinstance(target_ids, str):
         target_ids = [target_ids]
     targets = list(dict.fromkeys(target_ids))
-    saved_items = learning_store.list_items() if learning_store else []
-    enrolled = {item["id"] for item in saved_items}
-    if learning_store:
-        for cid, item in list(catalogue.items()):
-            catalogue[cid] = {**item, 'depends_on': effective_dependencies(learning_store, item)}
-        for saved in saved_items:
-            catalogue[saved["id"]] = {**saved, "depends_on": effective_dependencies(learning_store, saved)}
+    course_ids = getattr(getattr(learning_store, "queries", None), "course_ids", None)
+    if callable(course_ids):
+        enrolled = set(course_ids())
+        saved_by_id = None
+    else:
+        saved_items = learning_store.list_items() if learning_store else []
+        enrolled = {item["id"] for item in saved_items}
+        saved_by_id = {item["id"]: item for item in saved_items}
+    # Resolve only the requested closure lazily: avoids scanning every enrolled
+    # and catalogue lesson (and personal dependency overrides) on each enroll.
+    resolved = {}
+
+    def resolve_item(cid):
+        if cid in resolved:
+            return resolved[cid]
+        saved = None
+        if learning_store is not None and cid in enrolled:
+            saved = learning_store.get_item(cid) if saved_by_id is None else saved_by_id.get(cid)
+        if saved is not None:
+            item = {**saved, "depends_on": effective_dependencies(learning_store, saved)}
+        elif cid in catalogue:
+            base = catalogue[cid]
+            item = ({**base, "depends_on": effective_dependencies(learning_store, base)}
+                    if learning_store else base)
+        else:
+            item = None
+        resolved[cid] = item
+        return item
+
     # Validate only the requested closure. An unrelated restored personal
     # snapshot may name a retired prerequisite and must not prevent adding a
     # valid local lesson. validate_catalog remains the full bundled audit.
@@ -294,7 +316,8 @@ match bundled teaching receive its corrected additive prerequisite overlay.
         return False
 
     def visit(cid, path):
-        if cid not in catalogue:
+        item = resolve_item(cid)
+        if item is None:
             reason = "unavailable" if catalogue_view is not None and catalogue_view.is_unavailable(cid) else "missing"
             return failed(cid, reason, [*path, cid])
         if (catalogue_view is not None and cid not in enrolled
@@ -307,7 +330,7 @@ match bundled teaching receive its corrected additive prerequisite overlay.
             return visited[cid]
         visiting.add(cid)
         valid = True
-        for dependency in dependencies_of(catalogue[cid]):
+        for dependency in dependencies_of(item):
             valid = visit(dependency, [*path, cid]) and valid
         visiting.remove(cid)
         visited[cid] = valid
@@ -322,9 +345,9 @@ match bundled teaching receive its corrected additive prerequisite overlay.
     ready_ids = independent_ready_ids(learning_store) if learning_store else set()
     taught = TaughtRule(learning_store)
     return {"target_ids": targets, "ordered_ids": ordered,
-            "items": [deepcopy(catalogue[cid]) for cid in ordered],
+            "items": [deepcopy(resolved[cid]) for cid in ordered],
             "to_enroll": [cid for cid in ordered if cid not in enrolled],
-            "unmet": [entry for entry in (_status(learning_store, cid, ready_ids, catalogue, catalogue_view, taught)
+            "unmet": [entry for entry in (_status(learning_store, cid, ready_ids, resolved, catalogue_view, taught)
                                           for cid in ordered if cid not in targets and cid not in ready_ids)
                       if not entry["ready"]],
             "ready_ids": [cid for cid in ordered if cid in ready_ids],

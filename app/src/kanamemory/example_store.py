@@ -976,21 +976,33 @@ class ExampleStore:
     def for_item(self, target_id):
         return self.for_item_page(target_id, limit=None)["examples"]
 
-    def for_item_page(self, target_id, *, offset=0, limit=8):
-        """Keep the full ranking but materialize only the requested item examples."""
+    def for_item_page(self, target_id, *, offset=0, limit=8, known_ids=None, include_unlearned=True):
+        """Keep the full ranking but materialize only the requested item examples.
+
+        When ``known_ids`` is supplied, examples whose referenced and derived
+        dependencies are all known rank before examples with unlearned words or
+        grammar (which sort by fewest unlearned items first). Passing
+        ``include_unlearned=False`` folds unlearned examples whenever at least
+        one ready example exists, while keeping zero writes to learner state.
+        """
         if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 0)):
             raise ValueError("例句分页范围不正确。")
         self._ensure_fresh()
         rows = []
         statuses = self._statuses(self.items)
         target = self.items.get(target_id, {})
-        instruction = target.get("instruction", {})
+        from .examples.display import authored_example_order
+        if known_ids is not None:
+            from .example_dependencies import unlearned_dependencies
+            known = frozenset({target_id, *known_ids})
+        else:
+            unlearned_dependencies = None
+            known = None
         # Introductory examples are authored for this particular sense/rule.
         # At equal progress (especially a new learner's all-zero scores), they
-        # are a better starting point than an arbitrary sentence-ID order.
-        introductory = {instruction.get("example", "")}
-        for examples in (instruction.get("examples", []), target.get("examples", [])):
-            introductory.update(example.get("text", "") for example in examples if isinstance(example, dict))
+        # keep their authored primary order (instruction.example, examples[0], [1], ...)
+        # instead of letting a shorter later example displace the primary examples.
+        intro_order = authored_example_order(target)
         grouped = {}
         graph = self._graph_resources()
         if graph is not None:
@@ -1021,16 +1033,57 @@ class ExampleStore:
                      if denominator else 0.0)
             unknown_load = sum(weight * (1 - statuses.get(cid, {}).get("familiarity", 0))
                                for cid, weight in others.items())
-            order = (-round(score, 8), example["text"] not in introductory,
-                     round(unknown_load, 8), len(example["text"]), example["text"], example["id"], source["id"])
-            rows.append((order, example["id"], source, alternatives, round(score, 8), len(others)))
+            intro_rank = intro_order.get(example["text"])
+            if known is None:
+                order = (-round(score, 8), intro_rank is None,
+                         intro_rank if intro_rank is not None else round(unknown_load, 8),
+                         round(unknown_load, 8), len(example["text"]), example["text"], example["id"], source["id"])
+                rows.append((order, example["id"], source, alternatives, round(score, 8), len(others), 0))
+            else:
+                missing_ids, oov = unlearned_dependencies(
+                    example["id"], target_id, known, reference_targets=others)
+                unlearned_count = len(missing_ids) + len(oov)
+                ready = unlearned_count == 0
+                if ready:
+                    order = (False, intro_rank is None,
+                             intro_rank if intro_rank is not None else -round(score, 8),
+                             -round(score, 8), round(unknown_load, 8),
+                             len(example["text"]), example["text"], example["id"], source["id"])
+                else:
+                    order = (True, intro_rank is None,
+                             intro_rank if intro_rank is not None else unlearned_count,
+                             unlearned_count, -round(score, 8), round(unknown_load, 8),
+                             len(example["text"]), example["text"], example["id"], source["id"])
+                rows.append((order, example["id"], source, alternatives, round(score, 8), len(others), unlearned_count))
         rows.sort(key=lambda row: row[0])
-        selected = rows[offset:None if limit is None else offset + limit]
-        return {"total": len(rows), "examples": [
-            {**self._get(identity), "reference": deepcopy(source), "score": score,
-             "reference_options": deepcopy(alternatives), "related_count": related_count,
-             "hints": self.display_hints(source, target_id, _status=statuses.get(target_id))}
-            for _, identity, source, alternatives, score, related_count in selected]}
+        if known is None:
+            selected = rows[offset:None if limit is None else offset + limit]
+            return {"total": len(rows), "examples": [
+                {**self._get(identity), "reference": deepcopy(source), "score": score,
+                 "reference_options": deepcopy(alternatives), "related_count": related_count,
+                 "hints": self.display_hints(source, target_id, _status=statuses.get(target_id))}
+                for _, identity, source, alternatives, score, related_count, _ in selected]}
+        ready_rows = [row for row in rows if row[6] == 0]
+        ready_total = len(ready_rows)
+        all_total = len(rows)
+        unlearned_total = all_total - ready_total
+        showing_unlearned = bool(include_unlearned) or (ready_total == 0 and unlearned_total > 0)
+        visible_rows = rows if showing_unlearned else ready_rows
+        selected = visible_rows[offset:None if limit is None else offset + limit]
+        return {
+            "total": len(visible_rows),
+            "ready_total": ready_total,
+            "unlearned_total": unlearned_total,
+            "all_total": all_total,
+            "showing_unlearned": showing_unlearned,
+            "examples": [
+                {**self._get(identity), "reference": deepcopy(source), "score": score,
+                 "reference_options": deepcopy(alternatives), "related_count": related_count,
+                 "hints": self.display_hints(source, target_id, _status=statuses.get(target_id)),
+                 "unlearned_count": unlearned_count}
+                for _, identity, source, alternatives, score, related_count, unlearned_count in selected
+            ],
+        }
 
     def all_examples(self, query=""):
         """Browse/search with a progress-weighted mean, stable equal-score order."""

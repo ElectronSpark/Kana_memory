@@ -1,0 +1,342 @@
+"""Derived example dependencies, all-examples sorting/folding, and offline builder."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kanamemory import content_pack, example_dependencies as ed
+from kanamemory.example_store import ExampleStore, empty_pack, example_id_for
+from kanamemory.learning_content import get_learning_item
+from support.app_fixtures import app_module, question_app, setup_app  # noqa: F401
+from support.example_store_support import reference, snapshot, targets
+from support.example_ui_support import examples_app  # noqa: F401
+from support.fake_ui import descendants, text_of
+from support.learning_fixtures import click, learning_app, legacy_dump  # noqa: F401
+from support.learning_store_fixtures import START, stores  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_tool():
+    path = ROOT / "tools" / "derive_example_dependencies.py"
+    if not path.is_file():
+        pytest.skip("private content tool derive_example_dependencies.py is absent")
+    spec = importlib.util.spec_from_file_location("derive_example_dependencies_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_validate_example_dependencies_schema_and_pack_roundtrip(tmp_path):
+    valid = {
+        "schema_version": 1,
+        "examples": {
+            "example:abc123": {
+                "words": ["word:a", "word:b"],
+                "grammar": ["grammar:topic:wa"],
+                "oov": ["未登録語"],
+            },
+            "example:empty": {},
+        },
+    }
+    assert ed.validate_namespace(valid) is valid
+
+    for bad in (
+        {"schema_version": 2, "examples": {}},
+        {"schema_version": 1, "items": {}},
+        {"schema_version": 1, "examples": {"bad id": {}}},
+        {"schema_version": 1, "examples": {"example:1": {"unknown": ["x"]}}},
+        {"schema_version": 1, "examples": {"example:1": {"words": ["dup", "dup"]}}},
+        {"schema_version": 1, "examples": {"example:1": {"words": [f"w:{i}" for i in range(41)]}}},
+        {"schema_version": 1, "examples": {"example:1": {"oov": [" "]}}},
+    ):
+        with pytest.raises(ed.ExampleDependencyError):
+            ed.validate_namespace(bad)
+
+    # Roundtrip through build_teaching_content + content_pack.validate_pack(deep=True).
+    builder_spec = importlib.util.spec_from_file_location(
+        "build_teaching_content_ed_test", ROOT / "tools" / "build_teaching_content.py"
+    )
+    builder = importlib.util.module_from_spec(builder_spec)
+    builder_spec.loader.exec_module(builder)
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "example_dependencies.json").write_text(
+        json.dumps(content_pack.namespace_document(ed.NAMESPACE, valid), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out = tmp_path / "pack.sqlite3"
+    builder.build(src, out, profile="demo")
+    content_pack.validate_pack(out, deep=True)
+
+    # Malformed example_dependencies fails deep validation at build time.
+    (src / "example_dependencies.json").write_text(
+        json.dumps(
+            content_pack.namespace_document(ed.NAMESPACE, {"schema_version": 1, "examples": {"bad id": {}}}),
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(content_pack.ContentPackError):
+        builder.build(src, tmp_path / "bad.sqlite3", profile="demo")
+
+
+def test_unlearned_dependencies_combines_references_and_derived_entries(monkeypatch):
+    monkeypatch.setattr(
+        ed,
+        "_loaded_examples",
+        lambda: {
+            "example:1": {
+                "words": ["word:self", "word:known", "word:later"],
+                "grammar": ["grammar:future"],
+                "oov": ["固有語"],
+            }
+        },
+    )
+    missing, oov = ed.unlearned_dependencies(
+        "example:1",
+        "word:self",
+        {"word:known"},
+        reference_targets={"word:self", "grammar:ref_later"},
+    )
+    assert missing == ("grammar:future", "grammar:ref_later", "word:later")
+    assert oov == ("固有語",)
+    assert not ed.is_example_ready("example:1", "word:self", {"word:known"})
+
+    # When namespace lacks the example, falls back cleanly to reference_targets.
+    missing2, oov2 = ed.unlearned_dependencies(
+        "example:missing",
+        "word:self",
+        {"word:known"},
+        reference_targets={"word:self", "word:known"},
+    )
+    assert missing2 == () and oov2 == ()
+    assert ed.is_example_ready(
+        "example:missing", "word:self", {"word:known"}, reference_targets={"word:self", "word:known"}
+    )
+
+
+def _dependency_page_fixture(stores, monkeypatch):
+    store, learning = stores
+    items = targets()
+    value = empty_pack()
+    specs = [
+        ("authored_ready", "私は学生です。", {}),
+        ("exp_ready", "私は先生です。", {"words": ["word:sensei"]}),
+        ("exp_one_unlearned", "私は会社員です。", {"words": ["word:kaishain"]}),
+        ("exp_three_unlearned", "私は病院で働きます。", {"words": ["word:byouin", "word:hataraku"], "oov": ["病院外"]}),
+    ]
+    deps_map = {}
+    ids = {}
+    for key, text, req in specs:
+        eid = example_id_for(text)
+        ids[key] = eid
+        example = {"id": eid, "revision": "1", "text": text, "translation": key, "source_ids": []}
+        value["examples"].append(example)
+        value["references"].append(reference(example, "grammar:topic", "は"))
+        deps_map[eid] = req
+    items[0]["instruction"]["example"] = "私は学生です。"
+    monkeypatch.setattr(ed, "_loaded_examples", lambda: deps_map)
+    return ExampleStore(store, learning, items, value), ids
+
+
+def test_for_item_page_sorts_ready_first_and_folds_unlearned_without_writes(stores, monkeypatch):
+    service, ids = _dependency_page_fixture(stores, monkeypatch)
+    before = snapshot(stores[0])
+    known = {"word:sensei"}
+
+    # Backward compatibility: known_ids=None keeps the exact original shape.
+    plain = service.for_item_page("grammar:topic", limit=10)
+    assert set(plain) == {"total", "examples"}
+    assert all("unlearned_count" not in row for row in plain["examples"])
+
+    # Folded mode: only ready examples returned, authored first.
+    folded = service.for_item_page("grammar:topic", limit=10, known_ids=known, include_unlearned=False)
+    assert folded["total"] == 2
+    assert folded["ready_total"] == 2
+    assert folded["unlearned_total"] == 2
+    assert folded["all_total"] == 4
+    assert folded["showing_unlearned"] is False
+    assert [row["id"] for row in folded["examples"]] == [ids["authored_ready"], ids["exp_ready"]]
+    assert [row["unlearned_count"] for row in folded["examples"]] == [0, 0]
+
+    # Expanded mode: ready examples first, then unlearned sorted by fewest unlearned first.
+    expanded = service.for_item_page("grammar:topic", limit=10, known_ids=known, include_unlearned=True)
+    assert expanded["total"] == 4
+    assert expanded["showing_unlearned"] is True
+    assert [row["id"] for row in expanded["examples"]] == [
+        ids["authored_ready"],
+        ids["exp_ready"],
+        ids["exp_one_unlearned"],
+        ids["exp_three_unlearned"],
+    ]
+    assert [row["unlearned_count"] for row in expanded["examples"]] == [0, 0, 1, 3]
+
+    # When zero ready examples exist, include_unlearned=False auto-shows unlearned instead of an empty page.
+    monkeypatch.setattr(
+        ed,
+        "_loaded_examples",
+        lambda: {
+            ids["authored_ready"]: {"words": ["word:u1", "word:u2"]},
+            ids["exp_ready"]: {"words": ["word:u1"]},
+            ids["exp_one_unlearned"]: {"words": ["word:u1", "word:u2"]},
+            ids["exp_three_unlearned"]: {"words": ["word:u1", "word:u2", "word:u3"]},
+        },
+    )
+    fallback = service.for_item_page("grammar:topic", limit=10, known_ids=set(), include_unlearned=False)
+    assert fallback["ready_total"] == 0
+    assert fallback["unlearned_total"] == 4
+    assert fallback["showing_unlearned"] is True
+    assert fallback["total"] == 4
+    # Authored example stays first, then fewest unlearned first.
+    assert [row["id"] for row in fallback["examples"]] == [
+        ids["authored_ready"],
+        ids["exp_ready"],
+        ids["exp_one_unlearned"],
+        ids["exp_three_unlearned"],
+    ]
+    assert snapshot(stores[0]) == before
+
+
+def _rendered_sentences(body) -> list[str]:
+    return [
+        node._sentence_original_text
+        for node in descendants(body)
+        if getattr(node, "_feedback_fragment", {}).get("kind") == "example_text"
+    ]
+
+
+def test_show_item_examples_folds_and_expands_unlearned_examples_cleanly(examples_app, monkeypatch):
+    app = examples_app
+    item = get_learning_item("word:kippu:ticket")
+    service = app.example_store()
+    all_entries = service.for_item(item["id"])
+    assert len(all_entries) >= 3
+    ready_entry = all_entries[0]
+    unlearned_entries = all_entries[1:]
+    # Mark every explicit reference known so only derived example_dependencies drive unlearned counts.
+    known = {ref["target_id"] for entry in all_entries for ref in service.references(entry["id"])}
+    deps_map = {ready_entry["id"]: {}}
+    for idx, entry in enumerate(unlearned_entries, start=1):
+        deps_map[entry["id"]] = {"words": [f"word:future_{idx}_{j}" for j in range(idx)]}
+    monkeypatch.setattr(ed, "_loaded_examples", lambda: deps_map)
+    monkeypatch.setattr(app, "_item_examples_known_ids", lambda: known)
+
+    before = legacy_dump(app.store)
+    app.show_item_examples(item["id"])
+    body = text_of(app.body)
+    sentences = _rendered_sentences(app.body)
+    assert app.page == "item_examples"
+    assert sentences == [ready_entry["text"]]
+    expand_label = f"展开含未学词的例句（{len(unlearned_entries)}）"
+    assert expand_label in body
+    frag = next(
+        n._feedback_fragment
+        for n in descendants(app.body)
+        if getattr(n, "_feedback_fragment", {}).get("kind") == "example_collection"
+    )
+    assert frag["sort"] == "learner_dependency_then_progress"
+    assert frag["ready_total"] == 1
+    assert frag["unlearned_total"] == len(unlearned_entries)
+    assert frag["show_unlearned"] is False
+
+    # Expanding reveals unlearned examples sorted after ready ones, with muted badges and collapse button.
+    click(app, expand_label)
+    expanded_body = text_of(app.body)
+    expanded_sentences = _rendered_sentences(app.body)
+    assert expanded_sentences[0] == ready_entry["text"]
+    assert unlearned_entries[0]["text"] in expanded_sentences
+    assert "含 1 项未学词或语法" in expanded_body
+    assert "收起含未学词的例句" in expanded_body
+
+    # Collapsing hides unlearned examples again.
+    click(app, "收起含未学词的例句")
+    collapsed_body = text_of(app.body)
+    assert _rendered_sentences(app.body) == [ready_entry["text"]]
+    assert expand_label in collapsed_body
+
+    assert legacy_dump(app.store) == before
+    assert not app.learning_store.history()
+
+
+def test_show_item_examples_auto_shows_when_zero_ready_examples_exist(examples_app, monkeypatch):
+    app = examples_app
+    item = get_learning_item("word:kippu:ticket")
+    service = app.example_store()
+    all_entries = service.for_item(item["id"])
+    monkeypatch.setattr(
+        ed,
+        "_loaded_examples",
+        lambda: {e["id"]: {"words": ["word:future_only"]} for e in all_entries},
+    )
+    monkeypatch.setattr(app, "_item_examples_known_ids", set)
+    app.show_item_examples(item["id"])
+    body = text_of(app.body)
+    assert "暂无仅含已学内容的例句" in body
+    assert "收起含未学词的例句" not in body
+    assert _rendered_sentences(app.body)
+    assert set(_rendered_sentences(app.body)) <= {e["text"] for e in all_entries}
+
+
+def test_derive_example_dependencies_tool_derives_and_checks_cleanly(tmp_path):
+    tool = _load_tool()
+
+    class StubDeriver:
+        def __init__(self):
+            self.items = {"word:a": {"id": "word:a", "family": "word", "title": "切符"}}
+            self.kana_option = "stage0"
+
+        def requirements(self, cid, kind, lines, choices, tokens, kana_texts=(), readings=None, declared=()):
+            assert cid == tool.EXAMPLE_TARGET_ID
+            assert kind == "example"
+            text = lines[0]
+            if "買います" in text:
+                return {"words": ["word:a", "word:kau", cid], "grammar": ["grammar:polite"], "kana": [], "oov": []}
+            return {"words": ["word:a"], "grammar": [], "kana": [], "oov": ["未登録"]}
+
+    stub_ctx = SimpleNamespace(
+        deriver=StubDeriver(),
+        items=[{"id": "word:a", "family": "word", "title": "切符", "reading": "きっぷ"}],
+        cache=tmp_path,
+        lib=SimpleNamespace(tokenise=lambda texts, cache_path: {t: {"C": [], "A": []} for t in texts}),
+    )
+    pack = {
+        "examples": [
+            {"id": "example:1", "text": "切符を買います。"},
+            {"id": "example:2", "text": "切符と未登録。"},
+        ],
+        "references": [
+            {
+                "example_id": "example:1",
+                "target_id": "word:a",
+                "spans": [{"start": 0, "end": 2, "quote": "切符"}],
+                "hint": {"reading": "きっぷ"},
+            }
+        ],
+    }
+
+    payload, stats = tool.derive_examples(stub_ctx, pack)
+    ed.validate_namespace(payload)
+    assert tool.EXAMPLE_TARGET_ID not in stub_ctx.deriver.items
+    assert stub_ctx.deriver.kana_option == "stage0"
+    assert stats == {"examples": 2, "nonempty": 2, "truncated_fields": 0, "unique_texts": 2}
+    assert payload["examples"]["example:1"] == {"words": ["word:a", "word:kau"], "grammar": ["grammar:polite"]}
+    assert payload["examples"]["example:2"] == {"words": ["word:a"], "oov": ["未登録"]}
+
+    doc_path = tmp_path / "example_dependencies.json"
+    doc_path.write_text(
+        json.dumps(content_pack.namespace_document(ed.NAMESPACE, payload), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    assert tool.check_document(doc_path, payload) == []
+
+    # Mutated doc is caught by check_document.
+    broken = json.loads(doc_path.read_text(encoding="utf-8"))
+    broken["payload"]["examples"]["example:2"] = {"words": ["word:other"]}
+    doc_path.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+    assert any("differing entries: 1" in msg for msg in tool.check_document(doc_path, payload))

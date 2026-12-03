@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from kanamemory.domain import StudyStore
 from kanamemory.examples.display import (
+    authored_example_order,
     build_background_hints,
     build_editor_form,
     build_example_sources_model,
@@ -17,6 +18,7 @@ from kanamemory.examples.display import (
     filter_redundant_explanation,
     format_lexical_association_caption,
     resolve_detail_selection,
+    select_intro_card_examples,
     title_highlight,
     validate_editor_preview,
 )
@@ -199,3 +201,64 @@ def test_example_app_service_filter_and_access_token_uses_public_store_api(tmp_p
     in_tx, token = svc._access_token()
     assert in_tx is False and token is not None and rt.cache_key is None
     store.close()
+
+
+def test_authored_example_order_and_select_intro_card_examples():
+    item = {
+        "id": "g1",
+        "instruction": {
+            "example": "主句一。",
+            "examples": [{"text": "主句一。"}, {"text": "主句二。"}, {"text": "短。"}],
+        },
+        "examples": [{"text": "例句零。"}],
+    }
+    assert authored_example_order(item) == {"主句一。": 0, "例句零。": 1, "主句二。": 2, "短。": 3}
+
+    entries = [
+        {"id": "exp_unann", "text": "扩充无标。"},
+        {"id": "exp_known", "text": "扩充已知。"},
+        {"id": "a2", "text": "短。"},
+        {"id": "a0", "text": "主句一。"},
+    ]
+    refs = {
+        "exp_unann": set(),
+        "exp_known": {"w:known"},
+        "a2": {"w:known"},
+        "a0": {"w:known"},
+    }
+    known = {"w:known"}
+    shown, excluded = select_intro_card_examples(
+        item,
+        entries,
+        limit=2,
+        is_background_known=lambda e: refs[e["id"]] <= known,
+        other_targets=lambda e: refs[e["id"]],
+        authored_only=True,
+    )
+    assert [e["id"] for e in shown] == ["a0", "a2"]
+    assert excluded == []
+
+    # When only 1 authored example passes: authored_only=True does NOT pad with expansions;
+    # authored_only=False pads with explicitly annotated known shared examples, never unannotated ones.
+    refs["a2"] = {"w:unknown"}
+    shown_strict, excl_strict = select_intro_card_examples(
+        item,
+        entries,
+        limit=2,
+        is_background_known=lambda e: refs[e["id"]] <= known,
+        other_targets=lambda e: refs[e["id"]],
+        authored_only=True,
+    )
+    assert [e["id"] for e in shown_strict] == ["a0"]
+    assert [e["id"] for e in excl_strict] == ["a2"]
+
+    shown_detail, excl_detail = select_intro_card_examples(
+        item,
+        entries,
+        limit=2,
+        is_background_known=lambda e: refs[e["id"]] <= known,
+        other_targets=lambda e: refs[e["id"]],
+        authored_only=False,
+    )
+    assert [e["id"] for e in shown_detail] == ["a0", "exp_known"]
+    assert [e["id"] for e in excl_detail] == ["a2", "exp_unann"]

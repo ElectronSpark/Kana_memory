@@ -1318,16 +1318,17 @@ class LearningStore:
         A gated row is "not yet open": it is neither waiting nor disabled.
         A submitted answer or a started draft is never hidden.
         """
-        from . import intro_batch
         from .learning_dependencies import has_started_answer
-        marked = {value[0] for value in self._db.execute(
-            "SELECT content_id FROM learning_content WHERE json_extract(checkpoint_json,'$.intro_route')=?",
-            (intro_batch.ROUTE,))}
+        marked = {}
         gates = {}
 
         def closed(row):
             cid = row['content_id']
-            if cid not in marked or row['result_json'] is not None or has_started_answer(_load(row['draft_json'])):
+            if row['result_json'] is not None or has_started_answer(_load(row['draft_json'])):
+                return False
+            if cid not in marked:
+                marked[cid] = self.is_batch_route(cid)
+            if not marked[cid]:
                 return False
             if cid not in gates:
                 gates[cid] = self.batch_ability_gate(cid, enabled_kinds)
@@ -2024,9 +2025,17 @@ class LearningStore:
     def content_exposure_times(self, now=None):
         """Read active feedback delays once per queue pass, without rewriting due dates."""
         now = _utc(now)
+        cutoff_prefix = (now - timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS + 1)).strftime("%Y-%m-%dT%H:%M:%S")
         result = _ExposureTimes()
-        for row in self._db.execute("SELECT content_id,checkpoint_json FROM learning_content"):
-            value = _load(row["checkpoint_json"]).get("feedback_exposed_at_utc")
+        for row in self._db.execute(
+            "SELECT content_id, exposed FROM ("
+            "  SELECT content_id, json_extract(checkpoint_json, '$.feedback_exposed_at_utc') AS exposed "
+            "  FROM learning_content"
+            ") WHERE exposed IS NOT NULL "
+            "  AND (exposed NOT LIKE '%+00:00' OR substr(exposed, 1, 19) >= ?)",
+            (cutoff_prefix,),
+        ):
+            value = row["exposed"]
             if value:
                 until = _utc(datetime.fromisoformat(value)) + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)
                 if until > now:
@@ -2591,11 +2600,27 @@ class LearningStore:
         view.store = store
         return view
 
-    def _dispatch_content_rows(self):
+    def _dispatch_content_rows(self, content_ids=None):
         """Small per-content stage fields read once per dispatch pass."""
-        return {content["content_id"]: content for content in self._db.execute(
-            """SELECT content_id,stage,checkpoint_json,retrieval_at_utc,guided_at_utc
-               FROM learning_content""")}
+        db = self._db
+        if content_ids is None:
+            return {content["content_id"]: content for content in db.execute(
+                """SELECT content_id,stage,checkpoint_json,retrieval_at_utc,guided_at_utc
+                   FROM learning_content""")}
+        ids = list(dict.fromkeys(content_ids))
+        if not ids:
+            return {}
+        rows = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            for content in db.execute(
+                f"""SELECT content_id,stage,checkpoint_json,retrieval_at_utc,guided_at_utc
+                    FROM learning_content WHERE content_id IN ({placeholders})""",
+                chunk,
+            ):
+                rows[content["content_id"]] = content
+        return rows
 
     def read_only_state(self):
         """read_only_lessons of this learner (J6 R1-R4): {content_id: {position, stage, read}}; read only."""
@@ -2681,7 +2706,11 @@ class LearningStore:
             return isinstance(value, str) and bool(value.strip())
 
         ability_states = projection.ability_states() if projection is not None else _teaching.state_map(self._db)
-        content_rows = projection.content_rows() if projection is not None else self._dispatch_content_rows()
+        pending_rows = facts.pending(enabled_kinds)
+        # J6 R1: unread read-only lessons join as stand-in rows at their route place (never recent work).
+        rows = self._with_read_only_heads(pending_rows, projection)
+        content_rows = (projection.content_rows() if projection is not None
+                        else self._dispatch_content_rows(r["content_id"] for r in rows))
         def content_row_for(row):
             cid = row['content_id']
             state = ability_states.get(cid)
@@ -2761,10 +2790,7 @@ class LearningStore:
         from .practice_round import freeze_course_rows
         gate_closed = facts.batch_gate(enabled_kinds)
         probe_gate = facts.probe_gate(now)
-        pending_rows = facts.pending(enabled_kinds)
         firsts.prime(row["unit_id"] for row in pending_rows if row["review_count"])
-        # J6 R1: unread read-only lessons join as stand-in rows at their route place (never recent work).
-        rows = self._with_read_only_heads(pending_rows, projection)
         for row in freeze_course_rows(self.store, rows, service_priority):
             if only_recent and (_read_only_row(row) or row["result_json"] is not None
                                 or not recent_review(row, dispatch_priority(row))):

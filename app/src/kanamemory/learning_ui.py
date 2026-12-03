@@ -992,7 +992,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return "暂时没有到期题目。"
         if isinstance(due, str):
             due = datetime.fromisoformat(due)
-        return "下次复习：" + app_clock.localize(due).strftime("%m月%d日 %H:%M:%S")
+        local = app_clock.localize(due)
+        return f"下次复习：{local.month:02d}月{local.day:02d}日 {local:%H:%M:%S}"
 
     def open_new_learning_scope(self, item):
         """Probe first (design 02 section 4, 2026-11-21): start a scope that has no profile, without a page of its own."""
@@ -1241,7 +1242,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         else:
             children.append(u.button("继续练习" if probe_again else "开始练习", self.start_learning_guide, primary=True))
         if not compact or focused:
-            children.append(self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card["known_ids"])))
+            children.append(
+                self.example_cards(
+                    item,
+                    known_ids=self._intro_batch_known_ids(known=card["known_ids"]),
+                    authored_only=True,
+                )
+            )
         if focused:
             explanation = u.col()
             def toggle_explanation(widget):

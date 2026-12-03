@@ -87,7 +87,14 @@ class IntroBatchUIMixin:
                 children.append(u.label(meaning, size=18))
             if origin:
                 children.extend(origin_labels(item))
-            children.append(self.example_cards(item, limit=1, known_ids=self._intro_batch_known_ids(known=known)))
+            children.append(
+                self.example_cards(
+                    item,
+                    limit=1,
+                    known_ids=self._intro_batch_known_ids(known=known),
+                    authored_only=True,
+                )
+            )
         else:
             from .structured_lessons import lesson_view
             function = instruction.get("summary") or lesson_view(item).get("focus")
@@ -95,7 +102,14 @@ class IntroBatchUIMixin:
                 children.append(u.label(function, size=17))
             if instruction.get("rule"):
                 children.append(block_widget(u, {"kind": "pattern", "label": "结构", "text": instruction["rule"]}))
-            children.append(self.example_cards(item, limit=2, known_ids=self._intro_batch_known_ids(known=known)))
+            children.append(
+                self.example_cards(
+                    item,
+                    limit=2,
+                    known_ids=self._intro_batch_known_ids(known=known),
+                    authored_only=True,
+                )
+            )
             if instruction.get("contrast"):
                 children.append(block_widget(u, {"kind": "points", "label": "常见误用",
                                                  "items": [instruction["contrast"]]}, 1))
