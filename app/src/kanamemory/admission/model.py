@@ -38,6 +38,8 @@ class AddResult:
     message: str = ""
     route_id: str | None = None
     model: AddPageModel | None = None
+    added: bool = False
+    removed: bool = False
 
     @property
     def ok(self) -> bool:

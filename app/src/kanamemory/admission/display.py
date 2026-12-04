@@ -24,6 +24,8 @@ REVIEW_COLUMN_LABEL = "复习"
 REVIEW_COLUMN_HINT = "右侧勾选参与复习，取消即暂不复习（立即生效）"
 REVIEW_SAVE_FAILED = "未能保存复习设置，请重试。"
 SUBMIT = "加入并继续"
+SUBMIT_REMOVE = "确认移出（{count} 项）"
+SUBMIT_BOTH = "保存变更并继续"
 CLEAR = "清空选择"
 SHORTCUT = "按顺序选多节"
 ADD_PREVIEWED = "加入勾选"
@@ -35,6 +37,10 @@ CREATE_ROUTE = "创建路线"
 CANCEL = "取消"
 COUNT_INVALID = "请输入大于 0 的小节数量。"
 SELECTION_SAVE_FAILED = "未能保存本次选择，请重试。"
+REMOVAL_SAVE_FAILED = "未能移出所选学习项，请重试。"
+REMOVAL_CASCADE_LABEL = "同时移出依赖它们的下游已加入项（{count} 项）"
+REMOVAL_HINT = "移出将彻底清除所选项的学习进度与复习记录，返回主界面或点上方按钮确认后生效。"
+REMOVAL_CONFIRM_TITLE = "确认移出学习项？"
 ROUTE_SAVE_FAILED = "未能保存路线，请重试。"
 ROUTE_EMPTY = "请先选择要放进路线的学习项。"
 UNTITLED = "学习内容"
@@ -109,7 +115,7 @@ class NodeModel:
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
             study_text = value.get("kind") in {"kana", "reference"} or value.get("family") == "word"
         base = node_description(key, value, status.counts())
-        description = with_review_description(key, base, review_status)
+        description = with_review_description(key, _with_entry_removal_mark(key, base, status.removed_count), review_status)
         # Not copied here: feedback() deep-copies it at every draw, so each fragment is still its own copy (as
         # before the move). The values stay the selection's overview copy's, unchanged after its refresh().
         return cls(key, depth, title, status, description,
@@ -124,12 +130,13 @@ class NodeModel:
         """The same row after the selection or review state changed."""
         resolved_review = self.review_status if review_status is None else review_status
         base = (self.base_description or self.description) if self.key[0] == "entry" else group_description(status.counts())
+        marked = _with_entry_removal_mark(self.key, base, status.removed_count)
         return replace(
             self,
             status=status,
             review_status=resolved_review,
             base_description=base,
-            description=with_review_description(self.key, base, resolved_review),
+            description=with_review_description(self.key, marked, resolved_review),
         )
 
     @property
@@ -138,8 +145,8 @@ class NodeModel:
 
     @property
     def enabled(self) -> bool:
-        """Whether the box can be ticked: something under it is not enrolled yet."""
-        return bool(self.status.new_count)
+        """Whether the box can be ticked: any entry exists under this node."""
+        return self.status.enabled
 
     def counts(self) -> dict[str, int]:
         return self.status.counts()
@@ -154,6 +161,12 @@ class NodeModel:
             fragment["review_state"] = self.review_status.state if self.review_status.enabled else "empty"
             fragment["review_counts"] = self.review_status.counts()
         return fragment
+
+
+def _with_entry_removal_mark(key: NodeKey, base: str, removed_count: int) -> str:
+    if key[0] == "entry" and removed_count:
+        return base + " · 待移出"
+    return base
 
 
 def with_review_description(key: NodeKey, base: str, review_status: NodeReviewStatus | None) -> str:
@@ -180,6 +193,8 @@ def group_description(counts: Mapping[str, int]) -> str:
         result += f" · 可选 {counts['new_count']} 项"
     if counts["selected_count"]:
         result += f"\n本次已选 {counts['selected_count']} 项"
+    if counts.get("removed_count"):
+        result += f"\n本次待移出 {counts['removed_count']} 项"
     return result
 
 
@@ -274,6 +289,79 @@ class LinesModel:
 
 
 @dataclass(frozen=True)
+class RemovalModel:
+    """Staged removal of already enrolled entries and optional cascade of enrolled dependents."""
+
+    direct_count: int = 0
+    dependent_count: int = 0
+    total_count: int = 0
+    cascade_dependents: bool = False
+    open: bool = False
+    titles: tuple[str, ...] = ()
+    dependent_titles: tuple[str, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        return self.direct_count > 0
+
+    @property
+    def caption(self) -> str:
+        return ("收起" if self.open else "查看") + f"待移出内容（{self.total_count} 项）"
+
+    @property
+    def cascade_label(self) -> str:
+        return REMOVAL_CASCADE_LABEL.format(count=self.dependent_count)
+
+
+def removal_summary(removal: RemovalModel) -> str:
+    if not removal.active:
+        return ""
+    if removal.cascade_dependents and removal.dependent_count:
+        return f"待移出 {removal.direct_count} 项 · 连带移出下游 {removal.dependent_count} 项（共 {removal.total_count} 项）"
+    if removal.dependent_count:
+        return f"待移出 {removal.direct_count} 项（另有 {removal.dependent_count} 项下游依赖）"
+    return f"待移出 {removal.direct_count} 项"
+
+
+def removal_confirm_message(
+    removal: RemovalModel,
+    *,
+    selected_count: int = 0,
+    destination: str = "home",
+) -> str:
+    if removal.cascade_dependents and removal.dependent_count:
+        lead = (
+            f"将把 {removal.direct_count} 个已取消的学习项及 {removal.dependent_count} 个依赖它们的下游已加入项"
+            f"（共 {removal.total_count} 项）移出学习计划，并彻底清除这些项的学习进度与复习记录"
+            "（移出后可按新路径重新加入学习）。"
+        )
+    elif removal.dependent_count:
+        lead = (
+            f"将把 {removal.direct_count} 个已加入的学习项移出学习计划，并彻底清除这些项的学习进度与复习记录"
+            f"（另有 {removal.dependent_count} 个下游已加入项依赖它们，本次未勾选连带移出，将继续保留）。"
+        )
+    else:
+        lead = (
+            f"将把 {removal.direct_count} 个已加入的学习项移出学习计划，并彻底清除这些项的学习进度与复习记录"
+            "（移出后可按新路径重新加入学习）。"
+        )
+    extra = ""
+    if destination == "apply":
+        if selected_count:
+            extra = f"\n同时会加入本次新勾选的 {selected_count} 项学习内容。"
+        tail = "点击“确认”将执行以上变更；点击“取消”留在学习路线页继续调整。"
+    elif destination == "back":
+        if selected_count:
+            extra = f"\n（本次返回仅执行移出；已勾选的 {selected_count} 项新内容尚未加入。）"
+        tail = "点击“确认”将执行移出并返回上一页；点击“取消”留在学习路线页继续调整。"
+    else:
+        if selected_count:
+            extra = f"\n（本次返回仅执行移出；已勾选的 {selected_count} 项新内容尚未加入。）"
+        tail = "点击“确认”将执行移出并返回主界面；点击“取消”留在学习路线页继续调整。"
+    return f"{lead}{extra}\n\n{tail}"
+
+
+@dataclass(frozen=True)
 class PlanModel:
     """What the page shows about planning the current selection.
 
@@ -292,19 +380,42 @@ class PlanModel:
     workload: Mapping | None = None    # admission_workload.admission_snapshot
     prerequisite_count: int = 0
     lines: LinesModel | None = None    # the two lines (two-line design); None: not shown (a failed plan)
+    removal: RemovalModel | None = None
+    action_caption: str = SUBMIT
 
     @classmethod
     def planned(cls, plan: Mapping, workload: Mapping, workload_text: str, *, routes_line: str | None,
-                can_save_route: bool, lines: LinesModel | None = None) -> PlanModel:
-        return cls(plan["summary"], bool(plan["total_count"]), can_save_route, selection_feedback(plan),
+                can_save_route: bool, lines: LinesModel | None = None,
+                removal: RemovalModel | None = None) -> PlanModel:
+        feedback = selection_feedback(plan)
+        has_add = bool(plan["total_count"])
+        has_remove = bool(removal is not None and removal.active)
+        if has_remove:
+            rem_text = removal_summary(removal)
+            summary = f"{plan['summary']}\n{rem_text}" if has_add else rem_text
+            action_caption = SUBMIT_BOTH if has_add else SUBMIT_REMOVE.format(count=removal.total_count)
+            feedback = {
+                **feedback,
+                "removed_count": removal.total_count,
+                "direct_removed_count": removal.direct_count,
+                "dependent_removed_count": removal.dependent_count,
+                "cascade_dependents": removal.cascade_dependents,
+            }
+        else:
+            summary = plan["summary"]
+            action_caption = SUBMIT
+        return cls(summary, has_add or has_remove, can_save_route, feedback,
                    routes_line=routes_line, workload_text=workload_text, workload=workload,
-                   prerequisite_count=plan["prerequisite_count"], lines=lines)
+                   prerequisite_count=plan["prerequisite_count"], lines=lines,
+                   removal=removal if has_remove else None, action_caption=action_caption)
 
     @classmethod
-    def failed(cls, error: str, selected: Sequence[str], *, can_save_route: bool) -> PlanModel:
+    def failed(cls, error: str, selected: Sequence[str], *, can_save_route: bool,
+               removal: RemovalModel | None = None) -> PlanModel:
+        has_remove = bool(removal is not None and removal.active)
         return cls(error, False, can_save_route, {"kind": "study_path_selection", "version": 1, "valid": False,
                                                   "selected_entry_ids": list(selected), "error": error},
-                   valid=False)
+                   valid=False, removal=removal if has_remove else None)
 
     @property
     def workload_feedback(self) -> dict | None:

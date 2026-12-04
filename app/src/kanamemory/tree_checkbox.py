@@ -75,21 +75,34 @@ def _apply_native_state(widget, u, visual, *, checked, enabled, description):
 
 
 def update_tree_checkbox(widget, u, state, counts, title):
-    selectable = bool(counts["new_count"])
-    checked_count = counts["added_count"] + counts["selected_count"]
-    # Disabled enrolled leaves are still checked. A parent with both enrolled
-    # and unselected leaves therefore keeps the normal tree's mixed indicator.
-    visual = ("all" if checked_count == counts["total_count"] else "partial" if checked_count else "none") if selectable else (
-        "added" if counts["total_count"] else "empty")
+    total = counts["total_count"]
+    added = counts["added_count"]
+    removed = counts.get("removed_count", 0)
+    selected = counts["selected_count"]
+    checked_count = (added - removed) + selected
+    enabled = bool(total)
+    if not total:
+        visual = "empty"
+    elif checked_count == total:
+        visual = "all" if selected else "added"
+    elif checked_count > 0:
+        visual = "partial"
+    else:
+        visual = "none"
     widget._study_selection_state = visual
-    status = {"none": "未选择", "partial": "部分已加入" if state == "none" else "部分已选", "all": "已选",
-              "added": "已加入", "empty": "无内容"}[visual]
+    status = {
+        "none": "待移出" if removed and not counts["new_count"] else ("部分待移出" if removed else "未选择"),
+        "partial": "部分待移出" if removed else ("部分已加入" if state == "none" else "部分已选"),
+        "all": "已选",
+        "added": "已加入",
+        "empty": "无内容",
+    }[visual]
     # Native checked-change callbacks also fire for programmatic updates.
     # Never let a repaint select content or reverse a parent toggle.
     _apply_native_state(
         widget, u, visual,
         checked=visual in {"all", "added"},
-        enabled=selectable,
+        enabled=enabled,
         description=status + "，" + title,
     )
 

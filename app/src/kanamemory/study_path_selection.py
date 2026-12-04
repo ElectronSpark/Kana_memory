@@ -1,7 +1,8 @@
 """Pure hierarchical selection over a path overview, with no learner writes.
 
 Selection belongs to entry identities. Expanding/collapsing the UI therefore
-cannot lose choices, and parent toggles never include already enrolled entries.
+cannot lose choices; new entries can be selected to enroll and already enrolled
+entries can be unchecked to stage removal from the study plan.
 """
 
 from __future__ import annotations
@@ -21,6 +22,15 @@ class NodeSelectionStatus:
     total_count: int
     new_count: int
     selected_count: int
+    removed_count: int = 0
+
+    @property
+    def added_count(self) -> int:
+        return self.total_count - self.new_count
+
+    @property
+    def checked_count(self) -> int:
+        return (self.added_count - self.removed_count) + self.selected_count
 
     @property
     def state(self) -> SelectionState:
@@ -28,13 +38,20 @@ class NodeSelectionStatus:
             return "none"
         return "all" if self.selected_count == self.new_count else "partial"
 
+    @property
+    def enabled(self) -> bool:
+        return bool(self.total_count)
+
     def counts(self) -> dict[str, int]:
-        return {
+        result = {
             "total_count": self.total_count,
             "new_count": self.new_count,
-            "added_count": self.total_count - self.new_count,
+            "added_count": self.added_count,
             "selected_count": self.selected_count,
         }
+        if self.removed_count:
+            result["removed_count"] = self.removed_count
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +146,9 @@ class StudyPathSelection:
 
     def __init__(self, overview, selected_entry_ids=(), *, route_id=None):
         self.route_id = route_id
-        self._selected = set()
+        self._selected: set[str] = set()
+        self._removed: set[str] = set()
+        self._enrolled: set[str] = set()
         self.refresh(overview)
         if isinstance(selected_entry_ids, str):
             selected_entry_ids = [selected_entry_ids]
@@ -159,7 +178,7 @@ class StudyPathSelection:
                 if previous and not unit["sections"]:
                     removed_units.add(unit["id"])
             stage["units"] = [unit for unit in stage["units"] if unit["id"] not in removed_units]
-        nodes, descendants, order, new = {}, {}, [], set()
+        nodes, descendants, order, new, enrolled = {}, {}, [], set(), set()
 
         def visit(kind, value):
             identity = (kind, value["id"])
@@ -171,6 +190,8 @@ class StudyPathSelection:
                 order.append(eid)
                 if value.get("state") == "new":
                     new.add(eid)
+                else:
+                    enrolled.add(eid)
                 descendants[identity] = (eid,)
             else:
                 child_kind, field = {
@@ -188,8 +209,9 @@ class StudyPathSelection:
             visit("stage", stage)
         self.overview = snapshot
         self._nodes, self._descendants = nodes, descendants
-        self._order, self._new = tuple(order), new
+        self._order, self._new, self._enrolled = tuple(order), new, enrolled
         self._selected &= new
+        self._removed &= enrolled
         return self.selected_entry_ids
 
     @property
@@ -200,13 +222,23 @@ class StudyPathSelection:
     def selected_count(self):
         return len(self._selected)
 
+    @property
+    def removed_entry_ids(self):
+        return [eid for eid in self._order if eid in self._removed]
+
+    @property
+    def removed_count(self):
+        return len(self._removed)
+
     def node_status(self, key: NodeKey) -> NodeSelectionStatus:
         entries = self._descendants[key]
-        eligible = [eid for eid in entries if eid in self._new]
+        eligible_new = [eid for eid in entries if eid in self._new]
+        eligible_enrolled = [eid for eid in entries if eid in self._enrolled]
         return NodeSelectionStatus(
             total_count=len(entries),
-            new_count=len(eligible),
-            selected_count=sum(eid in self._selected for eid in eligible),
+            new_count=len(eligible_new),
+            selected_count=sum(eid in self._selected for eid in eligible_new),
+            removed_count=sum(eid in self._removed for eid in eligible_enrolled),
         )
 
     def counts(self, key: NodeKey) -> dict[str, int]:
@@ -218,19 +250,31 @@ class StudyPathSelection:
     def select(self, key, selected=True):
         if type(selected) is not bool:
             raise ValueError("选择状态必须是布尔值。")
-        eligible = set(self._descendants[key]) & self._new
+        entries = set(self._descendants[key])
+        eligible_new = entries & self._new
+        eligible_enrolled = entries & self._enrolled
         if selected:
-            self._selected.update(eligible)
+            self._selected.update(eligible_new)
+            self._removed.difference_update(eligible_enrolled)
         else:
-            self._selected.difference_update(eligible)
+            self._selected.difference_update(eligible_new)
+            self._removed.update(eligible_enrolled)
         return self.selected_entry_ids
 
     def toggle(self, key):
-        return self.select(key, self.state(key) != "all")
+        status = self.node_status(key)
+        if not status.total_count:
+            return self.selected_entry_ids
+        return self.select(key, status.checked_count < status.total_count)
 
     def clear(self):
         self._selected.clear()
+        self._removed.clear()
         return self.selected_entry_ids
+
+    def clear_removals(self):
+        self._removed.clear()
+        return self.removed_entry_ids
 
 
 class StudyPathReviewSelection:

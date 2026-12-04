@@ -2,7 +2,7 @@
 and simulate unit/section overlap migration between two MAIN_ROUTE_ORDER versions.
 
 Usage:
-  1. Export pre-reorder node snapshots (unit & section -> {kind, title, members}) for inclusion
+  1. Export pre-reorder node snapshots (stage, unit & section -> {kind, title, members}) for inclusion
      under study_path_catalog["LEGACY_NODE_SNAPSHOTS"]:
        python tools/snapshot_route_nodes.py --order land50_order.json --out legacy_nodes.json
   2. Simulate migration from a baseline order to a candidate new order using the exact runtime
@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_main_route_order as checker  # noqa: E402
 
 
-def snapshot_tree_nodes(tree, *, kinds=("unit", "section"), include_optional: bool = False) -> dict[str, dict]:
+def snapshot_tree_nodes(tree, *, kinds=("stage", "unit", "section"), include_optional: bool = False) -> dict[str, dict]:
     """Extract ``{node_id: {"kind": kind, "title": title, "members": [...]}}`` for core route nodes."""
     from kanamemory.arrangement.sources.scope_kinds import iter_tree_nodes
     selected = set(kinds)

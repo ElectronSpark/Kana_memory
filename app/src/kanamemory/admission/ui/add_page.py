@@ -25,9 +25,9 @@ from typing import Protocol
 import kanamemory.ui_components as u
 from kanamemory.tree_checkbox import tree_checkbox, update_review_checkbox, update_tree_checkbox
 from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE,
-                       NODE_DETAIL, REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER,
-                       SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta, AddPageModel, LinesModel,
-                       NodeModel, PlanModel, Prerequisites, ShortcutPreview)
+                       NODE_DETAIL, REMOVAL_HINT, REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE,
+                       ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta,
+                       AddPageModel, LinesModel, NodeModel, PlanModel, Prerequisites, RemovalModel, ShortcutPreview)
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
@@ -76,7 +76,7 @@ class AddPage:
         self._has_review = bool(model.has_review) or any(row.review_status is not None for row in model.nodes)
         # Display state.
         self.expanded = set(model.expanded)
-        self.shortcut_open = self.prerequisites_open = self.route_save_open = False
+        self.shortcut_open = self.prerequisites_open = self.removal_open = self.route_save_open = False
         # Widgets, in the page's order.
         self.header_slot = u.col(*header_widgets)
         self.summary = u.label("", size=16, bold=True, color=u.GREEN)
@@ -234,6 +234,19 @@ class AddPage:
         self.prerequisites_open = not self.prerequisites_open
         self._draw_prerequisites()
         self._draw_feedback()
+
+    def toggle_removal_details(self, widget=None) -> None:
+        self.removal_open = not self.removal_open
+        self._draw_prerequisites()
+        self._draw_feedback()
+
+    def toggle_cascade_dependents(self, enabled: bool) -> None:
+        if not self._live():
+            return
+        setter = getattr(self._ops, "set_cascade_dependents", None)
+        if not callable(setter):
+            return
+        self._draw_delta(setter(bool(enabled)))
 
     def submit(self, widget=None) -> None:
         if self._live():
@@ -500,6 +513,10 @@ class AddPage:
         """``prerequisites``: the line a whole page model brought; a delta asks for it."""
         self.last_plan = plan
         self.route_save.enabled = plan.can_save_route
+        if self.action.text != plan.action_caption:
+            self.action.text = plan.action_caption
+        if plan.removal is None or not plan.removal.active:
+            self.removal_open = False
         if not plan.valid:
             self.action.enabled = False
             self.summary.text = plan.summary
@@ -516,7 +533,7 @@ class AddPage:
         self.workload._feedback_fragment = plan.workload_feedback
         self.action.enabled = plan.can_submit
         self._draw_lines(plan.lines)
-        self._draw_prerequisites(prerequisites)
+        self._draw_prerequisites(prerequisites, plan.removal)
         self._draw_feedback()
 
     def _draw_lines(self, lines: LinesModel | None) -> None:
@@ -536,17 +553,42 @@ class AddPage:
         if blocks:
             self.lines.add(*blocks)
 
-    def _draw_prerequisites(self, prerequisites=_ASK) -> None:
+    def _draw_prerequisites(self, prerequisites=_ASK, removal: RemovalModel | None = _ASK) -> None:
         if prerequisites is _ASK:
             prerequisites = self._ops.prerequisites(open=self.prerequisites_open)
+        if removal is _ASK:
+            last = getattr(self, "last_plan", None)
+            removal = None if last is None else last.removal
+        if removal is not None and removal.active and self.removal_open and not removal.open:
+            reader = getattr(self._ops, "removal_details", None)
+            if callable(reader):
+                removal = reader(open=True)
         self.dependencies.clear()
-        if prerequisites is None:
-            return
         blocks = []
-        if prerequisites.count:
+        if prerequisites is not None and prerequisites.count:
             blocks.append(u.button(prerequisites.caption, self.toggle_prerequisites, compact=True))
             blocks.extend(u.label(title, size=14) for title in prerequisites.titles)
-        self.dependencies.add(*blocks)
+        if removal is not None and removal.active:
+            blocks.append(u.label(REMOVAL_HINT, size=12, color=u.MUTED))
+            if removal.dependent_count:
+                cascade_switch = u.switch(removal.cascade_label, value=removal.cascade_dependents)
+                cascade_switch.on_change = lambda widget: self.toggle_cascade_dependents(bool(widget.value))
+                blocks.append(cascade_switch)
+            blocks.append(u.button(removal.caption, self.toggle_removal_details, compact=True))
+            if removal.open:
+                blocks.extend(u.label(title, size=14) for title in removal.titles)
+                if removal.cascade_dependents and removal.dependent_titles:
+                    blocks.extend(
+                        u.label("连带下游：" + title, size=14, color=u.MUTED)
+                        for title in removal.dependent_titles
+                    )
+                elif removal.dependent_titles:
+                    blocks.extend(
+                        u.label("受影响下游（保留）：" + title, size=13, color=u.MUTED)
+                        for title in removal.dependent_titles
+                    )
+        if blocks:
+            self.dependencies.add(*blocks)
 
     def _draw_preview(self, preview: ShortcutPreview) -> None:
         self.section_preview.clear()

@@ -102,7 +102,9 @@ def test_repeated_refresh_preserves_toga_raw_callback_and_its_single_widget_argu
 @pytest.mark.parametrize("state,counts,visual,checked,enabled", [
     ("none", {"new_count": 2, "total_count": 3, "added_count": 1, "selected_count": 0}, "partial", False, True),
     ("all", {"new_count": 2, "total_count": 3, "added_count": 1, "selected_count": 2}, "all", True, True),
-    ("none", {"new_count": 0, "total_count": 3, "added_count": 3, "selected_count": 0}, "added", True, False),
+    ("none", {"new_count": 0, "total_count": 3, "added_count": 3, "selected_count": 0}, "added", True, True),
+    ("none", {"new_count": 0, "total_count": 3, "added_count": 3, "selected_count": 0, "removed_count": 1}, "partial", False, True),
+    ("none", {"new_count": 0, "total_count": 3, "added_count": 3, "selected_count": 0, "removed_count": 3}, "none", False, True),
     ("none", {"new_count": 0, "total_count": 0, "added_count": 0, "selected_count": 0}, "empty", False, False),
     ("partial", {"new_count": 3, "total_count": 3, "added_count": 0, "selected_count": 1}, "partial", False, True),
     ("none", {"new_count": 3, "total_count": 3, "added_count": 0, "selected_count": 0}, "none", False, True),

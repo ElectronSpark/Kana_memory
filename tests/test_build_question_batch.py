@@ -24,7 +24,10 @@ def entry(kind="grammar_cloze", **extra):
     if kind != "grammar_cloze" or "choices" in extra:
         base["choices"] = ["は", "が", "を"]
     base.update(extra)
-    return {k: v for k, v in base.items() if v is not None}
+    out = {k: v for k, v in base.items() if v is not None}
+    if "strict" not in extra and out.get("kind") in bqb.DEFAULT_FAMILY and bqb.input_mode(out) == "text":
+        out["strict"] = True
+    return out
 
 
 def build_one(item, plan=None):
@@ -60,7 +63,7 @@ def test_cloze_with_choices_is_choice_and_without_is_text():
     with_choices, _ = build_one(entry("grammar_cloze", choices=["は", "が"]))
     assert with_choices["template"]["input_mode"] == "choice"
     assert with_choices["template"]["safe"] is False
-    typed, _ = build_one(entry("grammar_cloze", accepted=["ハ", "は"]))
+    typed, _ = build_one(entry("grammar_cloze", accepted=["ハ", "は"], strict=False))
     t = typed["template"]
     assert list(t) == ["prompt", "task", "answer", "accepted_answers", "choices", "input_mode", "strict", "safe",
                        "feedback", "practice"]
@@ -466,17 +469,20 @@ def recall_entry(**extra):
     return {k: v for k, v in base.items() if v is not None}
 
 
-@pytest.mark.parametrize("kind", ["controlled_sentence_production", "grammar_transform", "grammar_cloze"])
-def test_an_authored_strict_true_is_kept_on_typed_kinds_and_its_absence_builds_as_before(kind):
+@pytest.mark.parametrize("kind", ["controlled_sentence_production", "grammar_transform", "grammar_cloze",
+                                  "vocab_usage", "vocab_reading"])
+def test_typed_kinds_require_explicit_strict_and_keep_authored_value(kind):
     plain = entry(kind, prompt="あれ（　）です。", choices=None) if kind != "grammar_cloze" else entry()
     plain.pop("choices", None)
-    before, _ = build_one(plain)
+    plain.pop("strict", None)
+    with pytest.raises(bqb.BatchError, match="must explicitly set strict"):
+        bqb.build_batch([plain], "x.authored.json")
     strict, _ = build_one({**plain, "strict": True})
     explicit, _ = build_one({**plain, "strict": False})
-    assert before["template"]["input_mode"] == "text" and before["template"]["strict"] is False
-    assert strict["template"]["strict"] is True
-    assert {**strict["template"], "strict": False} == before["template"] == explicit["template"]
-    assert list(strict["template"]) == list(before["template"])
+    assert strict["template"]["input_mode"] == "text" and strict["template"]["strict"] is True
+    assert explicit["template"]["strict"] is False
+    assert {**strict["template"], "strict": False} == explicit["template"]
+    assert list(strict["template"]) == list(explicit["template"])
 
 
 @pytest.mark.parametrize("change,message", [
@@ -647,6 +653,273 @@ def test_apology_set_expressions_do_not_trigger_polarity_conflict():
         variant, _ = build_one(entry("vocab_recall", target_id="word:test:sorry",
                                      prompt="对不起。", answer=answers[0], accepted=answers[1:]))
         assert variant["template"]["accepted_answers"] == answers
+
+
+# --- 3 new question families (2026-12-03): multi_cloze, reading_comprehension, pronunciation/pitch ------------
+
+
+def test_multi_cloze_builds_validates_retargets_and_grades_in_app():
+    from kanamemory import learning_questions as lq
+    # 1. Grammar multi_cloze with 2 primary slots (auto blank anchors, gap1/gap2, canonical cloze1 answer)
+    g_item = {"id": "grammar:copula:polite", "family": "grammar", "title": "です", "reading": "です",
+              "revision": "r1", "abilities": ["understanding", "application"], "question_templates": {}}
+    v_gram, _ = build_one({
+        "key": "mc.gram.1", "target_id": g_item["id"], "kind": "grammar_cloze",
+        "prompt": "私は会社員（1）。\nわたしは学生（2）。",
+        "task": "我是公司职员。\n我是学生。",
+        "slots": [
+            {"choices": ["です", "ます", "を"]},
+            {"choices": ["です", "ます", "を"]},
+        ],
+        "combinations": [["です", "です"]],
+        "feedback": "私は会社員です。\nわたしは学生です。",
+        "scenario": "self_intro",
+    })
+    t_gram = v_gram["template"]
+    assert t_gram["input_mode"] == "multi_cloze" and t_gram["strict"] is True and t_gram["safe"] is False
+    assert t_gram["answer"] == 'cloze1:["です","です"]'
+    assert t_gram["accepted_answers"] == ['cloze1:["です","です"]']
+    assert t_gram["choices"] == []
+    assert t_gram["practice"]["scaffold"] == "cued"
+    assert t_gram["practice"]["task_family"] == "multi_gap"
+    assert t_gram["practice"]["coverage_scope"] == "focused"
+    assert t_gram["practice"]["assessed_ids"] == [g_item["id"]]
+    assert [s["quote"] for s in t_gram["multi_cloze"]["slots"]] == ["（1）", "（2）"]
+    g_item["question_templates"] = {"grammar_cloze": [t_gram]}
+    q_gram = lq.build_learning_question(g_item["id"], "grammar_cloze", item=g_item, apply_review=False)
+    assert lq.grade_learning_answer(q_gram, 'cloze1:["です","です"]')["status"] == "correct"
+    assert lq.grade_learning_answer(q_gram, 'cloze1:["です","ます"]')["status"] == "incorrect"
+
+    # 2. Cumulative word multi_cloze (1 background slot + 1 primary slot) + new-word retarget
+    w_item = {"id": "word:test:tegami", "family": "word", "title": "手紙", "reading": "てがみ",
+              "meaning": "信", "revision": "r1", "abilities": ["understanding", "reading", "use"],
+              "question_templates": {}}
+    plan = {"words": {"手紙": {"proxy_id": "word:proxy:1", "entry_id": "e:tegami"}}}
+    doc, _ = bqb.build_batch([{
+        "key": "mc.word.1", "word": "手紙", "kind": "vocab_context_choice",
+        "prompt": "（1）に（2）を書きます。",
+        "task": "填入恰当的词。",
+        "slots": [
+            {"choices": ["友達", "手紙", "薬"], "role": "background",
+             "target_id": "word:test:tomodachi", "ability": "use"},
+            {"choices": ["手紙", "友達", "薬"]},
+        ],
+        "combinations": [["友達", "手紙"]],
+        "feedback": "友達に手紙を書きます。给朋友写信。",
+        "scenario": "daily_life",
+    }], "mc.authored.json", plan=plan)
+    retargeted = bqb.retarget_document(doc, bqb.lesson_id_index({"e:tegami": w_item["id"]}))
+    t_word = retargeted["variants"][0]["template"]
+    assert t_word["practice"]["coverage_scope"] == "cumulative"
+    assert t_word["practice"]["background_ids"] == ["word:test:tomodachi"]
+    assert t_word["practice"]["assessed_ids"] == [w_item["id"], "word:test:tomodachi"]
+    assert t_word["multi_cloze"]["slots"][1]["target_id"] == w_item["id"]
+    w_item["question_templates"] = {"vocab_context_choice": [t_word]}
+    q_word = lq.build_learning_question(w_item["id"], "vocab_context_choice", item=w_item, apply_review=False)
+    assert lq.grade_learning_answer(q_word, 'cloze1:["友達","手紙"]')["status"] == "correct"
+
+    # 3. Rejections: per-slot notes forbidden, wrong blank count, unsupported kind, strict forbidden
+    bad_cases = [
+        ({"key": "mc.bad.note", "target_id": g_item["id"], "kind": "grammar_cloze",
+          "prompt": "（1）と（2）", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"], "note": "逐空说明"}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "per-slot explanations are forbidden"),
+        ({"key": "mc.bad.blanks", "target_id": g_item["id"], "kind": "grammar_cloze",
+          "prompt": "（1）だけ", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"]}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "prompt has 1 blank"),
+        ({"key": "mc.bad.kind", "target_id": g_item["id"], "kind": "grammar_meaning",
+          "prompt": "（1）と（2）", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"]}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "multi_cloze is not allowed"),
+        ({"key": "mc.bad.strict", "target_id": g_item["id"], "kind": "grammar_cloze", "strict": True,
+          "prompt": "（1）と（2）", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"]}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "only on a typed answer"),
+        ({"key": "mc.bad.order", "target_id": g_item["id"], "kind": "grammar_cloze",
+          "prompt": "私（2）学生（1）。", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"]}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "numbered blanks must appear in order"),
+        ({"key": "mc.bad.mixed", "target_id": g_item["id"], "kind": "grammar_cloze",
+          "prompt": "私（1）学生（\u3000）。", "task": "填空。", "feedback": "说明。", "scenario": "s1",
+          "slots": [{"choices": ["a", "b"]}, {"choices": ["c", "d"]}],
+          "combinations": [["a", "c"]]}, "mixes numbered and unnumbered blanks"),
+    ]
+    for bad_entry, msg in bad_cases:
+        with pytest.raises(bqb.BatchError, match=msg):
+            bqb.build_batch([bad_entry], "bad_mc.authored.json")
+
+    # 4. Audit follow-up: retarget rewrites same-batch new-word proxies in background slots, background_ids, assessed_ids
+    plan2 = {"words": {
+        "手紙": {"proxy_id": "word:proxy:1", "entry_id": "e:tegami"},
+        "友達": {"proxy_id": "word:proxy:2", "entry_id": "e:tomodachi"},
+    }}
+    doc2, _ = bqb.build_batch([
+        {"key": "mc.batch.a", "word": "手紙", "kind": "vocab_context_choice",
+         "prompt": "（1）に（2）を書きます。", "task": "填空。",
+         "slots": [
+             {"choices": ["友達", "手紙"], "role": "background", "target_id": "word:proxy:2", "ability": "use"},
+             {"choices": ["手紙", "友達"]},
+         ],
+         "combinations": [["友達", "手紙"]], "feedback": "友達に手紙を書きます。", "scenario": "s1"},
+        {"key": "mc.batch.b", "word": "友達", "kind": "vocab_meaning",
+         "prompt": "友達に会います。", "task": "选择意思。", "choices": ["朋友", "老师"],
+         "answer": "朋友", "feedback": "朋友。", "scenario": "s1"},
+    ], "mc2.authored.json", plan=plan2)
+    ret2 = bqb.retarget_document(doc2, bqb.lesson_id_index({"e:tegami": "word:real:tegami", "e:tomodachi": "word:real:tomodachi"}))
+    t_a = ret2["variants"][0]["template"]
+    assert t_a["multi_cloze"]["slots"][0]["target_id"] == "word:real:tomodachi"
+    assert t_a["multi_cloze"]["slots"][1]["target_id"] == "word:real:tegami"
+    assert t_a["practice"]["background_ids"] == ["word:real:tomodachi"]
+    assert t_a["practice"]["assessed_ids"] == ["word:real:tegami", "word:real:tomodachi"]
+    # Unmapped background proxy raises BatchError loudly instead of leaking word:proxy:99
+    doc_bad, _ = bqb.build_batch([{
+        "key": "mc.batch.orphan", "word": "手紙", "kind": "vocab_context_choice",
+        "prompt": "（1）に（2）を書きます。", "task": "填空。",
+        "slots": [
+            {"choices": ["友達", "手紙"], "role": "background", "target_id": "word:proxy:99", "ability": "use"},
+            {"choices": ["手紙", "友達"]},
+        ],
+        "combinations": [["友達", "手紙"]], "feedback": "说明。", "scenario": "s1",
+    }], "mc_bad.authored.json", plan=plan2)
+    with pytest.raises(bqb.BatchError, match="unmapped proxy id 'word:proxy:99'"):
+        bqb.retarget_document(doc_bad, bqb.lesson_id_index({"e:tegami": "word:real:tegami"}))
+
+
+def test_reading_comprehension_builds_validates_and_grades_in_app():
+    from kanamemory import learning_questions as lq
+    w_item = {"id": "word:test:kippu", "family": "word", "title": "切符", "reading": "きっぷ",
+              "meaning": "车票", "revision": "r1", "abilities": ["understanding", "reading", "use"],
+              "question_templates": {}}
+    v_rc, _ = build_one({
+        "key": "rc.1", "target_id": w_item["id"], "kind": "reading_comprehension",
+        "prompt": "これは切符ではありません。",
+        "task": "选出整句的意思。",
+        "choices": ["这不是车票。", "这是一张车票。", "这些是两张车票。"],
+        "answer": "这不是车票。",
+        "span": "切符",
+        "feedback": "これは切符ではありません。\n这不是车票。",
+        "scenario": "station",
+        "option_notes": {"这是一张车票。": "句尾是否定ではありません。"},
+    })
+    t_rc = v_rc["template"]
+    assert t_rc["input_mode"] == "choice" and t_rc["strict"] is True and t_rc["safe"] is True
+    assert t_rc["support"] == bqb.SAFE_SUPPORT
+    assert t_rc["practice"]["task_family"] == "reading_comprehension"
+    assert t_rc["practice"]["target_spans"] == [{"start": 3, "end": 5, "quote": "切符"}]
+    w_item["question_templates"] = {"reading_comprehension": [t_rc]}
+    q_rc = lq.build_learning_question(w_item["id"], "reading_comprehension", item=w_item, apply_review=False)
+    assert q_rc["ability"] == "understanding" and q_rc["optional_audio_text"] == t_rc["prompt"]
+    assert lq.grade_learning_answer(q_rc, "这不是车票。")["status"] == "correct"
+
+
+def test_pronunciation_choice_text_and_pitch_modes_build_validate_and_grade_in_app():
+    from kanamemory import learning_questions as lq
+    p_item = {"id": "pronunciation:accent_basics", "family": "grammar", "domain": "pronunciation",
+              "title": "声调入门", "reading": "", "revision": "r1",
+              "abilities": ["understanding", "application"], "question_templates": {}}
+    # 1. pronunciation_rule (choice)
+    v_choice, _ = build_one({
+        "key": "pr.choice.1", "target_id": p_item["id"], "kind": "pronunciation_rule",
+        "prompt": "あめ", "task": "这个词有几拍？",
+        "choices": ["2", "1", "3", "4"], "answer": "2",
+        "feedback": "雨：あ・め，2拍。", "scenario": "mora_intro",
+    })
+    t_choice = v_choice["template"]
+    assert t_choice["safe"] is False and t_choice["text_roles"] == {"prompt": "study", "answer": "ui"}
+
+    # 2. pronunciation_application (typed text, explicit strict required)
+    v_text, _ = build_one({
+        "key": "pa.text.1", "target_id": p_item["id"], "kind": "pronunciation_application",
+        "prompt": "あめ", "task": "写出这个词的拍数。", "answer": "2", "strict": True,
+        "feedback": "雨：あ・め，共2拍。", "scenario": "mora_intro",
+    })
+    assert v_text["template"]["input_mode"] == "text" and v_text["template"]["strict"] is True
+
+    # 3. pitch_identify (pronunciation_rule)
+    v_pid, _ = build_one({
+        "key": "pr.pid.1", "target_id": p_item["id"], "kind": "pronunciation_rule",
+        "input_mode": "pitch_identify", "task": "判断词有几拍、几型。",
+        "pitch_practice": {
+            "word": "雨", "reading": "あめ", "morae": ["あ", "め"], "accent": 1,
+            "particle": "が", "particle_morae": ["が"],
+        },
+        "feedback": "雨：2拍、1型。第1拍后下降。", "scenario": "accent_intro",
+    })
+    t_pid = v_pid["template"]
+    assert t_pid["prompt"] == "あめが"
+    assert t_pid["answer"] == 'pp1:{"accent":1,"mode":"pitch_identify","mora_count":2}'
+    assert t_pid["practice"]["scaffold"] == "recognition"
+
+    # 4. pitch_fill (pronunciation_application)
+    v_pfill, _ = build_one({
+        "key": "pa.pfill.1", "target_id": p_item["id"], "kind": "pronunciation_application",
+        "input_mode": "pitch_fill", "task": "按2型标出高低。",
+        "pitch_practice": {
+            "word": "橋", "reading": "はし", "morae": ["は", "し"], "accent": 2,
+            "particle": "が", "particle_morae": ["が"],
+        },
+        "feedback": "橋：2拍、2型。第2拍后下降。", "scenario": "accent_intro",
+    })
+    t_pfill = v_pfill["template"]
+    assert t_pfill["prompt"] == "はしが"
+    assert t_pfill["answer"] == 'pp1:{"boundaries":[2],"levels":["L","H","L"],"mode":"pitch_fill","morae":["は","し","が"]}'
+    assert t_pfill["practice"]["scaffold"] == "cued"
+
+    # 4b. pronunciation_application multi_cloze (sound_multi_gap) with background pronunciation slot
+    v_pmc, _ = build_one({
+        "key": "pa.mc.1", "target_id": p_item["id"], "kind": "pronunciation_application",
+        "prompt": "あめ\n（1） · （2）", "task": "选择调型与拍数。",
+        "slots": [
+            {"id": "part1", "choices": ["1型", "0型", "2型"]},
+            {"id": "part2", "choices": ["2", "1", "3"], "role": "background",
+             "target_id": "pronunciation:mora", "ability": "understanding"},
+        ],
+        "combinations": [["1型", "2"]],
+        "feedback": "雨：1型、2拍。", "scenario": "accent_intro",
+    })
+    t_pmc = v_pmc["template"]
+    assert t_pmc["practice"]["task_family"] == "sound_multi_gap"
+    assert t_pmc["practice"]["coverage_scope"] == "cumulative"
+    assert t_pmc["practice"]["background_ids"] == ["pronunciation:mora"]
+
+    # End-to-end App snapshot + grading validation across all 5 pronunciation templates
+    p_item["question_templates"] = {
+        "pronunciation_rule": [t_choice, t_pid],
+        "pronunciation_application": [v_text["template"], t_pfill, t_pmc],
+    }
+    q_choice = lq.build_learning_question(p_item["id"], "pronunciation_rule", variant=0, item=p_item, apply_review=False)
+    q_pid = lq.build_learning_question(p_item["id"], "pronunciation_rule", variant=1, item=p_item, apply_review=False)
+    q_text = lq.build_learning_question(p_item["id"], "pronunciation_application", variant=0, item=p_item, apply_review=False)
+    q_pfill = lq.build_learning_question(p_item["id"], "pronunciation_application", variant=1, item=p_item, apply_review=False)
+    q_pmc = lq.build_learning_question(p_item["id"], "pronunciation_application", variant=2, item=p_item, apply_review=False)
+    assert lq.grade_learning_answer(q_choice, "2")["status"] == "correct"
+    assert lq.grade_learning_answer(q_pid, t_pid["answer"])["status"] == "correct"
+    assert lq.grade_learning_answer(q_text, "2")["status"] == "correct"
+    assert lq.grade_learning_answer(q_pfill, t_pfill["answer"])["status"] == "correct"
+    assert lq.grade_learning_answer(q_pmc, 'cloze1:["1型","2"]')["status"] == "correct"
+
+    # 5. Rejections: flat/final-drop pitch_identify without particle, non-pronunciation target, bad text_roles, missing strict on typed pronunciation
+    for bad_entry, msg in (
+        ({"key": "pp.bad.nopart", "target_id": p_item["id"], "kind": "pronunciation_rule",
+          "input_mode": "pitch_identify", "task": "几拍几型？", "feedback": "说明。", "scenario": "s1",
+          "pitch_practice": {"word": "鼻", "reading": "はな", "morae": ["は", "な"], "accent": 0}},
+         "requires a following particle"),
+        ({"key": "pp.bad.target", "target_id": "grammar:copula:polite", "kind": "pronunciation_rule",
+          "input_mode": "pitch_identify", "task": "几拍几型？", "feedback": "说明。", "scenario": "s1",
+          "pitch_practice": {"word": "雨", "reading": "あめ", "morae": ["あ", "め"], "accent": 1}},
+         "pronunciation:\\* target_id"),
+        ({"key": "pr.bad.roles", "target_id": p_item["id"], "kind": "pronunciation_rule",
+          "prompt": "あめ", "task": "几拍？", "choices": ["2", "3"], "answer": "2",
+          "text_roles": {"prompt": "invalid", "answer": "ui"}, "feedback": "说明。", "scenario": "s1"},
+         "text_roles must be"),
+        ({"key": "pa.bad.nostrict", "target_id": p_item["id"], "kind": "pronunciation_application",
+          "prompt": "あめ", "task": "写出拍数。", "answer": "2", "feedback": "说明。", "scenario": "s1"},
+         "must explicitly set strict"),
+    ):
+        with pytest.raises(bqb.BatchError, match=msg):
+            bqb.build_batch([bad_entry], "bad_pron.authored.json")
+
     # Real verb negative vs affirmative (including 住みます / 住みません) still conflicts.
     assert bqb.polarity_conflict(["住みます", "住みません"]) is not None
     assert bqb.polarity_conflict(["行きます", "行きません"]) is not None

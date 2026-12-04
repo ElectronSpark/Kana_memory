@@ -33,21 +33,23 @@ from ..study_lines import LINES, SectionNames, next_sections, readiness_ids, rou
 from ..study_path_display import active_route, closure_text, has_other_routes, route_key, route_kwargs, route_title
 from ..study_path_selection import NodeKey, StudyPathReviewSelection, StudyPathSelection
 from ..study_routes import CORE_ROUTE_ID, CORE_ROUTE_TITLE
-from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, REVIEW_SAVE_FAILED, ROUTE_EMPTY,
-                      ROUTE_SAVE_FAILED, SELECTION_SAVE_FAILED, UNTITLED, AddDelta, AddPageModel, LinePreview,
-                      LinesModel, NodeModel, PlanModel, Prerequisites, ShortcutPreview, route_switch,
-                      selection_feedback, tree_nodes, visible_rows)
+from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, REMOVAL_SAVE_FAILED,
+                      REVIEW_SAVE_FAILED, ROUTE_EMPTY, ROUTE_SAVE_FAILED, SELECTION_SAVE_FAILED, UNTITLED,
+                      AddDelta, AddPageModel, LinePreview, LinesModel, NodeModel, PlanModel, Prerequisites,
+                      RemovalModel, ShortcutPreview, removal_confirm_message, route_switch, selection_feedback,
+                      tree_nodes, visible_rows)
 from .model import AddResult, section_count
 
 # What 加入并继续 turns into a message (the enrollment, the round restart and what the outer layer does next).
 ENROLL_ERRORS = (ValueError, KeyError, sqlite3.Error, OSError)
 
 
-def enrollment_failure(error: BaseException, model: AddPageModel | None = None) -> AddResult:
-    """rejected with the error's own text for a refused enrollment, failed for a storage error."""
+def enrollment_failure(error: BaseException, model: AddPageModel | None = None, *,
+                       fallback_message: str = SELECTION_SAVE_FAILED) -> AddResult:
+    """rejected with the error's own text for a refused enrollment/removal, failed for a storage error."""
     if isinstance(error, (ValueError, KeyError)):
         return AddResult("rejected", str(error), model=model)
-    return AddResult("failed", SELECTION_SAVE_FAILED, model=model)
+    return AddResult("failed", fallback_message, model=model)
 
 
 class AddSession:
@@ -55,6 +57,8 @@ class AddSession:
 
     ``selection``: the StudyPathSelection over the shown route's overview;
     ``plan``: the last preview_entries result (None after a failed plan);
+    ``removal_plan``: the last preview_removal result (None when nothing is marked for removal);
+    ``cascade_dependents``: whether removing items also removes enrolled downstream dependents;
     ``saving_route``: True while 创建路线 is writing. No database state is
     held: every operation opens its own read operation.
     """
@@ -63,6 +67,8 @@ class AddSession:
         self.selection = selection
         self.review = review
         self.plan: dict | None = None
+        self.removal_plan: dict | None = None
+        self.cascade_dependents = False
         self.saving_route = False
         self.breadth = False   # the learner's orientation is 广度优先 (read at opening and at each rebase)
         self.behind: str | None = None   # the line behind its share of new content (read with ``breadth``)
@@ -72,6 +78,10 @@ class AddSession:
     def route_id(self) -> str | None:
         """The shown route for the path service (None: the core route)."""
         return self.selection.route_id
+
+    @property
+    def has_pending_removals(self) -> bool:
+        return bool(self.selection.removed_count)
 
     def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
         """The visible rows under ``expanded`` (expanding is display only: no read, no plan)."""
@@ -92,7 +102,19 @@ class AddSession:
 
     def selection_feedback(self) -> dict | None:
         """The selection tree's fragment for the last plan, without display fields; None after a failed plan."""
-        return None if self.plan is None else selection_feedback(self.plan)
+        if self.plan is None:
+            return None
+        base = selection_feedback(self.plan)
+        rem = self.removal_plan
+        if rem and rem.get("direct_count"):
+            return {
+                **base,
+                "removed_count": rem["total_count"],
+                "direct_removed_count": rem["direct_count"],
+                "dependent_removed_count": rem["dependent_count"],
+                "cascade_dependents": bool(rem.get("cascade_dependents")),
+            }
+        return base
 
 
 class AddContentService:
@@ -202,7 +224,14 @@ class AddContentService:
         """清空选择. ``replan`` False: only the selection is emptied and nothing is read (a 清空选择 kept from
         a page that was left; step A pinned that it still empties the selection)."""
         session.selection.clear()
+        session.cascade_dependents = False
+        session.removal_plan = None
         return self._replan(session) if replan else None
+
+    def set_cascade_dependents(self, session: AddSession, enabled: bool) -> AddDelta:
+        """Toggle whether removing enrolled items also removes enrolled downstream dependents."""
+        session.cascade_dependents = bool(enabled)
+        return self._replan(session)
 
     def select_next(self, session: AddSession, count_text: str, line: str | None = None) -> AddDelta:
         """加入勾选: add the route's next ``count_text`` sections to the selection (nothing is enrolled);
@@ -257,27 +286,111 @@ class AddContentService:
                           for eid in plan["prerequisite_entry_ids"] if eid not in shown)
         return Prerequisites(plan["prerequisite_count"], open, tuple(titles))
 
+    def removal_details(self, session: AddSession, *, open: bool = False) -> RemovalModel | None:
+        """Current staged removal summary and, while ``open``, the titles of direct and downstream entries."""
+        rem = session.removal_plan
+        if not rem or not rem.get("direct_count"):
+            return None
+        if not open:
+            return RemovalModel(
+                direct_count=rem["direct_count"],
+                dependent_count=rem["dependent_count"],
+                total_count=rem["total_count"],
+                cascade_dependents=bool(rem.get("cascade_dependents")),
+                open=False,
+            )
+        tree_titles: dict[str, str] = {}
+        for key, value, _ in tree_nodes(session.selection.overview):
+            if key[0] == "entry":
+                tree_titles[key[1]] = value.get("title", UNTITLED)
+        catalogue = getattr(self._paths(), "entries", {}) or {}
+
+        def title_of(eid: str) -> str:
+            if eid in tree_titles:
+                return tree_titles[eid]
+            base = catalogue.get(eid, {}).get("title", UNTITLED)
+            return base + OUTSIDE_ROUTE if session.route_id else base
+
+        direct_titles = tuple(title_of(eid) for eid in rem.get("direct_entry_ids", ()))
+        dep_titles = tuple(title_of(eid) for eid in rem.get("dependent_entry_ids", ()))
+        return RemovalModel(
+            direct_count=rem["direct_count"],
+            dependent_count=rem["dependent_count"],
+            total_count=rem["total_count"],
+            cascade_dependents=bool(rem.get("cascade_dependents")),
+            open=True,
+            titles=direct_titles,
+            dependent_titles=dep_titles,
+        )
+
+    def removal_confirm_message(self, session: AddSession, *, destination: str = "home") -> str | None:
+        """Confirmation dialog body for staged removals, or None when nothing is staged for removal."""
+        details = self.removal_details(session, open=False)
+        if details is None or not details.active:
+            return None
+        return removal_confirm_message(
+            details,
+            selected_count=session.selection.selected_count,
+            destination=destination,
+        )
+
     # ------------------------------------------------------------ writing
+    def apply_removals(self, session: AddSession, *, expanded: Collection[NodeKey],
+                       preview_text: str | None = None, prerequisites_open: bool = False) -> AddResult:
+        """Apply only staged removals (used when confirming removal while returning to main screen)."""
+        shown = dict(expanded=expanded, preview_text=preview_text, prerequisites_open=prerequisites_open)
+        model = self.refresh(session, **shown)
+        removed_ids = list(session.selection.removed_entry_ids)
+        if not removed_ids:
+            return AddResult("ignored", model=model)
+        cascade = session.cascade_dependents
+        try:
+            self._paths().remove_entries(
+                removed_ids,
+                cascade_dependents=cascade,
+                **route_kwargs(session.route_id),
+            )
+            session.selection.clear_removals()
+            session.cascade_dependents = False
+            session.removal_plan = None
+            self._restart()
+        except ENROLL_ERRORS as exc:
+            return enrollment_failure(exc, self.refresh(session, **shown), fallback_message=REMOVAL_SAVE_FAILED)
+        return AddResult("ok", model=self.refresh(session, **shown), removed=True)
+
     def submit(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
                prerequisites_open: bool = False) -> AddResult:
-        """加入并继续: rebase, then enroll what is still new, then restart the main round (the caller continues).
+        """加入并继续 / 确认移出 / 保存变更并继续: rebase, remove unchecked enrolled items, enroll new items, restart.
 
-        ignored when the rebase leaves nothing to add; rejected or failed when
-        the enrollment or the restart raises, with the page rebased again.
-        ``model`` is always the page to draw; it was read before anything was
-        written, the prerequisite titles included.
+        ignored when the rebase leaves nothing to add or remove; rejected or failed when
+        the write or restart raises, with the page rebased again.
         """
         shown = dict(expanded=expanded, preview_text=preview_text, prerequisites_open=prerequisites_open)
         model = self.refresh(session, **shown)
-        if not model.plan.can_submit:
+        removed_ids = list(session.selection.removed_entry_ids)
+        selected_ids = list(session.selection.selected_entry_ids)
+        if not removed_ids and not model.plan.can_submit:
             return AddResult("ignored", model=model)
+        route = route_kwargs(session.route_id)
+        cascade = session.cascade_dependents
+        did_remove = False
+        did_add = False
         try:
-            self._paths().add_entries(session.selection.selected_entry_ids, start_learning=True,
-                                      **route_kwargs(session.route_id))
+            if removed_ids:
+                self._paths().remove_entries(removed_ids, cascade_dependents=cascade, **route)
+                session.selection.clear_removals()
+                session.cascade_dependents = False
+                session.removal_plan = None
+                did_remove = True
+            if selected_ids:
+                self._paths().add_entries(selected_ids, start_learning=True, **route)
+                did_add = True
             self._restart()
         except ENROLL_ERRORS as exc:
-            return enrollment_failure(exc, self.refresh(session, **shown))
-        return AddResult("ok", model=model)
+            fallback = REMOVAL_SAVE_FAILED if (removed_ids and not did_remove) else SELECTION_SAVE_FAILED
+            return enrollment_failure(exc, self.refresh(session, **shown), fallback_message=fallback)
+        out_model = self.refresh(session, **shown) if did_remove and not did_add else model
+        return AddResult("ok", model=out_model, added=did_add, removed=did_remove)
 
     def save_route(self, session: AddSession, title: str) -> AddResult:
         """创建路线: save the selection as a personal route (nothing is enrolled); ok carries its route_id."""
@@ -311,11 +424,13 @@ class AddContentService:
         selection = session.selection
         route = route_kwargs(session.route_id)
         can_save_route = bool(selection.selected_entry_ids)
+        removal_model = self._preview_removal(session, read, route)
         try:
             plan = read.preview_entries(selection.selected_entry_ids, **route)
         except (ValueError, KeyError) as exc:
             session.plan = None
-            return PlanModel.failed(str(exc), selection.selected_entry_ids, can_save_route=can_save_route)
+            return PlanModel.failed(str(exc), selection.selected_entry_ids,
+                                    can_save_route=can_save_route, removal=removal_model)
         session.plan = plan
         # Design 10 D4: where the closure's items sit (one progress, different routes).
         routes_line = closure_text(read.service, plan) if route else None
@@ -325,7 +440,39 @@ class AddContentService:
             self._workload, plan, overview=read.overview() if route else selection.overview, read=read)
         return PlanModel.planned(plan, workload, admission_workload.admission_text(workload),
                                  routes_line=routes_line, can_save_route=can_save_route,
-                                 lines=self._lines(session, plan, getattr(read, "service", None)))
+                                 lines=self._lines(session, plan, getattr(read, "service", None)),
+                                 removal=removal_model)
+
+    def _preview_removal(self, session: AddSession, read, route: dict) -> RemovalModel | None:
+        removed_ids = session.selection.removed_entry_ids
+        if not removed_ids:
+            session.removal_plan = None
+            return None
+        preview_fn = getattr(read, "preview_removal", None)
+        if not callable(preview_fn):
+            preview_fn = getattr(self._paths(), "preview_removal", None)
+        if callable(preview_fn):
+            rem = preview_fn(removed_ids, cascade_dependents=session.cascade_dependents, **route)
+        else:
+            rem = {
+                "direct_entry_ids": list(removed_ids),
+                "dependent_entry_ids": [],
+                "entry_ids": list(removed_ids),
+                "direct_count": len(removed_ids),
+                "dependent_count": 0,
+                "total_count": len(removed_ids),
+                "cascade_dependents": bool(session.cascade_dependents),
+            }
+        session.removal_plan = rem
+        if not rem.get("direct_count"):
+            return None
+        return RemovalModel(
+            direct_count=rem["direct_count"],
+            dependent_count=rem["dependent_count"],
+            total_count=rem["total_count"],
+            cascade_dependents=bool(rem.get("cascade_dependents")),
+            open=False,
+        )
 
     def _lines(self, session: AddSession, plan, service) -> LinesModel:
         """The two lines of the shown route: the selection and its prerequisites count as known."""
@@ -395,6 +542,9 @@ class AddOperations:
     def clear(self, *, replan: bool = True) -> AddDelta | None:
         return self._service.clear(self.session, replan=replan)
 
+    def set_cascade_dependents(self, enabled: bool) -> AddDelta:
+        return self._service.set_cascade_dependents(self.session, enabled)
+
     def select_next(self, count_text: str, line: str | None = None) -> AddDelta:
         return self._service.select_next(self.session, count_text, line)
 
@@ -410,6 +560,15 @@ class AddOperations:
     def prerequisites(self, *, open: bool) -> Prerequisites | None:
         return self._service.prerequisites(self.session, open=open)
 
+    def removal_details(self, *, open: bool = False) -> RemovalModel | None:
+        return self._service.removal_details(self.session, open=open)
+
+    def has_pending_removals(self) -> bool:
+        return self.session.has_pending_removals
+
+    def removal_confirm_message(self, *, destination: str = "home") -> str | None:
+        return self._service.removal_confirm_message(self.session, destination=destination)
+
     def selection_feedback(self) -> dict | None:
         return self.session.selection_feedback()
 
@@ -422,6 +581,11 @@ class AddOperations:
         return self._service.replan(self.session, prerequisites_open=prerequisites_open)
 
     # ------------------------------------------------------------ the outer layer's
+    def apply_removals(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,
+                       prerequisites_open: bool = False) -> AddResult:
+        return self._service.apply_removals(self.session, expanded=expanded, preview_text=preview_text,
+                                            prerequisites_open=prerequisites_open)
+
     def submit(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,
                prerequisites_open: bool = False) -> AddResult:
         return self._service.submit(self.session, expanded=expanded, preview_text=preview_text,

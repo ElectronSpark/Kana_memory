@@ -14,6 +14,7 @@ from hashlib import sha256
 import json
 from importlib.metadata import distribution
 from pathlib import Path
+import re
 import sqlite3
 import sys
 
@@ -109,6 +110,84 @@ def _node_reading(node):
     return reading
 
 
+_POLYPHONE_NUMERAL_BEFORE = re.compile(r"[〇一二三四五六七八九十百何0-9０-９]$")
+_POLYPHONE_NAN_AFTER = re.compile(
+    r"^(?:でも|だ|です|でした|でしょう|では|の|と言|という|て|な(?:ん|の|ら)|ら"
+    r"|[かヶヵカ箇](?:月|国|所|年)|[十百千万]|人(?!気)|と(?:書|い[いうえっ]|か|して|も))"
+)
+_POLYPHONE_KAYOU_BEFORE = re.compile(
+    r"(?:小学校|中学校|高校|学校|会社|大学|病院|塾|教室|本屋|ジム|図書館|プール|店|道場|職場|保育園|幼稚園|習い事)(?:へ|に)$"
+)
+_POLYPHONE_DRAWING_KEEP_EGAKU = re.compile(r"小説|記録映画|映画は|輪を描|軌道を描|スパイラルを描")
+_POLYPHONE_DRAWING_KAKU_CONTEXT = re.compile(
+    r"絵を|人物画|描き込|スケッチブック|紙に|ノートに|地図に|円を|簡単な図|構造式|グラフを|パンを|模様|核の形|アークとして|虎を描|スカイライン|昔に描いてる|（\u3000）を描"
+)
+
+
+def fix_contextual_polyphones(text, segments, dictionary=None):
+    """Fix systematic Open JTalk / course-reading polyphone misreads without hand-listing hundreds of overrides:
+    - non-numeral 時 (not 時間, not bare 時) read as じ -> とき;
+    - 何 read as なに before unambiguous なん contexts (何でも/何の/何て/何とか/何と言/何人);
+    - physical drawing 描[いきくけ] read as えが... -> か... (literary/trajectory 描く stays えがく);
+    - place + へ/に + 通[っい] read as とお... -> かよ....
+
+    Shared by build_sentence_annotations.Annotator and tools/annotate_readings.py (--tsv preview).
+    """
+    has_accent = dictionary is not None
+    dict_map = dictionary or {}
+    out = []
+    for seg in segments:
+        item = dict(seg)
+        start, end = item["start"], item["end"]
+        surf, read = item.get("surface", ""), item.get("reading") or ""
+        before, after = text[:start], text[end:]
+        if (surf == "時" and read == "じ" and text != "時"
+                and not _POLYPHONE_NUMERAL_BEFORE.search(before) and not after.startswith("間")):
+            item["reading"] = "とき"
+            if has_accent or "accent_reading" in item:
+                acc = dict_map.get(("時", "とき"), [])
+                item["accent_reading"] = "とき"
+                if item.get("accent_number") is not None:
+                    item["accent_number"] = acc[0] if acc else None
+                    item["accent_source_id"] = "kanjium-pitch-accent" if acc else None
+                    item["accent_alternatives"] = list(acc)
+        elif surf == "何" and read == "なに" and _POLYPHONE_NAN_AFTER.match(after):
+            item["reading"] = "なん"
+            if has_accent or "accent_reading" in item:
+                acc = dict_map.get(("何", "なん"), [])
+                item["accent_reading"] = "なん"
+                item["accent_number"] = acc[0] if acc else None
+                item["accent_source_id"] = "kanjium-pitch-accent" if acc else None
+                item["accent_alternatives"] = list(acc)
+        elif (surf.startswith("描") and read.startswith("えが") and len(surf) > 1 and surf[1] in "いきくけ"
+                and not _POLYPHONE_DRAWING_KEEP_EGAKU.search(text)
+                and (_POLYPHONE_DRAWING_KAKU_CONTEXT.search(text) or ("絵" in text and "描" in surf))):
+            new_read = "か" + read[2:]
+            item["reading"] = new_read
+            if has_accent or "accent_reading" in item:
+                item["accent_reading"] = new_read
+                if surf == "描く":
+                    acc = dict_map.get(("描く", "かく"), [])
+                    item["accent_number"] = acc[0] if acc else None
+                    item["accent_source_id"] = "kanjium-pitch-accent" if acc else None
+                    item["accent_alternatives"] = list(acc)
+                else:
+                    item["accent_number"] = None
+                    item["accent_source_id"] = None
+                    item["accent_alternatives"] = []
+        elif (surf.startswith("通") and read.startswith("とお") and len(surf) > 1 and surf[1] in "っい"
+                and _POLYPHONE_KAYOU_BEFORE.search(before)):
+            new_read = "かよ" + read[2:]
+            item["reading"] = new_read
+            if has_accent or "accent_reading" in item:
+                item["accent_reading"] = new_read
+                item["accent_number"] = None
+                item["accent_source_id"] = None
+                item["accent_alternatives"] = []
+        out.append(item)
+    return out
+
+
 class Annotator:
     def __init__(self, dictionary, analyzer=None, lexical_analyzer=None):
         self.dictionary = dictionary
@@ -199,6 +278,7 @@ class Annotator:
                     "unknown_token": any(n.get("is_unknown") for n in group)}
             segments.append(item)
         segments = self._reconcile_lexical_readings(text, segments, lexical)
+        segments = self._fix_contextual_polyphones(text, segments)
         record = {"version": VERSION, "text": text, "segments": segments, "status": "precomputed"}
         result = _validated(text, record)
         if result is None:
@@ -249,6 +329,10 @@ class Annotator:
                     continue
             result.append(item)
         return result
+
+    def _fix_contextual_polyphones(self, text, segments):
+        """Delegate to shared fix_contextual_polyphones with this Annotator's Kanjium dictionary."""
+        return fix_contextual_polyphones(text, segments, dictionary=self.dictionary)
 
 
 def fallback_entries(dictionary):

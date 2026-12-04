@@ -535,20 +535,90 @@ class StudyPathUIMixin:
 
         create_task_awake(self.loop, read())
 
-    def _submit_study_selection(self, shown):
-        """加入并继续 (``shown``: the page's display state); shared adding guard prevents re-entry."""
+    def _has_pending_study_removals(self) -> bool:
+        """Whether the active study_path showing has enrolled entries unchecked for removal."""
+        if getattr(self, "page", None) != "study_path":
+            return False
+        showing = _adm_rt.peek_showing(self)
+        if showing is None:
+            return False
+        checker = getattr(showing.operations, "has_pending_removals", None)
+        return bool(callable(checker) and checker())
+
+    def _confirm_study_path_removals(self, *, destination: str, on_confirmed) -> None:
+        """Ask the learner to confirm clearing records for unchecked enrolled items."""
+        showing = _adm_rt.peek_showing(self)
+        if showing is None:
+            on_confirmed()
+            return
+        msg_fn = getattr(showing.operations, "removal_confirm_message", None)
+        message = msg_fn(destination=destination) if callable(msg_fn) else None
+        if not message:
+            on_confirmed()
+            return
+        from . import ui_components as _u
+
+        _view_rt.request_removal_confirm(
+            self,
+            dialog_builder=lambda: _u.toga.ConfirmDialog(add_text.REMOVAL_CONFIRM_TITLE, message),
+            on_confirmed=on_confirmed,
+        )
+
+    def _apply_study_path_removals_and_leave(self, *, destination: str, proceed) -> bool:
+        """Intercept leaving study_path when enrolled items are unchecked; confirm, purge, then leave."""
+        if not StudyPathUIMixin._has_pending_study_removals(self):
+            return False
+        if _view_rt.is_confirming_leave(self):
+            return True
+        showing = _adm_rt.peek_showing(self)
+
+        def on_confirmed():
+            if _view_rt.is_adding(self):
+                return
+            if self.page != "study_path" or _adm_rt.peek_showing(self) is not showing:
+                return
+            _view_rt.set_adding(self, True)
+            try:
+                result = showing.operations.apply_removals(**showing.page.shown())
+                if result.message:
+                    self.alert(result.message)
+                if result.model is not None:
+                    showing.page.redraw(result.model)
+                    shown = showing.operations.session.route_id or CORE_ROUTE_ID
+                    self._refresh_study_path_header(shown, plan=result.model.plan)
+                if not result.ok and result.outcome != "ignored":
+                    return
+                if getattr(self, "_guide_skipped_ids", None):
+                    self._guide_skipped_ids.clear()
+            finally:
+                _view_rt.set_adding(self, False)
+            proceed()
+
+        StudyPathUIMixin._confirm_study_path_removals(self, destination=destination, on_confirmed=on_confirmed)
+        return True
+
+    def _execute_study_selection_submit(self, showing, shown):
+        """Commit staged removals and/or additions for the active study_path showing."""
         if _view_rt.is_adding(self):
+            return
+        if self.page != "study_path" or _adm_rt.peek_showing(self) is not showing:
             return
         from .admission.service import ENROLL_ERRORS, enrollment_failure
 
         _view_rt.set_adding(self, True)
         try:
-            showing = _adm_rt.peek_showing(self)
             result = showing.operations.submit(**shown)
             if result.message:
                 self.alert(result.message)
-            showing.page.redraw(result.model)
+            if result.model is not None:
+                showing.page.redraw(result.model)
             if result.ok:
+                if result.removed and getattr(self, "_guide_skipped_ids", None):
+                    self._guide_skipped_ids.clear()
+                if result.removed and not result.added:
+                    route_id = showing.operations.session.route_id or CORE_ROUTE_ID
+                    self._refresh_study_path_header(route_id, plan=result.model.plan if result.model else None)
+                    return
                 try:
                     self.continue_study_path()
                 except ENROLL_ERRORS as exc:
@@ -556,6 +626,23 @@ class StudyPathUIMixin:
                     self._rebase_study_selection()
         finally:
             _view_rt.set_adding(self, False)
+
+    def _submit_study_selection(self, shown):
+        """加入并继续 / 确认移出 / 保存变更并继续 (``shown``: the page's display state)."""
+        if _view_rt.is_adding(self):
+            return
+        showing = _adm_rt.peek_showing(self)
+        if showing is None:
+            return
+        checker = getattr(showing.operations, "has_pending_removals", None)
+        if callable(checker) and checker():
+            StudyPathUIMixin._confirm_study_path_removals(
+                self,
+                destination="apply",
+                on_confirmed=lambda: StudyPathUIMixin._execute_study_selection_submit(self, showing, shown),
+            )
+            return
+        StudyPathUIMixin._execute_study_selection_submit(self, showing, shown)
 
     def _save_study_route(self, title):
         """创建路线: the personal route from the selection, then its route page."""

@@ -6,6 +6,13 @@ it writes CANDIDATES into --out and never into the app's resources: the content 
   python -X utf8 tools/annotate_readings.py --out <folder> [--analyser-python <python with pyopenjtalk-plus>]
          [--kinds sentences,cards,explanations] [--agreement] [--overrides FILE] [--markers FILE] [--limit N]
 
+  python -X utf8 tools/annotate_readings.py --tsv <input.tsv|-> [--out <preview.tsv|->]
+         --analyser-python <python with pyopenjtalk-plus> [--text-column COL] [--id-column COL]
+         [--answer-column COL] [--exact-overrides FILE] [--no-exact-overrides] [--overrides FILE] [--markers FILE]
+         (read-only sentence reading preview: runs analyser + overrides + homographs + course lessons + contextual
+         polyphone fixes + EXACT_OVERRIDES/EXACT_EXCLUSIONS and outputs TSV with final furigana, segments, heteronyms,
+         unresolved runs and flags; never touches resources/)
+
 Targets
   sentences  each exact text of tools/sentence_annotation_corpus.py (example sentences and the Japanese of question
              prompts) that has kanji and no row in the sentence annotations (--annotations, default: the app's own
@@ -449,7 +456,17 @@ def decide(knowledge, tokens, index, start, text):
             continue
         if len(readings) == 1:  # several readings of one written form: the analyser chooses (and is reviewed)
             derived = inflected_reading(token.surface, form, next(iter(readings)))
-            if derived is not None:
+            dict_readings = knowledge.dictionary.get(form, ())
+            # When the dictionary attests multiple readings for this written form (e.g. 時: じ vs とき, where only
+            # counter じ is a word lesson and とき is a grammar lesson) and the contextual analyser already chose a
+            # different valid dictionary reading, keep the contextual reading instead of blindly forcing the single
+            # word-lesson reading.
+            analyser_valid_other = (
+                bool(token.reading) and token.reading != derived and len(dict_readings) > 1
+                and (token.reading in dict_readings
+                     or any(inflected_reading(token.surface, form, dr) == token.reading for dr in dict_readings))
+            )
+            if derived is not None and not analyser_valid_other:
                 return derived, "course"
         break
     return token.reading, "analyser"
@@ -1264,7 +1281,7 @@ def card_targets(items):
 
 
 def annotate(analyser, knowledge, *, sentences=(), cards=(), have_sentences=(), have_cards=None, explanations=(),
-             landing=True, answers=None, course_words=None):
+             landing=True, answers=None, course_words=None, exact_overrides=None, exact_exclusions=None):
     """The candidates for ``sentences`` ([(text, source label)]), ``cards`` ([(content id, field, quote)]) and
     ``explanations`` (explanation_targets: [{line, question_ids, ...}]; each line a sentence text, label
     "explanation_line").
@@ -1344,9 +1361,14 @@ def annotate(analyser, knowledge, *, sentences=(), cards=(), have_sentences=(), 
             else:
                 review[problem["flag"]].append({**where, **problem})
 
+    exact_overrides = exact_overrides or {}
+    exact_exclusions = exact_exclusions or {}
     for text, label in sorted(todo_sentences.items()):
         spans, problems = text_spans(text, analysed, knowledge, blanks=True, fills=answers.get(text),
                                      landing=landing)
+        spans, _excluded = _postprocess_sentence_spans(
+            text, spans, exact_overrides.get(text, ()), exact_exclusions.get(text, ()),
+        )
         note("sentence", {"kind": "sentence", "text": text, "source": label}, spans, problems)
         totals["sentence texts"] += 1
         if spans:
@@ -1598,9 +1620,339 @@ def write_boundary_backfill(out, result):
     return summary
 
 
+# ----------------------------------------------------------------------------- --tsv read-only reading preview
+
+PREVIEW_TEXT_COLUMNS = ("text", "sentence", "ja", "prompt", "japanese", "line", "quote")
+PREVIEW_ID_COLUMNS = ("id", "key", "row_id")
+PREVIEW_HEADER = "id\ttext\tfurigana\tsegments\theteronyms\tunresolved\tflags\n"
+# Exclude ゕ/ゖ/ヵ/ヶ (kanji-abbreviation counter glyphs read か/が, e.g. ヶ月 -> かげつ).
+_LEADING_KANA = re.compile(r"^[ぁ-ゔァ-ヴー]+")
+_TRAILING_KANA = re.compile(r"[ぁ-ゔァ-ヴー]+$")
+_COUNTER_KE_ABBREV = re.compile(r"[ヶヵ]|^ケ(?=[㐀-䶿一-鿿豈-﫿])")
+_HAS_DIGIT = re.compile(r"[0-9０-９]")
+
+
+def _resolve_column(header, spec, defaults=()):
+    """Column index in ``header`` for explicit ``spec`` (name or 0-based int) or first matching default, else None."""
+    if spec is not None:
+        if isinstance(spec, int):
+            return spec
+        raw = str(spec).strip()
+        if raw in header:
+            return header.index(raw)
+        if raw.isdigit():
+            return int(raw)
+        raise ValueError(f"Column {spec!r} not found in TSV header {header!r}")
+    for name in defaults:
+        if name in header:
+            return header.index(name)
+    return None
+
+
+def read_preview_rows(lines, *, text_column=None, id_column=None, answer_column=None):
+    """Parse a plain line-by-line sentence list or TSV (headered or headerless) into
+    [{"id": str, "text": str, "answer": str | None}]. Blank lines are skipped."""
+    raw_lines = [line.rstrip("\r\n") for line in lines]
+    if raw_lines:
+        raw_lines[0] = raw_lines[0].lstrip("\ufeff")
+    non_empty = [line for line in raw_lines if line.strip()]
+    if not non_empty:
+        return []
+    first_cells = non_empty[0].split("\t")
+    has_tabs = any("\t" in line for line in non_empty)
+    has_header = False
+    if has_tabs:
+        if any(cell in PREVIEW_TEXT_COLUMNS for cell in first_cells):
+            has_header = True
+        elif isinstance(text_column, str) and not text_column.strip().isdigit() and text_column.strip() in first_cells:
+            has_header = True
+    elif isinstance(text_column, str) and not text_column.strip().isdigit() and first_cells[0] == text_column.strip():
+        has_header = True
+    elif first_cells[0] in PREVIEW_TEXT_COLUMNS and len(non_empty) > 1:
+        has_header = True
+
+    if has_header:
+        header = first_cells
+        text_idx = _resolve_column(header, text_column, PREVIEW_TEXT_COLUMNS)
+        if text_idx is None:
+            raise ValueError(f"Could not find a text column in header {header!r}; pass --text-column")
+        id_idx = _resolve_column(header, id_column, PREVIEW_ID_COLUMNS)
+        ans_idx = _resolve_column(header, answer_column) if answer_column is not None else None
+        data_lines = non_empty[1:]
+    else:
+        text_idx = int(text_column) if text_column is not None and str(text_column).strip().isdigit() else 0
+        if text_column is not None and not str(text_column).strip().isdigit():
+            raise ValueError(f"Named --text-column {text_column!r} requires a header row")
+        id_idx = int(id_column) if id_column is not None and str(id_column).strip().isdigit() else None
+        if id_column is not None and id_idx is None:
+            raise ValueError(f"Named --id-column {id_column!r} requires a header row")
+        ans_idx = int(answer_column) if answer_column is not None and str(answer_column).strip().isdigit() else None
+        if answer_column is not None and ans_idx is None:
+            raise ValueError(f"Named --answer-column {answer_column!r} requires a header row")
+        data_lines = non_empty
+
+    rows = []
+    for row_num, line in enumerate(data_lines, 1):
+        cells = line.split("\t") if has_tabs else [line]
+        text = cells[text_idx] if text_idx < len(cells) else ""
+        if not text.strip():
+            continue
+        if "\\n" in text:
+            text = text.replace("\\n", "\n")
+        row_id = cells[id_idx].strip() if id_idx is not None and id_idx < len(cells) and cells[id_idx].strip() else str(row_num)
+        answer = cells[ans_idx].strip() if ans_idx is not None and ans_idx < len(cells) and cells[ans_idx].strip() else None
+        rows.append({"id": row_id, "text": text, "answer": answer})
+    return rows
+
+
+def tail_kana_mismatch(surface, reading):
+    """Independent check: for a kanji-bearing surface with leading/trailing kana (e.g. 終わり, 描きます, お父さん),
+    the reading must match those kana edges (catches dropped okurigana such as 終わり -> おわ).
+    Counter abbreviation glyphs ヶ/ヵ (and leading ケ before kanji, as in ケ月/ケ所) are treated as kanji, not kana."""
+    if not surface or not reading or not KANJI.search(surface):
+        return False
+    norm_reading = hiragana(reading)
+    tail = _TRAILING_KANA.search(surface)
+    if tail and not norm_reading.endswith(hiragana(tail.group())):
+        return True
+    if not _COUNTER_KE_ABBREV.match(surface):
+        head = _LEADING_KANA.match(surface)
+        if head and not norm_reading.startswith(hiragana(head.group())):
+            return True
+    return False
+
+
+def render_furigana(text, spans):
+    """Render ``text`` with inline ``漢字（かな）`` furigana, keeping okurigana outside parentheses when aligned."""
+    if not spans:
+        return text
+    ordered = sorted(spans, key=lambda s: (s["start"], s["end"]))
+    out, cursor = [], 0
+    for span in ordered:
+        start, end = span["start"], span["end"]
+        surface, reading = span.get("surface", ""), span.get("reading") or ""
+        if start < cursor or end > len(text) or not reading:
+            continue
+        if start > cursor:
+            out.append(text[cursor:start])
+        parts = None if (_HAS_DIGIT.search(surface) or span.get("unit") == "numeral") else kanji_parts(surface, reading)
+        if parts:
+            pos = 0
+            for p_start, p_end, p_read in parts:
+                if p_start > pos:
+                    out.append(surface[pos:p_start])
+                out.append(f"{surface[p_start:p_end]}（{p_read}）")
+                pos = p_end
+            if pos < len(surface):
+                out.append(surface[pos:])
+        else:
+            out.append(f"{surface}（{reading}）")
+        cursor = end
+    if cursor < len(text):
+        out.append(text[cursor:])
+    return "".join(out)
+
+
+def _apply_exact_overrides_preview(text, spans, overrides=(), exclusions=()):
+    """Apply EXACT_OVERRIDES and EXACT_EXCLUSIONS to preview spans; returns (spans, excluded_char_indexes)."""
+    current = [dict(s) for s in spans]
+    excluded = set()
+    for entry in overrides or ():
+        start, end = entry["start"], entry["end"]
+        surface = entry.get("surface", "")
+        if text[start:end] != surface:
+            continue
+        current = [s for s in current if s["end"] <= start or s["start"] >= end]
+        reading = entry.get("reading")
+        if isinstance(reading, str) and reading:
+            current.append({
+                "start": start, "end": end, "surface": surface, "reading": hiragana(reading),
+                "source": "exact_override", "lemma": surface, "word": None,
+                "heteronym": False, "known_readings": [],
+            })
+        else:
+            excluded.update(range(start, end))
+    for entry in exclusions or ():
+        start, end = entry["start"], entry["end"]
+        current = [s for s in current if s["end"] <= start or s["start"] >= end]
+        excluded.update(range(start, end))
+    current.sort(key=lambda s: s["start"])
+    return current, excluded
+
+
+def _postprocess_sentence_spans(text, spans, overrides=(), exclusions=()):
+    """Shared sentence post-processing for BOTH candidate mode (annotate) and --tsv preview:
+    1) build_sentence_annotations.fix_contextual_polyphones (時->とき, 何->なん, physical 描く->かく, 通う->かよう);
+    2) EXACT_OVERRIDES / EXACT_EXCLUSIONS (reading: null drops the span and excludes its characters).
+    Returns (spans, excluded_char_indexes)."""
+    from build_sentence_annotations import fix_contextual_polyphones
+
+    before_readings = [(s["start"], s["end"], s["reading"]) for s in spans]
+    updated = fix_contextual_polyphones(text, spans, dictionary=None)
+    for span, (_, _, old_reading) in zip(updated, before_readings):
+        if span["reading"] != old_reading:
+            span["source"] = "polyphone_fix"
+            span["heteronym"] = False
+    return _apply_exact_overrides_preview(text, updated, overrides, exclusions)
+
+
+def preview_sentences(analyser, knowledge, rows, *, exact_overrides=None, exact_exclusions=None, landing=True):
+    """Read-only preview of final readings for ``rows`` ([{"id", "text", "answer"}]).
+
+    Runs the complete pipeline without skipping existing annotations or touching resources:
+    analyser + question_reading_overrides + homograph_by_context + course word lessons +
+    build_sentence_annotations.fix_contextual_polyphones + EXACT_OVERRIDES/EXACT_EXCLUSIONS +
+    independent tail-kana/alignment/unresolved checks.
+    """
+    exact_overrides = exact_overrides or {}
+    exact_exclusions = exact_exclusions or {}
+    fills_by_index = {}
+    texts_to_analyse = set()
+    for idx, row in enumerate(rows):
+        text = row["text"]
+        if not KANJI.search(text):
+            continue
+        for _, piece in pieces(text):
+            texts_to_analyse.add(piece)
+        answer = row.get("answer")
+        if landing and answer:
+            blanks = [m.span() for m in BLANK.finditer(text)]
+            if len(blanks) == 1:
+                fills = [(blanks[0][0], blanks[0][1], answer)]
+                filled = filled_text(text, fills)
+                if filled is not None:
+                    fills_by_index[idx] = fills
+                    for _, piece in pieces(filled[0]):
+                        texts_to_analyse.add(piece)
+    analysed, engine = analyser.tokenise(sorted(texts_to_analyse)) if texts_to_analyse else ({}, "")
+
+    totals = Counter()
+    out_rows = []
+    for idx, row in enumerate(rows):
+        text = row["text"]
+        totals["rows"] += 1
+        if not KANJI.search(text):
+            out_rows.append({
+                "id": row["id"], "text": text, "furigana": text,
+                "segments": [], "heteronyms": [], "unresolved": [], "flags": [],
+            })
+            continue
+        spans, problems = text_spans(text, analysed, knowledge, blanks=True,
+                                     fills=fills_by_index.get(idx), landing=landing)
+        spans, excluded_chars = _postprocess_sentence_spans(
+            text, spans, exact_overrides.get(text, ()), exact_exclusions.get(text, ()),
+        )
+        covered = {i for s in spans for i in range(s["start"], s["end"])} | excluded_chars
+        unresolved = [m.group() for m in sentence_format.KANJI_RUN.finditer(text)
+                      if any(i not in covered for i in range(m.start(), m.end()))]
+        flags = set()
+        heteronyms = []
+        for span in spans:
+            totals[f"spans by {span['source']}"] += 1
+            if span.get("heteronym"):
+                flags.add("heteronym")
+                alts = "/".join(span.get("known_readings") or ())
+                label = f"{span['surface']}={span['reading']}" + (f"({alts})" if alts else "")
+                heteronyms.append(label)
+            if tail_kana_mismatch(span["surface"], span["reading"]):
+                flags.add("tail_kana_mismatch")
+            elif (KANJI.search(span["surface"]) and not _HAS_DIGIT.search(span["surface"])
+                  and not _COUNTER_KE_ABBREV.search(span["surface"])
+                  and span.get("unit") != "numeral"
+                  and kanji_parts(span["surface"], span["reading"]) is None):
+                flags.add("alignment")
+        if unresolved:
+            flags.add("unresolved")
+        for problem in problems:
+            flag = problem.get("flag")
+            if flag and flag != "normalised":
+                flags.add(flag)
+        sorted_flags = sorted(flags)
+        for flag in sorted_flags:
+            totals[f"rows flagged {flag}"] += 1
+        compact_segments = [
+            {
+                "start": s["start"], "end": s["end"], "surface": s["surface"],
+                "reading": s["reading"], "source": s["source"], "heteronym": bool(s.get("heteronym")),
+            }
+            for s in spans
+        ]
+        out_rows.append({
+            "id": row["id"],
+            "text": text,
+            "furigana": render_furigana(text, spans),
+            "segments": compact_segments,
+            "heteronyms": heteronyms,
+            "unresolved": unresolved,
+            "flags": sorted_flags,
+        })
+    return {"rows": out_rows, "engine": engine, "totals": totals}
+
+
+def _tsv_cell(value):
+    return str(value).replace("\t", " ").replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+
+
+def format_preview_tsv(rows):
+    """Format preview_sentences()['rows'] as UTF-8 LF TSV."""
+    lines = [PREVIEW_HEADER]
+    for row in rows:
+        seg_json = json.dumps(row["segments"], ensure_ascii=False, separators=(",", ":"))
+        lines.append("\t".join((
+            _tsv_cell(row["id"]),
+            _tsv_cell(row["text"]),
+            _tsv_cell(row["furigana"]),
+            seg_json,
+            _tsv_cell(";".join(row["heteronyms"])),
+            _tsv_cell(",".join(row["unresolved"])),
+            _tsv_cell(",".join(row["flags"])),
+        )) + "\n")
+    return "".join(lines)
+
+
+def load_exact_overrides(extra_path=None, *, include_installed=True):
+    """Load (EXACT_OVERRIDES, EXACT_EXCLUSIONS) from sentence_annotation_overrides plus optional JSON overlay."""
+    overrides = defaultdict(list)
+    exclusions = defaultdict(list)
+    if include_installed:
+        try:
+            import sentence_annotation_overrides as sao
+        except ImportError:
+            sao = None
+        if sao is not None:
+            for text, entries in (sao.EXACT_OVERRIDES or {}).items():
+                overrides[text].extend(entries)
+            for text, entries in (sao.EXACT_EXCLUSIONS or {}).items():
+                exclusions[text].extend(entries)
+    if extra_path is not None:
+        raw = json.loads(Path(extra_path).read_text("utf-8"))
+        if isinstance(raw, dict) and ("EXACT_OVERRIDES" in raw or "EXACT_EXCLUSIONS" in raw):
+            for text, entries in (raw.get("EXACT_OVERRIDES") or {}).items():
+                overrides[text].extend(entries)
+            for text, entries in (raw.get("EXACT_EXCLUSIONS") or {}).items():
+                exclusions[text].extend(entries)
+        elif isinstance(raw, dict):
+            for text, entries in raw.items():
+                if isinstance(entries, list):
+                    overrides[text].extend(entries)
+        else:
+            raise ValueError(f"--exact-overrides must be a JSON object: {extra_path}")
+    return dict(overrides), dict(exclusions)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, required=True, help="folder for the candidates (outside the resources)")
+    parser.add_argument("--out", type=Path,
+                        help="output folder (candidate mode) or output TSV path / '-' for stdout (--tsv mode)")
+    parser.add_argument("--tsv", type=str,
+                        help="read-only preview mode: input TSV or plain line-by-line text file ('-' for stdin)")
+    parser.add_argument("--text-column", help="--tsv mode: column name or 0-based index holding Japanese text")
+    parser.add_argument("--id-column", help="--tsv mode: column name or 0-based index holding row id")
+    parser.add_argument("--answer-column", help="--tsv mode: optional column name or 0-based index for blank fill")
+    parser.add_argument("--exact-overrides", type=Path,
+                        help="--tsv mode: extra EXACT_OVERRIDES JSON layered on top of installed overrides")
+    parser.add_argument("--no-exact-overrides", action="store_true",
+                        help="--tsv mode: skip installed sentence_annotation_overrides")
     parser.add_argument("--analyser-python", type=Path, default=os.environ.get("KANAMEMORY_ANALYSER_PYTHON"),
                         help="interpreter with pyopenjtalk-plus (default: KANAMEMORY_ANALYSER_PYTHON)")
     parser.add_argument("--kinds", default="sentences,cards",
@@ -1618,8 +1970,10 @@ def main(argv=None):
                              "blank, single-kanji card quotations, non-Japanese runs); development: the readings "
                              "of 2026-11-25")
     args = parser.parse_args(argv)
+    if args.tsv is None and args.out is None:
+        parser.error("--out is required unless --tsv is given")
     kinds = {kind.strip() for kind in args.kinds.split(",") if kind.strip()}
-    if not args.backfill_boundaries and (not kinds or kinds - {"sentences", "cards", "explanations"}):
+    if args.tsv is None and not args.backfill_boundaries and (not kinds or kinds - {"sentences", "cards", "explanations"}):
         parser.error("--kinds takes sentences, cards and/or explanations")
     if args.analyser_python is None:
         print("No analyser: pass --analyser-python <interpreter with pyopenjtalk-plus> "
@@ -1628,8 +1982,42 @@ def main(argv=None):
     from kanamemory.content_pack import QUESTION_READINGS, lexicon_path, load_namespace, side_file_path
     from kanamemory.learning_content import learning_items
     resources = (ROOT / "app" / "src" / "kanamemory" / "resources").resolve()
-    if args.out.resolve().is_relative_to(resources):
+    if args.out is not None and str(args.out) != "-" and args.out.resolve().is_relative_to(resources):
         parser.error("--out must be outside the app's resources")
+    if args.tsv is not None:
+        raw_lines = (sys.stdin.read().splitlines() if args.tsv == "-"
+                     else Path(args.tsv).read_text("utf-8").splitlines())
+        try:
+            rows = read_preview_rows(raw_lines, text_column=args.text_column,
+                                     id_column=args.id_column, answer_column=args.answer_column)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.limit:
+            rows = rows[:args.limit]
+        from kanamemory.question_readings import course_words
+        items = learning_items()
+        knowledge = CourseKnowledge.from_items(items, overrides=load_overrides(args.overrides),
+                                               homographs=load_homographs(args.markers),
+                                               dictionary=load_dictionary(lexicon_path()),
+                                               word_keys=frozenset(course_words()))
+        exact_ov, exact_ex = load_exact_overrides(args.exact_overrides,
+                                                  include_installed=not args.no_exact_overrides)
+        analyser = SubprocessAnalyser(args.analyser_python)
+        try:
+            result = preview_sentences(analyser, knowledge, rows, exact_overrides=exact_ov,
+                                       exact_exclusions=exact_ex, landing=args.edition == "landing")
+        except AnalyserUnavailable as error:
+            print("No analyser: " + str(error), file=sys.stderr)
+            return EXIT_NO_ANALYSER
+        tsv_text = format_preview_tsv(result["rows"])
+        if args.out is None or str(args.out) == "-":
+            sys.stdout.write(tsv_text)
+        else:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(tsv_text, "utf-8", newline="\n")
+        print(json.dumps({"engine": result["engine"], "edition": args.edition,
+                          "totals": dict(sorted(result["totals"].items()))}, ensure_ascii=False), file=sys.stderr)
+        return 0
     annotations = args.annotations or side_file_path("sentence_annotations.sqlite3")
     if args.backfill_boundaries:
         from sentence_annotation_corpus import collect_sentence_records
@@ -1668,10 +2056,13 @@ def main(argv=None):
         cards = cards[:args.limit] if args.limit else cards
     analyser = SubprocessAnalyser(args.analyser_python)
     base, note = existing_cards(card_file)
+    exact_ov, exact_ex = load_exact_overrides(args.exact_overrides,
+                                              include_installed=not args.no_exact_overrides)
     try:
         result = annotate(analyser, knowledge, sentences=sentences, cards=cards,
                           have_sentences=existing_sentences(annotations), have_cards=base, explanations=explanations,
-                          landing=args.edition == "landing", answers=answers, course_words=words)
+                          landing=args.edition == "landing", answers=answers, course_words=words,
+                          exact_overrides=exact_ov, exact_exclusions=exact_ex)
         checked = None
         if args.agreement:
             references = reviewed_references(annotations, load_namespace(QUESTION_READINGS, {}),

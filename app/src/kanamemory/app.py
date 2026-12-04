@@ -605,6 +605,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if self.page in FOCUSED_PAGES:
             KanaMemory.request_practice_exit(self)
             return True
+        if self.page == "study_path" and KanaMemory._has_pending_study_removals(self):
+            retained = self.back_stack.pages[-1] if self.back_stack.pages else None
+            destination = "home" if retained is None or retained.name == "home" else "back"
+            proceed = (
+                (lambda: KanaMemory._go_back_navigate(self))
+                if retained is not None
+                else (lambda: self.show_home())
+            )
+            KanaMemory._apply_study_path_removals_and_leave(self, destination=destination, proceed=proceed)
+            return True
         retained = self.back_stack.pages[-1] if self.back_stack.pages else None
         if retained is not None and retained.name in PRACTICE_PAGES:
             revised = KanaMemory._reconcile_practice_kinds(self)
@@ -1287,6 +1297,18 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if (getattr(self, "page", None) in FOCUSED_PAGES and
                 not getattr(self, "_returning_home", False)):
             KanaMemory.request_practice_exit(self)
+            return
+        if (getattr(self, "page", None) == "study_path"
+                and not getattr(self, "_returning_home", False)
+                and KanaMemory._has_pending_study_removals(self)):
+            def _proceed_home():
+                self._returning_home = True
+                try:
+                    self.show_home()
+                finally:
+                    self._returning_home = False
+
+            KanaMemory._apply_study_path_removals_and_leave(self, destination="home", proceed=_proceed_home)
             return
         if KanaMemory._activate_practice_lane(self, "main") is False:
             return

@@ -503,9 +503,9 @@ class Evaluation:
     """What the check finds in an order: problems (main_route_order.order_problems), the floor rows
     (FloorRow, route order; empty without listed ids), the beginning's runs (beginning_runs; None
     without listed ids), the params used and, when asked for (mix=True), the longest word run of every mixable
-    stage of the route mixed with the order (mixed_word_runs; () when the plan does not apply, None when not
-    computed). Optional fields carry total first-contact rows (when min_first_contact is set), the
-    beginning's longest word run span, and any listed ability with 0 selectable templates."""
+    stage of the route mixed with the order (mixed_runs; () when no mixable stages remain or when mix_failed is
+    True, None when not computed). Optional fields carry total first-contact rows (when min_first_contact is set),
+    the beginning's longest word run span, any listed ability with 0 selectable templates, and mix_failed."""
     problems: dict
     rows: tuple
     runs: dict | None
@@ -514,6 +514,7 @@ class Evaluation:
     first_contact: tuple = ()
     beginning_word_span: WordRun | None = None
     empty_abilities: tuple = ()
+    mix_failed: bool = False
 
 
 def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None,
@@ -552,12 +553,14 @@ def evaluate(value, items=None, *, kana=None, readiness=None, library_of: Callab
                if min_first_contact is not None else ())
     empty_ab = tuple(empty_ability_rows(with_tree, items_by_id)) if check_empty_abilities else ()
     mixed_runs = None
+    mix_failed = False
     if mix:
         mixed, mixable = mix_route(with_tree, items, params, library_of, given_readiness)
+        mix_failed = mixed is None
         mixed_runs = () if mixed is None else mixed_word_runs(mixed, mixable)
     return Evaluation(problems, rows, beginning_runs(with_tree), params, mixed_runs,
                       first_contact=fc_rows, beginning_word_span=beginning_word_run(with_tree),
-                      empty_abilities=empty_ab)
+                      empty_abilities=empty_ab, mix_failed=mix_failed)
 
 
 def check(value, items=None, *, kana=None, readiness=None, library_of: Callable | None = None, params=None,
@@ -640,7 +643,7 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
             lines.append(f"warning: a run of {others} other lessons, more than 4 x {params.nonword_target} "
                          "(the mix never breaks up the beginning)")
     mixed_limit = WORD_RUN_LIMIT if mixed_word_run_limit is None else mixed_word_run_limit
-    if found.mixed_runs == ():
+    if found.mix_failed:
         errors += 1
         lines.append("the route_mix plan does not apply to the route built with this order: the longest word run "
                      "of the mixed route cannot be measured")
@@ -653,6 +656,8 @@ def check(value, items=None, *, kana=None, readiness=None, library_of: Callable 
                 errors += 1
                 lines.append(f"error: stage {run.stage_id} of the mixed route has a run of {run.length} word lessons, "
                              f"from {run.first} to {run.last} (must stay under {mixed_limit})")
+    elif found.mixed_runs == ():
+        lines.append("mixed route: no remaining mixable stages (all orderable stages are given)")
     if strict:
         errors += warnings
     if given.is_staged(value):

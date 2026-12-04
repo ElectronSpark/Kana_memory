@@ -104,6 +104,58 @@ def test_without_the_homograph_rules_the_analyser_reading_of_a_shared_title_goes
     assert spans["開く"] == ("ひらく", "analyser", True)
 
 
+def test_single_word_lesson_does_not_clobber_other_valid_dictionary_reading_from_analyser():
+    """Regression for ANNOTATION_READINGS (2026-12-03): when 時(じ) is the only word lesson for 時
+    (while 時(とき) is a grammar lesson), dictionary polyphony keeps contextual とき instead of forcing じ."""
+    lessons = [*LESSONS, {"id": "word:t:ji", "family": "word", "title": "時", "reading": "じ"}]
+    overrides = [*OVERRIDES, {"span": "時", "before": "[〇一二三四五六七八九十百何0-9０-９]", "reading": "じ"}]
+    known = CourseKnowledge.from_items(
+        lessons, overrides=overrides, homographs=HOMOGRAPHS,
+        dictionary={"時": {"じ", "とき"}},
+    )
+    table = {
+        "子供の時": [tok("子供", reading="コドモ"), tok("の", reading="ノ", pos="助詞"), tok("時", reading="トキ")],
+        "三時に": [tok("三", reading="サン"), tok("時", reading="ジ"), tok("に", reading="ニ", pos="助詞")],
+    }
+    analysed, _ = FakeAnalyser(table).tokenise(list(table))
+    toki_spans, _ = tool.text_spans("子供の時", analysed, known)
+    sanji_spans, _ = tool.text_spans("三時に", analysed, known)
+    assert {s["surface"]: (s["reading"], s["source"], s["heteronym"]) for s in toki_spans}["時"] == (
+        "とき", "analyser", True
+    )
+    assert {s["surface"]: (s["reading"], s["source"]) for s in sanji_spans}["時"] == ("じ", "override")
+
+
+def test_build_sentence_annotations_contextual_polyphone_postpass():
+    import build_sentence_annotations as bsa
+
+    dictionary = {("時", "とき"): [2], ("何", "なん"): [1], ("描く", "かく"): [1]}
+    annotator = bsa.Annotator(dictionary, analyzer=lambda _: [], lexical_analyzer=None)
+    seg = lambda start, end, surface, reading, accent=1: {
+        "start": start, "end": end, "surface": surface, "reading": reading,
+        "reading_source_id": "openjtalk-context-reading", "accent_number": accent,
+        "accent_source_id": "openjtalk-surface-accent", "accent_scope": "word",
+        "accent_surface": surface, "accent_reading": reading, "accent_alternatives": [],
+    }
+    # Non-numeral 時 -> とき; numeral 三時 and 時間 stay じ.
+    assert annotator._fix_contextual_polyphones("子供の時", [seg(3, 4, "時", "じ")])[0]["reading"] == "とき"
+    assert annotator._fix_contextual_polyphones("三時", [seg(1, 2, "時", "じ")])[0]["reading"] == "じ"
+    assert annotator._fix_contextual_polyphones("先生の時間", [seg(3, 4, "時", "じ")])[0]["reading"] == "じ"
+    # 何 before でも / と言 -> なん; 何を食べる stays なに.
+    assert annotator._fix_contextual_polyphones("何でもメモします。", [seg(0, 1, "何", "なに")])[0]["reading"] == "なん"
+    assert annotator._fix_contextual_polyphones("何を食べますか。", [seg(0, 1, "何", "なに")])[0]["reading"] == "なに"
+    # Physical drawing 描く -> かく; literary depiction 小説は…描いている stays えがいている.
+    draw = annotator._fix_contextual_polyphones("絵を描いています。", [seg(2, 7, "描いています", "えがいています", 2)])[0]
+    assert draw["reading"] == "かいています" and draw["accent_number"] is None
+    novel = annotator._fix_contextual_polyphones("この小説は生活を描いている。", [seg(8, 13, "描いている", "えがいている", 2)])[0]
+    assert novel["reading"] == "えがいている"
+    # 本屋へ通った -> かよった; 試験に通った stays とおった.
+    kayou = annotator._fix_contextual_polyphones("本屋へ通った。", [seg(3, 6, "通った", "とおった", 1)])[0]
+    assert kayou["reading"] == "かよった" and kayou["accent_number"] is None
+    tooru = annotator._fix_contextual_polyphones("試験に通った。", [seg(3, 6, "通った", "とおった", 1)])[0]
+    assert tooru["reading"] == "とおった"
+
+
 def test_coverage_exact_normalised_and_failed():
     assert spans_of("Ａ：雨")[1] == []
     analysed = {"A：雨": FakeAnalyser(TABLE).tokenise(["Ａ：雨"])[0]["Ａ：雨"]}
@@ -661,3 +713,127 @@ def test_backfill_word_boundaries_preserves_segments_and_adds_boundaries(tmp_pat
     summary = tool.write_boundary_backfill(tmp_path / "out", backfilled)
     assert summary["totals"]["backfill rows with word boundaries"] == 1
     assert (tmp_path / "out" / "sentence_annotations.boundaries.sqlite3").is_file()
+
+
+def test_read_preview_rows_handles_plain_list_headered_and_headerless_tsv():
+    plain = tool.read_preview_rows(["", "店は九時に開く。", "学校へ行った"])
+    assert plain == [
+        {"id": "1", "text": "店は九時に開く。", "answer": None},
+        {"id": "2", "text": "学校へ行った", "answer": None},
+    ]
+    headered = tool.read_preview_rows([
+        "\ufeffkey\tsentence\tfill",
+        "q1\t木の下で\t",
+        "q2\t（\u3000）へ行った\t学校",
+    ], answer_column="fill")
+    assert headered == [
+        {"id": "q1", "text": "木の下で", "answer": None},
+        {"id": "q2", "text": "（\u3000）へ行った", "answer": "学校"},
+    ]
+    headerless = tool.read_preview_rows(["rowA\t店は九時に開く。"], text_column="1", id_column="0")
+    assert headerless == [{"id": "rowA", "text": "店は九時に開く。", "answer": None}]
+
+
+def test_tsv_preview_applies_polyphone_fix_exact_overrides_and_tail_kana_check():
+    table = {
+        "子供の時、紙に絵を描きました。": [
+            tok("子供", reading="コドモ"), tok("の", reading="ノ", pos="助詞"),
+            tok("時", reading="ジ"), tok("、", reading="、", pos="記号"),
+            tok("紙", reading="カミ"), tok("に", reading="ニ", pos="助詞"),
+            tok("絵", reading="エ"), tok("を", reading="ヲ", pos="助詞"),
+            tok("描き", "描く", "エガキ", "動詞", "自立"),
+            tok("まし", "ます", "マシ", "助動詞"), tok("た", reading="タ", pos="助動詞"),
+            tok("。", reading="。", pos="記号"),
+        ],
+        "終わりです。": [
+            tok("終わり", "終わる", "オワ", "名詞"),  # deliberately missing trailing り (land53 S1 regression)
+            tok("です", reading="デス", pos="助動詞"), tok("。", reading="。", pos="記号"),
+        ],
+        "李さんは明日来ます。": [
+            tok("李", reading="スモモ"), tok("さん", reading="サン", pos="名詞", pos1="接尾"),
+            tok("は", reading="ハ", pos="助詞"), tok("明日", reading="アシタ"),
+            tok("来", "来る", "キ", "動詞", "自立"), tok("ます", reading="マス", pos="助動詞"),
+            tok("。", reading="。", pos="記号"),
+        ],
+    }
+    exact_ov = {
+        "李さんは明日来ます。": [{"start": 0, "end": 1, "surface": "李", "reading": "り"}],
+    }
+    rows = [
+        {"id": "p1", "text": "子供の時、紙に絵を描きました。", "answer": None},
+        {"id": "p2", "text": "終わりです。", "answer": None},
+        {"id": "p3", "text": "李さんは明日来ます。", "answer": None},
+    ]
+    result = tool.preview_sentences(FakeAnalyser(table), knowledge(), rows, exact_overrides=exact_ov)
+    by_id = {r["id"]: r for r in result["rows"]}
+
+    # Polyphone fixes: 時(じ->とき) and 描き(えがき->かき) with okurigana kept outside brackets
+    assert by_id["p1"]["furigana"] == "子供（こども）の時（とき）、紙（かみ）に絵（え）を描（か）きました。"
+    sources_p1 = {s["surface"]: (s["reading"], s["source"]) for s in by_id["p1"]["segments"]}
+    assert sources_p1["時"] == ("とき", "polyphone_fix")
+    assert sources_p1["描き"] == ("かき", "polyphone_fix")
+
+    # Missing trailing kana (終わり -> おわ) flagged independently as tail_kana_mismatch
+    assert "tail_kana_mismatch" in by_id["p2"]["flags"]
+    assert tool.tail_kana_mismatch("終わり", "おわ") is True
+    assert tool.tail_kana_mismatch("終わり", "おわり") is False
+
+    # EXACT_OVERRIDES overrides 李(すもも -> り), while 明日 remains flagged heteronym
+    assert by_id["p3"]["furigana"] == "李（り）さんは明日（あした）来（き）ます。"
+    assert "heteronym" in by_id["p3"]["flags"]
+    assert any("明日=あした" in h for h in by_id["p3"]["heteronyms"])
+
+    tsv = tool.format_preview_tsv(result["rows"])
+    lines = tsv.splitlines()
+    assert lines[0] == "id\ttext\tfurigana\tsegments\theteronyms\tunresolved\tflags"
+    assert len(lines) == 4
+
+
+def test_audit_fixes_parity_between_annotate_and_preview_and_ke_counter_and_newline():
+    # 1. Candidate annotate() and --tsv preview_sentences() share polyphone_fix and EXACT_OVERRIDES (including null)
+    table = {
+        "店に通った。": [
+            tok("店", reading="ミセ"), tok("に", reading="ニ", pos="助詞"),
+            tok("通っ", "通う", "トオッ", "動詞", "自立"), tok("た", reading="タ", pos="助動詞"),
+            tok("。", reading="。", pos="記号"),
+        ],
+        "李さんは学生。": [
+            tok("李", reading="リー"), tok("さん", reading="サン", pos="名詞", pos1="接尾"),
+            tok("は", reading="ハ", pos="助詞"), tok("学生", reading="ガクセイ"),
+            tok("。", reading="。", pos="記号"),
+        ],
+        "何ヶ月かかりますか。": [
+            tok("何", reading="ナン"), tok("ヶ月", reading="カゲツ"),
+            tok("かかり", "かかる", "カカリ", "動詞", "自立"),
+            tok("ます", reading="マス", pos="助動詞"), tok("か", reading="カ", pos="助詞"),
+            tok("。", reading="。", pos="記号"),
+        ],
+    }
+    exact_ov = {"李さんは学生。": [{"start": 0, "end": 1, "surface": "李", "reading": None}]}
+    cand = tool.annotate(
+        FakeAnalyser(table), knowledge(),
+        sentences=[(t, "test") for t in table], exact_overrides=exact_ov,
+    )
+    prev = tool.preview_sentences(
+        FakeAnalyser(table), knowledge(),
+        [{"id": str(i), "text": t, "answer": None} for i, t in enumerate(table, 1)],
+        exact_overrides=exact_ov,
+    )
+    prev_by_text = {r["text"]: r for r in prev["rows"]}
+    # 店に通った。 -> かよっ in BOTH annotate() and preview_sentences()
+    cand_kayou = {s["surface"]: s["reading"] for s in cand["sentences"]["店に通った。"]["segments"]}
+    prev_kayou = {s["surface"]: s["reading"] for s in prev_by_text["店に通った。"]["segments"]}
+    assert cand_kayou["通っ"] == "かよっ" and prev_kayou["通っ"] == "かよっ"
+    # reading: null suppresses 李 in BOTH annotate() and preview_sentences()
+    assert all(s["surface"] != "李" for s in cand["sentences"]["李さんは学生。"]["segments"])
+    assert all(s["surface"] != "李" for s in prev_by_text["李さんは学生。"]["segments"])
+    # 2. Counter ヶ/ヵ/ケ treated as kanji, not kana -> zero false tail_kana_mismatch / alignment on ヶ月
+    assert tool.tail_kana_mismatch("ヶ月", "かげつ") is False
+    assert tool.tail_kana_mismatch("ヵ月", "かげつ") is False
+    assert tool.tail_kana_mismatch("ケ月", "かげつ") is False
+    assert "tail_kana_mismatch" not in prev_by_text["何ヶ月かかりますか。"]["flags"]
+    assert "alignment" not in prev_by_text["何ヶ月かかりますか。"]["flags"]
+    # 3. TSV input unescapes literal \n back to multiline text
+    parsed = tool.read_preview_rows(["id\ttext", "d1\tA：どうしたの？\\nB：別に。"])
+    assert parsed == [{"id": "d1", "text": "A：どうしたの？\nB：別に。", "answer": None}]
+

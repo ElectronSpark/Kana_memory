@@ -155,6 +155,7 @@ class WebShellController:
         self._feedback_events: list[dict[str, Any]] = []
         self._action_handlers: dict[str, Callable[[WebRuntime, dict[str, Any]], Any]] = {}
         self._page_rebuilders: dict[str, Callable[[WebRuntime, Any], None]] = {}
+        self._leave_guards: dict[str, Callable[[WebRuntime, str, Callable[[], None]], bool]] = {}
         self._sse_lock = threading.Lock()
         self._sse_subscribers: set[queue.Queue[dict[str, Any]]] = set()
         self._downloads: dict[str, tuple[str, str, bytes]] = {}
@@ -181,6 +182,13 @@ class WebShellController:
 
     def register_rebuilder(self, view_name: str, rebuilder: Callable[[WebRuntime, Any], None]) -> None:
         self._page_rebuilders[view_name] = rebuilder
+
+    def register_leave_guard(
+        self,
+        page: str,
+        guard: Callable[[WebRuntime, str, Callable[[], None]], bool],
+    ) -> None:
+        self._leave_guards[page] = guard
 
     def set_draft_flusher(self, flusher: Callable[[WebRuntime, str, dict[str, Any]], bool] | None) -> None:
         self._draft_flusher = flusher
@@ -435,6 +443,14 @@ class WebShellController:
         tab = str(params.get("tab") or "home")
         if tab not in NAV_TABS:
             raise ValueError(f"Unsupported nav tab: {tab}")
+        force = bool(params.get("force", False))
+        guard = self._leave_guards.get(self.page) if (tab == "home" and not force) else None
+        if guard is not None and guard(
+            runtime,
+            "home",
+            lambda: self._handle_nav_tab(runtime, {**params, "force": True}),
+        ):
+            return
         self.back_stack.pages.clear()
         self.practice_context = False
         if tab == "home":
@@ -446,6 +462,16 @@ class WebShellController:
         force = bool(params.get("force", False))
         if self.page == "home":
             return
+        guard = self._leave_guards.get(self.page) if not force else None
+        if guard is not None:
+            previous_peek = self.back_stack.pages[-1] if self.back_stack.pages else None
+            destination = "home" if previous_peek is None or previous_peek.name == "home" else "back"
+            if guard(
+                runtime,
+                destination,
+                lambda: self._handle_back(runtime, {**params, "force": True}),
+            ):
+                return
         if self.page in ACTIVE_CONFIRM_EXIT_PAGES and not force:
             self.open_dialog(
                 dialog_id="confirm_practice_exit",

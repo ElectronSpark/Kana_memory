@@ -937,3 +937,33 @@ def test_checker_reports_listed_ability_with_zero_selectable_templates(fixture_r
     assert errors_ok == 0
 
 
+def test_check_strict_allows_full_coverage_order_with_no_remaining_mixable_stages():
+    from check_main_route_order import check
+
+    items = catalogue()
+    words = [it["id"] for it in items if it["family"] == "word"]
+    grammars = [it["id"] for it in items if it["family"] == "grammar"]
+    word_sections = [{"title": f"词汇{i + 1}", "entries": words[i:i + 8]} for i in range(0, len(words), 8)]
+    grammar_sections = [{"title": f"语法{i + 1}", "entries": grammars[i:i + 4]} for i in range(0, len(grammars), 4)]
+    staged_all = [
+        {
+            "id": "stage:all_given",
+            "title": "全部给定",
+            "units": [{"title": "全部单元", "sections": [*grammar_sections, *word_sections]}],
+        }
+    ]
+    readiness = Readiness({it["id"]: {"understanding": [(sha(i + 1), [])]} for i, it in enumerate(items)})
+    errors, lines = check(
+        staged_all,
+        items,
+        readiness=readiness,
+        library_of=lambda cid: None,
+        params=MixParams(floor=1, word_target=20, nonword_target=20),
+        strict=True,
+        check_empty_abilities=False,
+    )
+    assert errors == 0, lines
+    assert any("no remaining mixable stages" in line for line in lines)
+    assert not any("route_mix plan does not apply" in line for line in lines)
+
+

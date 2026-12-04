@@ -735,6 +735,27 @@ class StudyStore:
         from .learning_reset import clear_learning_data
         return clear_learning_data(self)
 
+    def remove_study_path_entries(self, path_service, entries) -> dict:
+        """Atomically remove chosen study-path entries and clear their progress/review records."""
+        from .learning_removal import remove_path_entries
+        from .practice_round import reset as reset_round
+
+        result = remove_path_entries(self._db, path_service, entries)
+        data_version = result.pop("_data_version", None)
+        if data_version is not None:
+            self._snapshot_cache = None
+            if hasattr(self, "_snapshot_reader"):
+                self._snapshot_reader.clear()
+            self._choice_history = {}
+            self._choice_history_rowid = 0
+            self._choice_history_version = data_version
+            if hasattr(self, "_kept_availability"):
+                self._kept_availability = None
+            if hasattr(self, "_kana_intro_keys_cache"):
+                self._kana_intro_keys_cache = None
+            reset_round(self)
+        return result
+
     def get_setting(self, key: str, default=None):
         row = self._db.execute("SELECT value_json FROM app_setting WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default

@@ -288,6 +288,7 @@ app/src/kanamemory/learning_content.py
 app/src/kanamemory/learning_dependencies.py
 app/src/kanamemory/learning_questions.py
 app/src/kanamemory/learning_records.py
+app/src/kanamemory/learning_removal.py
 app/src/kanamemory/learning_reset.py
 app/src/kanamemory/learning_store.py
 app/src/kanamemory/learning_replacement.py
@@ -919,6 +920,7 @@ tests/test_learning_pitch_alignment_controls.py
 tests/test_learning_pitch_controls.py
 tests/test_learning_practice_store.py
 tests/test_learning_records.py
+tests/test_learning_removal.py
 tests/test_learning_reset.py
 tests/test_learning_reset_ui.py
 tests/test_live_ink_rendering.py

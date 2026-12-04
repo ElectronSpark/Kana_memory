@@ -2858,6 +2858,18 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/domain.py",
+      "scope": "StudyStore.remove_study_path_entries",
+      "shape": "self._db",
+      "count": 1,
+      "status": "retained",
+      "owner": "domain.StudyStore.remove_study_path_entries",
+      "reason": "StudyStore owns learner persistence and hands its connection to learning_removal.remove_path_entries for atomic per-item study-plan removal and record clearing.",
+      "evidence": "tests/test_learning_removal.py",
+      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
+    },
+    {
+      "rule": "private_storage",
+      "file": "app/src/kanamemory/domain.py",
       "scope": "StudyStore.reset_choice_history",
       "shape": "self._db",
       "count": 1,

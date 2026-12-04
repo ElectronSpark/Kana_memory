@@ -109,3 +109,26 @@ def consume_queue_recomputed(app: Any) -> bool:
         return False
     rt.queue_recomputed = False
     return True
+
+
+def is_confirming_leave(app: Any) -> bool:
+    return bool(getattr(app, "_leave_confirmation_active", False))
+
+
+def request_removal_confirm(app: Any, *, dialog_builder, on_confirmed) -> bool:
+    """Guard and schedule one async confirmation dialog without mutating app attrs inside page modules."""
+    if is_confirming_leave(app):
+        return False
+    app._leave_confirmation_active = True
+    token = getattr(app, "_page_token", None)
+
+    async def confirm():
+        try:
+            confirmed = await app.main_window.dialog(dialog_builder())
+            if confirmed and token == getattr(app, "_page_token", None):
+                on_confirmed()
+        finally:
+            app._leave_confirmation_active = False
+
+    app.loop.create_task(confirm())
+    return True

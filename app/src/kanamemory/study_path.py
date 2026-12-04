@@ -223,6 +223,18 @@ class _StudyPathRead:
         states = self.states if rid == CORE_ROUTE_ID else {**self.states, **self.route_states(rid)}
         return self.service._entry_plan(entry_ids, states=states, route_id=route_id)[0]
 
+    def preview_removal(self, entry_ids, *, cascade_dependents=False, route_id=None):
+        self.check_active()
+        if route_id is None:
+            return self.service._removal_plan(
+                entry_ids, cascade_dependents=cascade_dependents, states=self.states
+            )[0]
+        rid = self.service._route_key(route_id)
+        states = self.states if rid == CORE_ROUTE_ID else {**self.states, **self.route_states(rid)}
+        return self.service._removal_plan(
+            entry_ids, cascade_dependents=cascade_dependents, states=states, route_id=route_id
+        )[0]
+
     def plan_next(self, count=1, route_id=None, line=None):
         self.check_active()
         if type(count) is not int or count < 1:
@@ -1286,6 +1298,110 @@ class StudyPathService:
         added_learning = self.learning.enroll(targets, _after_enroll=reserve)
         return {**preview, "added_sections": added_sections, "added_learning": added_learning,
                 "reserved_entries": state["reserved_entries"], "sections": deepcopy(sections)}
+
+    def _removal_plan(self, entry_ids, *, cascade_dependents=False, states=None, route_id=None):
+        """Resolve enrolled entries to remove and any enrolled dependents under the current dependency graph."""
+        from .learning_dependencies import dependencies_of, effective_dependencies
+
+        if isinstance(entry_ids, str):
+            entry_ids = [entry_ids]
+        try:
+            requested = list(entry_ids)
+        except TypeError as exc:
+            raise ValueError("移出学习项选择无效。") from exc
+        if type(cascade_dependents) is not bool:
+            raise ValueError("级联移出选项必须是布尔值。")
+        rid = self._route_key(route_id)
+        view = self._route_view(rid)
+        lookup = self.entries if rid == CORE_ROUTE_ID else {**self.entries, **view.entries}
+        order = (
+            list(self.entries)
+            if rid == CORE_ROUTE_ID
+            else [*view.entries, *(eid for eid in self.entries if eid not in view.entries)]
+        )
+        if any(not isinstance(eid, str) or eid not in lookup for eid in requested):
+            raise ValueError("移出学习项含无效标识。")
+        if states is None:
+            states = self._entry_states() if rid == CORE_ROUTE_ID else self._states_for(rid)
+        requested_set = set(requested)
+        direct = [eid for eid in order if eid in requested_set and states.get(eid, "new") != "new"]
+        if not direct:
+            return {
+                "direct_entry_ids": [],
+                "dependent_entry_ids": [],
+                "entry_ids": [],
+                "direct_count": 0,
+                "dependent_count": 0,
+                "total_count": 0,
+                "cascade_dependents": cascade_dependents,
+            }, lookup
+
+        enrolled_order = [eid for eid in order if states.get(eid, "new") != "new"]
+        enrolled_set = set(enrolled_order)
+        base_items = getattr(self, "_base_items", None) or {}
+        dependents_of: dict[str, list[str]] = {}
+        for eid in enrolled_order:
+            entry = lookup[eid]
+            deps: list[str] = []
+            if entry["kind"] == "learning":
+                cid = entry["content_id"]
+                base = base_items.get(cid)
+                if base is not None:
+                    deps.extend(dependencies_of(base))
+                saved = self.items.get(cid)
+                if saved is not None:
+                    deps.extend(effective_dependencies(self.learning, saved))
+            else:
+                deps.extend(dependencies_of(entry))
+            for dep in dict.fromkeys(deps):
+                dep_eid = self.learning_entries.get(dep, dep)
+                if dep_eid in enrolled_set and dep_eid != eid:
+                    dependents_of.setdefault(dep_eid, []).append(eid)
+
+        direct_set = set(direct)
+        found_dependents: set[str] = set()
+        queue = list(direct)
+        while queue:
+            current = queue.pop(0)
+            for nxt in dependents_of.get(current, ()):
+                if nxt not in direct_set and nxt not in found_dependents:
+                    found_dependents.add(nxt)
+                    queue.append(nxt)
+
+        dependents = [eid for eid in enrolled_order if eid in found_dependents]
+        effective = (
+            [eid for eid in enrolled_order if eid in (direct_set | found_dependents)]
+            if cascade_dependents
+            else list(direct)
+        )
+        return {
+            "direct_entry_ids": direct,
+            "dependent_entry_ids": dependents,
+            "entry_ids": effective,
+            "direct_count": len(direct),
+            "dependent_count": len(dependents),
+            "total_count": len(effective),
+            "cascade_dependents": cascade_dependents,
+        }, lookup
+
+    def preview_removal(self, entry_ids, *, cascade_dependents=False, route_id=None):
+        """Return a read-only preview of enrolled items to remove and affected enrolled dependents."""
+        return self._removal_plan(entry_ids, cascade_dependents=cascade_dependents, route_id=route_id)[0]
+
+    def remove_entries(self, entry_ids, *, cascade_dependents=False, route_id=None):
+        """Remove enrolled items from the plan and clear their stored learning and review records."""
+        plan, lookup = self._removal_plan(entry_ids, cascade_dependents=cascade_dependents, route_id=route_id)
+        if not plan["entry_ids"]:
+            return {
+                **plan,
+                "removed_entry_ids": [],
+                "removed_learning": [],
+                "removed_kana": [],
+                "removed_references": [],
+                "deleted_rows": {},
+            }
+        result = self.store.remove_study_path_entries(self, [lookup[eid] for eid in plan["entry_ids"]])
+        return {**plan, **result}
 
     def reference_entry(self, entry_id, route_id=None):
         """Return one reference's saved state without enrolling its siblings."""
