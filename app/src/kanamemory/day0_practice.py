@@ -211,6 +211,58 @@ def _recent_hard_marks(store, now: datetime, scope) -> dict[str, tuple[str, date
     return marks
 
 
+def _first_formal_ratings(store, unit_ids: Iterable[str]) -> dict[str, int | None]:
+    ids = sorted({uid for uid in unit_ids if uid})
+    if not ids:
+        return {}
+    result: dict[str, int | None] = {uid: None for uid in ids}
+    db = getattr(store, "_db", None)
+    if db is not None:
+        # One indexed query over candidate units instead of N per-unit queries.
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"SELECT unit_id, rating FROM learning_event "
+                f"WHERE unit_id IN ({marks}) AND role='primary' "
+                f"ORDER BY unit_id, occurred_at_utc, rowid",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                uid = row["unit_id"]
+                if result.get(uid) is None:
+                    result[uid] = row["rating"]
+        return result
+    for uid in ids:
+        result[uid] = _first_formal_rating(store, uid)
+    return result
+
+
+def _candidate_units_by_content(store, learning_store, cids: list[str]) -> dict[str, list[dict]]:
+    """Batch-load unsuspended reviewed units for candidate content IDs in one SQL round-trip."""
+    db = getattr(store, "_db", None)
+    if db is None:
+        grouped: dict[str, list[dict]] = {}
+        for cid in cids:
+            item = learning_store.get_item(cid)
+            if item:
+                grouped[cid] = [u for u in (item.get("units") or ()) if u and not u["suspended"] and u["review_count"]]
+        return grouped
+    grouped = {}
+    for start in range(0, len(cids), 400):
+        chunk = cids[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT * FROM learning_unit WHERE content_id IN ({marks}) "
+            f"AND suspended=0 AND review_count>0 ORDER BY content_id, unit_id",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            unit = dict(row)
+            grouped.setdefault(unit["content_id"], []).append(unit)
+    return grouped
+
+
 def next_day0_practice_head(
     store,
     learning_store,
@@ -234,27 +286,35 @@ def next_day0_practice_head(
     from .read_only_lessons import retired_ability
 
     unavailable = learning_store.availability().unavailable_ids
+    candidate_cids = sorted(
+        ({content_id for content_id, _ in marks} | {cid for cid, _ in hard_marks.values()}) - unavailable
+    )
+    if not candidate_cids:
+        return None
     since = min([*(at for at, _ in marks.values()), *(at for _, at in hard_marks.values())])
+    units_by_cid = _candidate_units_by_content(store, learning_store, candidate_cids)
+    all_units = [u for units in units_by_cid.values() for u in units]
+    if not all_units:
+        return None
+
     day0_map = _day0_exposures(store, since)
     firsts = RecentFirsts(store)
+    # Prime all candidate unit first-rating timestamps in one batched query instead of per-unit seeks.
+    firsts.prime(u["unit_id"] for u in all_units)
+    need_first_rating = [
+        u["unit_id"]
+        for u in all_units
+        if (m := (marks.get((u["content_id"], u["ability"])) or marks.get((u["content_id"], None)))) is not None
+        and not m[1]
+    ]
+    first_ratings = _first_formal_ratings(store, need_first_rating)
     formal_kinds: dict[tuple[str, str], list[tuple[str, int | None]]] = {}
     for row in store.teaching_queries.formal_course_answers_since(since):
         formal_kinds.setdefault((row["content_id"], row["ability"]), []).append((row["kind"] or "", None))
 
-    system_japanese = bool(system_japanese_enabled(store))
-    views: dict[str, LessonView] = {}
-    known = None
     candidates = []
-    candidate_cids = sorted({content_id for content_id, _ in marks} | {cid for cid, _ in hard_marks.values()})
     for cid in candidate_cids:
-        if cid in unavailable:
-            continue
-        item = learning_store.get_item(cid)
-        if not item:
-            continue
-        for unit in item.get("units") or ():
-            if not unit or unit["suspended"] or not unit["review_count"]:
-                continue
+        for unit in units_by_cid.get(cid, ()):
             ability = unit["ability"]
             if retired_ability(cid, ability):
                 continue
@@ -265,7 +325,7 @@ def next_day0_practice_head(
                 first = firsts.first(unit["unit_id"])
                 if first is not None and (
                     (via_guided and first >= mark_at)
-                    or (not via_guided and _first_formal_rating(store, unit["unit_id"]) == 1)
+                    or (not via_guided and first_ratings.get(unit["unit_id"]) == 1)
                 ):
                     taught_at = mark_at
             hard_entry = hard_marks.get(unit["unit_id"])
@@ -273,17 +333,6 @@ def next_day0_practice_head(
             if taught_at is None and hard_at is None:
                 continue
             anchor_at = max(t for t in (taught_at, hard_at) if t is not None)
-            if cid not in views:
-                views[cid] = LessonView(learning_store, cid)
-            view = views[cid]
-            if view.probing and view.track == "word":
-                if known is None:
-                    known = known_ids(store.queries)
-                if next_probe_available(
-                    learning_store, view, ability,
-                    enabled_kinds=list(enabled), known=known, system_japanese=system_japanese,
-                ):
-                    continue
             raw_state = unit.get("scheduler_state") or (
                 json.loads(unit["scheduler_state_json"]) if unit.get("scheduler_state_json") else None
             )
@@ -292,16 +341,15 @@ def next_day0_practice_head(
             card = Card.from_dict(raw_state)
             in_step = card.last_review is not None and card.state in (State.Learning, State.Relearning)
             last_at = last_rated(unit)
-            due_iso = learning_store.scheduled_question_due(unit, {}, now)
-            due_at = _instant(due_iso)
             entries = [e for e in day0_map.get((cid, ability), ()) if e["at"] >= anchor_at]
             passes = sum(1 for e in entries if e["outcome"] == "correct" and not e["assisted"])
             attempts = len(entries)
             last_entry = entries[-1] if entries else None
+            # Cheap pure-Python pre-check before touching scheduled_question_due / LessonView / get_item.
             ready = day0_ready_at(
                 anchor_at,
                 last_at,
-                due_at,
+                None,
                 in_step=in_step,
                 passes=passes,
                 attempts=attempts,
@@ -310,18 +358,43 @@ def next_day0_practice_head(
                 lesson_exposed_at=exposed.get(cid),
                 now=now,
             )
-            if ready is not None and ready <= now:
-                recent_pairs = [
-                    *formal_kinds.get((cid, ability), ()),
-                    *((e["kind"], e["variant"]) for e in entries),
-                ]
-                candidates.append((passes, ready, cid, ability, item, unit, recent_pairs))
+            if ready is None or ready > now:
+                continue
+            due_iso = learning_store.scheduled_question_due(unit, {}, now)
+            due_at = _instant(due_iso)
+            if due_at is not None and due_at <= now:
+                continue
+            recent_pairs = [
+                *formal_kinds.get((cid, ability), ()),
+                *((e["kind"], e["variant"]) for e in entries),
+            ]
+            candidates.append((passes, ready, cid, ability, unit, recent_pairs))
 
     if not candidates:
         return None
     candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2], entry[3]))
+    system_japanese = bool(system_japanese_enabled(store))
+    views: dict[str, LessonView] = {}
+    items: dict[str, dict | None] = {}
+    known = None
     pass_facts = PassFacts(store.queries)
-    for _, _, _, _, item, unit, recent_pairs in candidates:
+    for _, _, cid, ability, unit, recent_pairs in candidates:
+        if cid not in views:
+            views[cid] = LessonView(learning_store, cid)
+        view = views[cid]
+        if view.probing and view.track == "word":
+            if known is None:
+                known = known_ids(store.queries)
+            if next_probe_available(
+                learning_store, view, ability,
+                enabled_kinds=list(enabled), known=known, system_japanese=system_japanese,
+            ):
+                continue
+        if cid not in items:
+            items[cid] = learning_store.get_item(cid)
+        item = items[cid]
+        if not item:
+            continue
         q = _build_reinforcement_question(
             store,
             learning_store,

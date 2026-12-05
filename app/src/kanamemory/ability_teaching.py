@@ -313,4 +313,5 @@ def validate_database(db):
             from .multi_cloze import validate_checkpoint as validate_cloze_checkpoint
             validate_cloze_checkpoint(state['content_id'], state['revision'], checkpoint)
             validate_practice_guide(state['content_id'], state['revision'], checkpoint,
-                                    item=json.loads(content['content_json']), validate_result=False)
+                                    item=json.loads(content['content_json']), validate_result=False,
+                                    allow_archived_template=(value['stage'] == 'done'))

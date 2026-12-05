@@ -39,11 +39,21 @@ def _annotation_text(span):
     return (span.get("reading") or "") + caption
 
 
+_HALF_CELL_BRACKETS = frozenset("（）［］")
+
+
 def _text_width(text, size, scale):
     # Circled accent digits are East Asian Ambiguous, but Android's Japanese
     # fallback font renders them at a full cell. Treating them as Latin-width
     # caused only the number to wrap underneath an otherwise fitting reading.
-    units = sum(1 if c == "⓪" or unicodedata.east_asian_width(c) in "WFA" else .6 for c in text)
+    # Fullwidth paired brackets around blank markers render at roughly half a
+    # cell in proportional CJK UI fonts on Android; reserving a full 1.0 cell
+    # for each bracket leaves wide gaps on both sides of （①） / （1）.
+    def char_unit(c):
+        if c in _HALF_CELL_BRACKETS:
+            return .55
+        return 1 if c == "⓪" or unicodedata.east_asian_width(c) in "WFA" else .6
+    units = sum(char_unit(c) for c in text)
     return max(1, units * size * _POINT_TO_DP * scale)
 
 

@@ -1078,7 +1078,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             context["buttons"] = controls
         elif mode == "reorder":
             context["composition"] = u.label("", size=20, text_role="study")
-            context["choices"] = []
+            specs = []
             for index, choice in enumerate(question.get("choices", [])):
                 def append(widget=None, i=index):
                     if not active() or i in context["draft"].get("used", []):
@@ -1086,7 +1086,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     used = [*context["draft"].get("used", []), i]
                     parts = [question["choices"][n] for n in used]
                     save({"answer": "".join(parts), "parts": parts, "used": used})
-                context["choices"].append(u.button(labels.get(choice, choice), append, multiline=True, text_role="study"))
+                specs.append((labels.get(choice, choice), append, True))
+            chip_buttons, chip_rows = self._reorder_chip_rows(specs)
+            context["choices"] = chip_buttons
 
             def undo(widget=None):
                 if active():
@@ -1095,7 +1097,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     save({"answer": "".join(parts), "parts": parts, "used": used})
             context["undo"] = u.button("撤回末项", undo)
             context["submit"] = u.button("提交", submit, primary=True)
-            controls = [context["composition"], *context["choices"], context["undo"], context["submit"]]
+            controls = [context["composition"], *chip_rows, context["undo"], context["submit"]]
             context["buttons"] = [*context["choices"], context["undo"], context["submit"]]
         else:
             def changed(widget=None, **kwargs):
@@ -1569,14 +1571,17 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             course_answer_runtime.assign(self, used=used)
             context = {"question": q, "buttons": [], "button_indices": [], "labels": labels, "cue_index": cue_idx}
             course_answer_runtime.set_blocks_context(self, context)
+            specs = []
             for index, choice in enumerate(q.get("choices", [])):
                 if index == cue_idx:
                     continue
-                b = u.button(labels.get(choice, choice), lambda w, i=index, question=q: self.add_learning_part(i, expected_question=question), multiline=True, text_role="study")
-                b.enabled = index not in used
-                context["buttons"].append(b)
+                specs.append((labels.get(choice, choice),
+                              lambda w, i=index, question=q: self.add_learning_part(i, expected_question=question),
+                              index not in used))
                 context["button_indices"].append(index)
-                children.append(b)
+            chip_buttons, chip_rows = self._reorder_chip_rows(specs)
+            context["buttons"].extend(chip_buttons)
+            children.extend(chip_rows)
             context["undo"] = u.button("撤回末项", lambda w, question=q: self.delete_learning_part(expected_question=question))
             context["undo"].enabled = bool(used)
             context["submit"] = u.button("提交", lambda w, question=q: self.submit_learning_answer(
@@ -1698,6 +1703,39 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # (nothing happens when this device can take the answer after all).
         if course_answer_runtime.service(self).skip(session):
             self.continue_added_learning()
+
+    def _reorder_chip_rows(self, specs):
+        """Lay out reorder word-block buttons in wrapped horizontal rows instead of one full line each."""
+        from .word_blocks import pack_block_rows
+        from .text_layout import font_scale
+        try:
+            avail = max(160.0, float(self.main_window.size.width) - 32.0)
+        except (AttributeError, TypeError, ValueError):
+            avail = 328.0
+        try:
+            scale = float(font_scale())
+        except (TypeError, ValueError):
+            scale = 1.0
+        packed = pack_block_rows([caption for caption, _, _ in specs], available_width=avail, font_scale=scale)
+        buttons = [None] * len(specs)
+        rows = []
+        for row_items in packed:
+            row_widgets = []
+            row_used = sum(w for _, w in row_items) + 6.0 * max(0, len(row_items) - 1)
+            for pos, (idx, est_width) in enumerate(row_items):
+                caption, handler, enabled = specs[idx]
+                style = {"flex": max(1, round(est_width)), "compact": True, "multiline": True, "text_role": "study"}
+                if pos < len(row_items) - 1:
+                    style["margin_right"] = 6
+                b = u.button(caption, handler, **style)
+                b.enabled = enabled
+                buttons[idx] = b
+                row_widgets.append(b)
+            slack = avail - row_used
+            if slack > avail * 0.35:
+                row_widgets.append(u.col(flex=max(1, round(slack))))
+            rows.append(u.row(*row_widgets))
+        return buttons, rows
 
     def _edit_learning_parts(self, index, expected_question=None):
         session = answer_session(self)

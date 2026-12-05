@@ -396,7 +396,8 @@ def validate_database(db):
                     or old['status'] != 'pending' or old['result_json'] is not None or not row or not new or not unit
                     or dict(row) != dict(old, status='completed') or new['unit_id'] != old['unit_id']
                     or unit['content_id'] != e['content_id'] or unit['ability'] != q.get('ability')
-                    or q.get('guided') is not False or not factory_matches(q, source)
+                    or q.get('guided') is not False
+                    or (new['status'] != 'completed' and not factory_matches(q, source))
                     or q.get('replacement_of') != old_id or new['kind'] != q['kind']
                     or new['created_at_utc'] != e['created_at'] or new['not_before_utc'] != e['not_before_utc']
                     or new['exposure_group'] != old['exposure_group']

@@ -163,31 +163,91 @@ def unassessed_directions(store, questions, now):
     return result
 
 
-def direction_service(store, now, start, end, started=()):
-    """First additional formal ratings consume service, never duplicate/word credit."""
+def _kana_history_sig(store):
+    """Cheap O(1) SQLite signature of all kana history tables read by direction_service."""
+    db = getattr(store, "_db", None)
+    if db is None or getattr(store, "in_transaction", False):
+        return None
+    dv = db.execute("PRAGMA data_version").fetchone()[0]
+    re_sig = db.execute(
+        "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(MAX(occurred_at_utc), '') FROM review_event"
+    ).fetchone()
+    sc_sig = db.execute(
+        "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(review_count), 0), "
+        "COALESCE(SUM(suspended), 0), COALESCE(MAX(due_at_utc), ''), "
+        "COALESCE(MAX(introduced_at_utc), ''), COALESCE(SUM(LENGTH(scheduler_state_json)), 0) FROM study_card"
+    ).fetchone()
+    intro_row = db.execute(
+        "SELECT value_json FROM app_setting WHERE key=?", ("kana_learning_intro_v1",)
+    ).fetchone()
+    return (dv, tuple(re_sig), tuple(sc_sig), intro_row[0] if intro_row else None)
+
+
+def _direction_service_base(store, now):
+    """Memoize the kana-only direction history across course-only writes."""
+    import json
+    sig = _kana_history_sig(store)
+    cached = getattr(store, "_kana_direction_service_cache", None) if sig is not None else None
+    if (cached is not None and cached["sig"] == sig and cached["now"] <= now
+            and not cached["has_future"]):
+        return cached["first"], cached["known"], cached["latest"]
     first = _direction_firsts(store, now)
     known, declarations = _known_direction_slots(store, now, first)
-    import json
     legacy = set()
+    has_future = False
     for row in store.teaching_queries.legacy_kana_states_without_events():
         last = json.loads(row['scheduler_state_json']).get('last_review')
-        if last and datetime.fromisoformat(last) <= now:
-            legacy.add((row['content_id'],row['script']))
+        if last:
+            at = datetime.fromisoformat(last)
+            if at <= now:
+                legacy.add((row['content_id'], row['script']))
+            else:
+                has_future = True
+    if sig is not None and not has_future:
+        max_occurred = sig[1][2]
+        if max_occurred and datetime.fromisoformat(max_occurred) > now:
+            has_future = True
+        if not has_future:
+            for row in store.teaching_queries.reviewed_kana_states():
+                last = json.loads(row['scheduler_state_json']).get('last_review')
+                if last and datetime.fromisoformat(last) > now:
+                    has_future = True
+                    break
+        if not has_future:
+            for row in _saved(store)['introduced'].values():
+                if isinstance(row, dict) and row.get('selected_at_utc'):
+                    if datetime.fromisoformat(row['selected_at_utc']) > now:
+                        has_future = True
+                        break
     grouped = {}
     for (cid, kind, script), key in first.items():
-        grouped.setdefault((cid,script), []).append(key)
+        grouped.setdefault((cid, script), []).append(key)
     consumed = [key for slot, values in grouped.items()
                 for key in sorted(values)[0 if slot in declarations or slot in legacy else 1:]]
     latest = max((key[0] for key in consumed), default=None)
+    if sig is not None:
+        store._kana_direction_service_cache = {
+            "sig": sig, "now": now, "has_future": has_future,
+            "first": first, "known": known, "latest": latest,
+        }
+    return first, known, latest
+
+
+def direction_service(store, now, start, end, started=()):
+    """First additional formal ratings consume service, never duplicate/word credit."""
+    first, known, latest = _direction_service_base(store, now)
+    attempt_rows = list(store.teaching_queries.kana_attempts_between(start, now))
+    if not attempt_rows:
+        return {'latest': latest, 'unscored_today': 0}
     attempts = set()
-    cards = {(row['content_id'],row['skill'],row['script']):row for row in store.scheduling_cards(aliases=True)}
-    for row in store.teaching_queries.kana_attempts_between(start, now):
-        identity = row['content_id'],row['skill'],row['script']
-        slot = row['content_id'],row['script']
+    cards = {(row['content_id'], row['skill'], row['script']): row for row in store.scheduling_cards(aliases=True)}
+    for row in attempt_rows:
+        identity = row['content_id'], row['skill'], row['script']
+        slot = row['content_id'], row['script']
         card = cards.get(identity)
         at = datetime.fromisoformat(row['occurred_at_utc'])
-        if (row['skill'] in SKILLS-WORD_SKILLS and identity not in first and slot in known
+        if (row['skill'] in SKILLS - WORD_SKILLS and identity not in first and slot in known
                 and slot not in started and (not card or not card['review_count'] or card.get('ability_unit_id'))
                 and start <= at < end and at <= now):
             attempts.add(row['attempt_id'])
-    return {'latest':latest,'unscored_today':len(attempts)}
+    return {'latest': latest, 'unscored_today': len(attempts)}

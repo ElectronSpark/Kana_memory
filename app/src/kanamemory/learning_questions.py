@@ -1344,10 +1344,19 @@ def _table_inputs():
     return (_CONTENT, _PRACTICE, _CONTEXT_CHOICE, KIND_REGISTRY)
 
 
+# Runtime progress fields attached by LearningStore._item() that never enter template construction.
+_RUNTIME_ITEM_KEYS = frozenset({
+    "checkpoint", "enrolled_abilities", "introduced_at_utc", "introduction_id",
+    "read_only", "retrieval_at_utc", "stage", "teaching_revision", "units",
+})
+
+
 def _table_key(item):
     """(identities of _table_inputs, the lesson's pickled value), or None when the value cannot be pickled."""
+    keyed = ({k: v for k, v in item.items() if k not in _RUNTIME_ITEM_KEYS}
+             if isinstance(item, dict) and not _RUNTIME_ITEM_KEYS.isdisjoint(item) else item)
     try:
-        value = pickle.dumps(item, protocol=pickle.HIGHEST_PROTOCOL)
+        value = pickle.dumps(keyed, protocol=pickle.HIGHEST_PROTOCOL)
     except Exception:  # a value the pickle cannot write is planned without the cache
         return None
     return (*map(id, _table_inputs()), value)
@@ -1433,6 +1442,19 @@ def _reviewed_templates(item):
 
 
 NO_TEMPLATES = object()  # "not given": None is a real answer (a lesson without reviewed templates)
+
+
+@content_cache
+@lru_cache(maxsize=2048)
+def _content_json_question_kinds(table_input_ids, content_json):
+    """Cached full question_kinds tuple for a raw learning_content.content_json payload."""
+    del table_input_ids  # included in the key so monkeypatched namespaces never hit stale entries
+    return tuple(question_kinds(json.loads(content_json)))
+
+
+def content_json_question_kinds(content_json):
+    """Fast cached question_kinds(json.loads(content_json)) for batch-gate and queue checks."""
+    return _content_json_question_kinds(tuple(map(id, _table_inputs())), content_json)
 
 
 def question_kinds(content_id, dimension=None, *, ability=None, item=None, templates=NO_TEMPLATES):

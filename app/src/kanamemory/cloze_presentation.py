@@ -6,6 +6,15 @@ import re
 from .multi_cloze import STATE_KEY, initial_draft, specification, validate_draft
 
 _WORD_START = re.compile(r'[\u3400-\u9fffァ-ヶ]')
+_ASCII_SLOT_QUOTE = re.compile(r'^[（［]([1-6])[）］]$')
+
+
+def _display_slot_quote(quote: str) -> str:
+    """Display numbered multi-cloze anchors with circled digits matching the slot selector buttons."""
+    match = _ASCII_SLOT_QUOTE.match(quote)
+    if match:
+        return f'（{chr(0x2460 + int(match.group(1)) - 1)}）'
+    return quote
 
 
 def choice_display(choices):
@@ -82,7 +91,7 @@ def draft_prompt_plan(question, draft, base_plan):
         else:
             display = choice_display(slot['choices'])
             add(display['prefix'])
-            add(slot['quote'])
+            add(_display_slot_quote(slot['quote']))
             add(display['suffix'])
         position = slot['end']
     unchanged(position, len(original))

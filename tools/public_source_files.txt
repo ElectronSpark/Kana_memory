@@ -1365,6 +1365,7 @@ app/src/kanamemory/web/shell.py
 tests/test_web_shell.py
 tests/test_m1_audit_fixes.py
 tests/test_device_feedback_03649.py
+tests/test_device_feedback_03658.py
 tests/test_web_m1_loop.py
 app/src/kanamemory/web/handlers_ai.py
 app/src/kanamemory/web/handlers_browse.py

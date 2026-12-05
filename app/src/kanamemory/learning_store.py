@@ -1281,7 +1281,7 @@ class LearningStore:
         hides started work or due reviews. Nothing is written here.
         """
         from . import intro_batch
-        from .learning_questions import KIND_ABILITIES, question_kinds
+        from .learning_questions import KIND_ABILITIES, content_json_question_kinds
         db = self._db
         row = db.execute('SELECT * FROM learning_content WHERE content_id=?', (content_id,)).fetchone()
         if row is None or _load(row['checkpoint_json']).get(intro_batch.ROUTE_KEY) != intro_batch.ROUTE:
@@ -1290,10 +1290,12 @@ class LearningStore:
                            (content_id,)).fetchall()
         # A paused ability is skipped like a disabled one: it cannot be answered.
         admitted = {unit['ability'] for unit in units if not unit['suspended']}
-        started = {unit['ability'] for unit in units if db.execute(
-            'SELECT 1 FROM learning_event WHERE unit_id=? LIMIT 1', (unit['unit_id'],)).fetchone()}
+        started = {r[0] for r in db.execute(
+            'SELECT DISTINCT u.ability FROM learning_unit u WHERE u.content_id=? '
+            'AND EXISTS (SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id)',
+            (content_id,)).fetchall()}
         try:
-            available = question_kinds(self._item(row, []))
+            available = content_json_question_kinds(row['content_json'])
         except (ValueError, KeyError, TypeError):
             available = []
         wanted = None if enabled_kinds is None else set(enabled_kinds)
@@ -3621,7 +3623,7 @@ def validate_backup_rows(db):
         validate_cloze_checkpoint(row['content_id'], row['revision'], checkpoint)
         from .learning_practice_policy import validate_practice_guide
         validate_practice_guide(row["content_id"], row["revision"], checkpoint, item=item,
-                                validate_result=False)
+                                validate_result=False, allow_archived_template=(row["stage"] == "done"))
         from . import intro_batch
         if intro_batch.ITEM_KEY in checkpoint:
             intro_batch.validate_item_state(checkpoint[intro_batch.ITEM_KEY], content_id=row["content_id"])

@@ -38,6 +38,7 @@ CACHES = {
     "learning_questions.py::_source_task": REGISTERED,
     "learning_questions.py::_TABLES": REGISTERED,  # keyed by the lesson's value and the namespaces' identity
     "learning_questions.py::_SHARED_FACTS": REGISTERED,  # facts of the shared tables' own templates
+    "learning_questions.py::_content_json_question_kinds": REGISTERED,
     "question_support.py::_background_word_senses": REGISTERED,
     "learning_conditions.py::_reviewed_index": REGISTERED,
     "learning_dependencies.py::_bundled_dependency_signature": REGISTERED,

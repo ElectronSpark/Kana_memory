@@ -613,13 +613,13 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             for i, button in enumerate(buttons):
                 button.enabled = i not in used
 
-        for index, token in enumerate(q.get("choices", [])):
-            button = u.button(labels.get(token, token), lambda w, i=index: edit(i), multiline=True, text_role="study")
-            button.enabled = index not in used
-            buttons.append(button)
+        specs = [(labels.get(token, token), lambda w, i=index: edit(i), index not in used)
+                 for index, token in enumerate(q.get("choices", []))]
+        chip_buttons, chip_rows = self._reorder_chip_rows(specs)
+        buttons.extend(chip_buttons)
         return u.col(
             composed,
-            *buttons,
+            *chip_rows,
             u.button("撤回末项", lambda w: edit(), compact=True),
             u.button("提交", lambda w: self.submit_diagnostic(context, "".join(q["choices"][i] for i in used)), primary=True),
         )

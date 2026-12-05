@@ -59,7 +59,11 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if model.reduced:
         children = [build_answer_feedback(model.result)]
         if model.answer_text:
-            children.append(u.label(model.answer_text, size=22, bold=True, text_role=model.answer_role))
+            answer_label = u.label(model.answer_text, size=22, bold=True, text_role=model.answer_role,
+                                   **({"flex": 1} if speaker else {}))
+            children.append(u.row(answer_label, speaker) if speaker else answer_label)
+        elif speaker is not None:
+            children.append(u.row(speaker))
         if model.reduced_note:
             children.append(u.label(model.reduced_note, size=13, color=u.MUTED))
         children.extend([

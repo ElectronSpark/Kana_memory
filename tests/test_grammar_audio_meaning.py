@@ -280,7 +280,7 @@ def test_the_twin_page_prints_nothing_of_its_sentence_before_the_answer(monkeypa
     assert rows == ["还没学的规则：ね：确认 ▸"]
     shown = [heard["task"], question_instruction(heard), *rows, *heard["choices"]]
     assert not _quotes(heard["prompt"], shown) and not _quotes(heard["audio_text"], shown)
-    assert heard["task"] == "听句子，选出它的意思。"
+    assert heard["task"] == gam.HEARD_TASK
     assert gam.shown_before_answer(built, "今日") and not gam.shown_before_answer(heard, "今日：今天")
 
 

@@ -2,7 +2,7 @@
 from copy import deepcopy
 from functools import lru_cache
 import re
-from unicodedata import normalize
+from unicodedata import east_asian_width, normalize
 
 
 SENTENCE_END_ERROR = "sentence_end_before_remaining_blocks"
@@ -158,3 +158,41 @@ def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:
         extra = " ".join(label_map.get(part, part) for part in placed[len(blanks):])
         pieces.append(" " + extra)
     return "".join(pieces)
+
+
+def _finite_positive(value: object) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value and value not in (float("inf"), float("-inf")) and value > 0)
+
+
+def block_chip_width(caption, *, font_scale: float = 1.0, font_size: float = 14.0) -> float:
+    """Estimated minimum button width (dp) for one reorder word-block chip."""
+    scale = float(font_scale) if _finite_positive(font_scale) else 1.0
+    units = sum(1.0 if east_asian_width(c) in "WFA" else 0.6 for c in str(caption or ""))
+    return max(56.0, units * font_size * (96 / 72) * max(1.0, scale) + 32.0)
+
+
+def pack_block_rows(captions, *, available_width: float = 328.0, font_scale: float = 1.0,
+                    font_size: float = 14.0, gap: float = 6.0) -> list[list[tuple[int, float]]]:
+    """Pack reorder word-block chips into wrapped horizontal rows without changing their order.
+
+    Returns ``[[(index, estimated_width), ...], ...]`` so callers can render multiple shuffled chips
+    per row instead of one full-width button per line.
+    """
+    avail = float(available_width) if _finite_positive(available_width) and available_width >= 80 else 328.0
+    rows: list[list[tuple[int, float]]] = []
+    current: list[tuple[int, float]] = []
+    used = 0.0
+    for idx, caption in enumerate(captions):
+        width = min(avail, block_chip_width(caption, font_scale=font_scale, font_size=font_size))
+        added = width if not current else gap + width
+        if current and used + added > avail:
+            rows.append(current)
+            current = [(idx, width)]
+            used = width
+        else:
+            current.append((idx, width))
+            used += added
+    if current:
+        rows.append(current)
+    return rows

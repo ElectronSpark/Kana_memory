@@ -193,16 +193,52 @@ def submit(app, answer, *, revealed):
     return None
 
 
+def _reduced_audio_safe(app, question) -> bool:
+    """Whether speaking the answer on a reduced probe result page cannot spoil a pending reading probe.
+
+    If a kanji word still has an unrated reading probe and this question showed kanji (without itself
+    testing or revealing the reading), stay silent so the upcoming reading probe is not spoiled.
+    When the prompt is already kana-only (e.g. いえ), or the question already tested reading/listening,
+    or no reading probe remains open, playing the answer audio is completely safe.
+    """
+    if not isinstance(question, dict):
+        return False
+    kind = question.get("kind")
+    if kind in {"vocab_reading", "vocab_reading_choice", "vocab_audio_word"}:
+        return True
+    prompt = str(question.get("prompt") or "")
+    # No kanji in prompt means the learner already saw the kana reading; speaking it cannot spoil reading.
+    if not any("\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff"
+               or ch in "々〆" for ch in prompt):
+        return True
+    target_id = question.get("target_id")
+    store = getattr(app, "learning_store", None)
+    if not target_id or store is None:
+        return False
+    try:
+        reading_unit = store.get_unit(target_id, "reading")
+    except Exception:
+        return False
+    if reading_unit is None or reading_unit["suspended"] or reading_unit["review_count"] > 0:
+        return True
+    return False
+
+
 def show_feedback(app, result):
     """The result page of ``result`` for the question on the page; afterwards the answer is played once
-    (unless probe-first reduced the page to the verdict and ratings)."""
+    (on probe-first reduced pages, only when audio cannot spoil a pending reading probe)."""
     from .course_line.ui import answer_pages
     session, model = service(app).feedback(answer_session(app), result)
     set_session(app, session)
     if model.reduced:
+        question = model.question
+        can_speak = _reduced_audio_safe(app, question)
+        speaker = app._learning_answer_speaker(question) if can_speak else None
         app.screen(model.page, model.title,
-                   *answer_pages.feedback_page(model, answer=None, speaker=None, near_miss=None, notes=(),
+                   *answer_pages.feedback_page(model, answer=None, speaker=speaker, near_miss=None, notes=(),
                                                on_action=_on_action(app)))
+        if can_speak:
+            autoplay_answer(app, app._learning_answer_audio_text(question), ("learning", question["id"]))
         return
     question = model.question
     speaker = app._learning_answer_speaker(question)

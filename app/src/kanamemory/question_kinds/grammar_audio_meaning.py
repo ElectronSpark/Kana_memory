@@ -31,17 +31,32 @@ SOURCE_KIND = "grammar_meaning"
 KINDS = (KIND,)
 DOMAIN = "expression"
 SPOKEN_FIELD = "audio_text"
-# The twin's own task line: a heard question never prints its sentence or the expression.
-HEARD_TASK = "听句子，选出它的意思。"
+# The twin's own default task line: a heard question never prints its sentence or the expression.
+HEARD_TASK = "听录音，选出句中关键表达的意思。"
+HEARD_ROLE_TASK = "听录音，选出句中关键表达的作用。"
+HEARD_REPLY_TASK = "听对话，选出第二句中关键表达的意思。"
 # The source's task, kept in the derived template only (learning_questions._derived_source).
 SOURCE_TASK_FIELD = "source_task"
 _LATIN = re.compile(r"[A-Za-z\uff21-\uff3a\uff41-\uff5a]")
+_QUOTED = re.compile(r"「[^」]*」")
+_QUOTED_EXPR = re.compile(r"「[^「」]+」|『[^『』]+』")
+_CHINESE_PUNCT = re.compile(r"[，；“”‘’]")
+_ANY_KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]")
+_SCENE_QUESTION = re.compile(r"^(.*。)\s*(.+)$")
 
 # Chinese instruction words the course writes in its tasks (learning_questions
 # keeps the same list for order translations), and Han characters that Japanese
 # text never uses (no Shift_JIS form: simplified Chinese).
 _INSTRUCTION_WORDS = ("选择", "写出", "请用", "改成", "的意思", "怎么读")
 _HAN = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+
+
+def _chinese_scenario(text: str) -> bool:
+    """Pure check matching answer_speech.is_chinese_narrative without adding an import."""
+    if _CHINESE_PUNCT.search(text):
+        return True
+    outside = without_speaker_labels(_QUOTED_EXPR.sub("", text))
+    return not _ANY_KANA.search(outside) and "、" not in outside and len(_HAN.findall(outside)) >= 6
 
 
 def eligible(item: Mapping) -> bool:
@@ -65,12 +80,18 @@ def chinese_instruction(text: str) -> bool:
 def spoken_text(item: Mapping, raw: Mapping, env) -> str:
     """The twin's audio_text for one source template, or "" when the prompt cannot be spoken as a whole.
 
-    The page's spoken prompt line after line without speaker labels (A：, B：; question_sentences). A text
-    with a Chinese instruction or with Latin letters (the Japanese voice misreads them) gives none.
+    The page's spoken prompt line after line without speaker labels (A：, B：; question_sentences). A raw
+    prompt that is a Chinese scenario/narrative (whose optional speaker only reads a quoted Japanese phrase)
+    cannot be spoken as a whole because a heard question hides the prompt text; a text with a Chinese
+    instruction or with Latin letters (the Japanese voice misreads them) also gives none.
     """
     # An order translation is bound to a visible sentence: a heard question never carries one.
     if (not isinstance(raw, Mapping) or SPOKEN_FIELD in raw or SOURCE_TASK_FIELD in raw
             or "order_translation" in raw):
+        return ""
+    raw_prompt = raw.get("prompt")
+    if (not isinstance(raw_prompt, str) or not raw_prompt.strip()
+            or chinese_instruction(raw_prompt) or _chinese_scenario(raw_prompt)):
         return ""
     text = env.spoken_prompt(item, SOURCE_KIND, raw)
     # A Chinese instruction is looked for before the labels go: 「选择意思：…」 has the shape of a label.
@@ -82,12 +103,38 @@ def spoken_text(item: Mapping, raw: Mapping, env) -> str:
     return text
 
 
+def heard_task(raw: Mapping, spoken: str = "") -> str:
+    """Leak-free task line for a heard twin: keeps Chinese scene context, never quotes the heard Japanese."""
+    source_task = str(raw.get("task") or "").strip() if isinstance(raw, Mapping) else ""
+    prompt = str(raw.get("prompt") or "") if isinstance(raw, Mapping) else ""
+    if not source_task:
+        return HEARD_TASK
+    # Preserve a Chinese scene sentence (e.g. "在失物处，工作人员拿出一把伞。B 的「…」是什么意思？")
+    # while redacting any quoted Japanese expression so the heard phrase is never spoiled.
+    scene_match = _SCENE_QUESTION.match(source_task)
+    if scene_match:
+        scene, question = scene_match.group(1).strip(), scene_match.group(2).strip()
+        if scene and question and not _QUOTED.search(scene):
+            redacted = _QUOTED.sub("这里的表达", question)
+            redacted = redacted.replace("的这里的表达", "说的表达")
+            candidate = f"{scene}听录音，{redacted}"
+            if (not quotes_sentence(prompt, candidate)
+                    and (not spoken or not quotes_sentence(spoken, candidate))):
+                return candidate
+    if "什么作用" in source_task or "起什么作用" in source_task:
+        return HEARD_ROLE_TASK
+    if source_task.startswith("B 的") and "\n" in prompt:
+        return HEARD_REPLY_TASK
+    return HEARD_TASK
+
+
 def twin(item: Mapping, raw: Mapping, env) -> dict:
-    """The heard twin of one source template: same fields, the fixed heard task, the spoken text."""
+    """The heard twin of one source template: same fields, a leak-free heard task, the spoken text."""
     if not isinstance(raw, Mapping):
         return {}
-    return dict(raw, task=HEARD_TASK, **{SOURCE_TASK_FIELD: raw.get("task"),
-                                          SPOKEN_FIELD: spoken_text(item, raw, env)})
+    spoken = spoken_text(item, raw, env)
+    return dict(raw, task=heard_task(raw, spoken), **{SOURCE_TASK_FIELD: raw.get("task"),
+                                                      SPOKEN_FIELD: spoken})
 
 
 def templates(item: Mapping, spec, env) -> list[dict]:

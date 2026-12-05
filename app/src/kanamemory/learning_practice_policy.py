@@ -627,11 +627,15 @@ def _filter_avoid(candidates, avoid):
     return [pair for pair in enumerate(candidates) if (pair[1]["kind"], pair[1]["variant"]) != avoid]
 
 
-def validate_practice_guide(content_id, revision, checkpoint, *, item=None, validate_result=True, judged_now=False):
+def validate_practice_guide(content_id, revision, checkpoint, *, item=None, validate_result=True, judged_now=False,
+                            allow_archived_template=False):
     """Check the new generic frozen guide extension; leave legacy guides alone.
 
     judged_now: the checkpoint's guide_correct was given in the write being checked (then, and only
     then, it must agree with the judge).
+    allow_archived_template: for an already completed (stage='done') historical checkpoint loaded from
+    backup, keep all structural/draft checks while allowing the frozen guide snapshot to differ from
+    later content-pack template revisions.
     """
     q = checkpoint.get("guide_question")
     sequence = checkpoint.get("guide_sequence")
@@ -659,7 +663,8 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
             raise ValueError("Invalid completed practice guides")
         for value in sequence:
             validate_practice_guide(content_id, revision, {"guide_question": value,
-                **({"guide_source_item": source_item} if source_item is not None else {})}, item=item)
+                **({"guide_source_item": source_item} if source_item is not None else {})}, item=item,
+                allow_archived_template=allow_archived_template)
         sources = [value.get("practice_source", {}).get("item_fingerprint") for value in sequence]
         if sources[0] != sources[1]:
             raise ValueError("Practice guides belong to different lesson sources")
@@ -679,7 +684,7 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
             or not isinstance(q.get("input_mode"), str)
             or q["input_mode"] not in {"choice", "text", "reorder", "multi_cloze"}):
         raise ValueError("Invalid frozen practice guide")
-    if item is not None and sequence is None:
+    if item is not None and sequence is None and not allow_archived_template:
         from .learning_questions import build_learning_question
         variant = q.get("variant")
         if type(variant) is not int or variant < 0:
