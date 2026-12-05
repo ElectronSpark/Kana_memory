@@ -215,7 +215,7 @@ def test_table_key_ignores_mutable_runtime_progress_fields():
 
 # ------------------------------------------------------------------ 4. multi_cloze anchor & bracket width (#3)
 
-def test_multi_cloze_normalizes_ascii_anchors_and_tightens_bracket_width():
+def test_multi_cloze_normalizes_ascii_anchors_and_keeps_fullwidth_blank_cell_width():
     q = {
         "id": "q:mc:1",
         "target_id": "word:synthetic:mada",
@@ -242,8 +242,10 @@ def test_multi_cloze_normalizes_ascii_anchors_and_tightens_bracket_width():
     base = question_support.prompt_support(q)
     plan = cloze_presentation.draft_prompt_plan(q, {}, base)
     assert plan["prompt"] == "（①）は（②）宿題が終わっていません。"
-    # Bracket width is tighter than 3 full CJK ems (no excessive gaps around （①）).
-    assert furigana_ui._text_width("（①）", 20, 1.0) < furigana_ui._text_width("あああ", 20, 1.0)
+    # Fullwidth blank markers （　） and （①） must keep full 3-cell CJK width so Android's
+    # serif study font never wraps opening/closing brackets across two lines.
+    assert furigana_ui._text_width("（　）", 20, 1.0) == furigana_ui._text_width("あああ", 20, 1.0)
+    assert furigana_ui._text_width("（①）", 20, 1.0) == furigana_ui._text_width("あああ", 20, 1.0)
     assert furigana_ui._text_width("①", 11, 1.0) == furigana_ui._text_width("あ", 11, 1.0)
 
 
