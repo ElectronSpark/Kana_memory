@@ -848,12 +848,17 @@ def test_g_the_answer_is_played_once_per_question_in_a_process(learning_app, mon
 
 def test_h_a_right_answer_with_reduced_probe_result_shows_verdict_answer_note_and_ratings_without_audio(
         learning_app, monkeypatch):
-    """Probe first (word): when another ability of the lesson can still be probed, a right unassisted result page
-    shows the ✓ verdict, the question's own plain answer, the one-line waiting note and the four ratings —
-    no explanation, option notes, help row or audio."""
+    """Probe first (word): when a reading probe is still pending on a kanji prompt, a right unassisted result
+    page shows the ✓ verdict, plain answer, waiting note and ratings — no explanation, option notes, help row
+    or audio; when no reading probe can be spoiled, it keeps the speaker and plays audio once."""
     app = learning_app
     plays = course_line.record_answer_autoplay(monkeypatch)
     monkeypatch.setattr(app.learning_store, "probe_result_reduced", lambda qid, enabled_kinds=None: True)
+    orig_get_unit = app.learning_store.get_unit
+    monkeypatch.setattr(
+        app.learning_store, "get_unit",
+        lambda cid, ability: {"suspended": 0, "review_count": 0} if ability == "reading" else orig_get_unit(cid, ability),
+    )
     answered(app, monkeypatch, option_notes={RIGHT: "不会显示", WRONG: "也不会显示"})
     assert page_controls(app) == [
         ("row", "", {"align_items": "center", "background_color": "#E1F3E6", "padding": 4, "margin_bottom": 4}),

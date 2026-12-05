@@ -846,10 +846,15 @@ def test_a_blocks_question_page(app, monkeypatch):
     ask(app, "grammar_reorder")
     assert course_line.page(app) == ("learning_question", "句子重组")
     blocks = ["本を", "読んで", "います"]
-    assert made(app) == [("label", "正在读书", {"size": 20, "text_role": "ui", "wrap": False}), ("col", "", {}),
-                         ("label", EMPTY_BLOCKS, {"size": 20, "text_role": "ui"}),
-                         *[("button", block, {"multiline": True, "text_role": "study"}) for block in blocks],
-                         ("button", "撤回末项", {}), ("button", "提交", {"primary": True}), STATUS_MADE, *HELP_MADE]
+    assert made(app) == [
+        ("label", "正在读书", {"size": 20, "text_role": "ui", "wrap": False}), ("col", "", {}),
+        ("label", EMPTY_BLOCKS, {"size": 20, "text_role": "ui"}),
+        ("row", "", {}),
+        ("button", "本を", {"flex": 69, "compact": True, "multiline": True, "text_role": "study", "margin_right": 6}),
+        ("button", "読んで", {"flex": 88, "compact": True, "multiline": True, "text_role": "study", "margin_right": 6}),
+        ("button", "います", {"flex": 88, "compact": True, "multiline": True, "text_role": "study"}),
+        ("col", "", {"flex": 151}),
+        ("button", "撤回末项", {}), ("button", "提交", {"primary": True}), STATUS_MADE, *HELP_MADE]
     assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 0}
     assert course_line.control(app, "撤回末项").enabled is False
     assert [course_line.control(app, block).enabled for block in blocks] == [True, True, True]
