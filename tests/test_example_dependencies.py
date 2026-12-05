@@ -10,7 +10,7 @@ import pytest
 
 from kanamemory import content_pack, example_dependencies as ed
 from kanamemory.example_store import ExampleStore, empty_pack, example_id_for
-from kanamemory.learning_content import get_learning_item
+from kanamemory.learning_content import get_learning_item, learning_items
 from support.app_fixtures import app_module, question_app, setup_app  # noqa: F401
 from support.example_store_support import reference, snapshot, targets
 from support.example_ui_support import examples_app  # noqa: F401
@@ -211,11 +211,31 @@ def _rendered_sentences(body) -> list[str]:
     ]
 
 
+def _item_and_examples(app, monkeypatch):
+    item = get_learning_item("word:kippu:ticket")
+    if item is not None:
+        service = app.example_store()
+        all_entries = service.for_item(item["id"])
+        if len(all_entries) >= 3:
+            return item, service, all_entries
+    item = learning_items()[0]
+    value = empty_pack()
+    for text, translation in (
+        ("これは愛です。", "这是爱。"),
+        ("これも愛です。", "这也是爱。"),
+        ("あれも愛です。", "那也是爱。"),
+    ):
+        example = {"id": example_id_for(text), "revision": "1", "text": text, "translation": translation, "source_ids": []}
+        value["examples"].append(example)
+        value["references"].append(reference(example, item["id"], "です"))
+    service = ExampleStore(app.store, app.learning_store, [item], value)
+    monkeypatch.setattr(app, "example_store", lambda: service)
+    return item, service, service.for_item(item["id"])
+
+
 def test_show_item_examples_folds_and_expands_unlearned_examples_cleanly(examples_app, monkeypatch):
     app = examples_app
-    item = get_learning_item("word:kippu:ticket")
-    service = app.example_store()
-    all_entries = service.for_item(item["id"])
+    item, service, all_entries = _item_and_examples(app, monkeypatch)
     assert len(all_entries) >= 3
     ready_entry = all_entries[0]
     unlearned_entries = all_entries[1:]
@@ -266,9 +286,7 @@ def test_show_item_examples_folds_and_expands_unlearned_examples_cleanly(example
 
 def test_show_item_examples_auto_shows_when_zero_ready_examples_exist(examples_app, monkeypatch):
     app = examples_app
-    item = get_learning_item("word:kippu:ticket")
-    service = app.example_store()
-    all_entries = service.for_item(item["id"])
+    item, _service, all_entries = _item_and_examples(app, monkeypatch)
     monkeypatch.setattr(
         ed,
         "_loaded_examples",

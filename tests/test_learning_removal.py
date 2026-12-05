@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import sqlite3
 from types import MethodType, SimpleNamespace
@@ -17,6 +18,7 @@ from kanamemory.app import KanaMemory
 from kanamemory.content import ContentRepository
 from kanamemory.content_pack import lexicon_path
 from kanamemory.domain import Question, StudyStore
+from kanamemory.learning_content import learning_items
 from kanamemory.learning_store import LearningStore
 from kanamemory.navigation import PageState
 from kanamemory.study_path import StudyPathService
@@ -24,13 +26,14 @@ from kanamemory.study_path_selection import StudyPathSelection
 from kanamemory.tree_checkbox import update_tree_checkbox
 from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.fake_ui import View, descendants
-from support.learning_fixtures import learning_app, legacy_lesson_snapshot  # noqa: F401
+from support.learning_fixtures import learning_app  # noqa: F401
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
 
 def _make_lesson(cid: str, title: str, *, depends_on: list[str] | None = None, family: str = "grammar") -> dict:
-    lesson = legacy_lesson_snapshot("word:tegami:letter")
+    lesson = deepcopy(learning_items()[0])
+    lesson.pop("depends_on", None)
     lesson["id"] = cid
     lesson["content_id"] = cid
     lesson["family"] = family
@@ -85,6 +88,16 @@ def _complete_lesson_review(learning: LearningStore, cid: str, now: datetime) ->
 
 def _build_chain_service(tmp_path):
     repo = ContentRepository(lexicon_path())
+    orig_kana_list = repo.kana_list
+    if not any(r.get("category") == "historical_kana" for r in orig_kana_list()):
+        extra_ref = {
+            "id": "kana-wi-ref",
+            "hiragana": "ゐ",
+            "katakana": "",
+            "romaji": "wi",
+            "category": "historical_kana",
+        }
+        repo.kana_list = lambda: [*orig_kana_list(), extra_ref]
     store = StudyStore(tmp_path / "learner", time_zone="UTC")
     learning = LearningStore(store)
     catalogue = [
