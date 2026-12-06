@@ -131,7 +131,7 @@ def test_all_four_unlocked_forms_appear_within_first_nine_after_good_choice_hist
 
 
 def test_timed_failure_repetition_still_takes_priority_without_changing_another_skill(store):
-    now = choice_history(store, [(0, 3), (10, 3)])
+    now = choice_history(store, [(0, 3), (10, 3), (40, 3), (160, 3)])
     questions = build(store, now)
     sid = store.start_session(questions, now=now)
     questions = store.get_session_questions(sid)

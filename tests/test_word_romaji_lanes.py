@@ -146,8 +146,8 @@ def test_quarter_credit_requires_eight_successes_and_cross_day_for_writing(store
 
 
 def test_single_context_error_subtracts_quarter_then_one_success_restores_credit(store):
-    for day in (0, 1):
-        store.record_review(KA, "kana_choice", "hiragana", 3,
+    for day, rating in ((0, 3), (1, 4)):
+        store.record_review(KA, "kana_choice", "hiragana", rating,
                             outcome="correct", now=NOW + timedelta(days=day))
     before = store.get_card(KA, "kana_choice", "hiragana")
     submit(store, question(answer="か"), answer="き", now=NOW + timedelta(days=2))
