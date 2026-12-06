@@ -146,7 +146,40 @@ def _distance(left: str, right: str) -> int:
 
 @lru_cache(maxsize=8192)
 def _has_han(text: str) -> bool:
-    return any("㐀" <= c <= "鿿" for c in text)
+    return any("㐀" <= c <= "鿿" or "\uf900" <= c <= "\ufaff" for c in text)
+
+
+def is_kana_written_word(item: Mapping) -> bool:
+    """Whether a word's written title has no kanji and matches its reading.
+
+    For pure-kana words (hiragana or katakana), hearing the reading and
+    choosing among written words only matches kana spellings — the same
+    non-mapping as withdrawn kana-spelling variants (2026-11-12).
+    """
+    if not isinstance(item, Mapping):
+        return False
+    title = item.get("title")
+    reading = item.get("reading")
+    if not isinstance(title, str) or not isinstance(reading, str) or not title or not reading:
+        return False
+    return not _has_han(title) and "々" not in title and normal_reading(title) == normal_reading(reading)
+
+
+def is_kana_audio_word_question(question: Mapping) -> bool:
+    """Whether a vocab_audio_word question is a withdrawn kana-spelling task.
+
+    True for both the retired 0.34.0 kana-spelling variants (is_kana_variant)
+    and heard-word questions whose answer is a pure-kana word matching its audio.
+    """
+    if not isinstance(question, Mapping) or question.get("kind") != AUDIO_WORD:
+        return False
+    if is_kana_variant(question.get("variant")):
+        return True
+    answer = question.get("answer")
+    audio = question.get("audio_text")
+    if not isinstance(answer, str) or not isinstance(audio, str) or not answer or not audio:
+        return False
+    return not _has_han(answer) and "々" not in answer and normal_reading(answer) == normal_reading(audio)
 
 
 def _same_script(left: str, right: str) -> bool:

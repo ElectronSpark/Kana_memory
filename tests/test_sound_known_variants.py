@@ -501,3 +501,32 @@ def test_known_set_adds_introduced_kana_once_per_planning_pass(monkeypatch):
     # A reader without the kana query still plans, with ready items only.
     assert known_ids(SimpleNamespace(instruction_ready_ids=lambda: {"x"})) == frozenset({"x"})
     assert known_ids(queries) == frozenset({KANA_A})
+
+
+def test_pure_kana_word_withdrawn_from_audio_word_and_derives_audio_meaning(pool):
+    kana_word = lesson(
+        "k_pk", "おはよう", "おはよう",
+        meaning="早上好",
+        abilities=["understanding", "use", "listening"],
+        question_templates={
+            "vocab_meaning": [{
+                "prompt": "おはよう", "task": "「おはよう」在本课中的意思是？",
+                "answer": "早上好", "choices": ["早上好", "晚安", "谢谢", "再见"],
+                "feedback": "おはよう：早上好", "safe": True,
+            }],
+        },
+    )
+    assert sound.is_kana_written_word(kana_word)
+    assert not sound.is_kana_written_word(TARGET)
+    assert lq.sound_variants(kana_word, lq.AUDIO_WORD_KIND) == []
+    assert lq.sound_variants(kana_word, lq.AUDIO_WORD_KIND, {"c", "e", "g", "h"}) == []
+    # Historical bank rebuild still works and is flagged as withdrawn.
+    hist = lq.build_learning_question(kana_word, lq.AUDIO_WORD_KIND, variant=0)
+    assert lq.withdrawn_task(hist)
+    assert not lq.withdrawn_task(lq.build_learning_question(TARGET, lq.AUDIO_WORD_KIND, variant=0))
+    # Derived vocab_audio_meaning serves listening cleanly.
+    templates = lq.practice_templates(kana_word)
+    assert len(templates["vocab_audio_meaning"]) == 1
+    am = lq.build_learning_question(kana_word, "vocab_audio_meaning", variant=0)
+    assert am["audio_text"] == "おはよう" and am["answer"] == "早上好" and am["requires_audio"] is True
+

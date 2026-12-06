@@ -283,7 +283,13 @@ def question_presentation(question):
             continue
         word = match["word"]
         spans = result["target_spans"]
-        if public and not spans:
+        whole_prompt_span = (
+            len(spans) == 1
+            and spans[0].get("start") == 0
+            and spans[0].get("end") == len(prompt)
+            and spans[0].get("quote") == prompt
+        )
+        if public and (not spans or whole_prompt_span):
             positions = [m.start() for m in re.finditer("(?=" + re.escape(word) + ")", prompt)]
             if len(positions) == 1:
                 start = positions[0]

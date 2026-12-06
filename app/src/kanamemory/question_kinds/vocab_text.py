@@ -141,6 +141,18 @@ def _reading_sense_cue(task):
     return READING + " · " + match[1] if match else None
 
 
+def _recall_base_cue(task):
+    # Keep disambiguating parenthetical constraints while folding the boilerplate frame.
+    match = re.fullmatch(
+        r"写出本课所学的单词基本形（(?P<note>[^（）\n]+)），可用本课汉字写法或假名。", task)
+    if match:
+        return f"{BASE_FORM} · 漢字 / かな（{match['note']}）"
+    match = re.fullmatch(r"写出本课所学的单词基本形（(?P<note>[^（）\n]+)）。", task)
+    if match:
+        return f"{BASE_FORM}（{match['note']}）"
+    return None
+
+
 READING_PRESENTATION = KindPresentation(
     quoted_tasks=(r"只写句中「(?P<word>[^「」\n]+)」在本课中的假名读法，不必写整句。",
                   r"只写「(?P<word>[^「」\n]+)」在本课中的假名读法。"),
@@ -152,6 +164,7 @@ RECALL_PRESENTATION = KindPresentation(
     focused_tasks=(("标记部分的基本形是？", BASE_FORM),),
     plain_tasks=(("写出本课学的单词。", WORD), ("写出本课单词，用假名作答。", "単語 · かな"),
                  ("写出本课所学的单词基本形，可用本课汉字写法或假名。", "基本形 · 漢字 / かな")),
+    task_cue=_recall_base_cue,
     folds_translation=True)
 
 

@@ -160,3 +160,55 @@ def test_with_a_fold_row_the_whole_line_under_the_cue_is_folded(monkeypatch, kin
     finally:
         policy_source._LOCATED.clear()
         content_caches.clear_all()
+
+
+def test_grammar_meaning_vocab_usage_and_recall_boilerplate_cues_fold():
+    g_quoted = {
+        "kind": "grammar_meaning", "prompt": "私は学生です。",
+        "task": "句中「です」在这句话里表达什么？", "answer": "礼貌肯定",
+    }
+    view = question_presentation(g_quoted)
+    assert (view["instruction"], view["instruction_role"]) == ("意味", "study")
+    assert view["target_spans"] == [{"start": 4, "end": 6, "quote": "です"}]
+
+    assert question_presentation({
+        "kind": "grammar_meaning", "prompt": "おやすみ。",
+        "task": "这句话里的本课表达是什么意思？", "answer": "晚安",
+    })["instruction"] == "意味"
+    assert question_presentation({
+        "kind": "grammar_meaning", "prompt": "音楽を聞きながら勉強します。",
+        "task": "这句话的意思是？", "answer": "边听音乐边学习。",
+    })["instruction"] == "文の意味"
+
+    vm_whole = {
+        "kind": "vocab_meaning", "prompt": "日本語の先生が来ました。",
+        "task": "「先生」在本课中的意思是？", "answer": "老师",
+        "practice": {
+            "schema_version": 1, "task_family": "contextual_meaning", "context_id": "c",
+            "scaffold": "recognition",
+            "target_spans": [{"start": 0, "end": 12, "quote": "日本語の先生が来ました。"}],
+            "background_ids": [], "reviewed": True,
+        },
+    }
+    vm_view = question_presentation(vm_whole)
+    assert (vm_view["instruction"], vm_view["instruction_role"]) == ("意味", "study")
+    assert vm_view["target_spans"] == [{"start": 4, "end": 6, "quote": "先生"}]
+
+    vu_read = {
+        "kind": "vocab_usage", "prompt": "友達と食事をしました。", "task": "用假名写出标记词的读音。",
+        "answer": "しょくじ", "input_mode": "text",
+        "practice": {
+            "schema_version": 1, "task_family": "contextual_reading", "context_id": "c",
+            "scaffold": "retrieval", "target_spans": [{"start": 3, "end": 5, "quote": "食事"}],
+            "background_ids": [], "reviewed": True,
+        },
+    }
+    assert (question_presentation(vu_read)["instruction"],
+            question_presentation(vu_read)["instruction_role"]) == ("読み", "study")
+
+    assert question_presentation({
+        "kind": "vocab_recall", "prompt": "漂亮",
+        "task": "写出本课所学的单词基本形（な形容词），可用本课汉字写法或假名。",
+        "answer": "きれい", "input_mode": "text",
+    })["instruction"] == "基本形 · 漢字 / かな（な形容词）"
+

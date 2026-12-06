@@ -50,6 +50,7 @@ MAX_OPENS_AFTER_REVIEWS = 40
 _SCENARIO_ID = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 from . import word_sound_questions as sound_questions
 from .question_kinds import REGISTRY as KIND_REGISTRY
+from .question_kinds import vocab_choice as _vocab_choice
 from .question_kinds import vocab_sound as _vocab_sound
 
 # Kind tables are derived from the question-kind registry (question_kinds/builtin);
@@ -389,6 +390,11 @@ def template_facts(item, kind, raw):
     requirements = _dependency_requirements(content_id, kind, raw) if isinstance(raw, dict) else None
     practice = raw.get("practice") if isinstance(raw, dict) else None
     background = practice.get("background_ids") if isinstance(practice, dict) else None
+    if (requirements is None and not isinstance(background, list)
+            and kind == _vocab_choice.AUDIO_MEANING_KIND
+            and _vocab_choice.is_derived_audio_meaning(item, raw)):
+        # Bare-word derived heard-meaning tasks need only the target word's own reading and meaning.
+        return TemplateFacts(frozenset() if _namespace_covers(content_id) else None, _NO_FACTS)
     if requirements is None and not isinstance(background, list):
         return TemplateFacts(None, _NO_FACTS)
     result = _requirement_ids(requirements) if requirements is not None else set()
@@ -1209,10 +1215,14 @@ def sound_variants(item, kind, known_ids=None):
 
     The heard-word task's kana-spelling variants of 0.34.0 are withdrawn
     (2026-11-12, owner: hearing a word and picking among kana spellings tests
-    no mapping between how a word is written and how it sounds). They are
-    never selected; a stored one is still rebuilt by variant_template, and
-    withdrawn_task names it so a queued one can be replaced.
+    no mapping between how a word is written and how it sounds), and pure-kana
+    words are withdrawn from the heard-word task for the same reason (they use
+    vocab_audio_meaning instead). They are never selected; a stored one is
+    still rebuilt by variant_template, and withdrawn_task names it so a queued
+    one can be replaced.
     """
+    if kind == sound_questions.AUDIO_WORD and sound_questions.is_kana_written_word(item):
+        return []
     bank = _sound_templates(item, kind) if kind in SOUND_KINDS else []
     if not bank or known_ids is None:
         return list(enumerate(bank))
@@ -1239,9 +1249,8 @@ def _known_words(known):
 
 
 def withdrawn_task(question):
-    """A task form the app no longer asks: the heard-word kana-spelling variant (see sound_variants)."""
-    return bool(isinstance(question, dict) and question.get("kind") == sound_questions.AUDIO_WORD
-                and sound_questions.is_kana_variant(question.get("variant")))
+    """A task form the app no longer asks: kana-spelling or pure-kana heard-word tasks (see sound_variants)."""
+    return bool(isinstance(question, dict) and sound_questions.is_kana_audio_word_question(question))
 
 
 def _known_sound_template(item, kind, variant):
@@ -1366,6 +1375,12 @@ def _built_templates(item):
     result = _reviewed_templates(item)
     if result is None:
         return None
+    if (not result.get(_vocab_choice.AUDIO_MEANING_KIND)
+            and result.get(_vocab_choice.MEANING_KIND)):
+        derived = _vocab_choice.derived_audio_meaning_templates(
+            item, result[_vocab_choice.MEANING_KIND])
+        if derived:
+            result[_vocab_choice.AUDIO_MEANING_KIND] = derived
     for spec in KIND_REGISTRY.with_template_provider():
         variants = _provided_templates(item, spec)
         if variants:

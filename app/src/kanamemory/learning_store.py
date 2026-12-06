@@ -1770,18 +1770,21 @@ class LearningStore:
     def withdrawn_pending_ids(self):
         """Unanswered queued questions of a task form the app no longer asks, the soonest answerable first.
 
-        learning_questions.withdrawn_task as one query: the heard-word kind
-        with a kana-spelling variant number. Read only; the caller exchanges
-        them through LearningReplacementStore, a bounded number per pass,
-        so those without a stored earliest time and then the earliest stored
-        times come first (the order is a priority, not a schedule).
+        Delegates to learning_questions.withdrawn_task over pending unanswered
+        heard-word rows (both retired kana-spelling variants and pure-kana
+        heard-word tasks). Read only; the caller exchanges them through
+        LearningReplacementStore, a bounded number per pass, so those without
+        a stored earliest time and then the earliest stored times come first
+        (the order is a priority, not a schedule).
         """
-        from .word_sound_questions import AUDIO_WORD, KANA_VARIANT_BASE
-        return [row[0] for row in self._db.execute(
-            """SELECT question_id FROM learning_question WHERE status='pending' AND result_json IS NULL
-               AND kind=? AND json_extract(snapshot_json,'$.variant')>=?
+        from .learning_questions import withdrawn_task
+        from .word_sound_questions import AUDIO_WORD
+        rows = self._db.execute(
+            """SELECT question_id, snapshot_json FROM learning_question
+               WHERE status='pending' AND result_json IS NULL AND kind=?
                ORDER BY not_before_utc IS NOT NULL,not_before_utc,rowid""",
-            (AUDIO_WORD, KANA_VARIANT_BASE))]
+            (AUDIO_WORD,)).fetchall()
+        return [row["question_id"] for row in rows if withdrawn_task(_load(row["snapshot_json"]))]
 
     def items_needing_questions(self):
         """Read only lessons with a missing ability snapshot, in enrollment order.

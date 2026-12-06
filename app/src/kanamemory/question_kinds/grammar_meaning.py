@@ -18,8 +18,8 @@ from ..question_kind_registry import KindPresentation
 KIND = "grammar_meaning"
 KINDS = (KIND,)
 
-# Instruction cue; the same literal is study text in question_presentation.
-MEANING = "意味"
+# Instruction cues; the same literals are study text in question_presentation.
+MEANING, SENTENCE_MEANING = "意味", "文の意味"
 
 
 def build(item: Mapping, spec, env, variant: int) -> dict:
@@ -31,5 +31,15 @@ def build(item: Mapping, spec, env, variant: int) -> dict:
 
 
 PRESENTATION = KindPresentation(
-    quoted_tasks=(r"句中「(?P<word>[^「」\n]+)」对应本课的什么作用？",), quoted_cue=MEANING,
-    plain_tasks=(("这句话中，本课的表达起什么作用？", MEANING), ("这句话中本课形式表达什么？", MEANING)))
+    quoted_tasks=(
+        r"句中「(?P<word>[^「」\n]+)」对应本课的什么作用？",
+        r"句中「(?P<word>[^「」\n]+)」在这句话里表达什么？",
+    ),
+    quoted_cue=MEANING,
+    plain_tasks=(
+        ("这句话中，本课的表达起什么作用？", MEANING),
+        ("这句话中本课形式表达什么？", MEANING),
+        ("这句话里的本课表达是什么意思？", MEANING),
+        ("这句话的意思是？", SENTENCE_MEANING),
+    ),
+)

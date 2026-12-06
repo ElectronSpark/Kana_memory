@@ -28,8 +28,71 @@ KINDS = (MEANING_KIND, AUDIO_MEANING_KIND, ORTHOGRAPHY_KIND, USAGE_KIND, CONTRAS
          READING_COMPREHENSION_KIND, LISTENING_COMPREHENSION_KIND)
 
 # Instruction cues; the same literals are study text in question_presentation.
-MEANING, WRITING = "意味", "書き方"
+MEANING, WRITING, READING = "意味", "書き方", "読み"
+AUDIO_MEANING_PROMPT = "听单词，选择本课所学的意思。"
 _PLAY_THEN_CHOOSE = "先播放，再选择。"
+
+
+def derived_audio_meaning_templates(item: Mapping, meaning_templates) -> list[dict]:
+    """Derive heard-meaning tasks from reviewed bare-word vocab_meaning templates.
+
+    Words without authored vocab_audio_meaning templates reuse their reviewed
+    bare-word meaning options with audio_text set to the lesson's reading,
+    requiring no background words and leaving authored templates untouched.
+    """
+    if (not isinstance(item, Mapping) or item.get("family") != "word"
+            or item.get("ai_generated") or item.get("dictionary_only")
+            or str(item.get("id", "")).startswith("local:")
+            or "listening" not in (item.get("abilities") or ())):
+        return []
+    title = item.get("title")
+    reading = item.get("reading")
+    if not isinstance(title, str) or not isinstance(reading, str) or not title or not reading:
+        return []
+    if not isinstance(meaning_templates, list):
+        return []
+    derived = []
+    seen = set()
+    for raw in meaning_templates:
+        if not isinstance(raw, Mapping) or "practice" in raw:
+            continue
+        if raw.get("prompt") != title or raw.get("input_mode", "choice") != "choice":
+            continue
+        answer = raw.get("answer")
+        choices = raw.get("choices")
+        feedback = raw.get("feedback")
+        if (not isinstance(answer, str) or not answer
+                or not isinstance(feedback, str) or not feedback
+                or not isinstance(choices, list) or len(choices) < 2
+                or len(set(choices)) != len(choices) or answer not in choices):
+            continue
+        key = (answer, tuple(choices))
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = {
+            "prompt": AUDIO_MEANING_PROMPT,
+            "task": _PLAY_THEN_CHOOSE,
+            "answer": answer,
+            "choices": list(choices),
+            "feedback": feedback,
+            "audio_text": reading,
+            "safe": False,
+        }
+        if isinstance(raw.get("option_notes"), Mapping):
+            entry["option_notes"] = dict(raw["option_notes"])
+        derived.append(entry)
+    return derived
+
+
+def is_derived_audio_meaning(item: Mapping, raw: Mapping) -> bool:
+    """Whether ``raw`` has the shape of a bare-word derived vocab_audio_meaning template."""
+    if not isinstance(item, Mapping) or not isinstance(raw, Mapping) or "practice" in raw:
+        return False
+    return (raw.get("prompt") == AUDIO_MEANING_PROMPT
+            and raw.get("task") == _PLAY_THEN_CHOOSE
+            and raw.get("audio_text") == item.get("reading")
+            and raw.get("input_mode", "choice") == "choice")
 
 
 def _build_meaning(item, base, env):
@@ -119,8 +182,11 @@ PRESENTATIONS = {
     ORTHOGRAPHY_KIND: KindPresentation(
         focused_tasks=(("选出标记词的写法。", WRITING),),
         plain_tasks=(("选择对应的常用写法。", WRITING),)),
-    # Its sentence completion cues are often only a translation of the gap.
-    USAGE_KIND: KindPresentation(folds_translation=True),
+    # Its sentence completion cues are often only a translation of the gap;
+    # focused reading prompts in usage tasks carry target_spans and collapse to 読み.
+    USAGE_KIND: KindPresentation(
+        focused_tasks=(("用假名写出标记词的读音。", READING), ("用平假名写出标记词的读法。", READING)),
+        folds_translation=True),
     READING_COMPREHENSION_KIND: KindPresentation(plain_tasks=(("选出整句的意思。", "文の意味"),)),
     LISTENING_COMPREHENSION_KIND: KindPresentation(plain_tasks=((_PLAY_THEN_CHOOSE, MEANING),)),
 }
