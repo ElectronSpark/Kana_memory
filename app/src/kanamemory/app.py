@@ -233,7 +233,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .content_pack import validate_installed_pack, lexicon_path
         validate_installed_pack()
         self.repo = ContentRepository(lexicon_path())
-        self.store = StudyStore(self.paths.data, time_zone=None)
+        self.store = StudyStore(self.paths.data, time_zone=None, upgrade_defaults=True)
         from .material_qualification import bind_resources
         bind_resources(self.store, repo=self.repo)
         self.learning_store = LearningStore(self.store)

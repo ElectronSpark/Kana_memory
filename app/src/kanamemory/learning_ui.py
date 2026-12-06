@@ -762,6 +762,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             system_japanese=svc.system_japanese(),
             batch_sizes=svc.intro_batch_sizes(),
             size_ranges=SIZE_RANGES,
+            learning_steps_preset=svc.learning_steps_preset(),
         )
         handles = _settings_pages.build_learning_settings_page(
             model,
@@ -769,6 +770,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_change_kinds=lambda _w: self.change_learning_kinds(),
             on_toggle_system_input=lambda enabled: _learning_rt.service(self).set_system_japanese(enabled),
             on_change_batch_sizes=lambda _w: self.change_intro_batch_sizes(),
+            on_change_learning_steps=lambda _w: self.change_learning_steps(),
             on_continue=self.continue_added_learning,
             on_add_content=self.show_study_path_add,
             on_kana_setup=self.show_practice_setup,
@@ -780,6 +782,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             system_input=handles.system_input,
             word_size_picker=handles.word_size_picker,
             grammar_size_picker=handles.grammar_size_picker,
+            learning_steps_picker=handles.learning_steps_picker,
         )
         self.screen("learning_settings", "学习安排", *handles.children)
 
@@ -849,6 +852,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if word is None or grammar is None:
             return
         _learning_rt.service(self).set_intro_batch_sizes(int(word), int(grammar))
+
+    def change_learning_steps(self):
+        picker = _learning_rt.learning_steps_picker(self)
+        if picker is None or picker.value is None:
+            return
+        code = _learning_display.learning_steps_code(picker.value)
+        _learning_rt.service(self).set_learning_steps_preset(code)
 
     def change_learning_kinds(self):
         switches = _learning_rt.group_switches(self)

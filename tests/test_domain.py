@@ -25,8 +25,8 @@ def store(tmp_path):
 
 def test_real_fsrs_state_and_rating_sequence_survive_reopen(tmp_path):
     directory = tmp_path / "learner"
-    oracle = Scheduler(enable_fuzzing=False)
     with StudyStore(directory, time_zone="UTC") as store:
+        oracle = Scheduler.from_dict(store.scheduler.to_dict())
         key = store._card_key("a", "kana_choice", "hiragana")
         expected = Card(card_id=int(key[:15], 16), due=START)
         for rating, minutes in [(3, 0), (3, 10), (1, 1440), (4, 1450)]:

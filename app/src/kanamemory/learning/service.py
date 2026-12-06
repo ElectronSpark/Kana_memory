@@ -117,6 +117,12 @@ class LearningViewService:
     def set_system_japanese(self, enabled: bool) -> None:
         self._store.set_setting(ANSWER_INPUT_SETTING, {"system_japanese": enabled is True})
 
+    def learning_steps_preset(self) -> str:
+        return self._store.learning_steps_preset()
+
+    def set_learning_steps_preset(self, preset: str) -> str:
+        return self._store.set_learning_steps_preset(preset)
+
     def intro_batch_sizes(self) -> dict[str, int]:
         return self._learning_store.intro_batch_sizes()
 

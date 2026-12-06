@@ -21,6 +21,7 @@ class LearningSettingsHandles:
     system_input: Any
     word_size_picker: Any
     grammar_size_picker: Any
+    learning_steps_picker: Any = None
 
 
 @dataclass
@@ -60,6 +61,7 @@ def build_learning_settings_page(
     on_add_content: Callable[[Any], Any],
     on_kana_setup: Callable[[Any], Any],
     on_orientation: Callable[[Any], Any],
+    on_change_learning_steps: Callable[[Any], Any] | None = None,
 ) -> LearningSettingsHandles:
     group_switches: dict[str, Any] = {}
     controls: list[Any] = []
@@ -85,6 +87,23 @@ def build_learning_settings_page(
         value=model.grammar_picker.selected,
         on_change=on_change_batch_sizes,
     )
+    steps_picker = None
+    steps_controls: list[Any] = []
+    if model.learning_steps_picker is not None and on_change_learning_steps is not None:
+        steps_picker = u.selection(
+            items=list(model.learning_steps_picker.items),
+            value=model.learning_steps_picker.selected,
+            on_change=on_change_learning_steps,
+        )
+        steps_controls = [
+            u.label(model.learning_steps_picker.heading, bold=True),
+            steps_picker,
+            u.label(
+                "新内容在当天通过普通评分题按以上步骤巩固，毕业后自动转入 FSRS 长期复习；已熟练内容点「很简单」即可直接毕业。",
+                size=12,
+                color=u.MUTED,
+            ),
+        ]
     children = (
         heading_builder("学习题型"),
         *controls,
@@ -93,6 +112,7 @@ def build_learning_settings_page(
         word_picker,
         u.label(model.grammar_picker.heading, bold=True),
         grammar_picker,
+        *steps_controls,
         u.button("继续学习", on_continue, primary=True),
         u.button("加入新内容", on_add_content),
         u.button("假名练习设置", on_kana_setup),
@@ -104,6 +124,7 @@ def build_learning_settings_page(
         system_input=system_input,
         word_size_picker=word_picker,
         grammar_size_picker=grammar_picker,
+        learning_steps_picker=steps_picker,
     )
 
 

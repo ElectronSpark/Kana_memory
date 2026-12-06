@@ -77,6 +77,7 @@ class LearningSettingsPageModel:
     word_picker: BatchSizePickerModel
     grammar_picker: BatchSizePickerModel
     orientation_title: str = STUDY_ORIENTATION_TITLE
+    learning_steps_picker: BatchSizePickerModel | None = None
 
 
 @dataclass(frozen=True)
@@ -202,5 +203,6 @@ class LearningViewState:
     system_input: Any = None
     word_size_picker: Any = None
     grammar_size_picker: Any = None
+    learning_steps_picker: Any = None
     prompt_kana_switch: Any = None
     prompt_number_switch: Any = None

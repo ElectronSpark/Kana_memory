@@ -306,7 +306,10 @@ def test_backup_restart_restore_and_learning_reset_rebuild_derived_cache(store, 
     submit(store, question(answer="か"), answer="き", now=NOW + timedelta(days=2))
     expected = compare(store, NOW + timedelta(days=3))
     backup = store.export_backup()
-    assert "adaptive_evidence" not in backup.decode()
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(backup), "r") as zf:
+        assert all(b"adaptive_evidence" not in zf.read(name) for name in zf.namelist())
     with StudyStore(tmp_path / "restored", "UTC") as restored:
         restored.import_backup(backup)
         assert compare(restored, NOW + timedelta(days=3)) == expected

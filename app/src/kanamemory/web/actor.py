@@ -225,7 +225,7 @@ class WebRuntime:
             else lexicon_path()
         )
         self.repo = ContentRepository(lex_path)
-        self.store = StudyStore(self.data_dir, time_zone=None)
+        self.store = StudyStore(self.data_dir, time_zone=None, upgrade_defaults=True)
         from ..material_qualification import bind_resources
 
         bind_resources(self.store, repo=self.repo)

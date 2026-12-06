@@ -89,6 +89,19 @@ def build_kana_intro_wait_model(due_text: str) -> KanaIntroWaitModel:
     return KanaIntroWaitModel(due_text=due_text)
 
 
+LEARNING_STEPS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("standard", "标准（1分 · 10分，约 2 次）"),
+    ("reinforced", "加强（1分 · 10分 · 30分，约 3 次）"),
+    ("deep", "深度（1分 · 10分 · 30分 · 2小时，约 4 次）"),
+)
+_LEARNING_STEPS_LABEL_TO_CODE = {label: code for code, label in LEARNING_STEPS_CHOICES}
+_LEARNING_STEPS_CODE_TO_LABEL = {code: label for code, label in LEARNING_STEPS_CHOICES}
+
+
+def learning_steps_code(label: str | None) -> str:
+    return _LEARNING_STEPS_LABEL_TO_CODE.get(str(label or ""), "deep")
+
+
 def build_learning_settings_model(
     kind_groups: Mapping[str, Set[str]],
     kind_labels: Mapping[str, str],
@@ -98,6 +111,7 @@ def build_learning_settings_model(
     system_japanese: bool,
     batch_sizes: Mapping[str, int],
     size_ranges: Mapping[str, tuple[int, int]],
+    learning_steps_preset: str | None = None,
 ) -> LearningSettingsPageModel:
     groups: list[KindGroupSwitchModel] = []
     for title, kinds in kind_groups.items():
@@ -120,12 +134,26 @@ def build_learning_settings_model(
             selected=str(batch_sizes[family]),
         )
 
+    steps_picker = None
+    if learning_steps_preset is not None:
+        selected_label = _LEARNING_STEPS_CODE_TO_LABEL.get(
+            learning_steps_preset,
+            _LEARNING_STEPS_CODE_TO_LABEL["deep"],
+        )
+        steps_picker = BatchSizePickerModel(
+            family="learning_steps",
+            heading="新内容当日复习步骤",
+            items=tuple(label for _, label in LEARNING_STEPS_CHOICES),
+            selected=selected_label,
+        )
+
     return LearningSettingsPageModel(
         groups=tuple(groups),
         system_japanese=bool(system_japanese),
         word_picker=make_picker("word", "每批新词汇数"),
         grammar_picker=make_picker("grammar", "每批新语法数"),
         orientation_title=STUDY_ORIENTATION_TITLE,
+        learning_steps_picker=steps_picker,
     )
 
 

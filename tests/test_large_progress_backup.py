@@ -121,7 +121,7 @@ def test_60060_question_batch_export_restore_and_undo(tmp_path):
         gc.collect()
         backup = large.export_backup()
         assert len(backup) <= progress_backup.MAX_BYTES
-        assert backup.startswith(backup_stream.PREFIX)
+        assert backup_stream.is_zip_archive(backup)
         assert large.inspect_backup(backup)["has_unfinished_session"]
         empty.import_backup(backup)
         with empty._db:
@@ -137,7 +137,7 @@ def test_60060_question_batch_export_restore_and_undo(tmp_path):
             result = large.import_backup(replacement.export_backup())
         assert large.get_setting("replacement") is True
         rollback = Path(result["rollback_path"]).read_bytes()
-        assert rollback.startswith(backup_stream.PREFIX)
+        assert backup_stream.is_zip_archive(rollback)
         assert large.previous_backup() == rollback
         large.import_backup(rollback)
         assert large.get_setting("replacement") is None

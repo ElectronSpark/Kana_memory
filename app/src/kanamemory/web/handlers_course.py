@@ -620,14 +620,6 @@ def register_course_handlers(shell: WebShellController) -> None:
                 shell._action_handlers["kana.resume_main"](runtime, {})
                 return
 
-            # Day-0 interactive reinforcement fallback before showing done/wait
-            day0_head = day0_practice.next_day0_practice_head(
-                runtime.store, runtime.learning_store, enabled_course, now
-            )
-            if day0_head is not None:
-                _show_question(runtime, day0_head)
-                return
-
             if isinstance(course_head, dict) and course_head.get("type") in {"wait", "blocked"}:
                 if _handle_course_head(runtime, course_head):
                     return

@@ -683,6 +683,10 @@ def _validated_payload(store, payload, *, cancel_check=None):
                 from .word_romaji_practice import WORD_DRILL_DIRECTIONS
                 if setting["direction"] not in WORD_DRILL_DIRECTIONS:
                     _fail("单词练习方向设置不正确。")
+            if row["key"] == "learning_steps_preset_v1":
+                from .domain import LEARNING_STEPS_BY_PRESET
+                if not isinstance(setting, str) or setting not in LEARNING_STEPS_BY_PRESET:
+                    _fail("新内容当日复习步骤设置不正确。")
         Scheduler.from_dict(_json(scheduler[0]))
         sessions = {}
         for row in tables["study_session"]:

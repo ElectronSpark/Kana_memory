@@ -39,6 +39,7 @@ def register_settings_handlers(shell: WebShellController) -> None:
                 "kinds": [{"code": code, "label": label, "enabled": code in enabled} for code, label in KIND_LABELS.items()],
                 "system_japanese": lsvc.system_japanese(),
                 "intro_batch_sizes": lsvc.intro_batch_sizes(),
+                "learning_steps_preset": lsvc.learning_steps_preset(),
             },
             view_key=("learning_settings", None),
             replace=bool(_params.get("in_place", False)),
@@ -56,6 +57,8 @@ def register_settings_handlers(shell: WebShellController) -> None:
             lsvc.set_system_japanese(bool(params["system_japanese"]))
         if "word_batch" in params and "grammar_batch" in params:
             lsvc.set_intro_batch_sizes(int(params["word_batch"]), int(params["grammar_batch"]))
+        if "learning_steps_preset" in params and isinstance(params["learning_steps_preset"], str):
+            lsvc.set_learning_steps_preset(params["learning_steps_preset"])
         shell.toast("课程设置已保存。")
         show_learning_settings(runtime, {"in_place": True})
 

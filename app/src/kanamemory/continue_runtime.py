@@ -613,14 +613,14 @@ def _decide_after_nothing_else(app, pending, read, service, prepared_kana, *,
 
 
 def _next_day0_practice(app, now, *, scope, serve):
-    """Same-day interactive reinforcement question for newly taught graduated abilities, outside extra practice."""
-    if getattr(serve, "learned_only", False):
-        return None
-    from .day0_practice import next_day0_practice_head
-    active_scope = scope if (serve is not None and getattr(serve, "limits_to_scope", False)) else None
-    return next_day0_practice_head(
-        app.store, app.learning_store, app.learning_preferences()["enabled"], now, scope=active_scope,
-    )
+    """Retired unrated Day-0 reinforcement hook (0.36.62).
+
+    New content now receives deeper same-day repetition through ordinary rated
+    FSRS ``learning_steps`` instead of unrated ``继续``-only exposure cards, so
+    every question uses the normal rated study flow and mature ``Hard`` cards
+    never re-enter Day-0 loops.
+    """
+    return None
 
 
 def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,

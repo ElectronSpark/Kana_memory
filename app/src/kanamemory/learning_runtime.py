@@ -107,12 +107,14 @@ def bind_settings_controls(
     system_input: Any,
     word_size_picker: Any,
     grammar_size_picker: Any,
+    learning_steps_picker: Any = None,
 ) -> None:
     st = state(app)
     st.group_switches = dict(group_switches)
     st.system_input = system_input
     st.word_size_picker = word_size_picker
     st.grammar_size_picker = grammar_size_picker
+    st.learning_steps_picker = learning_steps_picker
 
 
 def group_switches(app: Any) -> dict[str, Any]:
@@ -141,6 +143,13 @@ def grammar_size_picker(app: Any) -> Any:
     if current is not None and current.grammar_size_picker is not None:
         return current.grammar_size_picker
     return getattr(app, "intro_batch_grammar_size", None)
+
+
+def learning_steps_picker(app: Any) -> Any:
+    current = peek_state(app)
+    if current is not None and current.learning_steps_picker is not None:
+        return current.learning_steps_picker
+    return None
 
 
 def bind_prompt_controls(app: Any, *, kana_switch: Any, number_switch: Any) -> None:

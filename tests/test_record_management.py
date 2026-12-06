@@ -16,8 +16,8 @@ from kanamemory.backup import display as backup_display
 from kanamemory.backup.ui import manage_pages
 from kanamemory.backup_worker import BackupJob
 from kanamemory.domain import Question, StudyStore
-from kanamemory.learning_content import get_learning_item
-from kanamemory.learning_questions import build_learning_question
+from kanamemory.learning_content import learning_items
+from kanamemory.learning_questions import build_learning_question, question_kinds
 from kanamemory.learning_reset import clear_learning_data
 from kanamemory.learning_store import LearningStore
 from kanamemory.record_management import CleanupOptions, ScopedExportOptions
@@ -41,7 +41,10 @@ def _kana_question(cid: str = "kana-3042", prompt: str = "あ", answer: str = "a
 def _seed_rich_history(store: StudyStore, now: datetime) -> dict[str, str]:
     learning = LearningStore(store)
     AITutorStore(store)
-    item = get_learning_item("grammar:copula:polite")
+    item = next(
+        it for it in learning_items(family="grammar")
+        if "grammar_meaning" in question_kinds(it)
+    )
     ability = item["abilities"][0]
     start = now - timedelta(days=60)
     learning.enroll(item, now=start)

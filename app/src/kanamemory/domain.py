@@ -30,6 +30,23 @@ from .kana_question_policy import direction_allowed, question_allowed
 UTC = timezone.utc
 ALGORITHM_VERSION = "py-fsrs-6.3.2/fsrs-6"
 CONTENT_CONTROLS_SETTING = "study_item_controls_v1"
+LEARNING_STEPS_PRESET_SETTING = "learning_steps_preset_v1"
+LEGACY_DEFAULT_LEARNING_STEPS: tuple[int, ...] = (60, 600)
+LEARNING_STEPS_PRESETS: tuple[tuple[str, tuple[int, ...], str], ...] = (
+    ("standard", (60, 600), "标准（1分 · 10分，约 2 次）"),
+    ("reinforced", (60, 600, 1800), "加强（1分 · 10分 · 30分，约 3 次）"),
+    ("deep", (60, 600, 1800, 7200), "深度（1分 · 10分 · 30分 · 2小时，约 4 次）"),
+)
+LEARNING_STEPS_BY_PRESET: dict[str, tuple[int, ...]] = {
+    code: steps for code, steps, _ in LEARNING_STEPS_PRESETS
+}
+DEFAULT_LEARNING_STEPS_PRESET = "deep"
+DEFAULT_LEARNING_STEPS: tuple[timedelta, ...] = tuple(
+    timedelta(seconds=sec) for sec in LEARNING_STEPS_BY_PRESET[DEFAULT_LEARNING_STEPS_PRESET]
+)
+# Only short intraday steps (<= 15m, e.g. 1m / 5.5m / 10m) repeat inside a single
+# standalone spaced kana sitting; longer same-day steps (30m / 2h) return in later rounds.
+SESSION_STEP_APPEND_MAX = timedelta(minutes=15)
 # The UI connection runs on Android's main thread: a busy wait must end well
 # before the 5 s input-dispatch ANR. UI write entry points turn the resulting
 # "database is locked" into a retry hint (draft_debounce.is_database_locked).
@@ -595,7 +612,8 @@ class StudyStore:
     The learner chooses each batch's size; daily totals never limit practice.
     """
 
-    def __init__(self, data_dir: str | Path, time_zone: str | tzinfo | None = None, daily_new_limit: int = 10):
+    def __init__(self, data_dir: str | Path, time_zone: str | tzinfo | None = None,
+                 daily_new_limit: int = 10, *, upgrade_defaults: bool = False):
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "progress.sqlite3"
@@ -621,7 +639,7 @@ class StudyStore:
         self.daily_new_limit = self._default_daily_new_limit
         # Session randomness is separately seeded. Disable FSRS's global RNG so
         # the same ratings/timestamps reproduce the same memory-state sequence.
-        self.scheduler = Scheduler(enable_fuzzing=False)
+        self.scheduler = Scheduler(learning_steps=DEFAULT_LEARNING_STEPS, enable_fuzzing=False)
         from .record_schema import LearnerConnection, ensure_current
         # LearnerConnection only adds a connection-local schema-fact cache.
         self._db = sqlite3.connect(self.path, timeout=SQLITE_BUSY_TIMEOUT_SECONDS, factory=LearnerConnection)
@@ -687,6 +705,8 @@ class StudyStore:
         install_journal(self._db)
         self._snapshot_reader = SnapshotReader(self._db)
         self._completed_answer_cache = None
+        if upgrade_defaults:
+            self.upgrade_default_learning_steps()
 
     def close(self):
         self._db.close()
@@ -760,8 +780,8 @@ class StudyStore:
         row = self._db.execute("SELECT value_json FROM app_setting WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
-    def set_setting(self, key: str, value):
-        if not isinstance(key, str) or not key or key == "scheduler":
+    def set_setting(self, key: str, value, *, _allow_reserved: bool = False):
+        if not isinstance(key, str) or not key or (key == "scheduler" and not _allow_reserved):
             raise ValueError("A non-reserved setting key is required")
         if key == CONTENT_CONTROLS_SETTING:
             from .progress_backup import validate_content_controls
@@ -1864,6 +1884,44 @@ class StudyStore:
             return fn(db, data_dir=self.data_dir, tz=self.time_zone, **kwargs)
         return fn(db, *args, tz=self.time_zone, **kwargs)
 
+    def learning_steps_preset(self) -> str:
+        """Return the active Day-0 FSRS learning_steps preset code (standard / reinforced / deep)."""
+        current = tuple(int(step.total_seconds()) for step in self.scheduler.learning_steps)
+        for code, steps, _ in LEARNING_STEPS_PRESETS:
+            if current == steps:
+                return code
+        saved = self.get_setting(LEARNING_STEPS_PRESET_SETTING)
+        if isinstance(saved, str) and saved in LEARNING_STEPS_BY_PRESET:
+            return saved
+        return DEFAULT_LEARNING_STEPS_PRESET
+
+    def set_learning_steps_preset(self, preset: str) -> str:
+        """Persist a new native FSRS ``learning_steps`` preset without altering existing review states."""
+        if preset not in LEARNING_STEPS_BY_PRESET:
+            raise ValueError(f"Unsupported learning steps preset: {preset}")
+        data = self.scheduler.to_dict()
+        data["learning_steps"] = list(LEARNING_STEPS_BY_PRESET[preset])
+        updated = Scheduler.from_dict(data)
+        self.set_setting("scheduler", updated.to_dict(), _allow_reserved=True)
+        self.set_setting(LEARNING_STEPS_PRESET_SETTING, preset)
+        self.scheduler = updated
+        return preset
+
+    def upgrade_default_learning_steps(self) -> bool:
+        """One-time UI-startup upgrade from legacy 2-step (1m, 10m) to Day-0 deep steps (1m, 10m, 30m, 2h).
+
+        Only runs when the learner has never saved an explicit preset choice and
+        their stored scheduler still holds the legacy default (1m, 10m). Never
+        called during worker opens or backup restore.
+        """
+        if self.get_setting(LEARNING_STEPS_PRESET_SETTING) is not None:
+            return False
+        current = tuple(int(step.total_seconds()) for step in self.scheduler.learning_steps)
+        if current != LEGACY_DEFAULT_LEARNING_STEPS:
+            return False
+        self.set_learning_steps_preset(DEFAULT_LEARNING_STEPS_PRESET)
+        return True
+
     def record_management_overview(self, *, now=None) -> dict:
         return self._run_record_management("overview", now=now)
 
@@ -2380,7 +2438,7 @@ class StudyStore:
                 config = expected.get("metadata", {}).get("practice_config", {})
                 from .practice_round import active as fixed_round
                 if (not fixed_round(self) and config.get("schedule_mode") == "spaced" and int(updated.state) in (1, 3)
-                        and now < updated.due < now + timedelta(days=1)):
+                        and now < updated.due <= now + SESSION_STEP_APPEND_MAX):
                     metadata = {**expected.get("metadata", {}), "not_before_utc": updated.due.isoformat(),
                                 "relearning_of_index": question_index,
                                 "relearning_count": expected.get("metadata", {}).get("relearning_count", 0) + 1}
@@ -4079,3 +4137,8 @@ def practice_plan_counts(repository, store: StudyStore, *, kinds, rounds=1, **co
 def batch_counts(store: StudyStore, questions: list[Question], now: datetime | None = None) -> dict:
     """Functional counterpart for callers that present a batch summary."""
     return store.batch_counts(questions, now=now)
+
+
+def upgrade_default_learning_steps(store: StudyStore) -> bool:
+    """Functional counterpart for UI startup to run the one-time learning-steps upgrade."""
+    return store.upgrade_default_learning_steps()
