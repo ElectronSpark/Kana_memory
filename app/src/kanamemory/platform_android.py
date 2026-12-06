@@ -156,6 +156,8 @@ def _read_backup_stream(native, cache_dir, max_bytes=_BACKUP_MAX_BYTES, *, binar
     """
     decoder = codecs.getincrementaldecoder('utf-8')('strict')
     total = 0
+    is_binary = bool(binary)
+    first_block = True
     with tempfile.TemporaryFile(mode='w+b', dir=cache_dir) as output:
         while True:
             encoded = str(native.readImportBlock())
@@ -171,10 +173,14 @@ def _read_backup_stream(native, cache_dir, max_bytes=_BACKUP_MAX_BYTES, *, binar
                 raise PlatformError('文件超过 64 MiB 限制。' if max_bytes == _BACKUP_MAX_BYTES
                                     else f'文件超过 {max_bytes // (1024 * 1024)} MiB 限制。' if binary
                                     else '文本文件超过 16,000 字节限制。')
-            if not binary:
+            if first_block:
+                first_block = False
+                if not is_binary and len(block) >= 4 and block[:4] in (b'PK\x03\x04', b'PK\x05\x06'):
+                    is_binary = True
+            if not is_binary:
                 decoder.decode(block, final=False)
             output.write(block)
-        if not binary:
+        if not is_binary:
             decoder.decode(b'', final=True)
         output.seek(0)
         result = output.read(total + 1)
@@ -558,8 +564,10 @@ class AndroidPlatform:
             native.cancel()
             self._backup_native = self._backup_events = None
 
-    async def export_backup(self, data: bytes, filename="KanaMemory-learning.json"):
-        return await self._backup_document(data, filename)
+    async def export_backup(self, data: bytes, filename="KanaMemory-learning.zip"):
+        archive = (isinstance(data, (bytes, bytearray)) and len(data) >= 4
+                   and bytes(data[:4]) in (b"PK\x03\x04", b"PK\x05\x06"))
+        return await self._backup_document(data, filename, archive=archive)
 
     async def export_feedback(self, data: bytes, filename="KanaMemory-feedback.zip"):
         return await self._backup_document(data, filename, archive=True)

@@ -87,7 +87,7 @@ PRACTICE_PAGES = {"question", "word_question", "ink_question", "feedback", "sess
 FOCUSED_PAGES = PRACTICE_PAGES | {"practice_setup", "word_drill_setup", "free_ink", "kana_introduction", "kana_intro_wait"} | LEARNING_PAGES | AI_PRACTICE_PAGES | TUTOR_PAGES | DIAGNOSTIC_PAGES
 DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references",
                 "character_catalog", "character_readings", "source", "notices", "progress", "cards", "card_detail",
-                "learning_detail", "learning_feedback_detail", "learning_sources", "learning_dependencies", "learning_settings", "study_orientation", "learning_data", "learning_records", "prompt_settings",
+                "learning_detail", "learning_feedback_detail", "learning_sources", "learning_dependencies", "learning_settings", "study_orientation", "learning_data", "learning_records", "record_manager", "prompt_settings",
                 "item_examples", "example_detail", "example_sources", "example_picker", "example_editor", "example_library", "example_exchange",
                 "lexical_example_detail", "lexical_example_sources", "lexical_example_library",
                 "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
@@ -1635,6 +1635,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     async def convert_legacy_learning_records(self, widget=None, **kwargs):
         from .backup_ui import convert_legacy
         await convert_legacy(self)
+
+    async def export_scoped_learning_records(self, options):
+        from .backup_ui import export_scoped
+        await export_scoped(self, options)
+
+    async def clean_learning_history_records(self, options):
+        from .backup_ui import clean_history
+        await clean_history(self, options)
 
     async def delete_learning_data(self, widget=None, **kwargs):
         await _views_rt.delete_learning_data(

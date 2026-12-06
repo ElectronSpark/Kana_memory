@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from . import app_clock
 from . import backup_runtime as _rt
 from . import progress_backup
 from .backup import display as _display
+from .backup.ui import manage_pages as _manage_pages
 from .backup.ui import pages as _pages
 from .backup_worker import BackupCancelled, BackupJob
 from .domain import StudyStore
@@ -16,7 +18,11 @@ request_cancel = _rt.request_cancel
 _restore_summary = _display.restore_summary
 
 
-async def _stage(app, action, title, data=None):
+def _format_error(error) -> str:
+    return str(error).strip() or type(error).__name__
+
+
+async def _stage(app, action, title, data=None, options=None):
     from .app import KanaMemory
 
     _ready(app)
@@ -24,7 +30,7 @@ async def _stage(app, action, title, data=None):
         raise RuntimeError(_display.UNSAVED_CHECKPOINT_MESSAGE)
     old, data_dir, zone, lane = _rt.store_snapshot_params(app)
     previous = app.main_window.content
-    job = BackupJob(action, data_dir, zone, data)
+    job = BackupJob(action, data_dir, zone, data, options=options)
     stage_model = _display.stage_model(title)
     handles = _pages.build_busy_view(
         stage_model,
@@ -155,5 +161,55 @@ async def restore(app):
     except Exception as error:
         prefix = "学习记录已恢复，请重新打开应用：" if _rt.restore_committed(app) else "未能恢复备份："
         app.alert(prefix + error_message(error))
+    finally:
+        _rt.end_request(app)
+
+
+async def export_scoped(app, options):
+    if not _rt.try_begin_request(app):
+        return
+    try:
+        result = await _stage(app, "export_scoped", "正在准备导出的学习记录…", options=options)
+        payload = result.value
+        stamp = f"{app_clock.local_now():%Y%m%d-%H%M%S}"
+        if payload.get("restorable"):
+            filename = _display.export_filename(stamp, previous=False)
+        else:
+            filename = _display.scoped_export_filename(stamp, payload.get("scope_tag", "range"))
+        if await app.platform.export_backup(payload["data"], filename):
+            app.alert(_display.scoped_export_notice(payload))
+    except BackupCancelled:
+        app.alert("已取消导出，学习记录未改动。")
+    except Exception as error:
+        app.alert("无法导出学习记录：" + _format_error(error))
+    finally:
+        _rt.end_request(app)
+
+
+async def clean_history(app, options):
+    if not _rt.try_begin_request(app, reset_committed=True):
+        return
+    try:
+        _ready(app)
+        preview = app.store.preview_record_cleanup(options)
+        if int(preview.get("total_items", 0)) <= 0:
+            app.alert("当前所选范围内没有可清理的历史记录。")
+            return
+        confirmed = await app.main_window.dialog(
+            _manage_pages.build_cleanup_confirm_dialog(_display.cleanup_confirm_model(preview))
+        )
+        if not confirmed:
+            return
+        result = await _stage(app, "clean_history", "正在备份并清理历史记录…", options=options)
+        if result.committed and getattr(app, "page", None) == "record_manager":
+            refresh = getattr(app, "show_record_manager", None)
+            if callable(refresh):
+                refresh()
+        app.alert(_display.cleanup_result_notice(result.value))
+    except BackupCancelled:
+        app.alert("已取消清理，原学习记录未改动。")
+    except Exception as error:
+        prefix = "历史记录已清理，请重新打开应用：" if _rt.restore_committed(app) else "未能清理历史记录："
+        app.alert(prefix + _format_error(error))
     finally:
         _rt.end_request(app)

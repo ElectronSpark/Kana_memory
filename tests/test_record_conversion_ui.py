@@ -72,7 +72,7 @@ def test_convert_exports_checked_new_bytes_without_replacing_live_progress(conve
     assert calls == [('convert', LEGACY), ('inspect', CURRENT)]
     exported, filename = app.platform.export_backup.call_args.args
     assert exported is CURRENT and filename.startswith('KanaMemory-records-converted-')
-    assert filename.endswith('.json')
+    assert filename.endswith('.zip')
     assert retained(app) == before and app.store.get_setting('original') == 'keep'
     app.main_window.dialog.assert_not_awaited()
     app.show_home.assert_not_called()

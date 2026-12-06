@@ -82,7 +82,7 @@ def test_current_and_legacy_outer_expansion_caps_are_independent(tmp_path, monke
         monkeypatch.setattr(progress_backup, 'MAX_BYTES', 8192)
         store.set_setting('large', 'x' * 20000)
         current = store.export_backup()
-        assert current.startswith(record_transport.PREFIX) and len(current) <= 8192
+        assert record_transport.is_zip_archive(current) and len(current) <= 8192
         assert store.inspect_backup(current)['sessions'] == 1
         monkeypatch.setattr(record_transport, 'EXPANDED_LIMIT', 32)
         with pytest.raises(ValueError, match='磁盘数据上限'):

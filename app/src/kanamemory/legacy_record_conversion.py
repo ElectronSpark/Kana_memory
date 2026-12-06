@@ -35,7 +35,8 @@ def legacy_table_names(version):
 
 def is_legacy_backup(data):
     """Cheap format hint only; conversion still strictly validates the whole file."""
-    return isinstance(data, bytes) and _FORMAT_MARKER.search(data[:8192]) is not None
+    return (isinstance(data, bytes) and not record_transport.is_zip_archive(data)
+            and _FORMAT_MARKER.search(data[:8192]) is not None)
 
 
 def _read(data, store, check):

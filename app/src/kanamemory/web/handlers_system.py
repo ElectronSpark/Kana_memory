@@ -51,10 +51,10 @@ def register_system_handlers(shell: WebShellController) -> None:
     def do_export_backup(runtime: WebRuntime, _params: dict[str, Any]) -> None:
         data = export_backup(runtime.store)
         token = secrets.token_urlsafe(16)
-        filename = f"KanaMemory-learning-{VERSION}.json"
-        url = shell.register_download(token, filename, "application/json; charset=utf-8", data)
+        filename = f"KanaMemory-learning-{VERSION}.zip"
+        url = shell.register_download(token, filename, "application/zip", data)
         shell.emit_effect({"type": "download", "url": url, "filename": filename})
-        shell.toast("备份已生成并开始下载。")
+        shell.toast("备份（ZIP）已生成并开始下载。")
 
     def stage_backup_bytes(runtime: WebRuntime, data: bytes) -> dict[str, Any]:
         summary = inspect_backup(runtime.store, data)

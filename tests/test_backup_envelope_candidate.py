@@ -53,13 +53,13 @@ def test_old_v1_v8_and_envelope_share_semantic_validation(tmp_path, version):
 def test_current_export_has_one_format_and_separate_limits(tmp_path, monkeypatch):
     with StudyStore(tmp_path/'source') as store:
         store.start_session([q()])
-        assert store.export_backup().startswith(record_transport.PREFIX)
+        assert record_transport.is_zip_archive(store.export_backup())
         assert backup.MAX_BYTES == backup.SESSION_SNAPSHOT_LIMIT == 64*1024*1024
         monkeypatch.setattr(backup, 'MAX_BYTES', 8192)
         monkeypatch.setattr(record_transport, 'EXPANDED_LIMIT', 65536)
         store.set_setting('padding', 'x'*20000)
         data = store.export_backup()
-        assert data.startswith(record_transport.PREFIX) and len(data) < backup.MAX_BYTES
+        assert record_transport.is_zip_archive(data) and len(data) < backup.MAX_BYTES
         assert store.inspect_backup(data)['sessions'] == 1
         store.set_setting('padding', 'x'*70000)
         with pytest.raises(ValueError, match='磁盘数据上限'):
@@ -163,7 +163,7 @@ def test_large_current_restore_small_then_undo_uses_atomic_envelope(tmp_path, mo
         path = Path(result['rollback_path'])
         assert path.exists() and not list(live.data_dir.glob('*.tmp'))
         undo = live.previous_backup()
-        assert undo.startswith(record_transport.PREFIX)
+        assert record_transport.is_zip_archive(undo)
         live.import_backup(undo)
         assert rows(live) == before
 
@@ -199,7 +199,7 @@ def test_recovery_io_or_sql_failure_is_atomic(tmp_path, monkeypatch, failure):
         assert live.scheduler is scheduler
         assert not live._db.in_transaction
         assert not list(live.data_dir.glob('*.tmp'))
-        finals = list(live.data_dir.glob('learning-before-restore-*.json'))
+        finals = list(live.data_dir.glob('learning-before-restore-*.zip'))
         assert len(finals) == int(failure == 'sql')
         if finals:
             assert live.inspect_backup(finals[0].read_bytes())

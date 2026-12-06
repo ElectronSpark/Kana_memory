@@ -170,6 +170,7 @@ def build_progress_page(
     on_open_course_records: Callable[..., Any],
     on_open_cards: Callable[..., Any],
     on_open_records_browse: Callable[..., Any] | None = None,
+    on_manage_records: Callable[..., Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
     if model.has_course_store:
@@ -178,6 +179,8 @@ def build_progress_page(
         children.append(u.button(model.course_button_text, on_open_course_records))
     if on_open_records_browse is not None:
         children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
+    if on_manage_records is not None:
+        children.append(u.button("管理学习记录（范围导出 / 清理历史）", on_manage_records))
     children.extend(
         [
             heading_builder(model.kana_heading),

@@ -5,7 +5,7 @@ never replaces them, and uses the additional LearningStore for explicit study.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from . import app_clock
 from copy import deepcopy
 import asyncio
@@ -882,8 +882,114 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_convert_legacy=self.convert_legacy_learning_records,
             on_export_previous=self.export_previous_backup,
             on_delete_data=self.delete_learning_data,
+            on_manage_records=getattr(self, "show_record_manager", None),
         )
         self.screen("learning_data", "学习数据", *children)
+
+    @page_view()
+    def show_record_manager(self, widget=None, **kwargs):
+        from . import backup_runtime as _backup_rt
+        from .backup import display as _backup_display
+        from .backup.ui import manage_pages as _manage_pages
+        from .record_management import CleanupOptions, ScopedExportOptions
+
+        today = app_clock.local_now().date()
+        default_start = (today - timedelta(days=6)).isoformat()
+        default_end = today.isoformat()
+        default_cutoff = (today - timedelta(days=7)).isoformat()
+        overview = _backup_rt.record_management_overview(self)
+        initial_preview = _backup_rt.preview_record_cleanup(self, CleanupOptions(preset="keep_7d"))
+        model = _backup_display.record_manager_model(
+            overview,
+            initial_preview,
+            default_start=default_start,
+            default_end=default_end,
+            default_cutoff=default_cutoff,
+        )
+        holder: list = [None]
+
+        def current_export_options() -> ScopedExportOptions:
+            handles = holder[0]
+            preset = _backup_display.export_preset_code(handles.export_preset_picker.value)
+            include_progress = True if preset in {"all", "progress_only"} else bool(handles.export_include_progress.value)
+            return ScopedExportOptions(
+                preset=preset,
+                start_date=(handles.export_start_input.value or "").strip() or None,
+                end_date=(handles.export_end_input.value or "").strip() or None,
+                include_progress=include_progress,
+            )
+
+        def current_cleanup_options() -> CleanupOptions:
+            handles = holder[0]
+            preset = _backup_display.cleanup_preset_code(handles.cleanup_preset_picker.value)
+            return CleanupOptions(
+                preset=preset,
+                cutoff_date=(handles.cleanup_cutoff_input.value or "").strip() or None,
+                archived_practice=bool(handles.cleanup_archived_switch.value),
+                evidence_history=bool(handles.cleanup_evidence_switch.value),
+                course_history=bool(handles.cleanup_course_switch.value),
+                kana_and_diagnostics=bool(handles.cleanup_kana_switch.value),
+            )
+
+        def on_export_change(_w=None, **_kw):
+            handles = holder[0]
+            if handles is None or getattr(self, "page", None) != "record_manager":
+                return
+            options = current_export_options()
+            _manage_pages.sync_export_controls(
+                handles,
+                show_custom=options.preset == "custom",
+                show_progress_toggle=options.preset not in {"all", "progress_only"},
+                hint_text=_backup_display.export_scope_hint(
+                    options.preset, include_progress=options.include_progress
+                ),
+            )
+
+        def on_cleanup_change(_w=None, **_kw):
+            handles = holder[0]
+            if handles is None or getattr(self, "page", None) != "record_manager":
+                return
+            options = current_cleanup_options()
+            try:
+                preview = _backup_rt.preview_record_cleanup(self, options)
+                preview_text = _backup_display.cleanup_preview_text(preview)
+                can_clean = int(preview.get("total_items", 0)) > 0
+            except ValueError as exc:
+                preview_text = str(exc)
+                can_clean = False
+            _manage_pages.sync_cleanup_controls(
+                handles,
+                show_custom=options.preset == "before_date",
+                preview_text=preview_text,
+                can_clean=can_clean,
+            )
+
+        async def on_export_scoped(_w=None, **_kw):
+            if holder[0] is None or getattr(self, "page", None) != "record_manager":
+                return
+            await self.export_scoped_learning_records(current_export_options())
+
+        async def on_cleanup_run(_w=None, **_kw):
+            if holder[0] is None or getattr(self, "page", None) != "record_manager":
+                return
+            await self.clean_learning_history_records(current_cleanup_options())
+
+        handles = _manage_pages.build_record_manager_page(
+            model,
+            heading_builder=self.heading,
+            note_builder=self.note,
+            entry_card_builder=self.entry_card,
+            on_export_change=on_export_change,
+            on_export_scoped=on_export_scoped,
+            on_cleanup_change=on_cleanup_change,
+            on_cleanup_run=on_cleanup_run,
+            on_export_full=self.export_learning_backup,
+            on_import_backup=self.import_learning_backup,
+            on_export_previous=self.export_previous_backup,
+            on_convert_legacy=self.convert_legacy_learning_records,
+        )
+        holder[0] = handles
+        self.screen("record_manager", "管理学习记录", *handles.children)
 
     @page_view()
     def show_learning_records(self, widget=None, **kwargs):

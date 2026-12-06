@@ -334,6 +334,7 @@ def build_settings_page(
         on_export_previous=app.export_previous_backup,
         on_delete_data=app.delete_learning_data,
         on_notices=app.show_notices,
+        on_manage_records=getattr(app, "show_record_manager", None),
     )
     bind_settings_page(app, handles.binding)
     return handles
@@ -656,6 +657,7 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         on_open_course_records=app.show_learning_records,
         on_open_cards=app.show_cards,
         on_open_records_browse=getattr(app, "show_records_browse", None),
+        on_manage_records=getattr(app, "show_record_manager", None),
     )
 
 

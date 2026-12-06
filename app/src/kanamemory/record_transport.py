@@ -11,17 +11,27 @@ from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
+import zipfile
 import zlib
 import weakref
 from collections.abc import Mapping
 
 FORMAT = 'kanamemory-learning-records'
+SCOPED_EXPORT_FORMAT = 'kanamemory-learning-records-export'
 VERSION = 1
+ZIP_CONTAINER = 'zip-json-v1'
+ZIP_MAGIC = (b'PK\x03\x04', b'PK\x05\x06')
 BLOCK = 64 * 1024
 EXPANDED_LIMIT = 1024 * 1024 * 1024  # disk budget; never one expanded allocation
 ROW_LIMIT = 129 * 1024 * 1024
 TABLE_ROW_LIMIT = 1000000
 PREFIX = ('{"format":"' + FORMAT + '"').encode()
+_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
+_HEX64 = frozenset('0123456789abcdef')
+
+
+def is_zip_archive(data) -> bool:
+    return isinstance(data, (bytes, bytearray)) and len(data) >= 4 and bytes(data[:4]) in ZIP_MAGIC
 
 
 def _json(value):
@@ -48,7 +58,117 @@ def names():
     return (*TABLES, *LEARNING_TABLES, *_teaching_tables())
 
 
-def encode(store, *, outer_limit, cancel_check=None):
+def _zip_info(filename):
+    info = zipfile.ZipInfo(filename, date_time=_ZIP_DATE)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    return info
+
+
+def encode_zip_tables(
+    table_specs,
+    *,
+    format_name=FORMAT,
+    version=VERSION,
+    algorithm_version,
+    created_at_utc,
+    outer_limit,
+    extra_files=None,
+    manifest_extra=None,
+    cancel_check=None,
+):
+    """Stream table iterables into a bounded multi-JSON ZIP archive.
+
+    Each table becomes ``tables/<name>.json`` containing a JSON array of row
+    objects (one compact object per line for streaming decode and direct human
+    inspection), alongside a root ``manifest.json`` with per-file SHA-256 and
+    row counts.
+    """
+    check = cancel_check or (lambda: None)
+    check()
+    output = BytesIO()
+    expanded = 0
+    manifests = []
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+
+    def account(size):
+        nonlocal expanded
+        expanded += size
+        if expanded > EXPANDED_LIMIT:
+            raise ValueError('备份超过分阶段恢复的磁盘数据上限（1 GiB）。')
+
+    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for name, columns, row_iter in table_specs:
+            check()
+            cols = list(columns)
+            if not cols or len(set(cols)) != len(cols):
+                raise ValueError('备份表大小或结构超出限制。')
+            member_name = 'tables/' + name + '.json'
+            digest = hashlib.sha256()
+            file_bytes = 0
+            row_count = 0
+            with archive.open(_zip_info(member_name), 'w') as stream:
+                def write_chunk(raw):
+                    nonlocal file_bytes
+                    account(len(raw))
+                    file_bytes += len(raw)
+                    digest.update(raw)
+                    stream.write(raw)
+
+                for index, values in enumerate(row_iter):
+                    if index % 256 == 0:
+                        check()
+                        if output.tell() > outer_limit:
+                            raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+                    if row_count >= TABLE_ROW_LIMIT:
+                        raise ValueError('备份表大小或结构超出限制。')
+                    write_chunk(b'[\n' if row_count == 0 else b',\n')
+                    row_obj = values if isinstance(values, Mapping) else dict(zip(cols, values))
+                    row_bytes = 0
+                    for part in encoder.iterencode(row_obj):
+                        for start in range(0, len(part), BLOCK // 4):
+                            chunk = part[start:start + BLOCK // 4].encode('utf-8')
+                            row_bytes += len(chunk)
+                            if row_bytes > ROW_LIMIT:
+                                raise ValueError('备份单行超过安全解码上限。')
+                            write_chunk(chunk)
+                    row_count += 1
+                write_chunk(b'[]\n' if row_count == 0 else b'\n]\n')
+            if output.tell() > outer_limit:
+                raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+            manifests.append({
+                'name': name,
+                'file': member_name,
+                'columns': cols,
+                'rows': row_count,
+                'bytes': file_bytes,
+                'sha256': digest.hexdigest(),
+            })
+        if extra_files:
+            for member_name, payload in extra_files.items():
+                check()
+                raw = payload if isinstance(payload, bytes) else _json(payload).encode('utf-8')
+                account(len(raw))
+                archive.writestr(_zip_info(member_name), raw)
+        manifest = {
+            'format': format_name,
+            'version': version,
+            'container': ZIP_CONTAINER,
+            'algorithm_version': algorithm_version,
+            'created_at_utc': created_at_utc,
+            'tables': manifests,
+        }
+        if manifest_extra:
+            manifest.update(manifest_extra)
+        manifest_bytes = (json.dumps(manifest, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf-8')
+        account(len(manifest_bytes))
+        archive.writestr(_zip_info('manifest.json'), manifest_bytes)
+    result = output.getvalue()
+    if len(result) > outer_limit:
+        raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+    return result
+
+
+def encode(store, *, outer_limit, cancel_check=None, legacy_stream=False):
     """Caller holds a read/replacement transaction; read each DB row once."""
     from .domain import ALGORITHM_VERSION, utc_now
     from .progress_backup import _empty_teaching_tables
@@ -82,8 +202,38 @@ def encode(store, *, outer_limit, cancel_check=None):
         if count > TABLE_ROW_LIMIT or not columns:
             raise ValueError('备份表大小或结构超出限制。')
         manifests.append({'name': name, 'columns': columns, 'rows': count})
-    header = {'format': FORMAT, 'version': VERSION, 'algorithm_version': ALGORITHM_VERSION, 'created_at_utc': utc_now().isoformat(),
-        'tables': manifests}
+
+    created_at = utc_now().isoformat()
+    specs = (
+        (name, columns,
+         store._db.execute('SELECT * FROM ' + name + ' ORDER BY rowid')
+         if fallback is None else ([row[column] for column in columns] for row in fallback))
+        for name, columns, fallback in readers
+    )
+    if not legacy_stream:
+        return encode_zip_tables(
+            specs,
+            format_name=FORMAT,
+            version=VERSION,
+            algorithm_version=ALGORITHM_VERSION,
+            created_at_utc=created_at,
+            outer_limit=outer_limit,
+            cancel_check=check,
+        )
+    return _encode_legacy_stream(
+        specs,
+        manifests=manifests,
+        algorithm_version=ALGORITHM_VERSION,
+        created_at_utc=created_at,
+        outer_limit=outer_limit,
+        cancel_check=check,
+    )
+
+
+def _encode_legacy_stream(specs, *, manifests, algorithm_version, created_at_utc, outer_limit, cancel_check):
+    check = cancel_check
+    header = {'format': FORMAT, 'version': VERSION, 'algorithm_version': algorithm_version,
+              'created_at_utc': created_at_utc, 'tables': manifests}
     output, pending, digest = BytesIO(), bytearray(), hashlib.sha256()
     blocks, expanded = 0, 0
 
@@ -106,9 +256,7 @@ def encode(store, *, outer_limit, cancel_check=None):
 
     emit(header)
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    for name, columns, fallback in readers:
-        rows = (store._db.execute('SELECT * FROM ' + name + ' ORDER BY rowid')
-                if fallback is None else ([row[column] for column in columns] for row in fallback))
+    for _name, _columns, rows in specs:
         for index, row in enumerate(rows):
             if index % 256 == 0:
                 check()
@@ -203,10 +351,223 @@ class DiskTables(dict):
             self.db = None
 
 
+def _safe_zip_member(info):
+    name = info.filename
+    if (not name or info.is_dir() or name.startswith('/') or '\\' in name or '\x00' in name
+            or '..' in name.split('/') or ((info.external_attr >> 16) & 0o170000) == 0o120000
+            or (info.flag_bits & 0x1) or info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}):
+        raise ValueError('备份 ZIP 包含不受支持或非法条目。')
+
+
+def _read_bounded_member(archive, info, *, limit, check):
+    out = bytearray()
+    with archive.open(info, 'r') as stream:
+        while True:
+            check()
+            chunk = stream.read(BLOCK)
+            if not chunk:
+                break
+            out.extend(chunk)
+            if len(out) > limit:
+                raise ValueError('备份清单或条目超过安全上限。')
+    return bytes(out)
+
+
+def _decode_zip(data, store, *, outer_limit, cancel_check=None):
+    check = cancel_check or (lambda: None)
+    check()
+    tables = DiskTables(store.data_dir)
+    tables.db.execute('CREATE TABLE row_data(name TEXT,seq INTEGER,value TEXT,PRIMARY KEY(name,seq))')
+    try:
+        try:
+            archive_cm = zipfile.ZipFile(BytesIO(data), 'r')
+        except zipfile.BadZipFile as exc:
+            raise ValueError('学习备份 ZIP 文件损坏。') from exc
+        with archive_cm as archive:
+            infos = archive.infolist()
+            by_name = {}
+            for info in infos:
+                _safe_zip_member(info)
+                if info.filename in by_name:
+                    raise ValueError('备份 ZIP 包含重复文件。')
+                by_name[info.filename] = info
+            if 'manifest.json' not in by_name:
+                raise ValueError('备份 ZIP 缺少 manifest.json。')
+            manifest_raw = _read_bounded_member(archive, by_name['manifest.json'], limit=1024 * 1024, check=check)
+            expanded = len(manifest_raw)
+            if expanded > EXPANDED_LIMIT:
+                raise ValueError('备份超过分阶段恢复的磁盘数据上限（1 GiB）。')
+            manifest = _load(manifest_raw.decode('utf-8'))
+            if isinstance(manifest, dict) and manifest.get('format') == SCOPED_EXPORT_FORMAT:
+                raise ValueError('这是按范围导出的学习记录（仅用于查看与分析），不能直接覆盖恢复；如需恢复请导入完整学习备份。')
+            if (not isinstance(manifest, dict)
+                    or set(manifest) != {'format', 'version', 'container', 'algorithm_version', 'created_at_utc', 'tables'}
+                    or manifest['format'] != FORMAT
+                    or type(manifest['version']) is not int or manifest['version'] != VERSION
+                    or manifest['container'] != ZIP_CONTAINER
+                    or not isinstance(manifest['tables'], list)):
+                raise ValueError('备份 ZIP 清单头无效。')
+            manifests = manifest['tables']
+            expected_names = names()
+            if len(manifests) != len(expected_names):
+                raise ValueError('备份 ZIP 数据表不完整。')
+            expected_files = {'manifest.json'}
+            for expected, entry in zip(expected_names, manifests):
+                file_name = 'tables/' + expected + '.json'
+                if (not isinstance(entry, dict)
+                        or set(entry) != {'name', 'file', 'columns', 'rows', 'bytes', 'sha256'}
+                        or entry['name'] != expected or entry['file'] != file_name
+                        or not isinstance(entry['columns'], list) or not entry['columns']
+                        or any(not isinstance(column, str) for column in entry['columns'])
+                        or len(set(entry['columns'])) != len(entry['columns'])
+                        or type(entry['rows']) is not int or not 0 <= entry['rows'] <= TABLE_ROW_LIMIT
+                        or type(entry['bytes']) is not int or not 0 <= entry['bytes'] <= EXPANDED_LIMIT
+                        or not isinstance(entry['sha256'], str) or len(entry['sha256']) != 64
+                        or any(ch not in _HEX64 for ch in entry['sha256'])):
+                    raise ValueError('备份 ZIP 表声明无效。')
+                expected_files.add(file_name)
+                tables.columns[expected] = entry['columns']
+                tables[expected] = DiskRows(tables, expected, entry['rows'], raw=True)
+            if set(by_name) != expected_files:
+                raise ValueError('备份 ZIP 文件清单不匹配。')
+
+            for entry in manifests:
+                check()
+                name = entry['name']
+                columns = entry['columns']
+                column_set = set(columns)
+                expected_rows = entry['rows']
+                expected_bytes = entry['bytes']
+                expected_sha = entry['sha256']
+                info = by_name[entry['file']]
+                digest = hashlib.sha256()
+                file_bytes = 0
+                row_index = 0
+
+                def accept_row(obj):
+                    nonlocal row_index
+                    if not isinstance(obj, dict) or len(obj) != len(columns) or set(obj) != column_set:
+                        raise ValueError('备份 ZIP 行字段与声明不匹配。')
+                    if row_index >= expected_rows:
+                        raise ValueError('备份 ZIP 包含多余数据行。')
+                    encoded_row = _json([obj[c] for c in columns])
+                    if len(encoded_row.encode('utf-8')) > ROW_LIMIT:
+                        raise ValueError('备份单行超过安全解码上限。')
+                    tables.db.execute('INSERT INTO row_data VALUES(?,?,?)', (name, row_index, encoded_row))
+                    row_index += 1
+
+                # Stream-parse JSON array: supports both newline-delimited array rows and compact single-line JSON arrays.
+                pending = bytearray()
+                started = False
+                ended = False
+                expect_more = None  # None before first row; True after trailing comma; False after final row without comma
+                with archive.open(info, 'r') as stream:
+                    while True:
+                        check()
+                        chunk = stream.read(BLOCK)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        expanded += len(chunk)
+                        if expanded > EXPANDED_LIMIT:
+                            raise ValueError('备份超过分阶段恢复的磁盘数据上限（1 GiB）。')
+                        if file_bytes > expected_bytes:
+                            raise ValueError('备份 ZIP 文件大小超出清单声明。')
+                        digest.update(chunk)
+                        pending.extend(chunk)
+                        while True:
+                            nl = pending.find(b'\n')
+                            if nl < 0:
+                                break
+                            line = bytes(pending[:nl]).strip()
+                            del pending[:nl + 1]
+                            if not line:
+                                continue
+                            if ended:
+                                raise ValueError('备份 ZIP 表 JSON 末尾包含多余内容。')
+                            if not started:
+                                if line == b'[]':
+                                    started = True
+                                    ended = True
+                                    continue
+                                if line == b'[':
+                                    started = True
+                                    continue
+                                # Compact single-line array on one line (e.g. [{"a":1}]).
+                                parsed = _load(line.decode('utf-8'))
+                                if not isinstance(parsed, list):
+                                    raise ValueError('备份 ZIP 表文件必须是 JSON 数组。')
+                                for item in parsed:
+                                    accept_row(item)
+                                started = True
+                                ended = True
+                                continue
+                            if line == b']':
+                                if expect_more is True:
+                                    raise ValueError('备份 ZIP 表 JSON 含多余逗号。')
+                                ended = True
+                                continue
+                            if expect_more is False:
+                                raise ValueError('备份 ZIP 表 JSON 缺少逗号分隔。')
+                            has_comma = line.endswith(b',')
+                            body = line[:-1].rstrip() if has_comma else line
+                            if len(body) > ROW_LIMIT:
+                                raise ValueError('备份单行超过安全解码上限。')
+                            accept_row(_load(body.decode('utf-8')))
+                            expect_more = has_comma
+                        if len(pending) > ROW_LIMIT:
+                            raise ValueError('备份单行超过安全解码上限。')
+                tail = bytes(pending).strip()
+                if tail:
+                    if ended:
+                        raise ValueError('备份 ZIP 表 JSON 末尾包含多余内容。')
+                    if not started:
+                        parsed = _load(tail.decode('utf-8'))
+                        if not isinstance(parsed, list):
+                            raise ValueError('备份 ZIP 表文件必须是 JSON 数组。')
+                        for item in parsed:
+                            accept_row(item)
+                        started = True
+                        ended = True
+                    elif tail == b']':
+                        if expect_more is True:
+                            raise ValueError('备份 ZIP 表 JSON 含多余逗号。')
+                        ended = True
+                    else:
+                        raise ValueError('备份 ZIP 表 JSON 被截断。')
+                if not started or not ended:
+                    raise ValueError('备份 ZIP 表 JSON 不完整。')
+                if file_bytes != expected_bytes or digest.hexdigest() != expected_sha or row_index != expected_rows:
+                    raise ValueError('备份 ZIP 内容、行数或摘要不一致。')
+        tables.db.commit()
+        return {
+            'format': FORMAT,
+            'version': VERSION,
+            'algorithm_version': manifest['algorithm_version'],
+            'created_at_utc': manifest['created_at_utc'],
+            'tables': tables,
+        }
+    except (zipfile.BadZipFile, UnicodeError, zlib.error, RecursionError) as exc:
+        tables.close()
+        raise ValueError('学习备份 ZIP 损坏。') from exc
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        tables.close()
+        raise
+    except BaseException:
+        tables.close()
+        raise
+
+
 def decode(data, store, *, outer_limit, cancel_check=None):
-    """Check every block and ordered row count before semantic preflight."""
+    """Check every archive member or legacy stream block before semantic preflight."""
     if type(data) is not bytes or not 0 < len(data) <= outer_limit:
-        raise ValueError('请选择 64 MiB 以内的学习记录 JSON 文件。')
+        raise ValueError('请选择 64 MiB 以内的学习记录备份文件（ZIP 或 JSON）。')
+    if is_zip_archive(data):
+        return _decode_zip(data, store, outer_limit=outer_limit, cancel_check=cancel_check)
+    return _decode_stream(data, store, outer_limit=outer_limit, cancel_check=cancel_check)
+
+
+def _decode_stream(data, store, *, outer_limit, cancel_check=None):
     check = cancel_check or (lambda: None)
     check()
     tables = DiskTables(store.data_dir)

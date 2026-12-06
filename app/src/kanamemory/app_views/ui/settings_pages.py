@@ -58,6 +58,7 @@ def build_settings_page(
     on_export_previous: Callable[..., Any],
     on_delete_data: Callable[..., Any],
     on_notices: Callable[..., Any],
+    on_manage_records: Callable[..., Any] | None = None,
 ) -> SettingsPageHandles:
     model_panel = u.col(model_controls_widget)
     settings_message = u.label(model.service_message, size=12, color=u.MUTED)
@@ -120,6 +121,7 @@ def build_settings_page(
         note_builder(
             "学习记录与词库分开保存。练习设置和未完成练习自动保留；未完成听写的笔迹仅保留在本机进度及手动备份中。"
         ),
+        *([u.button("管理学习记录（范围导出 / 清理历史）", on_manage_records)] if on_manage_records is not None else ()),
         u.button("导出学习备份", on_export_backup),
         u.button("从文件恢复学习备份", on_import_backup),
         u.button("转换旧版学习记录", on_convert_legacy),

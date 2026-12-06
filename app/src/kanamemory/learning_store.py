@@ -3681,6 +3681,8 @@ def validate_backup_rows(db):
         for name in ("guided_at_utc", "retrieval_at_utc"):
             if row[name] is not None:
                 _utc(datetime.fromisoformat(row[name]))
+    from .record_management import load_compacted_primary_counts
+    compacted_primary = load_compacted_primary_counts(db)
     for row in db.execute("SELECT u.*,c.family FROM learning_unit u JOIN learning_content c ON c.content_id=u.content_id"):
         if row["ability"] not in ABILITIES[row["family"]] or row["unit_id"] != _unit_id(row["content_id"], row["ability"]):
             raise ValueError("Invalid learning unit")
@@ -3701,7 +3703,8 @@ def validate_backup_rows(db):
             history_matches = ({key: value for key, value in formal.items() if key != "due"}
                 == {key: value for key, value in state.items() if key != "due"}
                 and auxiliary_due_matches(db, "course", row["unit_id"], events[-1], row["due_at_utc"]))
-        if len(events) != row["review_count"] or not history_matches:
+        compacted = compacted_primary.get(row["unit_id"], 0)
+        if (compacted and not events) or len(events) + compacted != row["review_count"] or not history_matches:
             raise ValueError("Learning history disagrees with its scheduler state")
         for key in ("probe_due_at_utc", "last_unassisted_success_at_utc"):
             if row[key] is not None:

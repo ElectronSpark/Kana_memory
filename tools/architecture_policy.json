@@ -1254,6 +1254,14 @@
       "kanamemory.ui_components",
       "..model"
     ],
+    "app/src/kanamemory/backup/ui/manage_pages.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "typing",
+      "kanamemory.ui_components",
+      "..model"
+    ],
     "app/src/kanamemory/content_library/__init__.py": [],
     "app/src/kanamemory/content_library/model.py": [
       "__future__",
@@ -5494,6 +5502,18 @@
       "reason": "Single live GLOB read of head or hold settings when no read projection is attached; replaces the separate GLOB reads in changed_resources, hold_requirements and personal_question.rows_for (WP7a).",
       "evidence": "tests/test_personal_setting_projection.py; docs/design_current/09_runtime_plan_and_question_kind_plugins.txt WP7a",
       "exit_condition": "Retain only this exact-prefix read; callers receive values, not the connection."
+    },
+    {
+      "rule": "private_storage",
+      "file": "app/src/kanamemory/domain.py",
+      "scope": "StudyStore._run_record_management",
+      "shape": "self._db",
+      "count": 1,
+      "status": "retained",
+      "owner": "domain.StudyStore._run_record_management",
+      "reason": "Single persistence boundary delegating scoped learning-record export, storage overview, and atomic progress-preserving historical cleanup to record_management without exposing the connection to UI callers.",
+      "evidence": "tests/test_record_management.py",
+      "exit_condition": "Retain while StudyStore owns the SQLite connection boundary for record_management."
     }
   ]
 }

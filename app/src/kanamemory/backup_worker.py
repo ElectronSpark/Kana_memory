@@ -19,12 +19,12 @@ class BackupResult:
 
 
 class BackupJob:
-    def __init__(self, action, data_dir, zone, data=None):
-        if action not in {'export', 'previous', 'inspect', 'restore', 'convert'}:
+    def __init__(self, action, data_dir, zone, data=None, options=None):
+        if action not in {'export', 'previous', 'inspect', 'restore', 'convert', 'export_scoped', 'clean_history'}:
             raise ValueError('Unknown backup operation')
         if action in {'inspect', 'restore', 'convert'} and not isinstance(data, bytes):
             raise TypeError('The selected backup must be immutable bytes')
-        self.action, self.data_dir, self.zone, self.data = action, data_dir, zone, data
+        self.action, self.data_dir, self.zone, self.data, self.options = action, data_dir, zone, data, options
         self.cancelled = Event()
         self.committed = None
 
@@ -56,6 +56,12 @@ class BackupJob:
                     if value is not None and progress_backup.is_legacy_backup(value):
                         value = progress_backup.convert_legacy_backup(store, value,
                             cancel_check=self.check)
+                elif self.action == 'export_scoped':
+                    value = store.export_scoped_records(self.options, cancel_check=self.check)
+                elif self.action == 'clean_history':
+                    value = store.clean_learning_history(self.options, cancel_check=self.check)
+                    if isinstance(value, dict) and value.get('cleaned'):
+                        self._did_commit(value)
                 else:
                     value = store.export_backup()
                 if self.committed is None:

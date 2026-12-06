@@ -444,6 +444,7 @@ tools/probe_readiness.py
 tools/public_source_files.txt
 
 app/src/kanamemory/legacy_record_conversion.py
+app/src/kanamemory/record_management.py
 app/src/kanamemory/record_schema.py
 app/src/kanamemory/record_transport.py
 app/src/kanamemory/record_validation.py
@@ -961,6 +962,7 @@ tests/test_reading_audio.py
 tests/test_reading_audio_batches.py
 tests/test_record_conversion.py
 tests/test_record_conversion_ui.py
+tests/test_record_management.py
 tests/test_record_schema.py
 tests/test_recording_platform.py
 tests/test_reenabled_kind_ui.py
@@ -1256,6 +1258,7 @@ app/src/kanamemory/backup/__init__.py
 app/src/kanamemory/backup/model.py
 app/src/kanamemory/backup/display.py
 app/src/kanamemory/backup/ui/__init__.py
+app/src/kanamemory/backup/ui/manage_pages.py
 app/src/kanamemory/backup/ui/pages.py
 app/src/kanamemory/backup_runtime.py
 app/src/kanamemory/content_library/__init__.py

@@ -245,7 +245,7 @@ def test_current_records_restore_live_pause_without_retaining_history_in_memory(
         sid, question = start(source, state=FEEDBACK)
         reconcile(source, sid, ("kana_choice",))
         raw = source.export_backup()
-        assert raw.startswith(record_transport.PREFIX)
+        assert record_transport.is_zip_archive(raw)
         before = evidence(source)
     with StudyStore(tmp_path / "restored", "UTC") as restored:
         restored.inspect_backup(raw)

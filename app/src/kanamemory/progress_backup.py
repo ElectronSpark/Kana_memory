@@ -357,7 +357,7 @@ def convert_legacy_backup(store, data, *, cancel_check=None):
 
 def _validated(store, data, *, cancel_check=None):
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_BYTES:
-        _fail("请选择 64 MiB 以内的学习记录 JSON 文件。")
+        _fail("请选择 64 MiB 以内的学习记录备份文件（ZIP 或 JSON）。")
     if is_legacy_backup(data):
         _fail("这是旧版学习记录，请先转换为新版格式。")
     payload = record_transport.decode(data, store, outer_limit=MAX_BYTES, cancel_check=cancel_check)
@@ -434,6 +434,9 @@ def _validated_payload(store, payload, *, cancel_check=None):
                     _fail("每日新增历史设置须为正整数。")
             if row["key"] == "study_item_controls_v1":
                 validate_content_controls(setting)
+            if row["key"] == "history_compaction_v1":
+                from .record_management import validate_compaction_setting
+                validate_compaction_setting(setting)
             if row["key"] == "new_dispatch_v1":
                 from .new_dispatch import validate
                 validate(setting)
@@ -996,7 +999,7 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
     check()
     # Keep the original records recoverable, including when the user chooses
     # the wrong valid backup. The live SQLite file is never replaced while open.
-    rollback = store.data_dir / ("learning-before-restore-" + utc_now().strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".json")
+    rollback = store.data_dir / ("learning-before-restore-" + utc_now().strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".zip")
     with store._db:
         store._db.execute("BEGIN IMMEDIATE")
         # A concurrent writer cannot create records after the recovery snapshot

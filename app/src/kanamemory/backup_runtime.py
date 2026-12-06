@@ -236,3 +236,11 @@ def refresh_restored_app(app: Any) -> None:
         record_error("arrangement_scopes", "reconcile", error)
     app.show_home()
     app.back_stack.pages.clear()
+
+
+def record_management_overview(app: Any) -> dict[str, Any]:
+    return app.store.record_management_overview()
+
+
+def preview_record_cleanup(app: Any, options: Any) -> dict[str, Any]:
+    return app.store.preview_record_cleanup(options)

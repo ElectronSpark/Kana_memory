@@ -1854,10 +1854,33 @@ class StudyStore:
         from .progress_backup import import_backup
         return import_backup(self, data)
 
+    def _run_record_management(self, action: str, *args, **kwargs):
+        from . import record_management
+        fn = getattr(record_management, action)
+        db = self._db
+        if action in {"export_scoped_records", "clean_history"}:
+            return fn(self, db, *args, tz=self.time_zone, **kwargs)
+        if action == "overview":
+            return fn(db, data_dir=self.data_dir, tz=self.time_zone, **kwargs)
+        return fn(db, *args, tz=self.time_zone, **kwargs)
+
+    def record_management_overview(self, *, now=None) -> dict:
+        return self._run_record_management("overview", now=now)
+
+    def export_scoped_records(self, options, *, now=None, cancel_check=None) -> dict:
+        return self._run_record_management("export_scoped_records", options, now=now, cancel_check=cancel_check)
+
+    def preview_record_cleanup(self, options, *, now=None) -> dict:
+        return self._run_record_management("preview_cleanup", options, now=now)
+
+    def clean_learning_history(self, options, *, now=None, cancel_check=None) -> dict:
+        return self._run_record_management("clean_history", options, now=now, cancel_check=cancel_check)
+
     def previous_backup(self) -> bytes | None:
-        """Return the latest automatic pre-restore copy for user export/undo."""
+        """Return the latest automatic pre-restore/pre-cleanup copy for user export/undo."""
         from .progress_backup import MAX_BYTES
-        candidates = [path for path in self.data_dir.glob("learning-before-restore-*.json")
+        candidates = [path for pattern in ("learning-before-restore-*.zip", "learning-before-restore-*.json")
+                      for path in self.data_dir.glob(pattern)
                       if path.is_file() and not path.is_symlink() and path.resolve().parent == self.data_dir]
         if not candidates:
             return None

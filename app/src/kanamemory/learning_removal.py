@@ -364,6 +364,12 @@ def _purge_learning_items(db, learning_cids: set[str], deleted_locators: set[str
         if (ordered | added_ab | mapped) & learning_cids:
             db.execute("DELETE FROM app_setting WHERE key=?", (key,))
 
+    # Clear history compaction counts for removed units.
+    if unit_ids:
+        from .record_management import prune_compacted_units
+
+        prune_compacted_units(db, unit_ids)
+
     # Clear retention episodes/confirmations/handoffs referencing deleted course questions or events.
     _prune_retention_for_course(db, learning_cids, unit_ids, question_ids, event_ids)
 

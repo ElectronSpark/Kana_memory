@@ -64,7 +64,7 @@ def clear_learning_data(store) -> dict:
             else:
                 db.execute("UPDATE app_setting SET value_json=? WHERE key=?",
                            (json.dumps(kept, ensure_ascii=False, allow_nan=False), ROUTES_SETTING))
-        for key in (CONTENT_CONTROLS_SETTING, "new_dispatch_v1", "explicit_learning_start_v1", "intro_batch_v1", "practice_queue_kinds", "kana_introductions_v1", "kana_ability_bridges_v1", "study_path_v1", "kana_context_words_v1", "kana_rule_probes_v1", "ai_practice_v1", "ai_question_preview_v1", "ai_tutor_v1"):
+        for key in (CONTENT_CONTROLS_SETTING, "history_compaction_v1", "new_dispatch_v1", "explicit_learning_start_v1", "intro_batch_v1", "practice_queue_kinds", "kana_introductions_v1", "kana_ability_bridges_v1", "study_path_v1", "kana_context_words_v1", "kana_rule_probes_v1", "ai_practice_v1", "ai_question_preview_v1", "ai_tutor_v1"):
             if db.execute("DELETE FROM app_setting WHERE key=?", (key,)).rowcount:
                 deleted_settings.append(key)
         from .ai_ui_state import AI_FORM_SETTING, reset_ai_form_request_history

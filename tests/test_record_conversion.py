@@ -41,7 +41,7 @@ def test_conversion_preserves_every_current_field_without_touching_live(tmp_path
                 method(raw)
         converted = progress_backup.convert_legacy_backup(live, raw)
         assert not progress_backup.is_legacy_backup(converted)
-        assert converted.startswith(record_transport.PREFIX)
+        assert record_transport.is_zip_archive(converted)
         got = decode_current(converted)
         for name, rows in expected['tables'].items():
             if name == 'session_question':
@@ -119,7 +119,7 @@ def test_current_only_export_has_no_legacy_decision_dependencies(tmp_path, monke
         for size in (0, 100, 100000):
             store.set_setting('padding', 'x' * size)
             value = store.export_backup()
-            assert value.startswith(record_transport.PREFIX)
+            assert record_transport.is_zip_archive(value)
             assert store.inspect_backup(value)['sessions'] == 1
         assert not hasattr(record_transport, 'should_stream')
         assert not hasattr(progress_backup, '_encode_snapshot')

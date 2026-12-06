@@ -142,16 +142,23 @@ def build_learning_data_page(
     on_convert_legacy: Callable[[Any], Any],
     on_export_previous: Callable[[Any], Any],
     on_delete_data: Callable[[Any], Any],
+    on_manage_records: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, ...]:
-    return (
-        u.button("课程学习记录", on_learning_records),
-        u.button("假名学习记录", on_progress),
-        u.button("导出学习备份", on_export_backup),
-        u.button("从文件恢复", on_import_backup),
-        u.button("转换旧版学习记录", on_convert_legacy),
-        u.button("导出恢复前备份", on_export_previous),
-        u.button("删除学习数据", on_delete_data, color="#A62A37"),
+    items: list[Any] = []
+    if on_manage_records is not None:
+        items.append(u.button("管理学习记录（范围导出 / 清理历史）", on_manage_records, primary=True))
+    items.extend(
+        [
+            u.button("课程学习记录", on_learning_records),
+            u.button("假名学习记录", on_progress),
+            u.button("导出学习备份", on_export_backup),
+            u.button("从文件恢复", on_import_backup),
+            u.button("转换旧版学习记录", on_convert_legacy),
+            u.button("导出恢复前备份", on_export_previous),
+            u.button("删除学习数据", on_delete_data, color="#A62A37"),
+        ]
     )
+    return tuple(items)
 
 
 def build_prompt_settings_page(

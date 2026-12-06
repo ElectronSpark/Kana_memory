@@ -22,9 +22,10 @@ def test_backup_display_builders():
     confirm = display.restore_confirm_model({"cards": 1, "reviews": 2}, converted=True)
     assert confirm.title == "恢复学习备份"
     assert confirm.body.startswith("旧格式已转换。\n")
-    assert display.export_filename("20261128-010203", previous=False) == "KanaMemory-records-20261128-010203.json"
-    assert display.export_filename("20261128-010203", previous=True) == "KanaMemory-before-restore-20261128-010203.json"
-    assert display.converted_filename("20261128-010203") == "KanaMemory-records-converted-20261128-010203.json"
+    assert display.export_filename("20261128-010203", previous=False) == "KanaMemory-records-20261128-010203.zip"
+    assert display.export_filename("20261128-010203", previous=True) == "KanaMemory-before-restore-20261128-010203.zip"
+    assert display.converted_filename("20261128-010203") == "KanaMemory-records-converted-20261128-010203.zip"
+    assert display.scoped_export_filename("20261128-010203", "7d") == "KanaMemory-records-7d-20261128-010203.zip"
     assert "学习记录已恢复" in display.reopen_failed_model(committed=True).message
     assert "无法重新打开" in display.reopen_failed_model(committed=False).message
 

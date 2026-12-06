@@ -180,12 +180,17 @@ class DesktopPlatform:
     async def initialize(self):
         return None
 
-    async def export_backup(self, data: bytes, filename="KanaMemory-learning.json"):
+    async def export_backup(self, data: bytes, filename="KanaMemory-learning.zip"):
         import toga
         window = toga.App.app.current_window
         if self._closed or window is None:
             return False
-        path = await window.dialog(toga.SaveFileDialog("导出学习记录", suggested_filename=filename, file_types=["json"]))
+        is_zip = (str(filename).lower().endswith(".zip")
+                  or (isinstance(data, (bytes, bytearray)) and len(data) >= 4
+                      and bytes(data[:4]) in (b"PK\x03\x04", b"PK\x05\x06")))
+        path = await window.dialog(
+            toga.SaveFileDialog("导出学习记录", suggested_filename=filename, file_types=["zip"] if is_zip else ["json"])
+        )
         if path is None or self._closed:
             return False
         await asyncio.to_thread(Path(path).write_bytes, data)
@@ -232,7 +237,7 @@ class DesktopPlatform:
         window = toga.App.app.current_window
         if self._closed or window is None:
             return None
-        path = await window.dialog(toga.OpenFileDialog("选择学习记录备份", file_types=["json"]))
+        path = await window.dialog(toga.OpenFileDialog("选择学习记录备份", file_types=["zip", "json"]))
         if path is None or self._closed:
             return None
         def read():
