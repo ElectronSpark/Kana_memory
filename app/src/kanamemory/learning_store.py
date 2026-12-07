@@ -1786,6 +1786,39 @@ class LearningStore:
             (AUDIO_WORD,)).fetchall()
         return [row["question_id"] for row in rows if withdrawn_task(_load(row["snapshot_json"]))]
 
+    def retired_pending_ids(self):
+        """Untouched, unpresented, non-probe pending questions hitting ``retired_practice_variants``.
+
+        Ordered soonest answerable first, read-only; the caller exchanges them via
+        ``LearningReplacementStore.prepare_question(..., retired=True)`` so immutable history,
+        replacement receipts, and review schedules remain intact.
+        """
+        from .learning_questions import retired_queued_question
+        from .learning_replacement import untouched_queued_draft
+        rows = sorted(
+            (row for row in self.iter_pending_questions() if row["result_json"] is None),
+            key=lambda row: (row["not_before_utc"] is not None, row["not_before_utc"] or ""),
+        )
+        items_cache = {}
+        inst_cache = {}
+        found = []
+        for row in rows:
+            if not untouched_queued_draft(_load(row["draft_json"])):
+                continue
+            cid, ability = row["content_id"], row["ability"]
+            inst_key = (cid, ability)
+            if inst_key not in inst_cache:
+                inst_cache[inst_key] = self.ability_instruction_row(cid, ability)
+            inst_row = inst_cache[inst_key]
+            if inst_row is None or self._initial_diagnostic(inst_row, row):
+                continue
+            if cid not in items_cache:
+                items_cache[cid] = self.get_item(cid)
+            item = items_cache[cid]
+            if item is not None and retired_queued_question(item, _load(row["snapshot_json"])):
+                found.append(row["question_id"])
+        return found
+
     def items_needing_questions(self):
         """Read only lessons with a missing ability snapshot, in enrollment order.
 

@@ -60,7 +60,8 @@ def _visible_reading(question, normal):
         # Keep old pending snapshots intact, but copying a visible kana reading
         # cannot establish recall or change its stored review interval.
         return {"status": "unresolved", "correct": None,
-                "message": "题目已显示假名读法，本题不计入复习。", "scorable": False}
+                "message": "题目已显示假名读法，本题不计入复习。", "scorable": False,
+                "unresolved_reason": "visible_reading"}
     return None
 
 
@@ -86,7 +87,7 @@ def _reading_match(question, value, normal, accepted):
     if value != target and value in alternatives:
         return ({"status": "unresolved", "correct": None,
                  "message": "这是词典收录的其他读法，可能限于其他语境；未检验本课目标读法。本次不计入复习。",
-                 "scorable": False}, accepted)
+                 "scorable": False, "unresolved_reason": "alternative_reading"}, accepted)
     return None, accepted
 
 

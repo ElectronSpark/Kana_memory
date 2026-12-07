@@ -184,7 +184,8 @@ def grade(question, answer, normal):
                 'accepted_spelling': answer != normal(question['answer']), 'message': question['feedback']}
     if answer in {normal(s) for s in (*question.get('alternative_answers', []), *question.get('retired_ambiguous_answers', []))}:
         return {'status': 'unresolved', 'correct': None, 'scorable': False,
-                'message': '这是其他语境的读法或尚有歧义的表达，本题不调整复习间隔。'}
+                'message': '这是其他语境的读法或尚有歧义的表达，本题不调整复习间隔。',
+                'unresolved_reason': 'personal_alternative'}
     kana = [s for s in accepted if same_kana_sound(s, s)]
     if question['kind'] in {'vocab_reading', 'vocab_recall', 'vocab_orthography'} and any(
             same_kana_sound(s, answer, fold_script=True) for s in kana):
@@ -197,7 +198,8 @@ def grade(question, answer, normal):
         if question['kind'] == 'vocab_reading': result.update(error_category='reading', reading_correct=False, spelling_correct=False)
         return result
     return {'status': 'unresolved', 'correct': None, 'scorable': False,
-            'message': '这个表达尚未纳入本题核对范围，本次不调整复习间隔。'}
+            'message': '这个表达尚未纳入本题核对范围，本次不调整复习间隔。',
+            'unresolved_reason': 'personal_unlisted'}
 
 
 def rows_for(store, target_id):

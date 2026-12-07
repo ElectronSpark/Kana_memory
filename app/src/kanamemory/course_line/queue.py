@@ -85,16 +85,23 @@ class CourseQueueService:
         if question_id is None:
             if practice_round.sealed(self._store):
                 return 0
-            question_ids = self._learning_store.withdrawn_pending_ids()
+            candidates = [(qid, True, False) for qid in self._learning_store.withdrawn_pending_ids()]
+            seen = {qid for qid, _, _ in candidates}
+            retired_fn = getattr(self._learning_store, "retired_pending_ids", None)
+            if callable(retired_fn):
+                for qid in retired_fn():
+                    if qid not in seen:
+                        candidates.append((qid, False, True))
+                        seen.add(qid)
         else:
-            question_ids = [question_id]
-        if not question_ids:
+            candidates = [(question_id, True, True)]
+        if not candidates:
             return 0
         service = learning_replacement.LearningReplacementStore(self._learning_store)
         deadline, done = monotonic() + pass_seconds, 0
-        for current in question_ids:
+        for current, is_withdrawn, is_retired in candidates:
             try:
-                service.commit(service.prepare_question(current, withdrawn=True))
+                service.commit(service.prepare_question(current, withdrawn=is_withdrawn, retired=is_retired))
                 done += 1
             except (ValueError, KeyError):
                 pass

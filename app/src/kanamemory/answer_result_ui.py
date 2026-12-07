@@ -63,14 +63,14 @@ def asked_text(question, explanation=""):
     sentence or the word that was asked then appears here with its readings. Left out when the
     answer or a line of the explanation already is that text.
     """
-    from .result_readings import annotate, answers_in_japanese, stimulus
+    from .result_readings import annotate, answers_in_japanese, stimulus, text_contains_echo
     base = stimulus(question)
     if not base:
         return None
     shown = [str(explanation or "")]
     if answers_in_japanese(question):
         shown.append(answer_text(question))
-    if any(base in text for text in shown):
+    if any(text_contains_echo(text, base) for text in shown):
         return None
     return annotate(question, base)
 

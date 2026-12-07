@@ -36,10 +36,12 @@ PRESENTATION = KindPresentation(
         r"句中「(?P<word>[^「」\n]+)」在这句话里表达什么？",
     ),
     quoted_cue=MEANING,
-    plain_tasks=(
+    focused_tasks=(
         ("这句话中，本课的表达起什么作用？", MEANING),
         ("这句话中本课形式表达什么？", MEANING),
         ("这句话里的本课表达是什么意思？", MEANING),
+    ),
+    plain_tasks=(
         ("这句话的意思是？", SENTENCE_MEANING),
     ),
 )

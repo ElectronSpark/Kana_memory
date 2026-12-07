@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 import kanamemory.ui_components as u
 from kanamemory.answer_feedback import build_answer_feedback
 from kanamemory.answer_result_ui import entered_answer_row
+from kanamemory.example_highlight import configure_example_text
 from ..answer_display import AnswerButton, DetailModel, FeedbackModel
 from ..answer_model import AnswerAction
 
@@ -49,6 +50,15 @@ def _extra_option_notes_row(text: str):
     return row
 
 
+def _apply_highlights(widget, highlights) -> None:
+    """Apply target-span emphasis when offsets still match ``widget.text`` (desktop wrap may insert newlines)."""
+    if not highlights:
+        return
+    text = str(widget.text)
+    if all(0 <= h["start"] < h["end"] <= len(text) and text[h["start"]:h["end"]] == h["quote"] for h in highlights):
+        configure_example_text(widget, highlights)
+
+
 def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction,
                   near_miss=None) -> list:
     """作答结果: the verdict, the answer (with its speaker beside it when there is one), the Japanese that was
@@ -73,7 +83,12 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     children = [build_answer_feedback(model.result, structure_error=model.structure_error),
                 u.row(answer, speaker) if speaker else answer]
     if model.asked:
-        children.append(u.label(model.asked, size=15, color=u.MUTED, text_role=model.asked_role))
+        asked_kwargs = {"size": 15, "color": u.MUTED, "text_role": model.asked_role}
+        if model.asked_highlights:
+            asked_kwargs["wrap"] = False
+        asked_label = u.label(model.asked, **asked_kwargs)
+        _apply_highlights(asked_label, model.asked_highlights)
+        children.append(asked_label)
     if model.needs_teaching is not None:
         children.append(u.label(model.needs_teaching, size=14, color=u.MUTED))
     if model.entered_shown is not None and near_miss is None:
@@ -85,7 +100,9 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if near_miss is not None:
         children.append(near_miss)
     if model.explanation is not None:
-        children.append(u.label(model.explanation))
+        exp_label = u.label(model.explanation)
+        _apply_highlights(exp_label, model.explanation_highlights)
+        children.append(exp_label)
     if model.option_notes is not None:
         children.append(u.label(model.option_notes, size=14, color=u.MUTED))
     if model.extra_option_notes is not None:

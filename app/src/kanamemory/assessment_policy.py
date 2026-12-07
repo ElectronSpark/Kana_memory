@@ -42,6 +42,11 @@ UNRESOLVED_REASON_MESSAGES = {
     "particle_wo_typed_o": "助词を请输入 wo（お→を）。本题暂不计入复习。",
     "particle_he_typed_e": "助词へ请输入 he（え→へ）。本题暂不计入复习。",
     "other_form": "你的表达可能有其它合理写法。本题暂不计入复习，请与示例核对。",
+    "alternative_reading": "这是词典收录的其他读法，可能限于其他语境；未检验本课目标读法。本次不计入复习。",
+    "visible_reading": "题目已显示假名读法，本题不计入复习。",
+    "retired_ambiguous": "旧题的这个选项也可成立，不能作为错误答案。本次不调整复习间隔。",
+    "personal_alternative": "这是其他语境的读法或尚有歧义的表达，本题不调整复习间隔。",
+    "personal_unlisted": "这个表达尚未纳入本题核对范围，本次不调整复习间隔。",
 }
 
 

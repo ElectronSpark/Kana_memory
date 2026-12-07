@@ -508,6 +508,7 @@
       "kanamemory.ui_components",
       "kanamemory.answer_feedback",
       "kanamemory.answer_result_ui",
+      "kanamemory.example_highlight",
       "..answer_display",
       "..answer_model"
     ],

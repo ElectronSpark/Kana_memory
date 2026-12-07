@@ -923,3 +923,48 @@ def test_pronunciation_choice_text_and_pitch_modes_build_validate_and_grade_in_a
     # Real verb negative vs affirmative (including 住みます / 住みません) still conflicts.
     assert bqb.polarity_conflict(["住みます", "住みません"]) is not None
     assert bqb.polarity_conflict(["行きます", "行きません"]) is not None
+
+
+def test_vocab_zh_ja_contrast_choice_template_and_app_validation():
+    from kanamemory import learning_questions as lq
+    cid = "word:jobu:robust"
+    item = {
+        "key": "t.contrast.001",
+        "target_id": cid,
+        "kind": "vocab_zh_ja_contrast",
+        "prompt": "この靴はとても丈夫です。",
+        "span": "丈夫",
+        "task": "句意",
+        "answer": "这双鞋非常结实。",
+        "choices": ["这双鞋非常结实。", "这双鞋是我丈夫的。", "这双鞋很贵。", "这双鞋很大。"],
+        "option_notes": {
+            "这双鞋非常结实。": "日语「丈夫」表示“结实、健壮”，不是中文“丈夫（老公）”。",
+            "这双鞋是我丈夫的。": "把日语「丈夫」误解成了中文的“丈夫”。",
+        },
+        "feedback": "この靴はとても丈夫です。\n这双鞋非常结实。\n「丈夫」在日语中意为结实、耐用，而非配偶。",
+        "scenario": "daily_routine",
+    }
+    doc, fields = bqb.build_batch([item], "contrast.authored.json")
+    variant = doc["variants"][0]
+    t = variant["template"]
+    assert variant["kind"] == "vocab_zh_ja_contrast"
+    assert (t["input_mode"], t["strict"], t["safe"]) == ("choice", True, True)
+    assert t["support"] == bqb.SAFE_SUPPORT
+    assert t["practice"]["task_family"] == "vocab_zh_ja_contrast"
+    assert t["practice"]["coverage_scope"] == "focused"
+    assert t["practice"]["assessed_ids"] == [cid]
+    assert t["practice"]["target_spans"] == [{"start": 7, "end": 9, "quote": "丈夫"}]
+    assert t["option_notes"] == item["option_notes"]
+    assert fields[item["key"]] == {"opens_after_reviews": 0, "scenario_id": "daily_routine"}
+    assert bqb.app_problems(doc, lq.validate_practice) == []
+    assert bqb.answer_form_problems(doc, fields) == []
+
+    # Bare-word prompt defaults span to the whole word and passes validation too.
+    bare = {**item, "key": "t.contrast.002", "prompt": "丈夫", "span": None,
+            "task": "本课这个日语词应该用于哪种情况？"}
+    bare = {k: v for k, v in bare.items() if v is not None}
+    doc2, fields2 = bqb.build_batch([bare], "contrast.authored.json")
+    t2 = doc2["variants"][0]["template"]
+    assert t2["practice"]["target_spans"] == [{"start": 0, "end": 2, "quote": "丈夫"}]
+    assert bqb.app_problems(doc2, lq.validate_practice) == []
+    assert bqb.answer_form_problems(doc2, fields2) == []

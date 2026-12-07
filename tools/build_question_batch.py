@@ -171,6 +171,7 @@ GRAMMAR_FAMILY = {"grammar_meaning": "grammar_in_context", "grammar_cloze": "con
 WORD_FAMILY = {"vocab_context_choice": "context_choice", "vocab_orthography": "contextual_orthography",
                "vocab_usage": "vocab_usage", "vocab_meaning": "word_in_context",
                "vocab_recall": "expression_recall", "vocab_reading": "contextual_reading",
+               "vocab_zh_ja_contrast": "vocab_zh_ja_contrast",
                "reading_comprehension": "reading_comprehension"}
 PRONUNCIATION_FAMILY = {"pronunciation_rule": "pronunciation_rule",
                         "pronunciation_application": "pronunciation_application"}
@@ -184,7 +185,7 @@ TEXT_KINDS = frozenset({"grammar_transform", "targeted_correction", "controlled_
 TEXT_WORD_KINDS = frozenset({"vocab_usage", "vocab_recall", "vocab_reading"})
 ANSWER_FORM_FIELDS = ("answer_display", "answer_reading")  # practice_authoring_fields.ANSWER_FORM_FIELDS
 # Kinds whose options are meanings, so showing them first reveals nothing (``safe``).
-SAFE_CHOICE_KINDS = frozenset({"grammar_meaning", "vocab_meaning", "reading_comprehension"})
+SAFE_CHOICE_KINDS = frozenset({"grammar_meaning", "vocab_meaning", "vocab_zh_ja_contrast", "reading_comprehension"})
 # Kinds that assess exactly their target (``coverage_scope: focused``).
 FOCUSED_KINDS = frozenset({"targeted_correction", "controlled_sentence_production",
                            *WORD_FAMILY, *PRONUNCIATION_FAMILY})
@@ -949,7 +950,7 @@ def build_template(entry):
         template["text_roles"] = dict(entry.get("text_roles") or TEXT_ROLES_DEFAULT)
         if entry.get("prosody_cue") is not None:
             template["prosody_cue"] = deepcopy(entry["prosody_cue"])
-    if kind == "reading_comprehension":
+    if kind in ("reading_comprehension", "vocab_zh_ja_contrast"):
         template["support"] = dict(SAFE_SUPPORT)
     elif kind in TEXT_KINDS or kind in WORD_FAMILY or mode in ("multi_cloze", *PITCH_MODES) or kind in PRONUNCIATION_FAMILY:
         template["support"] = dict(NO_SUPPORT)

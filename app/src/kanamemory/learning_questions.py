@@ -1253,6 +1253,55 @@ def withdrawn_task(question):
     return bool(isinstance(question, dict) and sound_questions.is_kana_audio_word_question(question))
 
 
+def retired_queued_question(item, question):
+    """Whether an untouched pending snapshot ``question`` of ``item`` is a structurally ambiguous
+    bare-word ``vocab_reading`` task retired by ``retired_practice_variants``.
+
+    Ordinary ``template_retirements`` remain future selection exclusions that leave already-queued
+    questions untouched. Only a bare-word ``vocab_reading`` whose prompt lacks sentence context and
+    whose effective answer policy or ``alternative_answers`` admits another genuinely distinct reading
+    (such as bare ``何`` expecting ``なん`` while ``なに`` is also valid) is eligible for silent
+    pre-presentation exchange through ``LearningReplacementStore`` once retired.
+    """
+    if (not isinstance(item, dict) or not isinstance(question, dict)
+            or item.get("ai_generated") or question.get("personal_rubric")):
+        return False
+    if question.get("target_id") != item.get("id"):
+        return False
+    kind, variant = question.get("kind"), question.get("variant")
+    if kind != "vocab_reading" or type(variant) is not int or variant < 0:
+        return False
+    title = item.get("title")
+    if not isinstance(title, str) or not title or question.get("prompt") != title:
+        return False
+    templates = practice_templates(item)
+    variants = (templates or {}).get(kind, [])
+    if not variants:
+        return False
+    index = variant % len(variants)
+    if (kind, index) not in retired_practice_variants(item, templates):
+        return False
+    raw = variants[index]
+    source_sha = (question.get("practice_source") or {}).get("template_sha256")
+    if isinstance(source_sha, str) and source_sha:
+        if source_sha != _template_fingerprint(raw):
+            return False
+    elif not (str(question.get("revision")) == str(item.get("revision"))
+              and question.get("prompt") == raw.get("prompt")
+              and question.get("answer") == raw.get("answer")):
+        return False
+    from .kana_orthography import same_kana_sound
+    policy = answer_source.policy_for(question)
+    viewed = answer_overlay.view(question, policy) if policy is not None else question
+    normal = typed_answer_normal(viewed)
+    target = normal(viewed.get("answer", ""))
+    if not target:
+        return False
+    alts = {normal(x) for x in viewed.get("alternative_answers", ())}
+    alts.update({normal(x) for x in viewed.get("accepted_answers", ())} - {target})
+    return any(alt and alt != target and not same_kana_sound(target, alt, fold_script=True) for alt in alts)
+
+
 def _known_sound_template(item, kind, variant):
     """The template of an encoded sound variant (known-word positions or a kana-spelling number)."""
     return _vocab_sound.variant_template(item, KIND_REGISTRY.get(kind), _TEMPLATE_ENV, variant)
@@ -2112,7 +2161,8 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
     retired = {_typed_normal(x) if typed else normal(x) for x in question.get("retired_ambiguous_answers", [])}
     if value in retired:
         return {"status": "unresolved", "correct": None,
-                "message": "旧题的这个选项也可成立，不能作为错误答案。本次不调整复习间隔。", "scorable": False}
+                "message": "旧题的这个选项也可成立，不能作为错误答案。本次不调整复习间隔。", "scorable": False,
+                "unresolved_reason": "retired_ambiguous"}
     if grader is not None and grader.visible_answer is not None:
         visible = grader.visible_answer(question, normal)
         if visible is not None:

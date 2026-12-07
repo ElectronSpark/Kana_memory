@@ -87,13 +87,21 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         selected = None
     current = selected or app.learning_store.current(enabled, fair_new=fair_enabled(app),
                                                      **({"skip_teaching_ids": skipped} if skipped else {}), **shared)
-    # A withdrawn task form is never shown while a current task can take its place: one the queue pass
-    # has not reached (its time budget, a round sealed earlier) is exchanged here. One that cannot be
-    # exchanged is shown as it was stored.
-    from .learning_questions import withdrawn_task
+    # A withdrawn task form or an untouched, unpresented retired variant is never shown while a current
+    # task can take its place: one the queue pass has not reached (its time budget, a round sealed earlier)
+    # is exchanged here. One that was already presented/drafted or cannot be exchanged is shown as stored.
+    from .learning_questions import retired_queued_question, withdrawn_task
+    from .learning_replacement import untouched_queued_draft
     for _ in range(8):
-        if not (current and current.get("type") == "question" and withdrawn_task(current.get("question"))
-                and app._replace_withdrawn_questions(current["question"]["id"])):
+        q = current.get("question") if current and current.get("type") == "question" else None
+        needs_exchange = bool(
+            q is not None and not current.get("result")
+            and (withdrawn_task(q)
+                 or (not current.get("probe")
+                     and untouched_queued_draft(current.get("draft"))
+                     and retired_queued_question(current.get("content"), q)))
+        )
+        if not (needs_exchange and app._replace_withdrawn_questions(q["id"])):
             break
         projection, shared = None, {}  # the exchange wrote: the shared read context is no longer current
         current = app.learning_store.current(enabled, fair_new=fair_enabled(app),

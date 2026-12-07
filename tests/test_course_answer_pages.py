@@ -267,11 +267,27 @@ def test_the_answer_page_module_holds_no_app_store_or_service():
     assert_page_module_holds_no_app_store_or_service(UI_DIR / "answer_pages.py")
 
 
+def test_asked_and_explanation_highlights_apply_without_mutating_text(fake_ui):
+    asked_span = ({"start": 2, "end": 4, "quote": "学生"},)
+    exp_span = ({"start": 4, "end": 6, "quote": "です"},)
+    children_asked = answer_pages.feedback_page(
+        page_model(asked="私は学生です。", asked_role="study", asked_highlights=asked_span),
+        answer=View(text="学生"), speaker=None, notes=[], on_action=lambda action, widget: None)
+    asked_widget = next(w for w in children_asked if getattr(w, "text", None) == "私は学生です。")
+    assert asked_widget._example_highlights == asked_span
+
+    children_exp = answer_pages.feedback_page(
+        page_model(explanation="私は学生です。\n我是学生。", explanation_highlights=exp_span),
+        answer=View(text="礼貌肯定"), speaker=None, notes=[], on_action=lambda action, widget: None)
+    exp_widget = next(w for w in children_exp if getattr(w, "text", None) == "私は学生です。\n我是学生。")
+    assert exp_widget._example_highlights == exp_span
+
+
 def test_the_pure_modules_and_the_page_module_import_exactly_their_registered_modules():
     assert _imports(PACKAGE_DIR / "answer_model.py", "kanamemory.course_line") == {"__future__", "dataclasses", "enum"}
     assert _imports(PACKAGE_DIR / "answer_display.py", "kanamemory.course_line") == {
         "__future__", "dataclasses", "kanamemory.course_line.answer_model"}
     assert _imports(UI_DIR / "answer_pages.py", "kanamemory.course_line.ui") == {
         "__future__", "collections.abc", "kanamemory.ui_components", "kanamemory.answer_feedback",
-        "kanamemory.answer_result_ui", "kanamemory.course_line.answer_display",
+        "kanamemory.answer_result_ui", "kanamemory.example_highlight", "kanamemory.course_line.answer_display",
         "kanamemory.course_line.answer_model"}

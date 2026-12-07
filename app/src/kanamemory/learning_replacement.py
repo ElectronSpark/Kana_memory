@@ -25,6 +25,18 @@ def question_receipt(store, question_id):
     return store.get_setting(question_key(question_id), None)
 
 
+def untouched_queued_draft(draft):
+    """True only when a pending queued question has never been shown, drafted, heard, or assisted."""
+    from .learning_dependencies import has_started_answer
+    return (isinstance(draft, dict)
+            and not has_started_answer(draft)
+            and not draft.get("presented")
+            and not draft.get("assisted")
+            and not draft.get("hint_used")
+            and not draft.get("answer_revealed")
+            and not draft.get("audio_ok"))
+
+
 def assert_answerable(store, question_id):
     from .practice_archive import archived_question
     if archived_question(store, question_id):
@@ -145,9 +157,11 @@ class LearningReplacementStore:
             raise ValueError('请先结束正在进行的掌握检查。')
         return item, _source(self.learning, cid, scope)
 
-    def prepare_question(self, question_id, *, now=None, diagnostic_retirement=None, withdrawn=False):
+    def prepare_question(self, question_id, *, now=None, diagnostic_retirement=None, withdrawn=False, retired=False):
         """withdrawn: also accept an unanswered task of a form the app no longer asks
         (learning_questions.withdrawn_task); such a task needs no blocked material to be exchanged.
+        retired: also accept an untouched, unpresented non-probe pending task whose (kind, variant)
+        is in retired_practice_variants (learning_questions.retired_queued_question).
         The receipt and every other check are those of an ordinary replacement."""
         from .learning_store import _utc, _latest_due
         from .learning_questions import build_learning_question
@@ -182,7 +196,14 @@ class LearningReplacementStore:
         if withdrawn:
             from .learning_questions import withdrawn_task
             withdrawn = withdrawn_task(current)
-        if unit['suspended'] or not (diagnostic_retirement or withdrawn
+        if retired:
+            from .learning_questions import retired_queued_question
+            inst_row = self.learning.instruction_row(unit['content_id'], scope)
+            retired = (inst_row is not None
+                       and not self.learning._initial_diagnostic(inst_row, unit)
+                       and untouched_queued_draft(json.loads(row['draft_json']))
+                       and retired_queued_question(source, current))
+        if unit['suspended'] or not (diagnostic_retirement or withdrawn or retired
                                      or self.learning.content_question_blocked(item, current)):
             raise ValueError('这道题无需替换，或对应能力已暂停。')
         if item['stage'] == 'guide' and item['checkpoint'].get('guide_question'):

@@ -173,6 +173,7 @@ def _course_word(text, start):
 
 
 _NOTED = re.compile(r"（[ぁ-ゖァ-ヺー]+）")
+_ECHO_WS = re.compile(r"[\s\u3000]+")
 _NOTED_OKURIGANA = re.compile(r"([ぁ-ゖァ-ヺー]{1,4})（([ぁ-ゖァ-ヺー]+)）")
 _NOTED_COMPOUND = re.compile(r"([ぁ-ゖァ-ヺー]{1,3})[㐀-䶿一-鿿々][ぁ-ゖァ-ヺー]{0,3}（([ぁ-ゖァ-ヺー]+)）")
 
@@ -459,3 +460,102 @@ def stimulus(question):
     if question.get("kind") == "listening_comprehension" and isinstance(audio, str) and audio.strip():
         return audio.strip()
     return title if isinstance(title, str) and title else None
+
+
+def _echo_key(text: str) -> str:
+    return _ECHO_WS.sub("", _NOTED.sub("", text))
+
+
+def text_contains_echo(container, needle) -> bool:
+    """Whether ``container`` already echoes ``needle``, ignoring whitespace style (such as ``\\n`` vs
+    fullwidth space ``　`` between dialogue turns) and inline kana readings ``（かな）``."""
+    if not isinstance(container, str) or not isinstance(needle, str) or not needle:
+        return False
+    if needle in container:
+        return True
+    key = _echo_key(needle)
+    return bool(key) and key in _echo_key(container)
+
+
+def _align_prompt_to_shown(prompt: str, shown_text: str):
+    """Map character offsets in ``prompt`` onto a leading echoed sentence in ``shown_text``.
+
+    Tolerates inline kana readings ``（かな）`` inserted into ``shown_text`` and whitespace-style
+    differences (such as ``\\n`` vs fullwidth space ``　`` between dialogue turns). Returns
+    ``(start_map, end_map)`` when ``shown_text`` starts with the entire prompt (ending at EOF or
+    a newline), else None.
+    """
+    n, m = len(prompt), len(shown_text)
+    if not n or not m:
+        return None
+    start_map = [0] * (n + 1)
+    end_map = [0] * (n + 1)
+    pi = si = 0
+    while pi < n:
+        if si >= m:
+            return None
+        if prompt[pi].isspace():
+            if not shown_text[si].isspace():
+                return None
+            p_end = pi
+            while p_end < n and prompt[p_end].isspace():
+                p_end += 1
+            s_end = si
+            while s_end < m and shown_text[s_end].isspace():
+                s_end += 1
+            for k in range(pi, p_end):
+                start_map[k] = si
+                end_map[k + 1] = s_end
+            pi, si = p_end, s_end
+            continue
+        if prompt[pi] != shown_text[si]:
+            return None
+        start_map[pi] = si
+        pi += 1
+        si += 1
+        end_map[pi] = si
+        noted = _NOTED.match(shown_text, si)
+        if noted is not None and not _NOTED.match(prompt, pi):
+            si = noted.end()
+            end_map[pi] = si
+    start_map[n] = si
+    while si < m and shown_text[si] in " \t\u3000":
+        si += 1
+    if si < m and shown_text[si] != "\n":
+        return None
+    return start_map, end_map
+
+
+def result_prompt_highlights(prompt, shown_text, target_spans):
+    """Map proper sub-span ``target_spans`` of ``prompt`` onto a leading echoed sentence in ``shown_text``.
+
+    Whole-prompt spans and blank markers are omitted so result pages emphasize only a specific
+    focused phrase (such as a grammar expression or target word inside a sentence).
+    """
+    if not isinstance(prompt, str) or not isinstance(shown_text, str) or not prompt or not target_spans:
+        return ()
+    proper = []
+    for span in target_spans:
+        if not isinstance(span, Mapping):
+            continue
+        start, end, quote = span.get("start"), span.get("end"), span.get("quote")
+        if (type(start) is not int or type(end) is not int or not isinstance(quote, str)
+                or not 0 <= start < end <= len(prompt) or prompt[start:end] != quote):
+            continue
+        if start == 0 and end == len(prompt):
+            continue
+        if _GAP.fullmatch(quote):
+            continue
+        proper.append((start, end))
+    if not proper:
+        return ()
+    mapped = _align_prompt_to_shown(prompt, shown_text)
+    if mapped is None:
+        return ()
+    start_map, end_map = mapped
+    highlights = []
+    for start, end in proper:
+        s, e = start_map[start], end_map[end]
+        if 0 <= s < e <= len(shown_text):
+            highlights.append({"start": s, "end": e, "quote": shown_text[s:e]})
+    return tuple(highlights)

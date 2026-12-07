@@ -585,6 +585,43 @@ def test_the_result_carries_option_notes_and_known_wrong_note(stores, monkeypatc
     assert page.option_notes == "「已经结束」（所选）：对应完成态。"
 
 
+def test_feedback_model_preserves_target_highlights_dedups_dialogue_and_passes_unresolved_reason(stores, monkeypatch):
+    from kanamemory import result_readings as rr
+    from kanamemory.assessment_policy import UNRESOLVED_REASON_MESSAGES
+    # 1. Focused grammar_meaning echoed in explanation line 0 gets explanation_highlights and no duplicate asked.
+    prompt = "今、本を読んでいます。"
+    monkeypatch.setattr(rr, "stimulus", lambda q: prompt if q.get("prompt") == prompt else rr.stimulus(q))
+    practice = {
+        "schema_version": 1, "task_family": "grammar_in_context", "context_id": "ctx:1",
+        "scaffold": "recognition", "target_spans": [{"start": 4, "end": 10, "quote": "読んでいます"}],
+        "background_ids": [], "reviewed": True,
+    }
+    service, _, session, result, _ = answered(
+        stores, RIGHT, prompt=prompt, practice=practice,
+        feedback="今、本を読んでいます。\n现在正在读书。\nている表示正在进行。",
+    )
+    _, page = service.feedback(session, result)
+    assert page.asked is None and page.asked_highlights == ()
+    assert len(page.explanation_highlights) == 1
+    assert "読" in page.explanation_highlights[0]["quote"] and page.explanation_highlights[0]["quote"].endswith("でいます")
+
+    # 2. Dialogue echo differing only by newline vs fullwidth space is suppressed in asked.
+    dialogue_prompt = "A：学生ですか。\nB：はい、学生です。"
+    monkeypatch.setattr(rr, "stimulus", lambda q: dialogue_prompt)
+    _, page_dup = service.feedback(
+        replace(session, question={**session.question, "prompt": dialogue_prompt,
+                                   "feedback": "A：学生ですか。\u3000B：はい、学生です。\nA：是学生吗？"}),
+        result,
+    )
+    assert page_dup.asked is None
+
+    # 3. Concrete alternative_reading unresolved_reason passes through to page.unresolved.
+    _, page_unres = service.feedback(
+        session, {**result, "correct": None, "outcome": "unresolved", "unresolved_reason": "alternative_reading"},
+    )
+    assert page_unres.unresolved == UNRESOLVED_REASON_MESSAGES["alternative_reading"]
+
+
 def test_probe_first_reduced_result_shows_plain_answer_and_note_but_omits_explanation(stores, monkeypatch):
     service, _, session, result, _ = answered(stores, RIGHT, enabled_kinds=lambda: list(KINDS),
                                               option_notes={RIGHT: "不会显示"})

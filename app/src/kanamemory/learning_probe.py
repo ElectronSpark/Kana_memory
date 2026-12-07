@@ -325,10 +325,12 @@ def open_probe_plan(learning, content_id, ability, unit, *, enabled_kinds, known
 
 def pending_qualifies(learning, source, ability, pending, *, enabled_kinds, known, system_japanese: bool) -> bool:
     """Whether the unit's queued, untouched question can be the probe as it stands."""
+    from .learning_questions import retired_queued_question
     question = json.loads(pending["snapshot_json"])
     track = probe_rules.track(source.get("family"), source.get("domain"))
     return (question.get("kind") in set(enabled_kinds) and str(question.get("revision", source.get("revision")))
             == str(source.get("revision"))
+            and not retired_queued_question(source, question)
             and probe_qualifies(question, track, ability)
             and _requirements_met(source, question, known)
             and _eligible(learning, source, question, system_japanese))

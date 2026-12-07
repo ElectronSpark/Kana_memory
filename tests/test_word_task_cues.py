@@ -171,9 +171,20 @@ def test_grammar_meaning_vocab_usage_and_recall_boilerplate_cues_fold():
     assert (view["instruction"], view["instruction_role"]) == ("意味", "study")
     assert view["target_spans"] == [{"start": 4, "end": 6, "quote": "です"}]
 
+    # Without target_spans, word-focus grammar_meaning tasks must NOT collapse to bare 意味.
     assert question_presentation({
         "kind": "grammar_meaning", "prompt": "おやすみ。",
         "task": "这句话里的本课表达是什么意思？", "answer": "晚安",
+    })["instruction"] == "这句话里的本课表达是什么意思？"
+    assert question_presentation({
+        "kind": "grammar_meaning", "prompt": "もう寝るね。おやすみ。",
+        "task": "这句话里的本课表达是什么意思？", "answer": "晚安",
+        "practice": {
+            "schema_version": 1, "task_family": "grammar_in_context", "context_id": "c",
+            "scaffold": "recognition",
+            "target_spans": [{"start": 6, "end": 10, "quote": "おやすみ"}],
+            "background_ids": [], "reviewed": True,
+        },
     })["instruction"] == "意味"
     assert question_presentation({
         "kind": "grammar_meaning", "prompt": "音楽を聞きながら勉強します。",

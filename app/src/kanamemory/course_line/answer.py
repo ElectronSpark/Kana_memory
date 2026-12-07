@@ -224,6 +224,11 @@ class CourseAnswering:
                 "presentation": presentation,
                 "day0_practice": True,
             }
+            if graded.outcome == "unresolved" and not saved["assisted"]:
+                from ..assessment_policy import UNRESOLVED_REASON_MESSAGES
+                reason = graded.result.get("unresolved_reason")
+                if reason in UNRESOLVED_REASON_MESSAGES:
+                    saved["unresolved_reason"] = reason
             try:
                 self.learning_store.record_practice_exposure(question["id"], question, saved, now=now)
             except Exception as exc:
@@ -334,6 +339,19 @@ class CourseAnswering:
         if asked:
             asked_role = ("study" if question.get("kind") in {"listening_comprehension", "vocab_audio_meaning"}
                           else learning_text_role(question, "prompt"))
+        asked_highlights: tuple[dict, ...] = ()
+        explanation_highlights: tuple[dict, ...] = ()
+        if not pitch:
+            from ..question_presentation import question_presentation
+            from ..result_readings import result_prompt_highlights, stimulus
+            prompt_text = question.get("prompt")
+            if isinstance(prompt_text, str) and stimulus(question) == prompt_text:
+                target_spans = question_presentation(question)["target_spans"]
+                if target_spans:
+                    if asked:
+                        asked_highlights = result_prompt_highlights(prompt_text, asked, target_spans)
+                    elif shown_exp:
+                        explanation_highlights = result_prompt_highlights(prompt_text, shown_exp, target_spans)
         return session, FeedbackModel(
             page=FEEDBACK_PAGE, title=FEEDBACK_TITLE, question=question, result=result,
             structure_error=structure_error, answer_kind=answer_kind,
@@ -344,6 +362,7 @@ class CourseAnswering:
             entered_shown=entered_shown, diagnosis=diagnosis, known_wrong=known_wrong,
             explanation=shown_exp or None, option_notes=opt_notes or None,
             extra_option_notes=extra_opt_notes or None,
+            asked_highlights=asked_highlights, explanation_highlights=explanation_highlights,
             tutor=AnswerButton(ASK_AI, AnswerAction(AnswerActionKind.TUTOR, question_id=question["id"])),
             detail=AnswerButton(DETAIL, AnswerAction(AnswerActionKind.DETAIL)),
             unresolved=unresolved,

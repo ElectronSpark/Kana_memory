@@ -78,6 +78,8 @@ class FeedbackModel:
     reduced: bool = False           # probe-first reduced word result page: verdict, own answer, note and ratings
     reduced_note: str | None = None  # why the full explanation is withheld while another probe remains
     extra_option_notes: str | None = None  # non-selected/non-correct option notes, collapsed behind a toggle button
+    asked_highlights: tuple[dict, ...] = ()        # proper sub-span target_spans mapped onto ``asked``
+    explanation_highlights: tuple[dict, ...] = ()  # proper sub-span target_spans mapped onto line 0 of ``explanation``
 
 
 @dataclass(frozen=True)
