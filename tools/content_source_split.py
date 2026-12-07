@@ -20,6 +20,7 @@ tables get an "@" prefix. Only standard library code; no git interaction beyond 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
@@ -289,13 +290,19 @@ def _refuse_duplicates(keys, where):
         seen.add(key)
 
 
-def _byte_length(text, node):
+def _byte_length(text, node, limit=None):
+    span = node.end - node.start
+    if limit is not None:
+        if span >= limit:
+            return span
+        if span * 4 < limit:
+            return span * 4
     return len(text[node.start:node.end].encode("utf-8"))
 
 
 def _split_ranges(text, name, node, top_level, settings):
     """(start, end, path, key, first, count) of the pieces of one table, or [] to keep it."""
-    if _byte_length(text, node) < settings.min_table_bytes:
+    if _byte_length(text, node, settings.min_table_bytes) < settings.min_table_bytes:
         return []
     slug = table_slug(name, top_level)
     where = f"table {name!r}"
@@ -483,9 +490,36 @@ def _write_if_changed(path, data):
     return True
 
 
+def _resolve_workers(workers):
+    if workers is None:
+        return min(16, max(1, os.cpu_count() or 1))
+    if type(workers) is not int or workers < 1:
+        raise SplitError(f"workers must be an integer >= 1, got {workers!r}")
+    return workers
+
+
+def _scan_relative_files(directory):
+    """Return {relative_posix_path: byte_size} via os.scandir (avoids per-file stat on Windows)."""
+    root = str(Path(directory))
+    if not os.path.isdir(root):
+        return {}
+    result = {}
+    stack = [(root, "")]
+    while stack:
+        current, prefix = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                relative = f"{prefix}/{entry.name}" if prefix else entry.name
+                is_link = entry.is_symlink()
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((entry.path, relative))
+                elif entry.is_file(follow_symlinks=True):
+                    result[relative] = entry.stat(follow_symlinks=is_link).st_size
+    return result
+
+
 def _relative_files(directory):
-    directory = Path(directory)
-    return sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file())
+    return sorted(_scan_relative_files(directory))
 
 
 def _is_own_file(relative):
@@ -495,10 +529,149 @@ def _is_own_file(relative):
 
 
 def _remove_empty_dirs(directory):
-    directory = Path(directory)
-    for path in sorted((p for p in directory.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-        if not any(path.iterdir()):
-            path.rmdir()
+    root = str(Path(directory))
+    if not os.path.isdir(root):
+        return
+    dirs = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    dirs.append(entry.path)
+                    stack.append(entry.path)
+    for path in reversed(dirs):
+        try:
+            with os.scandir(path) as entries:
+                has_any = any(True for _ in entries)
+            if not has_any:
+                os.rmdir(path)
+        except OSError:
+            pass
+
+
+_PIECE_CHUNK = 64
+
+
+def _verify_piece_chunk(directory_str, chunk):
+    out = []
+    for rel, expected_bytes, expected_sha in chunk:
+        full = os.path.join(directory_str, rel)
+        try:
+            with open(full, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            out.append(("missing", rel, None))
+            continue
+        if len(data) != expected_bytes or sha256_hex(data) != expected_sha:
+            out.append(("mismatch", rel, None))
+        else:
+            out.append(("ok", rel, data))
+    return out
+
+
+def _read_manifest_pieces(directory, file_parts, existing, executor=None):
+    """Verify and read all listed piece files once, in manifest order."""
+    if not file_parts:
+        return []
+    results = [None] * len(file_parts)
+    to_read = []
+    for idx, part in enumerate(file_parts):
+        rel = part["file"]
+        size = existing.get(rel)
+        if size is None:
+            results[idx] = ("missing", rel, None)
+        elif size != part["bytes"]:
+            results[idx] = ("mismatch", rel, None)
+        else:
+            to_read.append((idx, rel, part["bytes"], part["sha256"]))
+    if not to_read:
+        return results
+    dir_str = str(directory)
+    if executor is not None and len(to_read) >= _PIECE_CHUNK:
+        chunks = [
+            [(rel, expected_bytes, expected_sha) for _, rel, expected_bytes, expected_sha in to_read[i:i + _PIECE_CHUNK]]
+            for i in range(0, len(to_read), _PIECE_CHUNK)
+        ]
+        futures = [executor.submit(_verify_piece_chunk, dir_str, chunk) for chunk in chunks]
+        pos = 0
+        for fut in futures:
+            for item in fut.result():
+                results[to_read[pos][0]] = item
+                pos += 1
+    else:
+        checked = _verify_piece_chunk(
+            dir_str, [(rel, expected_bytes, expected_sha) for _, rel, expected_bytes, expected_sha in to_read]
+        )
+        for (idx, _, _, _), item in zip(to_read, checked):
+            results[idx] = item
+    return results
+
+
+def _compare_existing_chunk(directory_str, chunk):
+    same = []
+    for path_rel, expected in chunk:
+        full = os.path.join(directory_str, path_rel)
+        try:
+            with open(full, "rb") as handle:
+                same.append(handle.read() == expected)
+        except OSError:
+            same.append(False)
+    return same
+
+
+def _try_unchanged_split(data, doc_sha, directory, manifest, settings, executor=None):
+    """Fast path when manifest document hash + settings + every piece on disk match `data`.
+
+    Still verifies every piece's sha256, checks full concatenation == `data`, removes stale
+    own files (e.g. interrupted `.tmp-split`), and reports foreign files. Returns None to
+    fall back to full `split_document` if anything differs or looks corrupt.
+    """
+    doc = manifest["document"]
+    if doc["bytes"] != len(data) or doc["sha256"] != doc_sha:
+        return None
+    prev_raw = manifest.get("settings")
+    if not isinstance(prev_raw, dict) or set(prev_raw) != set(SETTING_NAMES):
+        return None
+    try:
+        prev_settings = resolve_settings(None, prev_raw)
+    except SplitError:
+        return None
+    if prev_settings != settings:
+        return None
+    file_parts = [part for part in manifest["parts"] if "file" in part]
+    if manifest.get("pieces") != len(file_parts):
+        return None
+    existing = _scan_relative_files(directory)
+    listed = {part["file"] for part in file_parts}
+    piece_results = _read_manifest_pieces(directory, file_parts, existing, executor=executor)
+    if any(status != "ok" for status, _, _ in piece_results):
+        return None
+    piece_iter = iter(piece_results)
+    chunks = []
+    for part in manifest["parts"]:
+        if "text" in part:
+            try:
+                chunks.append(part["text"].encode("utf-8"))
+            except UnicodeEncodeError:
+                return None
+        else:
+            chunks.append(next(piece_iter)[2])
+    if b"".join(chunks) != data:
+        return None
+    removed, foreign = 0, []
+    for relative in sorted(existing):
+        if relative == MANIFEST_NAME or relative in listed:
+            continue
+        if _is_own_file(relative):
+            (directory / relative).unlink()
+            removed += 1
+        else:
+            foreign.append(relative)
+    if removed:
+        _remove_empty_dirs(directory)
+    return SplitResult(len(listed), 0, len(listed), removed, False, foreign, doc_sha, len(data))
 
 
 # ---------------------------------------------------------------- split / join / verify
@@ -515,18 +688,21 @@ class SplitResult:
     bytes: int
 
 
-def split_document(data, directory, overrides=None):
+def split_document(data, directory, overrides=None, *, workers=None, _executor=None):
     """Write or update the directory of one document; returns counts of what changed.
 
     Order: changed pieces first, the manifest last (atomic replace), then stale pieces are
     removed. Only files with this tool's own names are ever removed; other files are reported.
     """
     directory = Path(directory)
+    worker_count = _resolve_workers(workers)
     previous = None
+    old_manifest = None
     manifest_path = directory / MANIFEST_NAME
     if manifest_path.is_file():
         try:
-            previous = parse_manifest(manifest_path.read_bytes(), str(manifest_path)).get("settings")
+            old_manifest = parse_manifest(manifest_path.read_bytes(), str(manifest_path))
+            previous = old_manifest.get("settings")
         except SplitError as exc:
             print(f"warning: ignoring the old manifest: {exc}", file=sys.stderr)
     elif directory.is_dir():
@@ -534,20 +710,58 @@ def split_document(data, directory, overrides=None):
         if foreign:
             raise SplitError(f"{directory} holds files that are not a split tree (e.g. {foreign[0]})")
     settings = resolve_settings(overrides, previous)
+    doc_sha = sha256_hex(data)
+    if old_manifest is not None:
+        if _executor is not None or worker_count == 1:
+            fast = _try_unchanged_split(data, doc_sha, directory, old_manifest, settings, executor=_executor)
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                fast = _try_unchanged_split(data, doc_sha, directory, old_manifest, settings, executor=pool)
+        if fast is not None:
+            return fast
     parts = plan_parts(data, settings)
     directory.mkdir(parents=True, exist_ok=True)
-    wanted = {part.path for part in parts if part.path is not None}
-    written = kept = 0
-    for part in parts:
-        if part.path is None:
-            continue
-        if _write_if_changed(directory / part.path, part.data):
-            written += 1
+    file_parts = [part for part in parts if part.path is not None]
+    wanted = {part.path for part in file_parts}
+    existing = _scan_relative_files(directory)
+    candidates = [(idx, part.path, part.data) for idx, part in enumerate(file_parts)
+                  if existing.get(part.path) == len(part.data)]
+    unchanged = [False] * len(file_parts)
+    if candidates:
+        dir_str = str(directory)
+        if _executor is not None and len(candidates) >= _PIECE_CHUNK:
+            chunks = [[(p, d) for _, p, d in candidates[i:i + _PIECE_CHUNK]]
+                      for i in range(0, len(candidates), _PIECE_CHUNK)]
+            futures = [_executor.submit(_compare_existing_chunk, dir_str, ch) for ch in chunks]
+            pos = 0
+            for fut in futures:
+                for is_same in fut.result():
+                    unchanged[candidates[pos][0]] = is_same
+                    pos += 1
+        elif _executor is None and worker_count > 1 and len(candidates) >= _PIECE_CHUNK:
+            chunks = [[(p, d) for _, p, d in candidates[i:i + _PIECE_CHUNK]]
+                      for i in range(0, len(candidates), _PIECE_CHUNK)]
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                futures = [pool.submit(_compare_existing_chunk, dir_str, ch) for ch in chunks]
+                pos = 0
+                for fut in futures:
+                    for is_same in fut.result():
+                        unchanged[candidates[pos][0]] = is_same
+                        pos += 1
         else:
+            for idx, is_same in zip((c[0] for c in candidates),
+                                    _compare_existing_chunk(dir_str, [(p, d) for _, p, d in candidates])):
+                unchanged[idx] = is_same
+    written = kept = 0
+    for idx, part in enumerate(file_parts):
+        if unchanged[idx]:
             kept += 1
+        else:
+            _write_atomic(directory / part.path, part.data)
+            written += 1
     manifest_written = _write_if_changed(manifest_path, manifest_bytes(data, parts, settings))
     removed, foreign = 0, []
-    for relative in _relative_files(directory):
+    for relative in sorted(existing):
         if relative == MANIFEST_NAME or relative in wanted:
             continue
         if _is_own_file(relative):
@@ -555,15 +769,19 @@ def split_document(data, directory, overrides=None):
             removed += 1
         else:
             foreign.append(relative)
-    _remove_empty_dirs(directory)
+    if removed:
+        _remove_empty_dirs(directory)
     return SplitResult(len(wanted), written, kept, removed, manifest_written, foreign,
-                       sha256_hex(data), len(data))
+                       doc_sha, len(data))
 
 
-def assemble(directory):
-    """The document bytes of a split directory; refuses any piece whose sha256 differs."""
+def _assemble_with_executor(directory, executor=None):
     directory = Path(directory)
     manifest = _read_manifest(directory)
+    file_parts = [part for part in manifest["parts"] if "file" in part]
+    existing = _scan_relative_files(directory)
+    piece_results = _read_manifest_pieces(directory, file_parts, existing, executor=executor)
+    piece_iter = iter(piece_results)
     chunks = []
     for part in manifest["parts"]:
         if "text" in part:
@@ -572,12 +790,11 @@ def assemble(directory):
             except UnicodeEncodeError:
                 raise SplitError("manifest text holds an invalid character") from None
             continue
-        path = directory / part["file"]
-        if not path.is_file():
-            raise SplitError(f"missing piece {part['file']}")
-        data = path.read_bytes()
-        if len(data) != part["bytes"] or sha256_hex(data) != part["sha256"]:
-            raise SplitError(f"piece {part['file']} does not match its sha256 in the manifest")
+        status, rel, data = next(piece_iter)
+        if status == "missing":
+            raise SplitError(f"missing piece {rel}")
+        if status != "ok":
+            raise SplitError(f"piece {rel} does not match its sha256 in the manifest")
         chunks.append(data)
     data = b"".join(chunks)
     document = manifest["document"]
@@ -586,19 +803,28 @@ def assemble(directory):
     return data
 
 
+def assemble(directory, *, workers=None):
+    """The document bytes of a split directory; refuses any piece whose sha256 differs."""
+    worker_count = _resolve_workers(workers)
+    if worker_count == 1:
+        return _assemble_with_executor(directory, executor=None)
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        return _assemble_with_executor(directory, executor=pool)
+
+
 def _differs(destination, data):
     """An existing destination file whose bytes are not `data` (joining would replace other content)."""
     return destination.is_file() and (destination.stat().st_size != len(data) or destination.read_bytes() != data)
 
 
-def join_document(directory, destination, overwrite=False):
+def join_document(directory, destination, overwrite=False, *, workers=None):
     """Write the joined document atomically; nothing is written when any check fails.
 
     A destination that already holds different bytes is refused unless `overwrite` is set: the
     tree may be older than the file (a batch that was not split yet), and the file may be the
     only copy of that work. An identical destination is left untouched.
     """
-    data = assemble(directory)
+    data = assemble(directory, workers=workers)
     destination = Path(destination)
     if destination.is_dir():
         raise SplitError(f"{destination} is a directory")
@@ -612,45 +838,63 @@ def join_document(directory, destination, overwrite=False):
     return data
 
 
-def verify_document(directory, source=None):
-    """Problems found in a split directory (empty list when everything holds).
-
-    Checks every piece against the manifest, that no unlisted file sits in the directory, that
-    the joined bytes match the recorded document, and optionally that they equal `source`.
-    """
+def _verify_document_checked(directory, source=None, executor=None):
     directory = Path(directory)
     try:
         manifest = _read_manifest(directory)
     except SplitError as exc:
-        return [str(exc)]
+        return [str(exc)], None
     problems = []
-    listed = {part["file"] for part in manifest["parts"] if "file" in part}
-    for part in manifest["parts"]:
-        if "file" not in part:
-            continue
-        path = directory / part["file"]
-        if not path.is_file():
-            problems.append(f"missing piece {part['file']}")
-            continue
-        data = path.read_bytes()
-        if len(data) != part["bytes"] or sha256_hex(data) != part["sha256"]:
-            problems.append(f"piece {part['file']} differs from its sha256 in the manifest")
-    for relative in _relative_files(directory):
+    file_parts = [part for part in manifest["parts"] if "file" in part]
+    listed = {part["file"] for part in file_parts}
+    existing = _scan_relative_files(directory)
+    piece_results = _read_manifest_pieces(directory, file_parts, existing, executor=executor)
+    for status, rel, _ in piece_results:
+        if status == "missing":
+            problems.append(f"missing piece {rel}")
+        elif status != "ok":
+            problems.append(f"piece {rel} differs from its sha256 in the manifest")
+    for relative in sorted(existing):
         if relative != MANIFEST_NAME and relative not in listed:
             problems.append(f"unlisted file {relative}")
     if problems:
-        return problems
-    try:
-        data = assemble(directory)
-    except SplitError as exc:
-        return [str(exc)]
+        return problems, None
+    piece_iter = iter(piece_results)
+    chunks = []
+    for part in manifest["parts"]:
+        if "text" in part:
+            try:
+                chunks.append(part["text"].encode("utf-8"))
+            except UnicodeEncodeError:
+                return ["manifest text holds an invalid character"], None
+        else:
+            chunks.append(next(piece_iter)[2])
+    data = b"".join(chunks)
+    document = manifest["document"]
+    if len(data) != document["bytes"] or sha256_hex(data) != document["sha256"]:
+        return ["the joined document does not match the sha256 in the manifest"], None
     if source is not None:
         source = Path(source)
         if not source.is_file():
             problems.append(f"source file {source} does not exist")
         elif source.read_bytes() != data:
             problems.append(f"joining would not reproduce {source.name}")
-    return problems
+    return problems, (document if not problems else None)
+
+
+def verify_document(directory, source=None, *, workers=None):
+    """Problems found in a split directory (empty list when everything holds).
+
+    Checks every piece against the manifest, that no unlisted file sits in the directory, that
+    the joined bytes match the recorded document, and optionally that they equal `source`.
+    """
+    worker_count = _resolve_workers(workers)
+    if worker_count == 1:
+        problems, _ = _verify_document_checked(directory, source, executor=None)
+        return problems
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        problems, _ = _verify_document_checked(directory, source, executor=pool)
+        return problems
 
 
 # ---------------------------------------------------------------- batch mode
@@ -722,9 +966,35 @@ def _remove_document_dir(directory):
     return foreign
 
 
-def split_all(source_dir, tree, overrides=None, prune=False, report=print):
+def _split_source_worker(source_str, doc_dir_str, overrides, per_doc_workers):
+    started = time.perf_counter()
+    data = Path(source_str).read_bytes()
+    result = split_document(data, Path(doc_dir_str), overrides, workers=per_doc_workers)
+    return result, time.perf_counter() - started
+
+
+def _needs_full_split(source, directory, overrides):
+    manifest_path = directory / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return True
+    try:
+        manifest = parse_manifest(manifest_path.read_bytes(), str(manifest_path))
+        prev_raw = manifest.get("settings")
+        if not isinstance(prev_raw, dict) or set(prev_raw) != set(SETTING_NAMES):
+            return True
+        if resolve_settings(overrides, prev_raw) != resolve_settings(None, prev_raw):
+            return True
+        if source.stat().st_size != manifest["document"]["bytes"]:
+            return True
+    except (SplitError, OSError):
+        return True
+    return False
+
+
+def split_all(source_dir, tree, overrides=None, prune=False, report=print, *, workers=None):
     """Split every *.json of source_dir into tree/<name>/ and write the index last."""
     tree = Path(tree)
+    worker_count = _resolve_workers(workers)
     sources = _source_files(source_dir)
     old_entries = read_index(tree) if (tree / INDEX_NAME).is_file() else []
     if not (tree / INDEX_NAME).is_file() and tree.is_dir() and any(tree.iterdir()):
@@ -732,19 +1002,50 @@ def split_all(source_dir, tree, overrides=None, prune=False, report=print):
     tree.mkdir(parents=True, exist_ok=True)
     _write_if_changed(tree / GITATTRIBUTES_NAME, GITATTRIBUTES_TEXT)
     entries, totals = [], {"written": 0, "kept": 0, "removed": 0}
-    for source in sources:
-        started = time.perf_counter()
-        result = split_document(source.read_bytes(), tree / _dir_name(source.name), overrides)
-        seconds = time.perf_counter() - started
-        for name in totals:
-            totals[name] += getattr(result, name)
-        entries.append({"file": source.name, "dir": _dir_name(source.name), "sha256": result.sha256,
-                        "bytes": result.bytes, "pieces": result.files})
-        report(f"{source.name}: {result.files} files, written {result.written}, kept {result.kept}, "
-               f"removed {result.removed}{', manifest updated' if result.manifest_written else ''} "
-               f"({seconds:.1f} s)")
-        for relative in result.foreign:
-            report(f"  warning: unlisted file left in place: {_dir_name(source.name)}/{relative}")
+    changed_indices = [
+        idx for idx, src in enumerate(sources)
+        if _needs_full_split(src, tree / _dir_name(src.name), overrides)
+    ]
+    changed_bytes = sum(sources[idx].stat().st_size for idx in changed_indices)
+    results_by_idx = {}
+    if worker_count > 1 and len(changed_indices) >= 2 and changed_bytes >= 2 << 20:
+        proc_workers = min(worker_count, len(changed_indices))
+        per_doc_threads = max(1, worker_count // proc_workers)
+        with ProcessPoolExecutor(max_workers=proc_workers) as proc_pool:
+            futures = {
+                idx: proc_pool.submit(
+                    _split_source_worker,
+                    str(sources[idx]),
+                    str(tree / _dir_name(sources[idx].name)),
+                    overrides,
+                    per_doc_threads,
+                )
+                for idx in changed_indices
+            }
+            for idx, fut in futures.items():
+                results_by_idx[idx] = fut.result()
+    pool_ctx = ThreadPoolExecutor(max_workers=worker_count) if worker_count > 1 else None
+    try:
+        for idx, source in enumerate(sources):
+            if idx in results_by_idx:
+                result, seconds = results_by_idx[idx]
+            else:
+                started = time.perf_counter()
+                result = split_document(source.read_bytes(), tree / _dir_name(source.name),
+                                        overrides, workers=worker_count, _executor=pool_ctx)
+                seconds = time.perf_counter() - started
+            for name in totals:
+                totals[name] += getattr(result, name)
+            entries.append({"file": source.name, "dir": _dir_name(source.name), "sha256": result.sha256,
+                            "bytes": result.bytes, "pieces": result.files})
+            report(f"{source.name}: {result.files} files, written {result.written}, kept {result.kept}, "
+                   f"removed {result.removed}{', manifest updated' if result.manifest_written else ''} "
+                   f"({seconds:.1f} s)")
+            for relative in result.foreign:
+                report(f"  warning: unlisted file left in place: {_dir_name(source.name)}/{relative}")
+    finally:
+        if pool_ctx is not None:
+            pool_ctx.shutdown(wait=True)
     names = {source.name for source in sources}
     for entry in old_entries:
         if entry["file"] in names:
@@ -763,7 +1064,7 @@ def split_all(source_dir, tree, overrides=None, prune=False, report=print):
     return totals, index_written
 
 
-def join_all(tree, destination, overwrite=False, report=print):
+def join_all(tree, destination, overwrite=False, report=print, *, workers=None):
     """Join every document of a tree into destination; all or nothing.
 
     Every document is assembled and checked first. Existing destination files with different
@@ -771,19 +1072,25 @@ def join_all(tree, destination, overwrite=False, report=print):
     is written; identical files are left untouched.
     """
     tree, destination = Path(tree), Path(destination)
+    worker_count = _resolve_workers(workers)
     entries = read_index(tree)
     if destination.is_file():
         raise SplitError(f"{destination} is a file")
     joined = []
-    for entry in entries:
-        started = time.perf_counter()
-        data = assemble(tree / entry["dir"])
-        if sha256_hex(data) != entry["sha256"] or len(data) != entry["bytes"]:
-            raise SplitError(f"{entry['file']}: the joined document does not match the index")
-        target = destination / entry["file"]
-        if target.is_dir():
-            raise SplitError(f"{target} is a directory")
-        joined.append((entry, data, target, _differs(target, data), time.perf_counter() - started))
+    pool_ctx = ThreadPoolExecutor(max_workers=worker_count) if worker_count > 1 else None
+    try:
+        for entry in entries:
+            started = time.perf_counter()
+            data = _assemble_with_executor(tree / entry["dir"], executor=pool_ctx)
+            if sha256_hex(data) != entry["sha256"] or len(data) != entry["bytes"]:
+                raise SplitError(f"{entry['file']}: the joined document does not match the index")
+            target = destination / entry["file"]
+            if target.is_dir():
+                raise SplitError(f"{target} is a directory")
+            joined.append((entry, data, target, _differs(target, data), time.perf_counter() - started))
+    finally:
+        if pool_ctx is not None:
+            pool_ctx.shutdown(wait=True)
     differing = [entry["file"] for entry, _, _, differs, _ in joined if differs]
     if differing and not overwrite:
         raise SplitError(f"{len(differing)} file(s) in {destination} exist with different content "
@@ -800,9 +1107,10 @@ def join_all(tree, destination, overwrite=False, report=print):
     return entries
 
 
-def verify_all(tree, source_dir=None):
+def verify_all(tree, source_dir=None, *, workers=None):
     """Problems of a whole tree; with source_dir the tree must reproduce exactly those files."""
     tree = Path(tree)
+    worker_count = _resolve_workers(workers)
     try:
         entries = read_index(tree)
     except SplitError as exc:
@@ -821,17 +1129,21 @@ def verify_all(tree, source_dir=None):
     for path in sorted(tree.iterdir()):
         if path.name not in {INDEX_NAME, GITATTRIBUTES_NAME} and not (path.is_dir() and path.name in dirs):
             problems.append(f"unlisted entry {path.name} in the tree")
-    for entry in entries:
-        directory = tree / entry["dir"]
-        source = sources.get(entry["file"])
-        if source_dir is not None and source is None:
-            problems.append(f"{entry['file']}: no longer in the source directory")
-        found = verify_document(directory, source)
-        problems.extend(f"{entry['file']}: {problem}" for problem in found)
-        if not found:
-            document = _read_manifest(directory)["document"]
-            if document["sha256"] != entry["sha256"] or document["bytes"] != entry["bytes"]:
-                problems.append(f"{entry['file']}: the index does not match its manifest")
+    pool_ctx = ThreadPoolExecutor(max_workers=worker_count) if worker_count > 1 else None
+    try:
+        for entry in entries:
+            directory = tree / entry["dir"]
+            source = sources.get(entry["file"])
+            if source_dir is not None and source is None:
+                problems.append(f"{entry['file']}: no longer in the source directory")
+            found, document = _verify_document_checked(directory, source, executor=pool_ctx)
+            problems.extend(f"{entry['file']}: {problem}" for problem in found)
+            if not found and document is not None:
+                if document["sha256"] != entry["sha256"] or document["bytes"] != entry["bytes"]:
+                    problems.append(f"{entry['file']}: the index does not match its manifest")
+    finally:
+        if pool_ctx is not None:
+            pool_ctx.shutdown(wait=True)
     for name in sorted(set(sources) - {entry["file"] for entry in entries}):
         problems.append(f"{name}: in the source directory but not in the tree")
     return problems
@@ -858,33 +1170,44 @@ def _print_problems(problems):
     return 0 if not problems else 1
 
 
+def _add_workers(parser):
+    parser.add_argument("--workers", type=int, default=None,
+                        help="parallel worker count (default: auto up to 16; 1 for serial)")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     split = commands.add_parser("split", help="split one document into a directory")
     split.add_argument("document", type=Path)
     split.add_argument("directory", type=Path)
+    _add_workers(split)
     _add_settings(split)
     overwrite_help = "replace destination files that exist with different content (default: refuse)"
     join = commands.add_parser("join", help="join a directory back into the document")
     join.add_argument("directory", type=Path)
     join.add_argument("document", type=Path)
     join.add_argument("--overwrite", action="store_true", help=overwrite_help)
+    _add_workers(join)
     verify = commands.add_parser("verify", help="check a directory (and optionally a document)")
     verify.add_argument("directory", type=Path)
     verify.add_argument("document", type=Path, nargs="?")
+    _add_workers(verify)
     split_many = commands.add_parser("split-all", help="split every *.json of a directory into a tree")
     split_many.add_argument("source_dir", type=Path)
     split_many.add_argument("tree", type=Path)
     split_many.add_argument("--prune", action="store_true", help="delete documents whose source was removed")
+    _add_workers(split_many)
     _add_settings(split_many)
     join_many = commands.add_parser("join-all", help="join every document of a tree into a directory")
     join_many.add_argument("tree", type=Path)
     join_many.add_argument("destination", type=Path)
     join_many.add_argument("--overwrite", action="store_true", help=overwrite_help)
+    _add_workers(join_many)
     verify_many = commands.add_parser("verify-all", help="check a tree (and optionally its source directory)")
     verify_many.add_argument("tree", type=Path)
     verify_many.add_argument("source_dir", type=Path, nargs="?")
+    _add_workers(verify_many)
     return parser
 
 
@@ -892,25 +1215,26 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         if args.command == "split":
-            result = split_document(args.document.read_bytes(), args.directory, _overrides(args))
+            result = split_document(args.document.read_bytes(), args.directory, _overrides(args),
+                                    workers=args.workers)
             print(f"{args.document.name}: {result.files} files, written {result.written}, kept {result.kept}, "
                   f"removed {result.removed}{', manifest updated' if result.manifest_written else ''}")
             for relative in result.foreign:
                 print(f"warning: unlisted file left in place: {relative}")
             return 0
         if args.command == "join":
-            data = join_document(args.directory, args.document, args.overwrite)
+            data = join_document(args.directory, args.document, args.overwrite, workers=args.workers)
             print(f"{args.document.name}: {len(data)} bytes, sha256 {sha256_hex(data)}")
             return 0
         if args.command == "verify":
-            return _print_problems(verify_document(args.directory, args.document))
+            return _print_problems(verify_document(args.directory, args.document, workers=args.workers))
         if args.command == "split-all":
-            split_all(args.source_dir, args.tree, _overrides(args), args.prune)
+            split_all(args.source_dir, args.tree, _overrides(args), args.prune, workers=args.workers)
             return 0
         if args.command == "join-all":
-            join_all(args.tree, args.destination, args.overwrite)
+            join_all(args.tree, args.destination, args.overwrite, workers=args.workers)
             return 0
-        return _print_problems(verify_all(args.tree, args.source_dir))
+        return _print_problems(verify_all(args.tree, args.source_dir, workers=args.workers))
     except (SplitError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

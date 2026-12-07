@@ -69,6 +69,11 @@ VERSION = 1
 SHARDED_VERSION = 2
 NAMESPACE_FORMAT = "kanamemory-teaching-namespace"
 _TAG = "__km_content_type__"
+_TAG_BYTES = _TAG.encode("utf-8")
+
+
+def _reject_nonfinite(_token):
+    raise ContentPackError("Unsupported JSON content value")
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,79}\Z")
 _MAX_PAYLOAD_BYTES = 64 * 1024 * 1024  # One v1 namespace, or one v2 shard; same bound as library packs.
 _MAX_SHARDED_BYTES = 256 * 1024 * 1024
@@ -952,19 +957,23 @@ def _decode_payload(payload, sha, size):
     if not isinstance(payload, bytes) or len(payload) != size or shard_digest(payload) != sha:
         raise ContentPackError("Teaching content shard checksum mismatch")
     try:
-        return decode_value(json.loads(payload.decode("utf-8")))
+        parsed = json.loads(payload.decode("utf-8"), parse_constant=_reject_nonfinite)
+        return parsed if _TAG_BYTES not in payload else decode_value(parsed)
     except (ValueError, TypeError, RecursionError) as error:
         if isinstance(error, ContentPackError):
             raise
         raise ContentPackError("Invalid teaching namespace") from error
 
 
-def validate_pack(path, *, deep=False):
+def validate_pack(path, *, deep=False, deep_namespaces=None):
     """Require a complete, supported, intact pack before opening learner state.
 
     Version 2: the manifest checksum covers each shard's sha256 and size; this
     checks it and the stored sizes, and shard checksums are verified when read.
     deep=True also verifies and decodes every shard (builds and audits).
+    When deep=True and deep_namespaces is given, every shard's byte size and
+    sha256 are still verified while full JSON decoding/schema validation runs on
+    the named namespaces (used when copying already-validated shards).
     Version 1 packs are still decoded and hashed whole.
     """
     path = Path(path)
@@ -976,12 +985,20 @@ def validate_pack(path, *, deep=False):
             if metadata["version"] == str(SHARDED_VERSION):
                 namespaces = _read_manifest(connection, metadata)
                 if deep:
+                    check_set = None if deep_namespaces is None else frozenset(deep_namespaces)
                     for name, (layout, structure, table, _) in namespaces.items():
                         _validate_shard_structure(name, layout, structure)
+                        payloads = dict(connection.execute(
+                            "SELECT shard_key, payload FROM shard WHERE namespace=?", (name,)))
+                        if len(payloads) != len(table):
+                            raise ContentPackError("Teaching content shard checksum mismatch")
+                        decode_here = check_set is None or name in check_set
                         for key, (sha, size) in table.items():
-                            row = connection.execute("SELECT payload FROM shard WHERE namespace=? AND shard_key=?",
-                                                     (name, key)).fetchone()
-                            _validate_shard_value(name, key, _decode_payload(row[0] if row else None, sha, size))
+                            raw = payloads.get(key)
+                            if decode_here:
+                                _validate_shard_value(name, key, _decode_payload(raw, sha, size))
+                            elif not isinstance(raw, bytes) or len(raw) != size or shard_digest(raw) != sha:
+                                raise ContentPackError("Teaching content shard checksum mismatch")
                 return {**metadata, "namespace_count": len(namespaces),
                         "shard_count": sum(len(entry[2]) for entry in namespaces.values())}
             documents = list(connection.execute("SELECT name,payload_json FROM namespace ORDER BY name"))

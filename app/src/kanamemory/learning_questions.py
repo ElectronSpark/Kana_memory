@@ -1414,6 +1414,21 @@ def practice_kind_allowed(item, kind):
     return kind in allowed and KIND_ABILITIES[kind] in item.get("abilities", [])
 
 
+_PLAIN_ATOMS = (str, int, float, bool, type(None))
+
+
+def _copy_json_tree(value):
+    """Independent deep copy for plain JSON-shaped trees; falls back to deepcopy for other types."""
+    typ = type(value)
+    if typ in _PLAIN_ATOMS:
+        return value
+    if typ is dict:
+        return {k: (v if type(v) in _PLAIN_ATOMS else _copy_json_tree(v)) for k, v in value.items()}
+    if typ is list:
+        return [v if type(v) in _PLAIN_ATOMS else _copy_json_tree(v) for v in value]
+    return deepcopy(value)
+
+
 def _reviewed_templates(item):
     """Reviewed append-only tasks for an exact lesson, without changing it.
 
@@ -1423,7 +1438,7 @@ def _reviewed_templates(item):
     base = item.get("question_templates")
     extension = _practice_binding(item)
     if extension is None:
-        return _listed_kinds(item, deepcopy(base))
+        return _copy_json_tree(_listed_kinds(item, base))
     if base is None:
         base = _CONTENT.get("GRAMMAR_QUESTIONS", {}).get(item.get("id"))
     if (base is None and item.get("family") == "word"
@@ -1437,10 +1452,10 @@ def _reviewed_templates(item):
         for kind in AUTHORED_WORD_KINDS:
             if KIND_ABILITIES[kind] in item.get("abilities", []):
                 raw = _word_question(item, kind, 0)  # Legacy raw ignores variant.
-                base[kind] = [deepcopy(raw) for _ in range(4)]
+                base[kind] = [_copy_json_tree(raw) for _ in range(4)]
     if base is None:
         return None  # No guessed template replacement for dictionary fallback.
-    result = _listed_kinds(item, deepcopy(base))
+    result = _copy_json_tree(_listed_kinds(item, base))
     for kind, additions in extension.get("templates", {}).items():
         if not practice_kind_allowed(item, kind):
             # J6 R12: a kind of an ability the lesson does not list (one a content update took away, or none at
@@ -1450,9 +1465,9 @@ def _reviewed_templates(item):
         if not isinstance(additions, list):
             raise ValueError("Invalid practice extension templates")
         for raw in additions:
-            if validate_practice(raw, target_id=item["id"]) is None:
+            if checked_practice(raw, target_id=item["id"]) is None:
                 raise ValueError("Practice extension lacks reviewed metadata")
-        result.setdefault(kind, []).extend(deepcopy(additions))
+        result.setdefault(kind, []).extend(_copy_json_tree(additions))
     return result
 
 

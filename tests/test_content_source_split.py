@@ -428,3 +428,30 @@ def test_command_line_exit_codes(tmp_path, capsys):
     assert css.main(["verify-all", str(tmp_path / "tree"), str(tmp_path / "sources")]) == 0
     assert css.main(["join-all", str(tmp_path / "tree"), str(tmp_path / "out")]) == 0
     assert (tmp_path / "out" / "doc.json").read_bytes() == source.read_bytes()
+
+
+def test_parallel_workers_and_unchanged_fast_path_repair_same_size_corruption(tmp_path):
+    source, tree, out = tmp_path / "src", tmp_path / "tree", tmp_path / "out"
+    docs = {
+        "alpha.json": namespace(items(80), indent=2),
+        "beta.json": namespace(items(40), rows=list(range(90)), indent=2),
+    }
+    write_sources(source, docs)
+    css.split_all(source, tree, SMALL, report=lambda _line: None, workers=4)
+    assert css.verify_all(tree, source, workers=1) == []
+    assert css.verify_all(tree, source, workers=4) == []
+    css.join_all(tree, out, report=lambda _line: None, workers=4)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == docs
+
+    # Same-size 1-byte flip inside a piece must be detected by verify and repaired by split_document.
+    alpha_dir = tree / "alpha"
+    piece_rel = next(p["file"] for p in manifest(alpha_dir)["parts"] if "file" in p)
+    piece_path = alpha_dir / piece_rel
+    original = piece_path.read_bytes()
+    flipped = bytes([original[0] ^ 0x01]) + original[1:]
+    assert len(flipped) == len(original)
+    piece_path.write_bytes(flipped)
+    assert any("differs from its sha256" in p for p in css.verify_document(alpha_dir, workers=4))
+    repaired = css.split_document(docs["alpha.json"], alpha_dir, SMALL, workers=4)
+    assert repaired.written == 1 and piece_path.read_bytes() == original
+    assert css.verify_document(alpha_dir, source / "alpha.json", workers=4) == []

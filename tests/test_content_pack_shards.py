@@ -173,3 +173,49 @@ def test_namespace_not_eligible_for_sharding_stays_whole(tmp_path, monkeypatch):
     clear_cache()
     assert load_namespace("context_choice") == {"items": ["not", "records"]}
     clear_cache()
+
+
+def test_reuse_pack_matches_cold_build_and_rejects_tampered_base(tmp_path):
+    source = tmp_path / "source"
+    _write(source, "varied_practice", PRACTICE)
+    _write(source, "lesson", {"values": [1, (2, 3)]})
+    cold = tmp_path / "cold.sqlite3"
+    cold_meta = _BUILDER.build(source, cold, profile="demo")
+
+    reused_same = tmp_path / "reused_same.sqlite3"
+    same_meta = _BUILDER.build(source, reused_same, profile="demo", reuse_pack=cold)
+    assert same_meta["content_sha256"] == cold_meta["content_sha256"]
+    assert same_meta["reused_namespaces"] == 2
+    validate_pack(reused_same, deep=True)
+
+    _write(source, "lesson", {"values": [1, (2, 3), 4]})
+    updated_cold = tmp_path / "updated_cold.sqlite3"
+    updated_cold_meta = _BUILDER.build(source, updated_cold, profile="demo")
+    reused_partial = tmp_path / "reused_partial.sqlite3"
+    partial_meta = _BUILDER.build(source, reused_partial, profile="demo", reuse_pack=cold)
+    assert partial_meta["content_sha256"] == updated_cold_meta["content_sha256"]
+    assert partial_meta["reused_namespaces"] == 1
+    validate_pack(reused_partial, deep=True)
+
+    # Size-changing corruption in reuse_pack causes safe fallback to a full clean rebuild.
+    _tamper(cold, "UPDATE shard SET payload=X'00' WHERE namespace='varied_practice' AND shard_key='item:word:a'")
+    rebuilt = tmp_path / "fallback.sqlite3"
+    fallback_meta = _BUILDER.build(source, rebuilt, profile="demo", reuse_pack=cold)
+    assert "reused_namespaces" not in fallback_meta
+    assert fallback_meta["content_sha256"] == updated_cold_meta["content_sha256"]
+    validate_pack(rebuilt, deep=True)
+
+    # Same-size 1-byte flip in a reused shard must still fail final sha256 validation (never written).
+    fresh_base = tmp_path / "fresh_base.sqlite3"
+    _BUILDER.build(source, fresh_base, profile="demo")
+    with closing(sqlite3.connect(fresh_base)) as conn:
+        raw_blob = conn.execute(
+            "SELECT payload FROM shard WHERE namespace='varied_practice' AND shard_key='item:word:a'"
+        ).fetchone()[0]
+    flipped = bytes([raw_blob[0] ^ 0x01]) + raw_blob[1:]
+    _tamper(fresh_base, "UPDATE shard SET payload=? WHERE namespace='varied_practice' AND shard_key='item:word:a'",
+            flipped)
+    bad_out = tmp_path / "bad.sqlite3"
+    with pytest.raises(ContentPackError):
+        _BUILDER.build(source, bad_out, profile="demo", reuse_pack=fresh_base)
+    assert not bad_out.exists()

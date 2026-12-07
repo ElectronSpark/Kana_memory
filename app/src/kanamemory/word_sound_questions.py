@@ -206,19 +206,74 @@ def _ranked_rows(target_id, target_title, target, attested, pool):
                  for index in _ranked_order(target_id, target_title, target, attested, pool))
 
 
+def _make_edit_distance(pattern: str):
+    """Myers bit-parallel exact Levenshtein distance against fixed `pattern`."""
+    m = len(pattern)
+    if m == 0:
+        return len
+    peq: dict[str, int] = {}
+    for index, char in enumerate(pattern):
+        peq[char] = peq.get(char, 0) | (1 << index)
+    high_bit = 1 << (m - 1)
+    all_ones = (1 << m) - 1
+
+    def distance(text: str) -> int:
+        pv = all_ones
+        mv = 0
+        score = m
+        for char in text:
+            eq = peq.get(char, 0)
+            xv = eq | mv
+            xh = (((eq & pv) + pv) ^ pv) | eq
+            ph = mv | (~(xh | pv) & all_ones)
+            mh = pv & xh
+            if ph & high_bit:
+                score += 1
+            elif mh & high_bit:
+                score -= 1
+            ph = ((ph << 1) | 1) & all_ones
+            mh = (mh << 1) & all_ones
+            pv = mh | (~(xv | ph) & all_ones)
+            mv = ph & xv
+        return score
+
+    return distance
+
+
+@lru_cache(maxsize=8)
+def _pool_meta(pool):
+    """Per-pool precomputed sound keys, script flags and UTF-8 id bytes."""
+    return tuple(
+        (index, identity, title, reading, others, _sound_key(reading), _has_han(title),
+         identity.encode("utf-8"))
+        for index, (identity, title, reading, others, *_) in enumerate(pool)
+    )
+
+
 @lru_cache(maxsize=4096)
 def _ranked_order(target_id, target_title, target, attested, pool):
     """The pool positions of _ranked_rows in rank order: a few kilobytes per lesson and pool, so one ranking
     (an edit distance per pool word) serves every pass of the process, not only the latest 64 lessons."""
     rows = []
     sound = _sound_key(target)
-    for index, (identity, title, reading, others, *_) in enumerate(pool):
-        if identity == target_id or title == target_title or others & attested:
+    target_han = _has_han(target_title)
+    distance = _make_edit_distance(target)
+    distance_cache: dict[str, int] = {}
+    base_rank = sha256(f"{target_id}|".encode("utf-8"))
+    for index, identity, title, reading, others, other_sound, other_han, id_bytes in _pool_meta(pool):
+        if identity == target_id or title == target_title or not others.isdisjoint(attested):
             continue
-        if sound is not None and sound == _sound_key(reading):  # same_kana_sound(target, reading, fold_script=True)
+        if sound is not None and sound == other_sound:  # same_kana_sound(target, reading, fold_script=True)
             continue
-        rows.append((_distance(target, reading) + (0 if _same_script(target_title, title) else 1),
-                     _rank(target_id, identity), title, reading, identity, index))
+        dist = distance_cache.get(reading)
+        if dist is None:
+            dist = distance(reading)
+            distance_cache[reading] = dist
+        rank_hash = base_rank.copy()
+        rank_hash.update(id_bytes)
+        # Raw sha256 digest orders identically to lowercase hexdigest.
+        rows.append((dist + (0 if target_han == other_han else 1),
+                     rank_hash.digest(), title, reading, identity, index))
     rows.sort()
     return array("I", (row[-1] for row in rows))
 
@@ -385,9 +440,16 @@ def _reading_options_of(identity, title, reading, attested, pool):
     invented = _invented_readings(item, usable)
     listed = set(invented)
     owners: dict[str, set[str]] = {}
+    rejected: set[str] = set()
     for _, other, owner in _sound_rows(item, pool):
-        if usable(other) and other not in listed:
-            owners.setdefault(other, set()).add(owner)
+        bucket = owners.get(other)
+        if bucket is not None:
+            bucket.add(owner)
+        elif other not in listed and other not in rejected:
+            if usable(other):
+                owners[other] = {owner}
+            else:
+                rejected.add(other)
     options = tuple(dict.fromkeys([*invented, *owners]))
     return options, tuple((other, frozenset(ids)) for other, ids in owners.items())
 
