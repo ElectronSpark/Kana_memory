@@ -89,6 +89,7 @@ CACHES = {
     "order_translations.py::_lookup": "keyed by database path, stamp and text",
     "sentence_annotations.py::_lookup": "keyed by text, database path and stamp",
     "word_sound_questions.py::_cohort_rows": "pure function of its arguments (the pool is an argument)",
+    "word_sound_questions.py::_pool_meta": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_ranked_rows": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_ranked_order": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_reading_options_of": "pure function of its arguments (the pool is an argument)",

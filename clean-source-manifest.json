@@ -997,7 +997,7 @@
     "tests/test_completed_answer_cache.py": "6965a81bb0d82fef9a85edc561b26daff5c1fc30db73fd4ea8901d1c320185ec",
     "tests/test_content_availability.py": "0e1908517cba7434cb5e18050dc3fcbd681f9734c68b75013dcc5624641bfa87",
     "tests/test_content_bundle.py": "275ea25cf291e2cee1b72cbe3e9d3a06301de53091dc76ffe6967f70076a97c6",
-    "tests/test_content_caches.py": "4e5bb37b5ffb0b7fe2fc29ffaf75c2c633f6b8d43bb05a9a3651fa070e9a282a",
+    "tests/test_content_caches.py": "9937e6b4fdd0ce8de0e56ef65a40e353544e9f4cd49330cec02faac2881e9dcb",
     "tests/test_content_exposure_spacing.py": "bdae11e492407105b99c565a4e6d52a3e704501b55cbc1fc6ebcc510535ad007",
     "tests/test_content_gaps.py": "7530b6703adc5b657e582d51cd8fa7a54d5030f32feded56c82edbecd48742ce",
     "tests/test_content_library_bundled_version.py": "840e69cb929646ac184566db07b263a3333634601d85a69e483d27aef3d346b8",
