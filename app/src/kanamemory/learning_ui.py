@@ -1314,18 +1314,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         reference = self._shared_learning_guide_reference(item, q, card) if shared_intro else []
         guide_prompt = (self._learning_guide_context['prompt'] if q.get('input_mode') == 'multi_cloze'
                         else self._learning_prompt_block(q, size=20, known_ids=known))
+        from .home_runtime import practice_progress_subtitle
+        progress = practice_progress_subtitle(self)
         if practice:
             demonstration = self._learning_guide_demonstration(q, checkpoint)
             self.screen("learning_guide", "跟着做", *stimulus, *([guide_prompt] if guide_prompt is not None else []),
                 *task,
                 *self._learning_context_support(q, known),
-                demonstration, *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint))
+                demonstration, *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
+                subtitle=progress)
         else:
             self.screen("learning_guide", "跟着做",
                 *([] if shared_intro else [teaching_block(u, item, compact=True, question=q, **card)]), *task,
                 *stimulus,
                 *([] if is_pitch_question(q) else [guide_prompt]),
-                *reference, *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint))
+                *reference, *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
+                subtitle=progress)
         if checkpoint.get("guide_answer") is not None:
             self.render_learning_guide_result(bool(checkpoint.get("guide_correct")),
                                               picked=checkpoint.get("guide_answer"))
@@ -1387,8 +1391,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.append(u.button("还不熟悉接续？", self.show_learning_prerequisite, compact=True))
         children.append(u.button("稍后再学", self.leave_learning))
         children.append(original_notes(u, item, **card))
+        from .home_runtime import practice_progress_subtitle
         title = "知识点讲解" if probe_again else ("快速回顾" if compact else "初次学习")
-        self.screen("learning_intro", title, *children)
+        self.screen("learning_intro", title, *children, subtitle=practice_progress_subtitle(self))
 
     def finish_read_only_lesson(self, item):
         """「知道了」 on a lesson that is only read (J6 R1): complete it once, then go on; reading it again
@@ -1732,8 +1737,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if old:
             children.append(self._learning_archive_control(old, old['draft']))
         from .extra_practice_runtime import course_header
+        from .home_runtime import practice_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
-        self.screen("learning_question", course_header(self, q, KIND_LABELS.get(q["kind"], "练习")), *children)
+        self.screen("learning_question", course_header(self, q, KIND_LABELS.get(q["kind"], "练习")), *children,
+                    subtitle=practice_progress_subtitle(self))
         # The learner has seen the question once its page is drawn (never before).
         answering.presented(answer_session(self))
         if not probe:

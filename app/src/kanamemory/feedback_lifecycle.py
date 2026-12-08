@@ -88,7 +88,7 @@ class FeedbackLifecycleMixin:
         self._page_token += 1
         self.page, self._view_key = previous.name, previous.key
         self.title_label.text = previous.title
-        from .page_restore import restore_bindings, mount_retained_content, schedule_scroll_restore
+        from .page_restore import restore_bindings, restore_header, mount_retained_content, schedule_scroll_restore
         restore_bindings(self, previous.bindings)
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return
@@ -96,6 +96,7 @@ class FeedbackLifecycleMixin:
         mount_retained_content(self, previous)
         from . import swipe_runtime as _swipe_rt
         _swipe_rt.sync(self)
+        restore_header(self, previous)
         KanaMemory._update_chrome(self)
         self._sync_back_handler()
         token = self._page_token

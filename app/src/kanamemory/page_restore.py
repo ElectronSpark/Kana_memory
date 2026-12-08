@@ -13,6 +13,14 @@ def restore_bindings(app, bindings: dict) -> None:
         setattr(app, name, value)
 
 
+def restore_header(app, previous: PageState) -> None:
+    """Restore retained header subtitle state before updating chrome."""
+    label = getattr(app, "subtitle_label", None)
+    if label is not None and previous.subtitle is not None:
+        label.text = previous.subtitle
+        label._explicit = bool(previous.explicit_subtitle)
+
+
 def mount_retained_content(app, previous: PageState) -> None:
     app.content_slot.clear()
     reset_cached_notes(previous.content)

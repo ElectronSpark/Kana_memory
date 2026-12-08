@@ -228,15 +228,18 @@ def show_feedback(app, result):
     """The result page of ``result`` for the question on the page; afterwards the answer is played once
     (on probe-first reduced pages, only when audio cannot spoil a pending reading probe)."""
     from .course_line.ui import answer_pages
+    from .home_runtime import practice_progress_subtitle
     session, model = service(app).feedback(answer_session(app), result)
     set_session(app, session)
+    progress = practice_progress_subtitle(app)
     if model.reduced:
         question = model.question
         can_speak = _reduced_audio_safe(app, question)
         speaker = app._learning_answer_speaker(question) if can_speak else None
         app.screen(model.page, model.title,
                    *answer_pages.feedback_page(model, answer=None, speaker=speaker, near_miss=None, notes=(),
-                                               on_action=_on_action(app)))
+                                               on_action=_on_action(app)),
+                   subtitle=progress)
         if can_speak:
             autoplay_answer(app, app._learning_answer_audio_text(question), ("learning", question["id"]))
         return
@@ -247,7 +250,8 @@ def show_feedback(app, result):
     notes = app._learning_feedback_notes(question)
     app.screen(model.page, model.title,
                *answer_pages.feedback_page(model, answer=answer, speaker=speaker, near_miss=near_miss, notes=notes,
-                                           on_action=_on_action(app)))
+                                           on_action=_on_action(app)),
+               subtitle=progress)
     autoplay_answer(app, app._learning_answer_audio_text(question), ("learning", question["id"]))
 
 

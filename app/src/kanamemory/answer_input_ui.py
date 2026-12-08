@@ -5,7 +5,7 @@ from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, pre
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
 from .typography import configure_text_role
-from .ui_components import bind_enter_submit, dismiss_keyboard
+from .ui_components import bind_enter_submit, bind_keyboard_companion, dismiss_keyboard, keep_above_keyboard
 
 INCOMPLETE_ROMAJI = "请补全罗马音，或切换假名按键修改。"
 # Latin letters typed into a kana keypad field (via ABC) when the kind has no
@@ -118,16 +118,18 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         state["group"] = "罗马音"
     field = configure_text_role(u.toga.TextInput(value=value, readonly=native,
         placeholder=_input_placeholder(question, native=native),
-        style=u.text_style(font_size=18, margin_bottom=8)), learning_text_role(question, "input"))
+        style=u.text_style(font_size=18, margin_bottom=4)), learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
     original_change = changed
-    preview = u.label("", size=22, text_role="study")
-    pending = u.label("", size=12, color=u.MUTED)
+    preview = u.label("", size=22, text_role="study", margin_bottom=4)
+    pending = u.label("", size=12, color=u.MUTED, margin_bottom=4)
     typed = u.col()
+    if romaji:
+        bind_keyboard_companion(field, typed, preview, pending)
 
-    def refresh_preview():
+    def refresh_preview(*, reveal=False):
         raw = field.value or ""
         result = reading_input_conversion(question, raw)
         text = result["text"] if result else ""
@@ -137,12 +139,15 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             pending.text = label_prefix + result["pending"][:40]
         else:
             pending.text = ""
-        if native:
+        if native or romaji:
             # An empty label still takes a line; keep Submit close to the keyboard.
-            wanted = [w for w in (preview, pending) if w.text] if state["group"] == "罗马音" else []
+            show_preview = (state["group"] == "罗马音") if native else romaji
+            wanted = [w for w in (preview, pending) if w.text] if show_preview else []
             if list(typed.children) != wanted:
                 typed.clear()
                 typed.add(*wanted)
+        if reveal and romaji and (not native or state["group"] == "罗马音"):
+            keep_above_keyboard(field)
 
     # Beside the field: shown only for a refusal (an empty label still takes a line).
     note = u.label("", size=12, color=u.MUTED)
@@ -169,7 +174,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         if active() and field.enabled and not state["editing"]:
             original_change(field)
             clear_refusal()
-            refresh_preview()
+            refresh_preview(reveal=True)
     field.on_change = on_change
     if on_submit is not None:
         bind_enter_submit(field, on_submit, active=active)
@@ -177,7 +182,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         if romaji:
             field.placeholder = _input_placeholder(question, native=False, romaji=True)
             refresh_preview()
-        return field, [field, preview, pending] if romaji else [field]
+        return field, [field, typed] if romaji else [field]
     keyboard = u.col()
     key_slot = u.col()
     system_note = u.label(SYSTEM_KEYBOARD, size=12, color=u.MUTED)
@@ -192,7 +197,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             state["editing"] = False
         original_change(field)
         clear_refusal()
-        refresh_preview()
+        refresh_preview(reveal=True)
 
     def render():
         keyboard.clear()
@@ -251,4 +256,6 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     keys = u.toga.ScrollContainer(content=keyboard, horizontal=True, vertical=False,
                                    style=u.Pack(margin_bottom=6))
     render()
-    return field, [field, note_slot, toolbar, u.row(*extra), typed, key_slot]
+    # Keep the live kana preview directly under the input field (above the keypad
+    # tab rows) so typing with the Android soft keyboard never hides the preview.
+    return field, [field, note_slot, typed, toolbar, u.row(*extra), key_slot]

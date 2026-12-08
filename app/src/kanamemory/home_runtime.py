@@ -145,6 +145,48 @@ def round_end_review_line(app) -> str | None:
     return None if moment is None else app._learning_due_label(moment)
 
 
+def practice_progress_subtitle(app, *, main_lane_only: bool = False) -> str | None:
+    """Compact header subtitle for active practice screens, using the home page's counts.
+
+    Returns e.g. ``"可答剩 24 题 · 可初学 3 项"`` (matching Home's ``现在可答`` / ``可开始初学``),
+    or ``"待到期 15 题"`` when nothing is currently due (e.g. during extra practice), or ``None``
+    when no counts apply or a database read fails.
+    """
+    if main_lane_only and getattr(getattr(app, "store", None), "practice_lane", "main") != "main":
+        return None
+    from .home_counts import HomeCounts, practice_progress_text
+    from .new_dispatch import study_path_available
+
+    if study_path_available(app) and callable(getattr(app, "_queue_kinds", None)):
+        try:
+            summary = home_service(
+                app,
+                queue_kinds=lambda pending: app._queue_kinds(pending),
+            ).practice_counts(home_inputs(app))
+        except Exception:  # noqa: BLE001 - never block rendering a practice page on a busy DB
+            return None
+        return practice_progress_text(summary) or None
+
+    learning = getattr(app, "learning_store", None)
+    prefs = getattr(app, "learning_preferences", None)
+    if learning is None or not callable(prefs):
+        return None
+    try:
+        from contextlib import nullcontext
+        projection = learning.action_read()
+        with (nullcontext(projection) if projection is not None else learning.read_operation()) as read:
+            counts = learning.counts(prefs()["enabled"], projection=read)
+        summary = HomeCounts(
+            ready_total=int(counts.get("ready", 0)),
+            course_due=int(counts.get("ready", 0)),
+            waiting=int(counts.get("waiting", 0)),
+            instruction=int(counts.get("instruction", 0)),
+        )
+    except Exception:  # noqa: BLE001 - never block rendering a practice page on a busy DB
+        return None
+    return practice_progress_text(summary) or None
+
+
 def run_action(app, action: HomeAction, widget=None, *, open_word_drill: Callable[[], object]):
     """Do what a home control carries, as the home did before the move (design 13 S3).
 

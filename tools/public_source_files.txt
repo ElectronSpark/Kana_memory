@@ -1380,3 +1380,5 @@ tests/test_web_m2_browse.py
 tests/test_web_m3_m4_system.py
 tests/test_enter_submit_ui.py
 tests/test_study_path_performance_and_stability.py
+tests/test_keyboard_insets_ui.py
+tests/test_practice_progress_header.py

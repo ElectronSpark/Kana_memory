@@ -429,6 +429,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         elif name == "home":
             self._practice_context = False
         self.subtitle_label.text = PAGE_SUBTITLES.get(name, DEFAULT_SUBTITLE) if subtitle is None else subtitle
+        self.subtitle_label._explicit = subtitle is not None
         KanaMemory._update_chrome(self)
         self._page_token += 1
         _ink_rt.clear_active_stroke(self)
@@ -467,9 +468,13 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if self.page in {"learning_wait", "kana_intro_wait"}:
             bindings["_learning_wait_due"] = getattr(self, "_learning_wait_due", None)
         from .personal_content_refresh import generation
-        return PageState(self._view_key, self.page, self.title_label.text,
-                         self.content_slot.children[0], bindings, self._page_scroll,
-                         tuple(self._page_scroll.position) if self._page_scroll else (0, 0), generation(self))
+        return PageState(
+            self._view_key, self.page, self.title_label.text,
+            self.content_slot.children[0], bindings, self._page_scroll,
+            tuple(self._page_scroll.position) if self._page_scroll else (0, 0), generation(self),
+            subtitle=self.subtitle_label.text if hasattr(self, "subtitle_label") else None,
+            explicit_subtitle=bool(getattr(getattr(self, "subtitle_label", None), "_explicit", False)),
+        )
 
     def _sync_back_handler(self):
         # Back stays inside the app even at its root; Android Home still works.
@@ -498,10 +503,13 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.header.style.padding = (4, 8) if compact_header else 16
             self.title_label.style.font_size = 18 if compact_header else 24
             self.title_label.style.margin_bottom = 0 if compact_header else 2
+            show_subtitle = bool(self.subtitle_label.text) and (
+                not compact_header or bool(getattr(self.subtitle_label, "_explicit", False))
+            )
             subtitle_attached = self.subtitle_label in self.header_title_box.children
-            if (compact_header or not self.subtitle_label.text) and subtitle_attached:
+            if not show_subtitle and subtitle_attached:
                 self.header_title_box.remove(self.subtitle_label)
-            elif not compact_header and self.subtitle_label.text and not subtitle_attached:
+            elif show_subtitle and not subtitle_attached:
                 self.header_title_box.add(self.subtitle_label)
 
     def _return_home_from_practice(self):
@@ -640,13 +648,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self._audio_serial += 1
         _ink_rt.clear_active_stroke(self)
         self.page, self._view_key = previous.name, previous.key
-        from .page_restore import restore_bindings, mount_retained_content, schedule_scroll_restore
+        from .page_restore import restore_bindings, restore_header, mount_retained_content, schedule_scroll_restore
         restore_bindings(self, previous.bindings)
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return True
         if self.page in DIAGNOSTIC_RUNNING:
             _ret_rt.restore_running_page(self)
             return True
+        restore_header(self, previous)
         KanaMemory._update_chrome(self)
         self.title_label.text = previous.title
         mount_retained_content(self, previous)
@@ -2590,17 +2599,20 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer),
                 active=lambda question=question: _kana_rt.kana_session(self).question is question,
             )
+            from .home_runtime import practice_progress_subtitle
             self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
                         answer_hint(self), romaji_field,
-                        ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None, primary=True))
+                        ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None, primary=True),
+                        subtitle=practice_progress_subtitle(self, main_lane_only=True))
             return
         reverse = question.kind == "romaji_kana"
         prompt = ui.label(question.metadata["romaji"], size=44, color=GREEN, bold=True, wrap=False) if reverse else self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study")
         choices = [notice, prompt, answer_hint(self)]
         for option in question.options:
             choices.append(ui.button(option, lambda w, answer=option, question=question, **kw: self.choose_practice_answer(answer, question), height=54, font_size=22, text_role="study" if reverse else "ui"))
-        self.screen("question", title, *choices)
+        from .home_runtime import practice_progress_subtitle
+        self.screen("question", title, *choices, subtitle=practice_progress_subtitle(self, main_lane_only=True))
 
     def _cancel_review_wait(self):
         handle = getattr(self, "_review_wait_handle", None)
@@ -2754,7 +2766,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         prompts.extend([answer_hint(self), binding.parts_label, binding.answer_label,
             binding.position, binding.current, binding.choices,
             ui.row(binding.delete_button, binding.submit_button)])
-        self.screen("question", title, *prompts)
+        from .home_runtime import practice_progress_subtitle
+        self.screen("question", title, *prompts, subtitle=practice_progress_subtitle(self, main_lane_only=True))
         KanaMemory._refresh_word_romaji_units(self)
 
     def _refresh_word_romaji_units(self):
@@ -2863,10 +2876,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if isinstance(word, dict):
                 prompts.append(KanaMemory._pitch_slot(self, word, reading=question.answer,
                     size=16, masked=True, compact=True))
+        from .home_runtime import practice_progress_subtitle
         self.screen("word_question", title, _kana_rt.question_notice(self), *prompts, answer_hint(self), answer_label,
                      *conversion,
                      ui.row(ui.button("删除末字", lambda w, question=question, **kw: self.delete_word_key() if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1, margin_right=6), ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).word_answer) if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1)),
-                     keyboard if scroll_page else toga.ScrollContainer(content=keyboard, horizontal=True, style=Pack(flex=1, margin_bottom=6)), scroll=scroll_page)
+                     keyboard if scroll_page else toga.ScrollContainer(content=keyboard, horizontal=True, style=Pack(flex=1, margin_bottom=6)),
+                     scroll=scroll_page, subtitle=practice_progress_subtitle(self, main_lane_only=True))
         KanaMemory._autoplay_question_prompt(self)
 
     def append_word_key(self, text):
@@ -2904,7 +2919,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             question_notice=_kana_rt.question_notice(self),
             answer_hint_widget=None if free else answer_hint(self),
         )
-        self.screen("free_ink" if free else "ink_question", title, *handles.children, scroll=handles.scroll)
+        from .home_runtime import practice_progress_subtitle
+        subtitle = None if free else practice_progress_subtitle(self, main_lane_only=True)
+        self.screen("free_ink" if free else "ink_question", title, *handles.children,
+                    scroll=handles.scroll, subtitle=subtitle)
         self._redraw_ink()
         if not free:
             KanaMemory._autoplay_question_prompt(self)
@@ -3117,7 +3135,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             on_speak=on_speak,
             on_rate=on_rate,
         )
-        self.screen("feedback", model.title, *children)
+        from .home_runtime import practice_progress_subtitle
+        self.screen("feedback", model.title, *children, subtitle=practice_progress_subtitle(self, main_lane_only=True))
         self._checkpoint()
         # Every outcome has the same compact details entry, including revealed
         # answers and restored feedback. Grading remains independent of lookup.

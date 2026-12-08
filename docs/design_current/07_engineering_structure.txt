@@ -51,7 +51,8 @@ ai_question_capabilities按实际公开题型附加控制说明，复用answer_i
 生成、辅导、检查、复核和反馈修订分别遵守自己的输出格式与权限；公开请求载荷保持原合同。
 新需求规则、模型容量边界及验证/交付状态详见本轮报告。UI、课程、FSRS及持久格式不变。
 0.30.5：目标SDK 35+强制全面屏，adjustResize不再缩窗，模板MainActivity只留系统栏。KanaKeyboardInsets在内容视图的
-父视图上按键盘高度补底部内边距，不消费insets；platform.fit_content_above_keyboard()在启动时安装一次。
+父视图上按键盘高度补底部内边距，不消费insets，并在键盘弹出、切焦点或假名预览增高时滚动外层ScrollView以同时露出
+输入框与紧邻其下的假名预览；platform.fit_content_above_keyboard()在启动时安装一次。
 0.30.4：answer_input资格加入vocab_recall；answer_controls的输入框带kana_script，五个提交入口传给
 prepare_submission(field=...)，转换结果与预览同一写法。转换仍不读取答案。
 0.29.8：answer_input将共享罗马音输入扩展到无候选的语法填空、变形、重排、纠错和造句。

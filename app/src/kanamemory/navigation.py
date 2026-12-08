@@ -15,6 +15,8 @@ class PageState:
     scroll: Any = None
     position: tuple = (0, 0)
     content_generation: int = 0
+    subtitle: str | None = None
+    explicit_subtitle: bool = False
 
 
 class BackStack:

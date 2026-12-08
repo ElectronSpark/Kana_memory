@@ -206,3 +206,50 @@ def configure_enter_submit(
         if callable(use_done_key):
             use_done_key(control)
         _install_android_editor_action(control)
+
+
+def _native_view(widget):
+    impl = getattr(widget, "_impl", None)
+    return getattr(impl, "native", None)
+
+
+def _keyboard_insets_bridge():
+    try:
+        from java import jclass
+    except ImportError:
+        return None
+    try:
+        return jclass("org.example.kanamemory.KanaKeyboardInsets")
+    except Exception:
+        return None
+
+
+def configure_keyboard_companion(control, *companions, is_android=None) -> None:
+    """Register companion views below ``control`` (e.g. kana preview) with Android keyboard insets."""
+    android_check = is_android if callable(is_android) else (lambda: current_platform == "android")
+    if not android_check():
+        return
+    native_control = _native_view(control)
+    if native_control is None:
+        return
+    bridge = _keyboard_insets_bridge()
+    if bridge is None or not hasattr(bridge, "registerCompanion"):
+        return
+    for companion in companions:
+        native_companion = _native_view(companion)
+        if native_companion is not None:
+            bridge.registerCompanion(native_control, native_companion)
+
+
+def request_keyboard_visible(control, *, is_android=None) -> None:
+    """Re-scroll ``control`` and its companion preview above the soft keyboard on Android."""
+    android_check = is_android if callable(is_android) else (lambda: current_platform == "android")
+    if not android_check():
+        return
+    native_control = _native_view(control)
+    if native_control is None:
+        return
+    bridge = _keyboard_insets_bridge()
+    if bridge is None or not hasattr(bridge, "ensureVisible"):
+        return
+    bridge.ensureVisible(native_control)

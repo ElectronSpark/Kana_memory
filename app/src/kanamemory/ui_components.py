@@ -15,7 +15,14 @@ from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 
 from .presentation import wrapped as fixed_wrapped
-from .text_layout import configure_enter_submit, configure_text, font_scale, text_style
+from .text_layout import (
+    configure_enter_submit,
+    configure_keyboard_companion,
+    configure_text,
+    font_scale,
+    request_keyboard_visible,
+    text_style,
+)
 from .typography import font_family, configure_text_role
 from .selection_layout import configure_selection
 from .ui_theme import GREEN, INK, MUTED, PAPER, WHITE, ENTRY_BACKGROUNDS, NEUTRAL, SELECTED_TINT
@@ -27,7 +34,7 @@ install_toga_hook()
 
 __all__ = [
     "col", "row", "sync_children", "wrapped", "switch", "selection", "label", "button", "speaker_button",
-    "activity_indicator", "bind_enter_submit",
+    "activity_indicator", "bind_enter_submit", "bind_keyboard_companion", "keep_above_keyboard",
     "GREEN", "INK", "MUTED", "PAPER", "WHITE", "ENTRY_BACKGROUNDS",
     "toga", "Pack", "text_style", "font_scale", "current_platform",
 ]
@@ -133,6 +140,16 @@ def bind_enter_submit(
         use_done_key=use_done_key,
         dismiss_keyboard=dismiss_keyboard,
     )
+
+
+def bind_keyboard_companion(control: toga.Widget, *companions: toga.Widget) -> None:
+    """Keep ``control`` and companion views (such as kana preview) visible above the Android IME."""
+    configure_keyboard_companion(control, *companions, is_android=lambda: current_platform == "android")
+
+
+def keep_above_keyboard(control: toga.Widget) -> None:
+    """Ensure ``control`` and its companion preview remain visible above the Android IME."""
+    request_keyboard_visible(control, is_android=lambda: current_platform == "android")
 
 
 def selection(*args: Any, style: Any = None, **kwargs: Any) -> toga.Selection:

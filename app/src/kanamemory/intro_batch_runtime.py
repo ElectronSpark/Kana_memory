@@ -102,9 +102,11 @@ def show_card(app, entry):
     app._intro_batch_page = replace(batch_page(app), card_entry=opened.entry)
     hint_rows = app.intro_batch_review_hint()
     body_rows = app._intro_card_body(opened.item, origin=True, card=card_page(app))
+    from .home_runtime import practice_progress_subtitle
     model = batch_display.card_model(opened.index, opened.total, dict(opened.entry))
     app.screen(model.page, model.title,
-               *batch_pages.card_page(model, hint_rows=hint_rows, body_rows=body_rows, on_action=_on_action(app)))
+               *batch_pages.card_page(model, hint_rows=hint_rows, body_rows=body_rows, on_action=_on_action(app)),
+               subtitle=practice_progress_subtitle(app))
 
 
 def show_quiz(app):
@@ -123,10 +125,11 @@ def show_quiz(app):
     from . import course_teaching_runtime as teaching
     teaching.set_item(app, asked.item)
     if isinstance(asked, QuizSettled):
+        from .home_runtime import practice_progress_subtitle
         model = batch_display.quiz_settled_model()
         view = batch_pages.quiz_settled_page(model, on_action=_on_action(app))
         app._intro_batch_page = replace(batch_page(app), question=None, result=view.result, buttons=view.buttons)
-        app.screen(model.page, model.title, *view.children)
+        app.screen(model.page, model.title, *view.children, subtitle=practice_progress_subtitle(app))
         return
     if isinstance(asked, QuizPaused):
         # Never skip or answer a closed kind: the same frozen head resumes.
@@ -137,10 +140,11 @@ def show_quiz(app):
         return
     hint_rows = app.intro_batch_review_hint()
     prompt = app._learning_prompt_block(asked.question, size=20, known_ids=asked.known)
+    from .home_runtime import practice_progress_subtitle
     model = batch_display.quiz_model(asked.question, asked.labels, asked.role, asked.known)
     view = batch_pages.quiz_page(model, hint_rows=hint_rows, prompt=prompt, on_action=_on_action(app))
     app._intro_batch_page = replace(batch_page(app), question=asked.question, result=view.result, buttons=view.buttons)
-    app.screen(model.page, model.title, *view.children)
+    app.screen(model.page, model.title, *view.children, subtitle=practice_progress_subtitle(app))
 
 
 def choose_card(app, choice, expected):

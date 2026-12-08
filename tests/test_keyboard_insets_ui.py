@@ -1,0 +1,589 @@
+"""Regression tests for keeping input fields and live kana previews above the soft keyboard."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from kanamemory import ui_components
+from kanamemory.answer_input_ui import answer_controls
+from kanamemory.romaji_input_ui import RomajiComposer
+from support.app_fixtures import setup_app  # noqa: F401
+from support.fake_ui import descendants, text_of
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _synthetic_cloze_question():
+    return {
+        "kind": "grammar_cloze",
+        "family": "grammar",
+        "input_mode": "text",
+        "prompt": "A：図書館は、あそこです。\nB：（　）。",
+        "task": "非常感谢（郑重）",
+        "answer": "どうもありがとうございます",
+        "accepted_answers": ["どうもありがとうございます"],
+        "choices": [],
+        "strict": True,
+    }
+
+
+def _synthetic_orthography_question():
+    return {
+        "kind": "vocab_orthography",
+        "family": "word",
+        "input_mode": "text",
+        "prompt": "てがみ",
+        "task": "写出写法。",
+        "answer": "手紙",
+        "accepted_answers": ["手紙"],
+        "choices": [],
+        "strict": False,
+    }
+
+
+def test_answer_controls_places_kana_preview_directly_below_input_above_keypad_tabs(setup_app):
+    q = _synthetic_cloze_question()
+    field, controls = answer_controls(ui_components, q, "", lambda w: None, lambda: True)
+    body = ui_components.col(*controls)
+
+    field.value = "doumoarigatougozaimasu"
+    field.on_change(field)
+
+    typed_index = next(i for i, node in enumerate(controls) if "どうもありがとうございます" in text_of(node))
+    toolbar_index = next(i for i, node in enumerate(controls) if "清音" in text_of(node))
+    extra_index = next(i for i, node in enumerate(controls) if "罗马音" in text_of(node))
+
+    assert controls[0] is field
+    assert typed_index < toolbar_index < extra_index
+    assert [w.text for w in controls[typed_index].children] == ["どうもありがとうございます"]
+
+    field.value = "doumoarigat"
+    field.on_change(field)
+    assert [w.text for w in controls[typed_index].children] == ["どうもありが", "未完成：t"]
+
+    # Switching to the kana keypad clears the romaji preview so it takes no space.
+    press_basic = next(n for n in descendants(body) if n.text == "清音" and n.on_press)
+    press_basic.on_press(press_basic)
+    assert controls[typed_index].children == []
+
+
+def test_system_japanese_answer_controls_groups_kana_preview_directly_below_input(setup_app):
+    q = _synthetic_cloze_question()
+    field, controls = answer_controls(
+        ui_components,
+        q,
+        "",
+        lambda w: None,
+        lambda: True,
+        system_japanese=True,
+    )
+    assert len(controls) == 2 and controls[0] is field
+    typed = controls[1]
+    assert typed.children == []
+
+    field.value = "arigatou"
+    field.on_change(field)
+    assert [w.text for w in typed.children] == ["ありがとう"]
+
+    field.value = ""
+    field.on_change(field)
+    assert typed.children == []
+
+
+def test_romaji_composer_places_kana_preview_directly_below_source_input(setup_app):
+    composer = RomajiComposer(
+        ui_components,
+        lambda: True,
+        lambda *args: True,
+        lambda text: None,
+    )
+    assert composer.nodes[0] is composer.source_input
+    assert composer.nodes[1] is composer.preview_box
+    assert list(composer.preview_box.children) == [composer.preview, composer.status]
+    picker_index = next(i for i, node in enumerate(composer.nodes) if composer.convention_picker in descendants(node))
+    assert 1 < picker_index < composer.nodes.index(composer.commit)
+
+
+def test_android_keyboard_companion_binding_and_reveal_calls_native_bridge(setup_app, monkeypatch):
+    bridge = SimpleNamespace(registerCompanion=Mock(), ensureVisible=Mock())
+    jclass = Mock(return_value=bridge)
+    monkeypatch.setitem(sys.modules, "java", SimpleNamespace(jclass=jclass))
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+
+    def attach_native(factory):
+        def wrapped(*args, **kwargs):
+            widget = factory(*args, **kwargs)
+            widget._impl = SimpleNamespace(native=object())
+            return widget
+        return wrapped
+
+    from support.fake_ui import View as FakeView
+
+    monkeypatch.setattr(ui_components.toga, "TextInput", attach_native(ui_components.toga.TextInput))
+    monkeypatch.setattr(ui_components.toga, "ScrollContainer", attach_native(ui_components.toga.ScrollContainer))
+    monkeypatch.setattr(ui_components, "col", attach_native(ui_components.col))
+    monkeypatch.setattr(ui_components, "row", attach_native(ui_components.row))
+    monkeypatch.setattr(ui_components, "label", attach_native(ui_components.label))
+    monkeypatch.setattr(ui_components, "selection", attach_native(ui_components.selection))
+    monkeypatch.setattr(ui_components, "configure_text", lambda widget, **kw: widget)
+    monkeypatch.setattr(ui_components, "configure_selection", lambda widget: widget)
+    monkeypatch.setattr(ui_components, "configure_text_role", lambda widget, *a, **kw: widget)
+    monkeypatch.setattr(
+        ui_components,
+        "button",
+        lambda text, handler, **kw: attach_native(FakeView)(text, on_press=handler),
+    )
+
+    # 1. Romaji-enabled answer_controls registers preview companions and reveals on edit.
+    field, controls = answer_controls(ui_components, _synthetic_cloze_question(), "", lambda w: None, lambda: True)
+    typed = controls[2]
+    registered_pairs = [(call.args[0], call.args[1]) for call in bridge.registerCompanion.call_args_list]
+    assert (field._impl.native, typed._impl.native) in registered_pairs
+    assert len(registered_pairs) == 3  # typed, preview, pending
+    bridge.ensureVisible.assert_not_called()
+
+    field.value = "doumo"
+    field.on_change(field)
+    bridge.ensureVisible.assert_called_once_with(field._impl.native)
+
+    # 2. Non-romaji question does not register a kana preview companion.
+    bridge.registerCompanion.reset_mock()
+    bridge.ensureVisible.reset_mock()
+    ortho_field, _ = answer_controls(ui_components, _synthetic_orthography_question(), "", lambda w: None, lambda: True)
+    bridge.registerCompanion.assert_not_called()
+    ortho_field.value = "て"
+    ortho_field.on_change(ortho_field)
+    bridge.ensureVisible.assert_not_called()
+
+    # 3. RomajiComposer registers preview_box/preview/status and reveals on change.
+    bridge.registerCompanion.reset_mock()
+    bridge.ensureVisible.reset_mock()
+    composer = RomajiComposer(ui_components, lambda: True, lambda *args: True, lambda text: None)
+    comp_pairs = [(call.args[0], call.args[1]) for call in bridge.registerCompanion.call_args_list]
+    assert (composer.source_input._impl.native, composer.preview_box._impl.native) in comp_pairs
+    assert (composer.source_input._impl.native, composer.preview._impl.native) in comp_pairs
+    assert (composer.source_input._impl.native, composer.status._impl.native) in comp_pairs
+    composer.source_input.value = "gakkou"
+    composer.change()
+    bridge.ensureVisible.assert_called_once_with(composer.source_input._impl.native)
+
+    # 4. Desktop platform is a strict no-op.
+    bridge.registerCompanion.reset_mock()
+    bridge.ensureVisible.reset_mock()
+    monkeypatch.setattr(ui_components, "current_platform", "windows")
+    ui_components.bind_keyboard_companion(field, typed)
+    ui_components.keep_above_keyboard(field)
+    bridge.registerCompanion.assert_not_called()
+    bridge.ensureVisible.assert_not_called()
+
+
+def _find_jdk():
+    candidates = [
+        Path(os.environ.get("KANAMEMORY_TEST_JAVA_BIN", "")),
+        Path.home() / "km/briefcase/tools/java17/bin",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "km/briefcase/tools/java17/bin",
+    ]
+    for folder in candidates:
+        if folder and (folder / "javac.exe").is_file() and (folder / "java.exe").is_file():
+            return str(folder / "javac.exe"), str(folder / "java.exe")
+        if folder and (folder / "javac").is_file() and (folder / "java").is_file():
+            return str(folder / "javac"), str(folder / "java")
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if javac and java and not any("javapath" in Path(cmd).parts for cmd in (javac, java)):
+        return javac, java
+    return None, None
+
+
+def test_native_kana_keyboard_insets_scrolls_input_and_multiline_preview_above_ime(tmp_path):
+    javac, java = _find_jdk()
+    if not javac or not java:
+        pytest.skip("JDK required for actual Java KanaKeyboardInsets verification")
+
+    sources = {
+        "android/R.java": """package android;
+            public final class R {
+                public static final class id {
+                    public static final int content = 1001;
+                }
+            }""",
+        "android/os/SystemClock.java": """package android.os;
+            public class SystemClock {
+                public static long now = 1000L;
+                public static long uptimeMillis() { return now; }
+            }""",
+        "android/util/DisplayMetrics.java": """package android.util;
+            public class DisplayMetrics {
+                public float density = 3.0f;
+            }""",
+        "android/content/res/Resources.java": """package android.content.res;
+            import android.util.DisplayMetrics;
+            public class Resources {
+                public final DisplayMetrics metrics = new DisplayMetrics();
+                public DisplayMetrics getDisplayMetrics() { return metrics; }
+            }""",
+        "android/view/ViewParent.java": """package android.view;
+            public interface ViewParent {
+                ViewParent getParent();
+            }""",
+        "android/view/ViewTreeObserver.java": """package android.view;
+            import java.util.*;
+            public class ViewTreeObserver {
+                public interface OnGlobalLayoutListener { void onGlobalLayout(); }
+                public interface OnGlobalFocusChangeListener { void onGlobalFocusChanged(View oldFocus, View newFocus); }
+                public boolean alive = true;
+                public final List<OnGlobalLayoutListener> layoutListeners = new ArrayList<>();
+                public final List<OnGlobalFocusChangeListener> focusListeners = new ArrayList<>();
+                public boolean isAlive() { return alive; }
+                public void addOnGlobalLayoutListener(OnGlobalLayoutListener l) { layoutListeners.add(l); }
+                public void removeOnGlobalLayoutListener(OnGlobalLayoutListener l) { layoutListeners.remove(l); }
+                public void addOnGlobalFocusChangeListener(OnGlobalFocusChangeListener l) { focusListeners.add(l); }
+                public void removeOnGlobalFocusChangeListener(OnGlobalFocusChangeListener l) { focusListeners.remove(l); }
+                public void dispatchGlobalLayout() {
+                    for (OnGlobalLayoutListener l : new ArrayList<>(layoutListeners)) l.onGlobalLayout();
+                }
+                public void dispatchFocusChange(View oldFocus, View newFocus) {
+                    for (OnGlobalFocusChangeListener l : new ArrayList<>(focusListeners)) l.onGlobalFocusChanged(oldFocus, newFocus);
+                }
+            }""",
+        "android/view/View.java": """package android.view;
+            import android.content.res.Resources;
+            import java.util.*;
+            public class View implements ViewParent {
+                public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8;
+                public ViewParent parent;
+                public int visibility = VISIBLE;
+                public boolean attached = true;
+                public boolean focused = false;
+                public int left, top, width, height;
+                public int padLeft, padTop, padRight, padBottom;
+                public Resources resources = new Resources();
+                public ViewTreeObserver vto = new ViewTreeObserver();
+                public final List<Runnable> posted = new ArrayList<>();
+
+                public ViewParent getParent() { return parent; }
+                public int getVisibility() { return visibility; }
+                public boolean isAttachedToWindow() { return attached; }
+                public boolean hasFocus() { return focused; }
+                public int getHeight() { return height; }
+                public int getPaddingLeft() { return padLeft; }
+                public int getPaddingTop() { return padTop; }
+                public int getPaddingRight() { return padRight; }
+                public int getPaddingBottom() { return padBottom; }
+                public void setPadding(int l, int t, int r, int b) {
+                    padLeft = l; padTop = t; padRight = r; padBottom = b;
+                }
+                public void getLocationInWindow(int[] loc) {
+                    loc[0] = left;
+                    int y = top;
+                    ViewParent cur = parent;
+                    while (cur instanceof View) {
+                        View v = (View) cur;
+                        y += v.top;
+                        if (v instanceof android.widget.ScrollView) {
+                            y -= ((android.widget.ScrollView) v).getScrollY();
+                        }
+                        cur = v.parent;
+                    }
+                    loc[1] = y;
+                }
+                public Resources getResources() { return resources; }
+                public ViewTreeObserver getViewTreeObserver() { return vto; }
+                public boolean post(Runnable r) { posted.add(r); return true; }
+                public boolean postDelayed(Runnable r, long delay) { posted.add(r); return true; }
+                public boolean removeCallbacks(Runnable r) { return posted.removeIf(x -> x == r); }
+                public void flushPosted() {
+                    List<Runnable> copy = new ArrayList<>(posted);
+                    posted.clear();
+                    for (Runnable r : copy) r.run();
+                }
+            }""",
+        "android/view/ViewGroup.java": """package android.view;
+            import java.util.*;
+            public class ViewGroup extends View {
+                public final List<View> children = new ArrayList<>();
+                public void addView(View child) {
+                    child.parent = this;
+                    children.add(child);
+                }
+                public int getChildCount() { return children.size(); }
+                public View getChildAt(int i) { return children.get(i); }
+            }""",
+        "android/widget/ScrollView.java": """package android.widget;
+            import android.view.ViewGroup;
+            public class ScrollView extends ViewGroup {
+                public int scrollX = 0;
+                public int scrollY = 0;
+                public int smoothScrollCalls = 0;
+                public int getScrollX() { return scrollX; }
+                public int getScrollY() { return scrollY; }
+                public void smoothScrollTo(int x, int y) {
+                    scrollX = x;
+                    scrollY = y;
+                    smoothScrollCalls++;
+                }
+            }""",
+        "android/view/WindowManager.java": """package android.view;
+            public class WindowManager {
+                public static class LayoutParams {
+                    public static final int SOFT_INPUT_MASK_STATE = 0x0f;
+                    public static final int SOFT_INPUT_ADJUST_RESIZE = 0x10;
+                    public int softInputMode = 0;
+                }
+            }""",
+        "android/view/Window.java": """package android.view;
+            public class Window {
+                public WindowManager.LayoutParams attrs = new WindowManager.LayoutParams();
+                public int softInputMode = -1;
+                public WindowManager.LayoutParams getAttributes() { return attrs; }
+                public void setSoftInputMode(int mode) { softInputMode = mode; attrs.softInputMode = mode; }
+            }""",
+        "android/app/Activity.java": """package android.app;
+            import android.view.View;
+            import android.view.Window;
+            public class Activity {
+                public Window window = new Window();
+                public View content;
+                public View currentFocus;
+                public Window getWindow() { return window; }
+                public View findViewById(int id) { return id == android.R.id.content ? content : null; }
+                public View getCurrentFocus() { return currentFocus; }
+            }""",
+        "androidx/core/graphics/Insets.java": """package androidx.core.graphics;
+            public final class Insets {
+                public final int left, top, right, bottom;
+                public Insets(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
+            }""",
+        "androidx/core/view/WindowInsetsCompat.java": """package androidx.core.view;
+            import androidx.core.graphics.Insets;
+            public class WindowInsetsCompat {
+                public static final class Type {
+                    public static int ime() { return 1; }
+                    public static int systemBars() { return 2; }
+                    public static int displayCutout() { return 4; }
+                }
+                public int imeBottom;
+                public int barsBottom;
+                public WindowInsetsCompat(int imeBottom, int barsBottom) {
+                    this.imeBottom = imeBottom;
+                    this.barsBottom = barsBottom;
+                }
+                public Insets getInsets(int mask) {
+                    if ((mask & Type.ime()) != 0) return new Insets(0, 0, 0, imeBottom);
+                    return new Insets(0, 0, 0, barsBottom);
+                }
+            }""",
+        "androidx/core/view/OnApplyWindowInsetsListener.java": """package androidx.core.view;
+            import android.view.View;
+            public interface OnApplyWindowInsetsListener {
+                WindowInsetsCompat onApplyWindowInsets(View v, WindowInsetsCompat insets);
+            }""",
+        "androidx/core/view/ViewCompat.java": """package androidx.core.view;
+            import android.view.View;
+            import java.util.*;
+            public class ViewCompat {
+                public static final Map<View, OnApplyWindowInsetsListener> listeners = new HashMap<>();
+                public static WindowInsetsCompat rootInsets;
+                public static int requestApplyCalls = 0;
+                public static void setOnApplyWindowInsetsListener(View v, OnApplyWindowInsetsListener l) {
+                    listeners.put(v, l);
+                }
+                public static void requestApplyInsets(View v) {
+                    requestApplyCalls++;
+                }
+                public static WindowInsetsCompat getRootWindowInsets(View v) {
+                    return rootInsets;
+                }
+                public static WindowInsetsCompat dispatch(View v, WindowInsetsCompat insets) {
+                    rootInsets = insets;
+                    OnApplyWindowInsetsListener l = listeners.get(v);
+                    return l != null ? l.onApplyWindowInsets(v, insets) : insets;
+                }
+            }""",
+        "org/example/kanamemory/KeyboardInsetsHarness.java": """package org.example.kanamemory;
+            import android.app.Activity;
+            import android.os.SystemClock;
+            import android.view.*;
+            import android.widget.ScrollView;
+            import androidx.core.view.ViewCompat;
+            import androidx.core.view.WindowInsetsCompat;
+
+            public class KeyboardInsetsHarness {
+                private static void check(boolean cond, String msg) {
+                    if (!cond) throw new AssertionError("FAILED: " + msg);
+                }
+
+                public static void main(String[] args) {
+                    // Build hierarchy matching Toga Android:
+                    // parent -> content -> rootBox -> ScrollView -> hScroll -> nativeContent -> (input, preview)
+                    Activity activity = new Activity();
+                    activity.window.attrs.softInputMode = 0x02; // STATE_HIDDEN preserved
+                    ViewGroup parent = new ViewGroup();
+                    ViewGroup content = new ViewGroup();
+                    parent.addView(content);
+                    activity.content = content;
+
+                    ScrollView sv = new ScrollView();
+                    sv.top = 150;       // below header
+                    sv.height = 1800;   // full viewport before IME
+                    content.addView(sv);
+
+                    ViewGroup hScroll = new ViewGroup();
+                    hScroll.height = 2400;
+                    sv.addView(hScroll);
+
+                    ViewGroup nativeContent = new ViewGroup();
+                    nativeContent.height = 2400;
+                    hScroll.addView(nativeContent);
+
+                    View input = new View();
+                    input.top = 1000;   // window y = 1150 -> behind 900px IME viewport [150..1050]
+                    input.height = 120;
+                    input.focused = true;
+                    nativeContent.addView(input);
+
+                    View preview = new View();
+                    preview.top = 1120;
+                    preview.height = 0; // empty before typing
+                    preview.attached = false;
+                    nativeContent.addView(preview);
+
+                    activity.currentFocus = input;
+
+                    // 1. Install sets SOFT_INPUT_ADJUST_RESIZE preserving state bits and is idempotent.
+                    KanaKeyboardInsets.install(activity);
+                    check(activity.window.softInputMode == (0x02 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE),
+                            "softInputMode should keep state mask and set ADJUST_RESIZE");
+                    check(parent.vto.layoutListeners.size() == 1, "one layout listener installed");
+                    check(parent.vto.focusListeners.size() == 1, "one focus listener installed");
+                    KanaKeyboardInsets.install(activity);
+                    check(parent.vto.layoutListeners.size() == 1, "re-install detaches previous layout listener");
+                    check(parent.vto.focusListeners.size() == 1, "re-install detaches previous focus listener");
+
+                    KanaKeyboardInsets.registerCompanion(input, preview);
+
+                    // 2. IME opens (keyboard=972, bars=72 -> padding=900); insets returned unconsumed.
+                    WindowInsetsCompat openInsets = new WindowInsetsCompat(972, 72);
+                    WindowInsetsCompat returned = ViewCompat.dispatch(parent, openInsets);
+                    check(returned == openInsets, "insets must not be consumed");
+                    check(parent.padBottom == 900, "parent padded by keyboard - bars");
+
+                    // Layout Pass 1: ScrollView still tall (1800) -> no premature scroll.
+                    parent.vto.dispatchGlobalLayout();
+                    check(sv.scrollY == 0, "no scroll while ScrollView has not shrunk yet");
+
+                    // Layout Pass 2: Toga resizes ScrollView height to 900 -> viewport [150..1050].
+                    // Focused [1150..1270] + 52dp reserve (156px) = 1426; bandBottom = 1050 - 36 = 1014.
+                    // Expected scrollY = 1426 - 1014 = 412.
+                    sv.height = 900;
+                    parent.vto.dispatchGlobalLayout();
+                    check(sv.scrollY == 412, "scrollY expected 412, got " + sv.scrollY);
+
+                    // Duplicate layout / posted runnable inside dedup window does not re-trigger smoothScrollTo.
+                    int callsBefore = sv.smoothScrollCalls;
+                    parent.vto.dispatchGlobalLayout();
+                    parent.flushPosted();
+                    check(sv.smoothScrollCalls == callsBefore, "redundant smoothScrollTo deduplicated");
+
+                    // 3. Long romaji wraps preview to 240px tall -> preview bottom = 1120+240+150-412 = 1098 > 1014.
+                    preview.attached = true;
+                    preview.height = 240;
+                    KanaKeyboardInsets.ensureVisible(input);
+                    parent.flushPosted();
+                    // groupBottom = 150 + 1120 + 240 - 412 = 1098; delta = 1098 - 1014 = 84 -> targetY = 496.
+                    check(sv.scrollY == 496, "multiline preview scrollY expected 496, got " + sv.scrollY);
+                    int[] previewLoc = new int[2];
+                    preview.getLocationInWindow(previewLoc);
+                    check(previewLoc[1] + preview.height <= 1050 - 36, "preview must sit >=12dp above keyboard");
+
+                    // 4. Manual scroll after resize window expires must NOT snap back on stray layout.
+                    SystemClock.now += 1000L;
+                    sv.scrollY = 100;
+                    parent.vto.dispatchGlobalLayout();
+                    check(sv.scrollY == 100, "manual user scroll must be preserved after resize window");
+
+                    // 5. Typing again while scrolled away brings input + preview back into view.
+                    KanaKeyboardInsets.ensureVisible(input);
+                    parent.flushPosted();
+                    check(sv.scrollY == 496, "typing after manual scroll restores visibility, got " + sv.scrollY);
+
+                    // 6. Focus change to a second field while IME is already open scrolls to it.
+                    View input2 = new View();
+                    input2.top = 1500;
+                    input2.height = 120;
+                    input2.focused = true;
+                    input.focused = false;
+                    nativeContent.addView(input2);
+                    activity.currentFocus = input2;
+                    parent.vto.dispatchFocusChange(input, input2);
+                    parent.flushPosted();
+                    // input2 window bottom = 150 + 1500 + 120 - 496 = 1274; delta = 1274 - 1014 = 260 -> targetY = 756.
+                    check(sv.scrollY == 756, "focus switch scrollY expected 756, got " + sv.scrollY);
+
+                    // 7. Short prompt already inside viewport does not jump unnecessarily.
+                    View topInput = new View();
+                    topInput.top = 200;
+                    topInput.height = 120;
+                    topInput.focused = true;
+                    input2.focused = false;
+                    nativeContent.addView(topInput);
+                    activity.currentFocus = topInput;
+                    sv.scrollY = 0;
+                    parent.vto.dispatchFocusChange(input2, topInput);
+                    parent.flushPosted();
+                    check(sv.scrollY == 0, "short prompt already visible must stay at scrollY 0");
+
+                    // 8. Huge preview taller than viewport keeps input top pinned at bandTop (>= svTop + 12dp).
+                    int pinned = KanaKeyboardInsets.computeScrollTargetY(
+                            0, 150, 1050, 500, 620, 2000, 156, 36, 36, 2000);
+                    check(pinned == 314, "huge preview must not push input above bandTop, got " + pinned);
+
+                    // 9. Input scrolled above bandTop scrolls UP to reveal it.
+                    int scrolledUp = KanaKeyboardInsets.computeScrollTargetY(
+                            400, 150, 1050, 80, 200, 320, 156, 36, 36, 2000);
+                    check(scrolledUp == 294, "input above bandTop must scroll up to 294, got " + scrolledUp);
+
+                    // 10. Closing IME resets padding to 0 without scrolling.
+                    sv.scrollY = 200;
+                    ViewCompat.dispatch(parent, new WindowInsetsCompat(0, 72));
+                    check(parent.padBottom == 0, "closing IME clears parent padding");
+                    parent.vto.dispatchGlobalLayout();
+                    check(sv.scrollY == 200, "closing IME must not scroll");
+
+                    System.out.println("KanaKeyboardInsets native tests passed");
+                }
+            }""",
+    }
+
+    for name, text in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    target = tmp_path / "org/example/kanamemory/KanaKeyboardInsets.java"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "app/native/java/org/example/kanamemory/KanaKeyboardInsets.java", target)
+
+    compiled = subprocess.run(
+        [javac, "-encoding", "UTF-8", "-d", "classes", *sources, "org/example/kanamemory/KanaKeyboardInsets.java"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    checked = subprocess.run(
+        [java, "-cp", "classes", "org.example.kanamemory.KeyboardInsetsHarness"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert "KanaKeyboardInsets native tests passed" in checked.stdout

@@ -103,6 +103,20 @@ def practice_header(remaining: int, index: int, total: int) -> str:
     return f"本轮剩 {remaining} 题 · 第 {min(index + 1, total)} / {total} 题"
 
 
+def practice_progress_text(summary: HomeCounts) -> str:
+    """Compact header subtitle for active practice screens, matching the home page's counts."""
+    parts = []
+    if summary.ready_total:
+        parts.append(f"可答剩 {summary.ready_total} 题")
+    if summary.instruction:
+        parts.append(f"可初学 {summary.instruction} 项")
+    if parts:
+        return " · ".join(parts)
+    if summary.waiting:
+        return f"待到期 {summary.waiting} 题"
+    return ""
+
+
 # The page behind the home page's 学习记录 (design 02): every part is labelled with what it counts; the
 # course's due count is in the 时间与进度 block's 课程复习 line and is not repeated in the kana part.
 RECORDS_TITLE = "学习记录"

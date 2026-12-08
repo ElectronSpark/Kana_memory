@@ -238,16 +238,43 @@ class HomeOverviewService:
         with arrangement.serving(arrangement.review_filter.current(_utc(None))):
             return self._counted(inputs)[0].ready_total
 
-    def _counted(self, inputs: HomeInputs):
+    def practice_counts(self, inputs: HomeInputs, *, in_action: bool = True):
+        """Home-consistent counts (ready_total, instruction, waiting) for the practice header subtitle.
+
+        Reuses the active review filter and learning read_operation when called
+        inside a dispatch action, and skips the unqueued kana scan during a
+        sealed round whenever ready or instruction work already exists (in a
+        sealed round unqueued kana contributes 0 to ready_total).
+        """
+        arrangement = self._arrangement() if self._arrangement is not None else None
+        if arrangement is None or arrangement.serving_now() is not None:
+            return self._counted(inputs, in_action=in_action, fast_sealed=True)[0]
+        from ..domain import _utc
+        with arrangement.serving(arrangement.review_filter.current(_utc(None))):
+            return self._counted(inputs, in_action=in_action, fast_sealed=True)[0]
+
+    def _counted(self, inputs: HomeInputs, *, in_action: bool = False, fast_sealed: bool = False):
         """(home_counts.HomeCounts, the future due instants of every source) as the overview reads them."""
+        from contextlib import nullcontext
+        from ..practice_round import planned_round_running
         store, learning = self._store, self._learning
         pending = store.load_session_progress(lane="main", lazy_questions=True)
         kana_kinds = self._queue_kinds(pending) if pending else None
         availability = summarize_queue_availability(store, pending, allowed_kinds=kana_kinds)
-        with learning.read_operation() as read:
+        projection = learning.action_read() if in_action else None
+        with (nullcontext(projection) if projection is not None else learning.read_operation()) as read:
             counts = learning.counts(self._course_kinds(), projection=read)
             courses, teaching = self._course_preview(projection=read)
-        unqueued = self.unqueued_reviews(inputs, pending)
+        limited = fast_sealed and planned_round_running(store)
+        pre = home_counts(kana_ready=availability.ready_count, course_ready=counts["ready"],
+            unqueued_course_ready=courses["ready"],
+            waiting=(availability.waiting_count, counts["waiting"], courses["waiting"]),
+            queued_teaching=counts["instruction"], queued_teaching_pairs=teaching["queued"],
+            unqueued_teaching=teaching["unqueued"])
+        if limited and (pre.ready_total or pre.instruction):
+            unqueued = {"ready": 0, "waiting": 0, "next_due": None}
+        else:
+            unqueued = self.unqueued_reviews(inputs, pending)
         summary = home_counts(kana_ready=availability.ready_count, course_ready=counts["ready"],
             unqueued_course_ready=courses["ready"], unqueued_kana_ready=unqueued["ready"],
             waiting=(availability.waiting_count, counts["waiting"], courses["waiting"], unqueued["waiting"]),

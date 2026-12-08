@@ -9,15 +9,19 @@ class RomajiComposer:
     def __init__(self, u, active, on_change, on_apply, *, script=None, convention="keyboard", caption="转换"):
         self.u, self.active, self.changed, self.apply = u, active, on_change, on_apply
         self.fixed_script, self.restoring = script, False
-        self.source_input = u.toga.TextInput(placeholder="输入罗马音，例如 a・ka・sa", style=u.Pack(font_size=18, margin_bottom=6))
+        self.source_input = u.toga.TextInput(placeholder="输入罗马音，例如 a・ka・sa", style=u.Pack(font_size=18, margin_bottom=4))
         self.convention_picker = u.selection(items=list(CONVENTIONS),
             value=next(k for k, v in CONVENTIONS.items() if v == convention), style=u.Pack(flex=1))
         self.script_picker = u.selection(items=list(SCRIPTS), value="平假名", style=u.Pack(flex=1)) if script is None else None
-        self.preview = u.label("", size=22, text_role="study")
-        self.status = u.label("", size=12, color=u.MUTED)
+        self.preview = u.label("", size=22, text_role="study", margin_bottom=4)
+        self.status = u.label("", size=12, color=u.MUTED, margin_bottom=4)
+        self.preview_box = u.col(self.preview, self.status)
         self.commit = u.button(caption, self.commit_value, compact=True)
         settings = [self.convention_picker] + ([self.script_picker] if self.script_picker else [])
-        self.nodes = [self.source_input, u.row(*settings), self.preview, self.status, self.commit]
+        self.nodes = [self.source_input, self.preview_box, u.row(*settings), self.commit]
+        bind_companion = getattr(u, "bind_keyboard_companion", None)
+        if callable(bind_companion):
+            bind_companion(self.source_input, self.preview_box, self.preview, self.status)
         for control in [self.source_input, *settings]:
             control.on_change = self.change
         self.refresh(notify=False)
@@ -50,6 +54,9 @@ class RomajiComposer:
     def change(self, widget=None, **kwargs):
         if self.active() and not self.restoring:
             self.refresh(notify=True)
+            reveal = getattr(self.u, "keep_above_keyboard", None)
+            if callable(reveal):
+                reveal(self.source_input)
 
     def commit_value(self, widget=None, **kwargs):
         if not self.active() or not self.commit.enabled:
