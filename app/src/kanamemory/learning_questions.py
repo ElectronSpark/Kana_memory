@@ -1254,14 +1254,13 @@ def withdrawn_task(question):
 
 
 def retired_queued_question(item, question):
-    """Whether an untouched pending snapshot ``question`` of ``item`` is a structurally ambiguous
-    bare-word ``vocab_reading`` task retired by ``retired_practice_variants``.
+    """Whether an untouched pending snapshot ``question`` of ``item`` is retired by ``retired_practice_variants``.
 
-    Ordinary ``template_retirements`` remain future selection exclusions that leave already-queued
-    questions untouched. Only a bare-word ``vocab_reading`` whose prompt lacks sentence context and
-    whose effective answer policy or ``alternative_answers`` admits another genuinely distinct reading
-    (such as bare ``何`` expecting ``なん`` while ``なに`` is also valid) is eligible for silent
-    pre-presentation exchange through ``LearningReplacementStore`` once retired.
+    Applies to every non-AI, non-personal question kind so that queued, unpresented, undrafted
+    pending snapshots whose template has since been retired (including derived twins whose source
+    is retired or unhearable) are silently exchanged via ``LearningReplacementStore`` before
+    presentation, while already-presented/drafted questions, probes, completed history, and
+    user-edited or AI-authored lessons remain untouched.
     """
     if (not isinstance(item, dict) or not isinstance(question, dict)
             or item.get("ai_generated") or question.get("personal_rubric")):
@@ -1269,37 +1268,43 @@ def retired_queued_question(item, question):
     if question.get("target_id") != item.get("id"):
         return False
     kind, variant = question.get("kind"), question.get("variant")
-    if kind != "vocab_reading" or type(variant) is not int or variant < 0:
+    if not isinstance(kind, str) or type(variant) is not int or variant < 0:
         return False
-    title = item.get("title")
-    if not isinstance(title, str) or not title or question.get("prompt") != title:
+    if kind in SOUND_KINDS and sound_questions.is_known_variant(variant):
         return False
     templates = practice_templates(item)
     variants = (templates or {}).get(kind, [])
-    if not variants:
+    if not isinstance(variants, list) or not variants:
         return False
-    index = variant % len(variants)
-    if (kind, index) not in retired_practice_variants(item, templates):
+    retired = retired_practice_variants(item, templates)
+    if not retired:
         return False
-    raw = variants[index]
     source_sha = (question.get("practice_source") or {}).get("template_sha256")
     if isinstance(source_sha, str) and source_sha:
-        if source_sha != _template_fingerprint(raw):
-            return False
-    elif not (str(question.get("revision")) == str(item.get("revision"))
-              and question.get("prompt") == raw.get("prompt")
-              and question.get("answer") == raw.get("answer")):
+        index = next(
+            (i for i, raw in enumerate(variants)
+             if isinstance(raw, dict)
+             and (_template_fingerprint(raw) == source_sha
+                  or (kind in DERIVED_KINDS and dependency_fingerprint(kind, raw)[1] == source_sha))),
+            None,
+        )
+        return index is not None and (kind, index) in retired
+    if str(question.get("revision")) != str(item.get("revision")):
         return False
-    from .kana_orthography import same_kana_sound
-    policy = answer_source.policy_for(question)
-    viewed = answer_overlay.view(question, policy) if policy is not None else question
-    normal = typed_answer_normal(viewed)
-    target = normal(viewed.get("answer", ""))
-    if not target:
-        return False
-    alts = {normal(x) for x in viewed.get("alternative_answers", ())}
-    alts.update({normal(x) for x in viewed.get("accepted_answers", ())} - {target})
-    return any(alt and alt != target and not same_kana_sound(target, alt, fold_script=True) for alt in alts)
+    prompt, answer = question.get("prompt"), question.get("answer")
+
+    def _matches_raw(raw):
+        return (isinstance(raw, dict)
+                and raw.get("prompt") == prompt
+                and raw.get("answer") == answer)
+
+    index = variant % len(variants)
+    if _matches_raw(variants[index]):
+        return (kind, index) in retired
+    # History tail-append may have grown len(variants) after a snapshot with variant >= old_len was built:
+    # if the current modulo slot no longer matches, check whether every matching raw template is retired.
+    matched = [i for i, raw in enumerate(variants) if _matches_raw(raw)]
+    return bool(matched) and all((kind, i) in retired for i in matched)
 
 
 def _known_sound_template(item, kind, variant):

@@ -1,4 +1,4 @@
 """Release identity shared by the app UI and packaging checks."""
-VERSION = "0.36.64"
-BUILD_NUMBER = 366400
+VERSION = "0.36.65"
+BUILD_NUMBER = 366500
 BUILD_DATE = "2026-12-07"
