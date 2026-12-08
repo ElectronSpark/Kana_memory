@@ -153,7 +153,7 @@ def test_showing_a_card_records_that_it_was_seen_before_its_page_is_drawn(app, m
     app.show_intro_batch()
     assert course.calls(log) == [
         ("mark_instruction_exposed", (W1,), {"expected_introduction_id": first["introduction_id"]}),
-        ("screen", ("learning_card", "新项说明"), {})]
+        ("screen", ("learning_card", "新项说明"), {"subtitle": "可初学 2 项"})]
     assert course.batch_lesson(app) is log[0].result
     assert course.batch_card_entry(app) == first
     assert app.learning_store.instruction_item(W1)["checkpoint"]["instruction_exposed_at_utc"]
@@ -205,7 +205,7 @@ def test_a_batch_whose_every_card_is_known_closes_with_two_writes_and_hands_back
     assert course.calls(log) == [
         ("choose_intro_card", (W1, "known"), {"expected_introduction_id": first["introduction_id"],
                                               "fair_new": study_path}),
-        ("screen", ("learning_card", "新项说明"), {}),
+        ("screen", ("learning_card", "新项说明"), {"subtitle": "可初学 1 项"}),
         ("choose_intro_card", (W2, "known"), {"expected_introduction_id": second["introduction_id"],
                                               "fair_new": study_path}),
         ("start_intro_quiz", ({},), {}),
@@ -233,7 +233,7 @@ def test_the_quiz_is_frozen_when_it_is_first_shown_and_never_again(app, monkeypa
     del log[:]
     app.show_intro_batch()
     app.show_intro_batch_quiz()
-    assert course.calls(log) == [("screen", ("learning_batch_quiz", "批小测"), {})] * 2
+    assert course.calls(log) == [("screen", ("learning_batch_quiz", "批小测"), {"subtitle": "可初学 2 项"})] * 2
     assert course.batch_quiz_question(app) == asked
 
 
@@ -272,7 +272,7 @@ def test_a_card_choice_the_store_refuses_redraws_the_card_at_the_saved_cursor(ap
         ("choose_intro_card", (W1, "next"), {"expected_introduction_id": first["introduction_id"],
                                              "fair_new": False}),
         ("mark_instruction_exposed", (W1,), {"expected_introduction_id": first["introduction_id"]}),
-        ("screen", ("learning_card", "新项说明"), {})]
+        ("screen", ("learning_card", "新项说明"), {"subtitle": "可初学 2 项"})]
     assert "第 1 / 2 项" in course.texts(app)
 
 
@@ -465,7 +465,7 @@ def test_an_answer_the_store_refuses_shows_the_batch_again(app, monkeypatch):
     course.press(app, asked["answer"])
     assert course.calls(log) == [
         ("answer_intro_quiz", (asked["target_id"], asked["id"]), {"answered_text": asked["answer"], "correct": True}),
-        ("screen", ("learning_batch_quiz", "批小测"), {})]
+        ("screen", ("learning_batch_quiz", "批小测"), {"subtitle": "可初学 2 项"})]
     assert course.batch_quiz_question(app) == asked
     assert course.batch_quiz_result_texts(app) == []
     assert all(enabled for _, enabled in course.batch_quiz_choices(app))
@@ -753,17 +753,17 @@ def reads(app, monkeypatch):
 
 
 def test_the_reads_on_one_card_drawing(app, monkeypatch):
-    """One drawing of a card reads the enabled kinds once (the due-review hint) and the known items once
-    (shared by card_page and the card's example)."""
+    """One drawing of a card reads the enabled kinds for the due-review hint, the known items once (shared by
+    card_page and the card's example), and the enabled kinds once for the header progress subtitle."""
     open_batch(app)
     log = reads(app, monkeypatch)
     app.show_intro_batch()
-    assert log.names() == ["enabled_kinds", "known_ids"]
+    assert log.names() == ["enabled_kinds", "known_ids", "enabled_kinds"]
 
 
 def test_the_reads_on_one_quiz_drawing(app, monkeypatch):
     """The first drawing of the quiz (it freezes the questions) and a later one: the enabled kinds and the
-    known items, in this order."""
+    known items, in this order (plus one enabled_kinds read for the header progress subtitle)."""
     open_batch(app, 1)
     log = reads(app, monkeypatch)
     course.press(app, NEXT)
@@ -771,5 +771,5 @@ def test_the_reads_on_one_quiz_drawing(app, monkeypatch):
     del log[:]
     app.show_intro_batch()
     assert (first, log.names()) == (
-        ["known_ids", "enabled_kinds", "enabled_kinds", "enabled_kinds"],
-        ["enabled_kinds", "known_ids", "enabled_kinds"])
+        ["known_ids", "enabled_kinds", "enabled_kinds", "enabled_kinds", "enabled_kinds"],
+        ["enabled_kinds", "known_ids", "enabled_kinds", "enabled_kinds"])

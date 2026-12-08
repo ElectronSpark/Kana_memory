@@ -239,7 +239,7 @@ def test_the_presented_mark_is_written_after_the_page_is_drawn_and_only_the_mark
     log = course_line.record_answer_writes(app, monkeypatch)
     course_line.watch(app, monkeypatch, names=(), log=log)
     head = ask(app)
-    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {}),
+    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"subtitle": "可答剩 1 题"}),
                                       ("save_draft", (q["id"], {"presented": True}), {})]
     # The line works on its own copy of the draft handed in: the head's draft is left as it was.
     assert course_line.answer_draft(app) is not head["draft"] and head["draft"] == {"answer": "正在"}
@@ -255,7 +255,7 @@ def test_a_question_drawn_again_does_not_write_the_mark_a_second_time(app, monke
     log = course_line.record_answer_writes(app, monkeypatch)
     course_line.watch(app, monkeypatch, names=(), log=log)
     ask(app)
-    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {})]
+    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"subtitle": "可答剩 1 题"})]
 
 
 def test_a_drawing_that_fails_writes_no_presented_mark(app, monkeypatch):
@@ -785,7 +785,7 @@ def test_a_choice_question_page(app, monkeypatch):
                          *[("button", choice, {"multiline": True, "text_role": "ui"}) for choice in CHOICES],
                          STATUS_MADE, *HELP_MADE]
     assert course_line.texts(app) == [PROMPT, *CHOICES, *HELP]
-    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 1}
     hint = course_line.press(app, "再看讲解")
     course_line.press(app, "问 AI")
     reveal = course_line.press(app, "显示答案")
@@ -808,7 +808,7 @@ def test_a_typed_question_page(app, monkeypatch):
     assert made(app) == [("label", PROMPT, {"size": 20, "text_role": "study", "wrap": False}), ("col", "", {}),
                          ("button", "提交", {"primary": True}), STATUS_MADE, *HELP_MADE]
     assert course_line.texts(app) == [PROMPT, "提交", *HELP]
-    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 1}
     field = course_line.answer_field(app)
     assert field.value == "正在" and course_line.typed_answer(app) == "正在"
     course_line.type_into(field, "正在读书")
@@ -855,7 +855,7 @@ def test_a_blocks_question_page(app, monkeypatch):
         ("button", "います", {"flex": 88, "compact": True, "multiline": True, "text_role": "study"}),
         ("col", "", {"flex": 151}),
         ("button", "撤回末项", {}), ("button", "提交", {"primary": True}), STATUS_MADE, *HELP_MADE]
-    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 1}
     assert course_line.control(app, "撤回末项").enabled is False
     assert [course_line.control(app, block).enabled for block in blocks] == [True, True, True]
     shown = course_line.course_question(app)
@@ -882,7 +882,7 @@ def test_a_heard_question_page(app, monkeypatch):
     assert made(app) == [("button", "🔊", SPEAKER), ("col", "", {}),
                          *[("button", word, {"multiline": True, "text_role": "study"}) for word in ("本", "日")],
                          STATUS_MADE, *HELP_MADE]
-    assert reads(log) == {"prompt_preferences": 0, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 0, "known_ids": 1, "enabled_kinds": 1}
     speaker = course_line.press(app, "🔊")
     course_line.press(app, "日")
     assert course_line.calls(pressed) == [("play_learning_audio", (speaker,), {}),
@@ -917,7 +917,7 @@ def test_a_gap_question_page(app, cloze_case, monkeypatch):
         STATUS_MADE, STATUS_MADE,
         *[("button", caption, {"compact": True, "font_size": 12, "flex": 1, "style": SimpleNamespace()})
           for caption in HELP]]
-    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 1, "known_ids": 1, "enabled_kinds": 1}
 
 
 def test_a_pitch_question_page(app, monkeypatch):
@@ -933,4 +933,4 @@ def test_a_pitch_question_page(app, monkeypatch):
     assert labels_and_buttons[-9:] == [*keys, ("button", "提交", {"primary": True}), STATUS_MADE, STATUS_MADE,
                                         *HELP_MADE[1:]]
     assert course_line.texts(app)[-7:] == ["▔", "▁", "⌫", "提交", *HELP]
-    assert reads(log) == {"prompt_preferences": 0, "known_ids": 1, "enabled_kinds": 0}
+    assert reads(log) == {"prompt_preferences": 0, "known_ids": 1, "enabled_kinds": 1}

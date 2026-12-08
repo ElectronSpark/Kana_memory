@@ -329,7 +329,9 @@ def test_d4_the_counts_are_asked_with_the_enabled_kinds_only_when_there_is_no_he
     course(app, "head")
     reads = course_line.record_head_reads(app, monkeypatch)
     app.continue_learning()
-    assert [call.name for call in course_line.own_calls(reads)] == ["current"]
+    # Decision reads only current(); the trailing counts(..., projection=...) is from the practice header subtitle.
+    decision_reads = [call for call in course_line.own_calls(reads) if not (call.name == "counts" and "projection" in call.kwargs)]
+    assert [call.name for call in decision_reads] == ["current"]
 
 
 @pytest.mark.parametrize("voice", [False, True], ids=["kinds-off", "no-voice"])
@@ -655,11 +657,11 @@ def test_p8_the_head_is_asked_with_the_kinds_the_fairness_switch_and_the_skipped
     enabled = app.learning_preferences()["enabled"]
     reads = course_line.record_head_reads(app, monkeypatch)
     app.continue_learning()
-    assert course_line.calls(reads) == [("current", (enabled,), {"fair_new": True})]
+    assert course_line.calls(reads, "current") == [("current", (enabled,), {"fair_new": True})]
     course_line.set_skipped_teaching(app, {"grammar:s5-synthetic:other"})
     del reads[:]
     app.continue_learning()
-    assert course_line.calls(reads) == [("current", (enabled,), {
+    assert course_line.calls(reads, "current") == [("current", (enabled,), {
         "fair_new": True, "skip_teaching_ids": frozenset({"grammar:s5-synthetic:other"})})]
 
 
@@ -756,7 +758,7 @@ def test_p7_a_kept_selected_head_is_not_read_from_the_store(app, monkeypatch):
     selected = selected_setup(app)
     reads = course_line.record_head_reads(app, monkeypatch)
     app.continue_learning(_selected_current=selected)
-    assert reads == [] and course_line.course_head(app) is selected
+    assert course_line.calls(reads, "current") == [] and course_line.course_head(app) is selected
 
 
 # --- d. a sealed round's left-out work ---------------------------------------------------------------------------
