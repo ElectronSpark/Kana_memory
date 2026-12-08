@@ -34,7 +34,7 @@ Compact entry (one object per template):
   prompt, task, answer, feedback
                as in the template (a reorder entry has no prompt; its task defaults to REORDER_TASK)
   choices      choice kinds: the options in authored order
-  blocks       grammar_reorder: the answer in ordered blocks (3..6 blocks, each <= 6 stripped chars unless a
+  blocks       grammar_reorder: the answer in ordered blocks (3..20 blocks, each <= 6 stripped chars unless a
                single token <= 12 chars); prompt = first block + one cue per further block, choices = blocks
   slots, combinations (or accepted_combinations / multi_cloze)
                multi_cloze (on grammar_cloze, vocab_usage, vocab_context_choice, pronunciation_application):
@@ -96,7 +96,7 @@ GAP = "（　）"
 REORDER_CUE = "＿＿"
 REORDER_TASK = "排成一句话。"
 MIN_REORDER_BLOCKS = 3
-MAX_REORDER_BLOCKS = 6
+MAX_REORDER_BLOCKS = 20
 REORDER_MAX_BLOCK_CHARS = 6
 MAX_REORDER_BLOCK_CHARS = 12
 REORDER_PUNCT = "。、，．！？!?「」『』（）()・…〜～,.:\"' 　"
@@ -715,7 +715,7 @@ def is_single_reorder_token(block):
 
 
 def reorder_block_problems(key, blocks, *, is_single_token=None):
-    """Gate 5: reorder entries need 3..6 blocks; stripped length > 12 always fails, and > 6 fails unless
+    """Gate 5: reorder entries need 3..20 blocks; stripped length > 12 always fails, and > 6 fails unless
     the stripped block is a single token (single long word <= 12 chars exempt)."""
     problems = []
     if not (MIN_REORDER_BLOCKS <= len(blocks) <= MAX_REORDER_BLOCKS):
