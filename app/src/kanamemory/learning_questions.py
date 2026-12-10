@@ -1256,10 +1256,10 @@ def withdrawn_task(question):
 def retired_queued_question(item, question):
     """Whether an untouched pending snapshot ``question`` of ``item`` is retired by ``retired_practice_variants``.
 
-    Applies to every non-AI, non-personal question kind so that queued, unpresented, undrafted
+    Applies to every non-AI, non-personal question kind so that queued, unstarted, unassisted
     pending snapshots whose template has since been retired (including derived twins whose source
     is retired or unhearable) are silently exchanged via ``LearningReplacementStore`` before
-    presentation, while already-presented/drafted questions, probes, completed history, and
+    presentation, while drafted/assisted questions, probes, completed history, and
     user-edited or AI-authored lessons remain untouched.
     """
     if (not isinstance(item, dict) or not isinstance(question, dict)

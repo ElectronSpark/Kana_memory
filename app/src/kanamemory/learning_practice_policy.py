@@ -163,12 +163,17 @@ def _stem_gloss(unmet, stem_only, raw, enrolled):
     """Q6: what a template may be served with glossed (sorted word ids and bare oov surfaces), else ().
 
     Its unmet requirements number 1..STEM_GLOSS_LIMIT and are all glossed stem-only words of its entry
-    (TemplateFacts.stem_only), none of them a word the learner has enrolled, and it is not a multi-gap
-    question (a filled gap and its stem cannot be told apart). A rule, a kana or an unmarked word among
-    them leaves the template to the relaxed pass as before.
+    (TemplateFacts.stem_only), none of them a word the learner has enrolled, it is not a listening /
+    hidden-transcript task (which cannot display word glosses before answering), and it is not a
+    multi-gap question (a filled gap and its stem cannot be told apart). A rule, a kana or an unmarked
+    word among them leaves the template to the relaxed pass as before.
     """
-    from .learning_questions import OOV_TOKEN_PREFIX
+    from .learning_questions import LISTENING_KINDS, OOV_TOKEN_PREFIX
     if (not 1 <= len(unmet) <= STEM_GLOSS_LIMIT or not unmet <= stem_only
+            or raw.get("kind") in LISTENING_KINDS
+            or raw.get("requires_audio") is True
+            or raw.get("audio_only") is True
+            or raw.get("has_hidden_transcript") is True
             or raw.get("input_mode") == "multi_cloze" or "multi_cloze" in raw):
         return ()
     words = [cid for cid in unmet if not cid.startswith(OOV_TOKEN_PREFIX)]

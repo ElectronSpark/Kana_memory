@@ -30,6 +30,13 @@ _JAPANESE = re.compile(rf"[{_KANA}{_HAN}0-9０-９{re.escape(_PUNCTUATION)}]+\Z"
 _SPEAKER = re.compile(r"^[ \t　]*[A-ZＡ-Ｚ][：:][ \t　]*", re.MULTILINE)
 _SPEAKER_INLINE = re.compile(r"(?<=[。！？!?])[ \t　]*[A-ZＡ-Ｚ][：:][ \t　]*")
 _KANA_UTTERANCE = re.compile(rf"[{_KANA}{re.escape(_PUNCTUATION)}]+\Z")
+# Turn boundary in a dialogue utterance (explicit newline or space inserted after sentence punctuation
+# when clean_utterance joins A/B dialogue lines) and textbook polite questions ending with か。.
+_TTS_TURN_SPLIT = re.compile(r"\r?\n+|(?<=[。！？!?])[ \t　]+")
+_POLITE_QUESTION_PERIOD = re.compile(
+    r"(です|ます|ません|ました|ませんでした|でしょう|ましょう|でした)か。"
+)
+TURN_PAUSE_MS = 320
 
 
 def is_chinese_narrative(value: str) -> bool:
@@ -157,3 +164,31 @@ def _pronunciation_answer(value: str, question: dict) -> str:
 def completed_cloze_utterance(question: dict) -> str:
     """Canonical Japanese completion; no serialized arrays or classifier rows."""
     return clean_utterance(answer_label(question))
+
+
+def tts_speech_segments(text: str, language: str = "ja") -> list[str]:
+    """Prepare spoken segment(s) for TTS synthesis without mutating display or grading text.
+
+    For Japanese dialogues (multi-line ``A：…\\nB：…`` or space-separated turns produced by
+    ``clean_utterance``), splits turns into separate utterances so neural TTS engines do not
+    co-articulate/clip the end of turn 1 into turn 2, strips leading speaker labels (``A：``/``B：``),
+    and projects textbook polite question endings (``ですか。`` / ``ますか。`` / ``でしょうか。`` etc.)
+    to ``？`` at synthesis time so Android Google TTS articulates the final ``か`` clearly instead
+    of swallowing it under falling declarative prosody. Non-Japanese text is passed through as-is.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    if language != "ja":
+        return [text]
+    segments = []
+    for raw_part in _TTS_TURN_SPLIT.split(text.strip()):
+        part = raw_part.strip()
+        if not part:
+            continue
+        stripped = _SPEAKER.sub("", part).strip()
+        if stripped and (_ANY_KANA.search(stripped) or _ANY_HAN.search(stripped)):
+            part = stripped
+        part = _POLITE_QUESTION_PERIOD.sub(r"\1か？", part)
+        if part:
+            segments.append(part)
+    return segments or [text.strip()]

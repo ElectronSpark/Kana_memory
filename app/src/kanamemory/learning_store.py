@@ -1787,7 +1787,7 @@ class LearningStore:
         return [row["question_id"] for row in rows if withdrawn_task(_load(row["snapshot_json"]))]
 
     def retired_pending_ids(self):
-        """Untouched, unpresented, non-probe pending questions hitting ``retired_practice_variants``.
+        """Unstarted, unassisted, non-probe pending questions hitting ``retired_practice_variants``.
 
         Ordered soonest answerable first, read-only; the caller exchanges them via
         ``LearningReplacementStore.prepare_question(..., retired=True)`` so immutable history,

@@ -87,9 +87,9 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         selected = None
     current = selected or app.learning_store.current(enabled, fair_new=fair_enabled(app),
                                                      **({"skip_teaching_ids": skipped} if skipped else {}), **shared)
-    # A withdrawn task form or an untouched, unpresented retired variant is never shown while a current
+    # A withdrawn task form or an unstarted, unassisted retired variant is never shown while a current
     # task can take its place: one the queue pass has not reached (its time budget, a round sealed earlier)
-    # is exchanged here. One that was already presented/drafted or cannot be exchanged is shown as stored.
+    # is exchanged here. One that already has a started draft, help/reveal, or cannot be exchanged stays.
     from .learning_questions import retired_queued_question, withdrawn_task
     from .learning_replacement import untouched_queued_draft
     for _ in range(8):

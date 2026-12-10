@@ -230,6 +230,98 @@ def test_a_multi_gap_question_is_never_glossed(monkeypatch):
     assert candidates(item, **gloss()) == [relaxed(0, 1)]
 
 
+def test_listening_kinds_are_never_served_via_stem_gloss(monkeypatch):
+    """Blind listening tasks hide the prompt and cannot show stem glosses, so every word must be known."""
+    expr = {
+        "id": "grammar:expression:synthetic_daijoubu",
+        "family": "grammar",
+        "domain": "expression",
+        "title": "大丈夫です",
+        "revision": "r1",
+        "abilities": ["understanding"],
+        "instruction": {"rule": "委婉拒绝。", "example": "大丈夫です。"},
+        "question_templates": {
+            "grammar_meaning": [
+                {
+                    "prompt": "袋は大丈夫です。",
+                    "task": "这句话里的「大丈夫です」是什么意思？",
+                    "choices": ["不用了", "很危险"],
+                    "answer": "不用了",
+                    "feedback": "袋子不用了。",
+                    "input_mode": "choice",
+                    "strict": True,
+                    "safe": True,
+                    "practice": {
+                        "schema_version": 1,
+                        "task_family": "expression_meaning",
+                        "context_id": "ctx:bag:0",
+                        "scaffold": "recognition",
+                        "target_spans": [{"start": 2, "end": 7, "quote": "大丈夫です"}],
+                        "background_ids": [],
+                        "reviewed": True,
+                    },
+                },
+                {
+                    "prompt": "いいえ、大丈夫です。",
+                    "task": "这句话里的「大丈夫です」是什么意思？",
+                    "choices": ["不用了", "很危险"],
+                    "answer": "不用了",
+                    "feedback": "委婉拒绝。",
+                    "input_mode": "choice",
+                    "strict": True,
+                    "safe": True,
+                    "practice": {
+                        "schema_version": 1,
+                        "task_family": "expression_meaning",
+                        "context_id": "ctx:ok:1",
+                        "scaffold": "recognition",
+                        "target_spans": [{"start": 4, "end": 9, "quote": "大丈夫です"}],
+                        "background_ids": [],
+                        "reviewed": True,
+                    },
+                },
+            ],
+        },
+    }
+    src = expr["question_templates"]["grammar_meaning"]
+    install(monkeypatch, namespace(
+        (expr["id"], "grammar_meaning", src[0], needs(oov=["袋"], stem_oov=["袋"])),
+        (expr["id"], "grammar_meaning", src[1], needs()),
+    ))
+    state = {"known_background_ids": set(), **gloss()}
+    both = list(_candidate_questions(expr, "understanding", ["grammar_meaning", "grammar_audio_meaning"], state))
+    # Visual variant 0 qualifies via stem_gloss, while listening variant 0 is strictly excluded from stem_gloss.
+    assert ("grammar_meaning", 0, ["袋"], None) in [
+        (c["kind"], c["variant"], c.get("stem_gloss"), c.get("relaxed")) for c in both
+    ]
+    assert not any(c["kind"] == "grammar_audio_meaning" and c["variant"] == 0 for c in both)
+    assert ("grammar_audio_meaning", 1, None, None) in [
+        (c["kind"], c["variant"], c.get("stem_gloss"), c.get("relaxed")) for c in both
+    ]
+    # Even when listening is the only enabled kind and only the OOV template exists, it never claims stem_gloss.
+    only_oov = deepcopy(expr)
+    only_oov["question_templates"]["grammar_meaning"] = src[:1]
+    audio_only = list(_candidate_questions(only_oov, "understanding", ["grammar_audio_meaning"], state))
+    assert [(c["kind"], c["variant"], c.get("stem_gloss"), c.get("relaxed")) for c in audio_only] == [
+        ("grammar_audio_meaning", 0, None, 1),
+    ]
+    # Direct guard covers all listening/audio-only/hidden-transcript flags as well.
+    unmet = frozenset({W1})
+    stem = frozenset({W1})
+    enrolled_none = lambda: frozenset()  # noqa: E731
+    assert policy._stem_gloss(unmet, stem, {"kind": "grammar_meaning"}, enrolled_none) == (W1,)
+    for raw_blocked in (
+        {"kind": "grammar_audio_meaning"},
+        {"kind": "listening_comprehension"},
+        {"kind": "vocab_audio_meaning"},
+        {"kind": "vocab_audio_word"},
+        {"kind": "grammar_meaning", "requires_audio": True},
+        {"kind": "grammar_meaning", "audio_only": True},
+        {"kind": "grammar_meaning", "has_hidden_transcript": True},
+    ):
+        assert policy._stem_gloss(unmet, stem, raw_blocked, enrolled_none) == ()
+
+
 # ------------------------------------------------------------------ Q6 placement
 
 def test_glossed_tasks_come_after_met_tasks_and_top_ups(monkeypatch, gaps):

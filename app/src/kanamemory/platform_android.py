@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .answer_speech import TURN_PAUSE_MS, tts_speech_segments
 from .diagnostic_events import record_error
 from .voice_policy import VOICE_LABELS, chinese_language, describe_voice, rank_voices
 
@@ -419,6 +420,7 @@ class AndroidPlatform:
         self._tts_audio_attributes = None
         self._utterances = {}
         self._utterance_languages = {}
+        self._utterance_steps = {}
         self._current_utterance = None
         self.last_audio_status = "idle"
         self._listeners = {}
@@ -1457,8 +1459,20 @@ class AndroidPlatform:
             self._focus_request = self._focus_listener = None
             raise PlatformError("暂时无法获得音频播放权限，请稍后重播。")
 
+    def _clear_utterance_steps(self, group_id):
+        steps = getattr(self, "_utterance_steps", None)
+        if not steps:
+            return
+        for key in [step_id for step_id, (owner_id, _is_final) in steps.items() if owner_id == group_id]:
+            steps.pop(key, None)
+
     def _on_tts_event(self, event, utterance_id, code):
-        future = self._utterances.get(utterance_id)
+        steps = getattr(self, "_utterance_steps", None)
+        if steps is not None and utterance_id in steps:
+            group_id, is_final = steps[utterance_id]
+        else:
+            group_id, is_final = utterance_id, True
+        future = self._utterances.get(group_id)
         if future is None:
             return
         # Diagnostics deliberately exclude spoken text and pen coordinates.
@@ -1466,9 +1480,19 @@ class AndroidPlatform:
         if event == "start":
             self.last_audio_status = "playing"
             return
-        self._utterances.pop(utterance_id, None)
-        language = self._utterance_languages.pop(utterance_id)
-        if utterance_id == self._current_utterance:
+        if event == "done" and not is_final:
+            if steps is not None:
+                steps.pop(utterance_id, None)
+            return
+        if event == "error" and not is_final and self._tts is not None:
+            try:
+                self._tts.stop()
+            except Exception as exc:
+                record_error("platform_tts", "cleanup", exc)
+        self._clear_utterance_steps(group_id)
+        self._utterances.pop(group_id, None)
+        language = self._utterance_languages.pop(group_id)
+        if group_id == self._current_utterance:
             self._current_utterance = None
             if self._audio_manager is not None and self._focus_request is not None:
                 try:
@@ -1516,7 +1540,10 @@ class AndroidPlatform:
         if not isinstance(text, str) or not text.strip():
             raise PlatformError(f"没有可朗读的{VOICE_LABELS[language]}文本。")
         TTS = self._jclass("android.speech.tts.TextToSpeech")
-        if len(text.encode("utf-16-le")) // 2 > TTS.getMaxSpeechInputLength():
+        max_len = TTS.getMaxSpeechInputLength()
+        segments = tts_speech_segments(text, language) or [text]
+        if (len(text.encode("utf-16-le")) // 2 > max_len
+                or any(len(part.encode("utf-16-le")) // 2 > max_len for part in segments)):
             raise PlatformError("朗读文本超过系统长度限制。")
         # The engine is shared. Reselect and verify before queuing whenever the
         # language differs from the last verified selection (Japanese after
@@ -1536,13 +1563,54 @@ class AndroidPlatform:
         self._utterance_languages[utterance_id] = language
         self._current_utterance = utterance_id
         self.last_audio_status = "queued"
+        bundle_cls = self._jclass("android.os.Bundle")
+        multi_turn = len(segments) > 1 and hasattr(TTS, "QUEUE_ADD")
+        if not multi_turn:
+            spoken = segments[0] if len(segments) == 1 else " ".join(segments)
+            try:
+                result = self._tts.speak(spoken, TTS.QUEUE_FLUSH, bundle_cls(), utterance_id)
+            except Exception as exc:
+                self._on_tts_event("error", utterance_id, None)
+                raise PlatformError("系统未能开始朗读，请重新检查声音。") from exc
+            if result != TTS.SUCCESS:
+                self._on_tts_event("error", utterance_id, int(result))
+            return utterance_id, future
+        steps = self.__dict__.setdefault("_utterance_steps", {})
+        play_silence = getattr(self._tts, "playSilentUtterance", None)
+        queued_any = False
         try:
-            result = self._tts.speak(text, TTS.QUEUE_FLUSH, self._jclass("android.os.Bundle")(), utterance_id)
+            for index, segment in enumerate(segments):
+                is_last = index == len(segments) - 1
+                step_id = utterance_id if is_last else f"{utterance_id}:{index}"
+                mode = TTS.QUEUE_FLUSH if index == 0 else TTS.QUEUE_ADD
+                steps[step_id] = (utterance_id, is_last)
+                result = self._tts.speak(segment, mode, bundle_cls(), step_id)
+                if result != TTS.SUCCESS:
+                    if queued_any:
+                        try:
+                            self._tts.stop()
+                        except Exception as exc:
+                            record_error("platform_tts", "cleanup", exc)
+                    self._on_tts_event("error", step_id, int(result))
+                    return utterance_id, future
+                queued_any = True
+                if not is_last and callable(play_silence):
+                    pause_id = f"{utterance_id}:p{index}"
+                    steps[pause_id] = (utterance_id, False)
+                    try:
+                        pause_result = play_silence(TURN_PAUSE_MS, TTS.QUEUE_ADD, pause_id)
+                    except Exception:
+                        pause_result = None
+                    if pause_result != TTS.SUCCESS:
+                        steps.pop(pause_id, None)
         except Exception as exc:
+            if queued_any:
+                try:
+                    self._tts.stop()
+                except Exception as stop_exc:
+                    record_error("platform_tts", "cleanup", stop_exc)
             self._on_tts_event("error", utterance_id, None)
             raise PlatformError("系统未能开始朗读，请重新检查声音。") from exc
-        if result != TTS.SUCCESS:
-            self._on_tts_event("error", utterance_id, int(result))
         return utterance_id, future
 
     async def play(self, text):

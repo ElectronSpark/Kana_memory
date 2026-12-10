@@ -439,3 +439,104 @@ def test_desktop_api_does_not_fake_chinese_speech():
         platform.close()
         assert "关闭" in platform.chinese_voice_status()["detail"]
     asyncio.run(run())
+
+
+def test_japanese_multi_turn_dialogue_queues_turns_with_pause_and_question_prosody(speech_environment):
+    from kanamemory.answer_speech import TURN_PAUSE_MS
+    from kanamemory.platform_android import PlaybackStopped
+
+    platform, host = speech_environment
+    host.TTS.QUEUE_ADD = 1
+    events = []
+
+    def speak(self, text, mode, bundle, utterance):
+        events.append(("speak", text, mode, utterance))
+        host.queued.append((text, self.getVoice(), utterance))
+        return host.queue_result
+
+    def play_silence(self, duration_ms, mode, utterance):
+        events.append(("silence", duration_ms, mode, utterance))
+        return host.silence_result
+
+    host.silence_result = 0
+    host.TTS.speak = speak
+    host.TTS.playSilentUtterance = play_silence
+
+    async def start_dialogue(text):
+        before = len(events)
+        task = asyncio.create_task(platform.play(text))
+        for _ in range(10):
+            await asyncio.sleep(0)
+            if len(events) > before or task.done():
+                break
+        return task, events[before:]
+
+    async def run():
+        assert await platform.prepare_tts() == "ready"
+        # 1. Completed A/B dialogue queues Turn 1 (with ？ prosody) -> 320ms silence -> Turn 2.
+        task, batch = await start_dialogue("リンさん、学生ですか。 はい、学生です。")
+        assert [(row[0], row[1], row[2]) for row in batch] == [
+            ("speak", "リンさん、学生ですか？", 0),
+            ("silence", TURN_PAUSE_MS, 1),
+            ("speak", "はい、学生です。", 1),
+        ]
+        id0, id_pause, id1 = (row[3] for row in batch)
+        assert id0 != id1 and id_pause != id1
+        assert platform._current_utterance == id1
+        # Intermediate onStart / onDone must keep playback active and keep audio focus.
+        platform._progress_events.onStart(id0)
+        await asyncio.sleep(0)
+        assert platform.last_audio_status == "playing" and not task.done()
+        platform._progress_events.onDone(id0)
+        platform._progress_events.onDone(id_pause)
+        await asyncio.sleep(0)
+        assert not task.done() and platform._current_utterance == id1 and not host.abandoned
+        # Final turn onDone finishes playback and cleans up steps and focus.
+        platform._progress_events.onDone(id1)
+        await asyncio.wait_for(task, 1)
+        assert platform.last_audio_status == "completed"
+        assert not platform._utterances and not platform._utterance_steps
+        assert len(host.abandoned) == 1
+
+        # 2. Error on Turn 1 flushes remaining queue, rejects task, and ignores late callbacks.
+        task, batch = await start_dialogue("A：リンさん、学生ですか。\nB：はい、学生です。")
+        id0, id_pause, id1 = (row[3] for row in batch)
+        stops_before = host.native_stops
+        platform._progress_events.onError(id0, -1)
+        with pytest.raises(PlatformError, match="播放失败"):
+            await asyncio.wait_for(task, 1)
+        assert host.native_stops == stops_before + 1
+        assert not platform._utterances and not platform._utterance_steps
+        platform._progress_events.onDone(id_pause)
+        platform._progress_events.onDone(id1)
+        await asyncio.sleep(0)
+        assert platform.last_audio_status == "error"
+
+        # 3. External stop() mid-dialogue cleans up all step mappings cleanly.
+        task, batch = await start_dialogue("もう寝るよ。\nうん、おやすみ。")
+        id0, _id_pause, id1 = (row[3] for row in batch)
+        platform.stop()
+        with pytest.raises(PlaybackStopped):
+            await asyncio.wait_for(task, 1)
+        assert not platform._utterances and not platform._utterance_steps
+        platform._progress_events.onDone(id0)
+        platform._progress_events.onDone(id1)
+        await asyncio.sleep(0)
+        assert platform.last_audio_status == "stopped"
+
+        # 4. If an engine declines playSilentUtterance, Turn 2 is still queued and completes cleanly.
+        host.silence_result = -1
+        task, batch = await start_dialogue("大丈夫ですか。 はい、大丈夫です。")
+        speak_rows = [row for row in batch if row[0] == "speak"]
+        assert [(row[1], row[2]) for row in speak_rows] == [
+            ("大丈夫ですか？", 0),
+            ("はい、大丈夫です。", 1),
+        ]
+        platform._progress_events.onDone(speak_rows[0][3])
+        await asyncio.sleep(0)
+        assert not task.done()
+        platform._progress_events.onDone(speak_rows[1][3])
+        await asyncio.wait_for(task, 1)
+        assert not platform._utterances and not platform._utterance_steps
+
+    asyncio.run(run())

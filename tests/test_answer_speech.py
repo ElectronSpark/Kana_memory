@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from kanamemory.answer_speech import clean_utterance, pronunciation_utterance
+from kanamemory.answer_speech import clean_utterance, pronunciation_utterance, tts_speech_segments
 
 
 @pytest.mark.parametrize("label,spoken", [
@@ -71,3 +71,28 @@ def test_conversion_answer_is_not_replaced_by_the_opposite_prompt(answer, prompt
     q = dict(target_id="pronunciation:contraction_chau", answer=answer,
              text_roles={"answer": "study"})
     assert pronunciation_utterance(q, prompt) == answer
+
+
+@pytest.mark.parametrize("text,language,expected", [
+    ("リンさん、学生ですか。 はい、学生です。", "ja", ["リンさん、学生ですか？", "はい、学生です。"]),
+    ("A：リンさん、学生ですか。\nB：はい、学生です。", "ja", ["リンさん、学生ですか？", "はい、学生です。"]),
+    ("大丈夫ですか。", "ja", ["大丈夫ですか？"]),
+    ("一緒に行きませんか。", "ja", ["一緒に行きませんか？"]),
+    ("わかりましたか。", "ja", ["わかりましたか？"]),
+    ("雨でしょうか。", "ja", ["雨でしょうか？"]),
+    ("始めましょうか。", "ja", ["始めましょうか？"]),
+    ("元気でしたか。", "ja", ["元気でしたか？"]),
+    ("はい、学生です。", "ja", ["はい、学生です。"]),
+    ("ここは静か。", "ja", ["ここは静か。"]),
+    ("今日はありがとう。おやすみ。", "ja", ["今日はありがとう。おやすみ。"]),
+    ("もう寝るよ。\nうん、おやすみ。", "ja", ["もう寝るよ。", "うん、おやすみ。"]),
+    ("かな", "ja", ["かな"]),
+    ("中国", "cmn", ["中国"]),
+    ("香港", "yue", ["香港"]),
+    ("   ", "ja", []),
+])
+def test_tts_speech_segments_separates_dialogue_turns_and_polite_questions(text, language, expected):
+    assert tts_speech_segments(text, language) == expected
+    # clean_utterance stays unchanged for the single-line projection contract.
+    if text == "A：リンさん、学生ですか。\nB：はい、学生です。":
+        assert clean_utterance(text) == "リンさん、学生ですか。 はい、学生です。"

@@ -26,15 +26,19 @@ def question_receipt(store, question_id):
 
 
 def untouched_queued_draft(draft):
-    """True only when a pending queued question has never been shown, drafted, heard, or assisted."""
+    """True when a pending queued question has no started answer and no help/reveal flags.
+
+    Merely opening a retired question (``presented``) or hearing autoplayed audio (``audio_ok``)
+    without entering an answer or invoking help/reveal still allows silent receipt-backed
+    exchange on content update, so a learner who opened a retired question to file feedback is
+    not stranded on it after upgrading.
+    """
     from .learning_dependencies import has_started_answer
     return (isinstance(draft, dict)
             and not has_started_answer(draft)
-            and not draft.get("presented")
             and not draft.get("assisted")
             and not draft.get("hint_used")
-            and not draft.get("answer_revealed")
-            and not draft.get("audio_ok"))
+            and not draft.get("answer_revealed"))
 
 
 def assert_answerable(store, question_id):
@@ -160,7 +164,7 @@ class LearningReplacementStore:
     def prepare_question(self, question_id, *, now=None, diagnostic_retirement=None, withdrawn=False, retired=False):
         """withdrawn: also accept an unanswered task of a form the app no longer asks
         (learning_questions.withdrawn_task); such a task needs no blocked material to be exchanged.
-        retired: also accept an untouched, unpresented non-probe pending task whose (kind, variant)
+        retired: also accept an unstarted, unassisted non-probe pending task whose (kind, variant)
         is in retired_practice_variants (learning_questions.retired_queued_question).
         The receipt and every other check are those of an ordinary replacement."""
         from .learning_store import _utc, _latest_due
