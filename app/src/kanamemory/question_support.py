@@ -1079,6 +1079,30 @@ def render_prompt_plan(app, question, plan, *, size=20, available_width=None):
     return _emphasize_prompt_block(block, plan['prompt'], plan.get('selected_spans', ()), selected=True)
 
 
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_ANSWER_GAP = re.compile(r"（\s*）|\(\s*\)|_{2,}|＿{2,}")
+
+
+def vocab_recall_meaning_context(question, prompt=None):
+    """Split a two-line Chinese vocab_recall prompt ('<target meaning>\\n<example context>')
+    into (meaning, context) for visual hierarchy; return None for single-line prompts,
+    Japanese cloze/dialogue prompts, or non-vocab_recall questions.
+    """
+    if not isinstance(question, Mapping) or question.get("kind") != "vocab_recall":
+        return None
+    if learning_text_role(question, "prompt") != "ui":
+        return None
+    text = question.get("prompt", "") if prompt is None else prompt
+    if not isinstance(text, str) or "\n" not in text:
+        return None
+    meaning, context = (part.strip() for part in text.split("\n", 1))
+    if not meaning or not context or "\n" in context:
+        return None
+    if _ANSWER_GAP.search(meaning) or _ANSWER_GAP.search(context) or _KANA_RE.search(context):
+        return None
+    return meaning, context
+
+
 def _build_prompt_block(app, question, preferences=None, *, size=20, available_width=None, plan=None,
                         known_ids=None):
     """Native wrapping word cells: annotation above body, no hidden answer links.
@@ -1087,10 +1111,21 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
     the two text lines. Very long words retain their own wrapping cell rather
     than shrinking the user's requested type size. Works on both Toga backends.
     """
-    from .ui_components import label, col
+    from .ui_components import MUTED, label, col
 
     plan = prompt_support(question, preferences, known_ids) if plan is None else plan
     if not plan["furigana_visible"] and not plan["accent_visible"]:
+        recall_split = vocab_recall_meaning_context(question, plan["prompt"])
+        if recall_split is not None:
+            meaning, context = recall_split
+            result = col(
+                label(meaning, size=size, bold=True, text_role="ui", wrap=False, margin_bottom=4),
+                label(f"例句语境：{context}", size=max(12, size - 6), color=MUTED, text_role="ui", wrap=False),
+            )
+            result._prompt_support = plan
+            result._feedback_fragment = {"kind": "question_prompt", "question_id": question.get("id"),
+                "target_id": question.get("target_id"), "plan": deepcopy(plan), "font_size": size}
+            return result
         parts = _plain_prompt_parts(question, plan["prompt"])
         labels = [label(text, size=size, text_role=role, wrap=False) for text, role in parts]
         result = labels[0] if len(labels) == 1 else col(*labels)
@@ -1106,9 +1141,6 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
         "target_id": question.get("target_id"), "plan": deepcopy(plan), "font_size": size,
         "available_width": available_width, "font_scale": scale, "lines": deepcopy(lines)}
     return result
-
-
-_ANSWER_GAP = re.compile(r"（\s*）|\(\s*\)|_{2,}|＿{2,}")
 
 
 def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:

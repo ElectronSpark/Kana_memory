@@ -170,3 +170,34 @@ def test_the_rule_itself():
     assert rules.with_bundled_version(current, stamp) is None  # already so
     assert _core(rules.with_bundled_version(current, None))["library_version"] == "bundled"
     assert rules.default_registry(stamp) == current and rules.core_entry(stamp)["library_version"] == STAMPED
+
+
+def test_upgrading_from_unstamped_imported_core_to_stamped_bundled_switches_on_first_start(world, monkeypatch):
+    """Upgrading from an unstamped build with an older imported .kmlib active to a newer stamped
+    bundled APK switches active_registry() and pack_path() immediately on the very first cold start."""
+    from kanamemory import build_info
+
+    service = world["service"]
+    # Simulate old app (0.36.71) with NO bundled_library.json and an older imported core pack active.
+    monkeypatch.setattr(build_info, "VERSION", "0.36.71")
+    service.startup_sync()
+    pack = _core_pack(world, "20261207.1")
+    service.install(service.inspect_bytes(pack, "core-old.kmlib"))
+    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
+    content_pack.clear_cache()
+    service.startup_sync()
+    assert _core(content_pack.active_registry())["source"]["kind"] == "file"
+    assert content_pack.pack_path() != world["resources"] / "teaching_content.sqlite3"
+
+    # Now simulate app upgrade (0.36.73) carrying a newer bundled_library.json stamp (20261211.2).
+    monkeypatch.setattr(build_info, "VERSION", "0.36.73")
+    _stamp(world, version="20261211.2")
+    loaded = content_pack.active_registry()
+    assert _core(loaded)["source"]["kind"] == "bundled"
+    assert _core(loaded)["library_version"] == "20261211.2"
+    assert content_pack.pack_path() == world["resources"] / "teaching_content.sqlite3"
+    result = service.startup_sync()
+    assert result["pending_restart"] is False and not service.pending_restart()
+    assert _core(service.registry())["source"]["kind"] == "bundled"
+    assert _core(service.registry())["library_version"] == "20261211.2"
+    assert any(v["library_version"] == "20261207.1" for v in rules.library_versions(_core(service.registry())))
