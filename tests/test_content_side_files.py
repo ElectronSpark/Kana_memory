@@ -80,7 +80,7 @@ def _install(world, monkeypatch, resources, name):
 def test_bundled_only_every_side_file_is_the_bundled_copy(world, monkeypatch):
     bundled = content_pack._resources()
     for name in rules.SIDE_FILES:
-        assert content_pack.side_file_path(name) == bundled / name  # KANAMEMORY_TEACHING_PACK: the bundled copy
+        assert content_pack.side_file_path(name) == bundled / name  # KANAMEMORY_TEACHING_PACK without side files
     monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
     content_pack.clear_cache()
     for name in rules.SIDE_FILES:
@@ -90,6 +90,17 @@ def test_bundled_only_every_side_file_is_the_bundled_copy(world, monkeypatch):
     assert order_translations._database_path() == bundled / "order_translations.sqlite3"
     with pytest.raises(KeyError):
         content_pack.side_file_path("teaching_content.sqlite3")
+
+
+def test_teaching_pack_override_uses_side_files_beside_pack_even_when_bundled_resources_missing(world, monkeypatch):
+    add_side_files(world["resources"], reading="すい", review_revision="override-1")
+    missing_bundled = world["tmp"] / "empty_resources"
+    monkeypatch.setattr(content_pack, "_resources", lambda: missing_bundled)
+    content_pack.clear_cache()
+    for name in rules.SIDE_FILES:
+        assert content_pack.side_file_path(name) == world["resources"] / name
+    assert material_review.review_data()["revision"] == "override-1"
+    assert cards.quotes_for("word:demo:mizu", "focus") == {"水": [[0, 1, "すい", "course"]]}
 
 
 def test_an_installed_core_without_side_files_keeps_the_bundled_copies(world, monkeypatch):
