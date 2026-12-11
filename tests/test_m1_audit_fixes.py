@@ -187,6 +187,51 @@ def test_okurigana_noted_words_never_get_double_inline_furigana(monkeypatch):
     assert out == text
 
 
+def test_kuru_and_eru_conjugated_stems_follow_okurigana_and_suppress_explicit_reading_glosses(monkeypatch):
+    monkeypatch.setattr(rr, "question_entry", lambda q: {
+        "ids": (),
+        "fields": {"prompt": ("あり得る", [(2, 3, "う", -1)])},
+        "options": {},
+    } if q.get("target_id") == "grammar:possibility:eru_enai" else None)
+    monkeypatch.setattr(rr, "_lesson", lambda cid: (
+        {"family": "word", "title": "来る", "reading": "くる"}
+        if cid == "word:s:kuru"
+        else {}
+    ))
+    words = {
+        ("来る", "くる"): frozenset({"word:s:kuru"}),
+        ("出来る", "できる"): frozenset({"word:s:dekiru"}),
+        ("来年", "らいねん"): frozenset({"word:s:rainen"}),
+        ("教室", "きょうしつ"): frozenset({"word:s:kyoushitsu"}),
+    }
+    monkeypatch.setattr(rr, "course_words", lambda: words)
+
+    kuru_q = {"target_id": "word:s:kuru", "kind": "vocab_meaning", "ability": "understanding", "answer": "来"}
+    # Explicit Chinese reading glosses must never get redundant inline furigana or wrong 来（く）ます.
+    gloss = "不规则自动词。来る读くる，来ます读きます，来て读きて；表示朝说话者移动。"
+    assert rr.annotate_explanation(kuru_q, gloss) == gloss
+    assert rr.annotate_explanation(kuru_q, "「来ない」读作「こない」，「来い」读こい。") == "「来ない」读作「こない」，「来い」读こい。"
+
+    # Unannotated inflected forms in explanations/sentences must carry the matching conjugated stem reading.
+    assert rr.annotate_explanation(kuru_q, "教室に来ます。") == "教室（きょうしつ）に来（き）ます。"
+    assert rr.annotate_explanation(kuru_q, "「来ている」「来たばかり」「来たい」") == "「来（き）ている」「来（き）たばかり」「来（き）たい」"
+    assert rr.annotate_explanation(kuru_q, "「来ない」「来よう」「来られる」「来い！」") == "「来（こ）ない」「来（こ）よう」「来（こ）られる」「来（こ）い！」"
+    assert rr.annotate_explanation(kuru_q, "「来る」「来れば」「持って来ます」") == "「来（く）る」「来（く）れば」「持って来（き）ます」"
+    # Non-ka-hen words containing 来 keep their own readings intact.
+    assert rr.annotate_explanation(kuru_q, "来年は出来る。") == "来年（らいねん）は出来（でき）る。"
+
+    # 得る / 得ない: dictionary form may read うる, while non-る inflections must read え (never う).
+    eru_q = {"target_id": "grammar:possibility:eru_enai", "kind": "grammar_cloze", "ability": "application", "answer": "得ない"}
+    eru_gloss = "动词ます词干＋得る可读える／うる，表示事态可能；否定得ない读えない。"
+    assert rr.annotate_explanation(eru_q, eru_gloss) == eru_gloss
+    eru_register = "偏书面，不是会游泳等个人技能的通用说法；活用时如得ます通常读えます。"
+    assert rr.annotate_explanation(eru_q, eru_register) == eru_register
+    assert rr.annotate_explanation(eru_q, "「得ない」「得ます」「得て」「得た」「得れば」「得よう」") == (
+        "「得（え）ない」「得（え）ます」「得（え）て」「得（え）た」「得（え）れば」「得（え）よう」"
+    )
+    assert rr.annotate_explanation(eru_q, "「あり得る」") == "「あり得（う）る」"
+
+
 def test_stimulus_shows_listening_transcript_and_suppresses_targeted_correction(monkeypatch):
     monkeypatch.setattr(rr, "question_entry", lambda q: None)
     monkeypatch.setattr(rr, "_lesson", lambda cid: {"family": "word", "title": "安い", "reading": "やすい"})

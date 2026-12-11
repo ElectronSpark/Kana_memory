@@ -176,11 +176,46 @@ _NOTED = re.compile(r"（[ぁ-ゖァ-ヺー]+）")
 _ECHO_WS = re.compile(r"[\s\u3000]+")
 _NOTED_OKURIGANA = re.compile(r"([ぁ-ゖァ-ヺー]{1,4})（([ぁ-ゖァ-ヺー]+)）")
 _NOTED_COMPOUND = re.compile(r"([ぁ-ゖァ-ヺー]{1,3})[㐀-䶿一-鿿々][ぁ-ゖァ-ヺー]{0,3}（([ぁ-ゖァ-ヺー]+)）")
+_NOTED_EXPLICIT = re.compile(
+    r"([ぁ-ゖァ-ヺー]{0,6})[」』”]?"
+    r"(?:(?:可|通常|一般|实际|多|常)?读(?:作|成|为)?|念作?)"
+    r"[「『“]?([ぁ-ゖァ-ヺー]+(?:[／/・][ぁ-ゖァ-ヺー]+)*)"
+)
+_KURU_KI = ("ます", "まし", "ませ", "て", "た", "つつ", "ながら", "そう", "やす", "にく",
+            "はじ", "おわ", "つづ", "すぎ", "ちゃ", "ちま")
+_KURU_KO = ("ない", "なかっ", "なく", "なけれ", "ないで", "よう", "られ", "させ", "ず", "ぬ")
+_KURU_KU = ("る", "れば")
+_ERU_E = ("ない", "なかっ", "なく", "なけれ", "ないで", "ます", "まし", "ませ", "て", "た",
+          "れば", "よう", "られ", "させ", "ず", "ぬ", "つつ", "そう", "やす", "にく")
+
+
+def _contextual_stem_reading(text, first, last, kana):
+    """Adjust conjugation-dependent stem readings for irregular alternating stems (カ変 来る, 得る/得ない).
+
+    ``known_pairs`` stores one stem reading per kanji surface (e.g. 来→く from 来る, 得→う from 得る),
+    which must follow the okurigana when an inflected form appears in an explanation or sentence.
+    """
+    surface = text[first:last]
+    norm = _hiragana(kana)
+    after = _hiragana(text[last:])
+    if surface == "来" and norm in {"く", "き", "こ"}:
+        if after.startswith(_KURU_KI):
+            return "き"
+        if after.startswith(_KURU_KO) or (
+                after.startswith("い")
+                and (len(after) == 1 or after[1] in "よなねさかぞぜ" or not _KANA.match(after[1]))):
+            return "こ"
+        if after.startswith(_KURU_KU):
+            return "く"
+    elif surface == "得" and norm == "う" and after.startswith(_ERU_E):
+        return "え"
+    return kana
 
 
 def _already_noted(text, last, kana=""):
     """True when the kanji span ending at ``last`` already has an inline reading after it
-    (directly ``漢字（かな）`` or after its okurigana ``待つ（まつ）`` / ``取り消す（とりけす）``)."""
+    (directly ``漢字（かな）``, after its okurigana ``待つ（まつ）`` / ``取り消す（とりけす）``,
+    or via an explicit Chinese reading gloss ``来る读くる`` / ``得る可读える／うる``)."""
     if _NOTED.match(text, last):
         return True
     norm_kana = _hiragana(kana) if kana else ""
@@ -194,6 +229,13 @@ def _already_noted(text, last, kana=""):
         if compound:
             tail, noted = _hiragana(compound.group(1)), _hiragana(compound.group(2))
             if noted.startswith(norm_kana + tail):
+                return True
+        explicit = _NOTED_EXPLICIT.match(text, last)
+        if explicit:
+            okurigana = _hiragana(explicit.group(1))
+            alts = re.split(r"[／/・]", _hiragana(explicit.group(2)))
+            expected = norm_kana + okurigana
+            if any(alt == expected or alt.endswith(expected) for alt in alts):
                 return True
     return False
 
@@ -266,6 +308,8 @@ def _spans(text, pairs, allowed=None, *, course=True, tails=False):
         else:
             cursor = run.end()
             continue
+        found = [(first, last, _contextual_stem_reading(text, first, last, kana))
+                 for first, last, kana in found]
         spans.extend((first, last, kana) for first, last, kana in found
                      if not _already_noted(text, last, kana) and (allowed is None or allowed(first, last)))
         cursor = max(end, run.end())

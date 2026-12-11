@@ -195,6 +195,16 @@ def test_a_a_submit_for_another_question_or_off_the_question_page_does_nothing(l
 
 # --- b. what a submit records ------------------------------------------------------------------------------
 
+def _submit_calls(log):
+    cleaned = []
+    for name, args, kwargs in course_line.calls(log):
+        if name == "submit":
+            assert isinstance(kwargs.get("duration_ms"), int) and kwargs["duration_ms"] >= 0
+            kwargs = {k: v for k, v in kwargs.items() if k != "duration_ms"}
+        cleaned.append((name, args, kwargs))
+    return cleaned
+
+
 def test_b_a_right_choice_records_correct_with_the_plain_presentation(learning_app, monkeypatch):
     """submit(id, the raw choice, True, assisted=False, outcome="correct", presentation=all False), no
     early permit; the stored result says the same."""
@@ -202,8 +212,8 @@ def test_b_a_right_choice_records_correct_with_the_plain_presentation(learning_a
     q = asked(app)
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, RIGHT)
-    assert course_line.calls(log) == [("submit", (q["id"], RIGHT, True),
-                                       {"assisted": False, "outcome": "correct", "presentation": PLAIN})]
+    assert _submit_calls(log) == [("submit", (q["id"], RIGHT, True),
+                                   {"assisted": False, "outcome": "correct", "presentation": PLAIN})]
     result = app.learning_store.get_question(q["id"])["result"]
     assert (result["correct"], result["outcome"], result["presentation"]) == (True, "correct", PLAIN)
 
@@ -216,8 +226,8 @@ def test_b_a_wrong_choice_records_its_status(learning_app, monkeypatch, strict, 
     q = asked(app, strict=strict)
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, WRONG)
-    assert course_line.calls(log) == [("submit", (q["id"], WRONG, correct),
-                                       {"assisted": False, "outcome": outcome, "presentation": PLAIN})]
+    assert _submit_calls(log) == [("submit", (q["id"], WRONG, correct),
+                                   {"assisted": False, "outcome": outcome, "presentation": PLAIN})]
 
 
 def test_b_an_assisted_draft_is_recorded_assisted(learning_app, monkeypatch):
@@ -227,8 +237,8 @@ def test_b_an_assisted_draft_is_recorded_assisted(learning_app, monkeypatch):
     course_line.answer_draft(app)["assisted"] = True
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, RIGHT)
-    assert course_line.calls(log) == [("submit", (q["id"], RIGHT, True),
-                                       {"assisted": True, "outcome": "correct", "presentation": PLAIN})]
+    assert _submit_calls(log) == [("submit", (q["id"], RIGHT, True),
+                                   {"assisted": True, "outcome": "correct", "presentation": PLAIN})]
 
 
 def test_b_showing_the_answer_records_revealed_and_assisted(learning_app, monkeypatch):
@@ -237,7 +247,7 @@ def test_b_showing_the_answer_records_revealed_and_assisted(learning_app, monkey
     q = asked(app)
     log = course_line.record_store_calls(app, monkeypatch, "submit", "save_draft")
     course_line.press(app, "显示答案")
-    assert course_line.calls(log) == [
+    assert _submit_calls(log) == [
         ("save_draft", (q["id"], {"presented": True, "assisted": True}), {}),
         ("submit", (q["id"], "", False), {"assisted": True, "outcome": "revealed", "presentation": PLAIN})]
 
@@ -250,8 +260,8 @@ def test_b_a_heard_question_shown_without_its_audio_records_a_device_failure(lea
     q = heard(app)
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, "显示答案")
-    assert course_line.calls(log) == [("submit", (q["id"], "", None),
-                                       {"assisted": True, "outcome": "device_failure", "presentation": PLAIN})]
+    assert _submit_calls(log) == [("submit", (q["id"], "", None),
+                                   {"assisted": True, "outcome": "device_failure", "presentation": PLAIN})]
 
 
 def test_b_a_heard_question_after_its_audio_records_audio_used(learning_app, monkeypatch):
@@ -261,7 +271,7 @@ def test_b_a_heard_question_after_its_audio_records_audio_used(learning_app, mon
     course_line.set_audio_heard(app, True)
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, RIGHT)
-    assert course_line.calls(log) == [("submit", (q["id"], RIGHT, True), {
+    assert _submit_calls(log) == [("submit", (q["id"], RIGHT, True), {
         "assisted": False, "outcome": "correct", "presentation": {**PLAIN, "audio_used": True}})]
 
 
@@ -324,7 +334,7 @@ def test_b_a_question_handed_out_early_is_submitted_with_the_early_permit(learni
     log = course_line.record_store_calls(app, monkeypatch, "submit", answers={"submit": lambda *a, **k: None})
     app.show_learning_feedback = lambda result: None
     course_line.press(app, RIGHT)
-    assert course_line.calls(log) == [("submit", (q["id"], RIGHT, True), {
+    assert _submit_calls(log) == [("submit", (q["id"], RIGHT, True), {
         "assisted": False, "outcome": "correct", "presentation": PLAIN, "early": True})]
 
 
