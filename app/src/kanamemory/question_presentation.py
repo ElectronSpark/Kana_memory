@@ -317,7 +317,16 @@ def question_presentation(question):
         result["instruction"], result["folded_hint"] = folded
     _apply_template_hint(question, result, task)
     if presentation.form_cue is not None:
-        cue = presentation.form_cue(question, result["instruction"])
+        cue_question = question
+        if kind == "vocab_usage" and question.get("input_mode") == "text":
+            from .answer_policy.source import question_row
+            row = question_row(question)
+            extra = row.get("accepted") if isinstance(row, Mapping) else None
+            if isinstance(extra, list) and extra:
+                base = list(question.get("accepted_answers")
+                            or ([question["answer"]] if question.get("answer") else []))
+                cue_question = {**question, "accepted_answers": [*base, *extra]}
+        cue = presentation.form_cue(cue_question, result["instruction"])
         if cue:
             result["instruction"] = cue
     return _finish(result, question)

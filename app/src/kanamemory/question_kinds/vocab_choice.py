@@ -167,6 +167,57 @@ def build(item: Mapping, spec, env, variant: int) -> dict:
     return _BUILDERS[spec.kind](item, env.legacy_word_base(item), env)
 
 
+_USAGE_GAP_CUES = frozenset({"穴埋め", "かなで穴埋め"})
+_USAGE_POLITE_ENDINGS = ("ませんでした", "ません", "ました", "ます")
+_USAGE_FIXED_POLITE = (
+    "ございます", "いただきます", "しつれいします", "失礼します",
+    "おねがいします", "お願いします", "ちがいます", "違います",
+    "いってきます", "行ってきます", "おかえりなさい", "おやすみなさい",
+)
+_USAGE_FORM_HINTS = (
+    "礼貌", "ます", "ました", "ません", "敬体", "丁寧", "词典形", "基本形",
+    "普通体", "简体", "た形", "て形", "ない形", "过去", "否定", "可能形",
+    "尊敬语", "谦让语", "客气", "郑重",
+)
+
+
+def vocab_usage_form_cue(question, instruction):
+    """KindPresentation.form_cue: polite verb form category when a typed vocab_usage gap
+    accepts only polite forms and the authored task does not already specify a form cue.
+    Only the form category is shown, never answer text.
+    """
+    if (not isinstance(question, Mapping) or instruction not in _USAGE_GAP_CUES
+            or question.get("input_mode") != "text"):
+        return None
+    task = question.get("task")
+    if isinstance(task, str) and any(token in task for token in _USAGE_FORM_HINTS):
+        return None
+    target_id = question.get("target_id")
+    if isinstance(target_id, str):
+        parts = target_id.split(":")
+        if len(parts) >= 4 and parts[0] == "word" and parts[3].endswith(_USAGE_POLITE_ENDINGS):
+            return None
+    reading = question.get("reading")
+    if isinstance(reading, str) and reading.endswith(_USAGE_POLITE_ENDINGS):
+        return None
+    raw_accepted = question.get("accepted_answers")
+    candidates = raw_accepted if isinstance(raw_accepted, (list, tuple)) and raw_accepted else [question.get("answer")]
+    forms = [str(item).strip().removesuffix("。") for item in candidates if isinstance(item, str) and item.strip()]
+    if not forms or not all(form.endswith(_USAGE_POLITE_ENDINGS) for form in forms):
+        return None
+    if any(form.endswith(_USAGE_FIXED_POLITE) for form in forms):
+        return None
+    if all(form.endswith("ませんでした") for form in forms):
+        category = "礼貌过去否定"
+    elif all(form.endswith("ません") for form in forms):
+        category = "礼貌否定"
+    elif all(form.endswith("ました") for form in forms):
+        category = "礼貌过去"
+    else:
+        category = "礼貌形"
+    return f"{instruction} · {category}"
+
+
 PRESENTATIONS = {
     MEANING_KIND: KindPresentation(
         quoted_tasks=(r"句中「(?P<word>[^「」\n]+)」对应本课的哪个意思？",
@@ -186,7 +237,7 @@ PRESENTATIONS = {
     # focused reading prompts in usage tasks carry target_spans and collapse to 読み.
     USAGE_KIND: KindPresentation(
         focused_tasks=(("用假名写出标记词的读音。", READING), ("用平假名写出标记词的读法。", READING)),
-        folds_translation=True),
+        folds_translation=True, form_cue=vocab_usage_form_cue),
     READING_COMPREHENSION_KIND: KindPresentation(plain_tasks=(("选出整句的意思。", "文の意味"),)),
     LISTENING_COMPREHENSION_KIND: KindPresentation(plain_tasks=((_PLAY_THEN_CHOOSE, MEANING),)),
 }

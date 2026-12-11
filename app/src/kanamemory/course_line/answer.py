@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import math
+import time
 
 from ..answer_result_ui import answer_text, asked_text, known_wrong_note, shown_answer, shown_explanation
 from ..learning_questions import correction_partial_refusal, grade_learning_answer
@@ -44,13 +46,15 @@ class CourseAnswering:
     for the probe-first reduced result check.
     """
 
-    def __init__(self, learning_store, store, *, fair_new, early_submit, record_error, enabled_kinds=None):
+    def __init__(self, learning_store, store, *, fair_new, early_submit, record_error, enabled_kinds=None,
+                 monotonic_fn=None):
         self.learning_store = learning_store
         self.store = store
         self._fair_new = fair_new
         self._early_submit = early_submit
         self.record_error = record_error
         self._enabled_kinds = enabled_kinds
+        self._monotonic = monotonic_fn or time.monotonic
 
     # --- opening a question -------------------------------------------------------------------------------
 
@@ -75,7 +79,7 @@ class CourseAnswering:
             return OpenAnswered(result)
         state = session.state
         return OpenAsk(replace(session, audio_ok=bool(state.get("audio_ok")), answer=state.get("answer", ""),
-                               parts=list(state.get("parts", []))))
+                               parts=list(state.get("parts", [])), started_at=self._monotonic()))
 
     # --- what the question page reads -------------------------------------------------------------------------
 
@@ -201,6 +205,14 @@ class CourseAnswering:
             outcome = "device_failure"
         return Graded(result, outcome)
 
+    def _elapsed_ms(self, session: AnswerSession) -> int:
+        if session.started_at is None:
+            return 0
+        elapsed = self._monotonic() - session.started_at
+        if not math.isfinite(elapsed) or elapsed < 0:
+            return 0
+        return int(elapsed * 1000)
+
     def record(self, session: AnswerSession, answer, graded: Graded):
         """Record the judged answer as the question's first answer, with what the learner was shown while
         answering: the plan of the prompt the page drew (the plain plan when the remembered prompt belongs to
@@ -211,6 +223,7 @@ class CourseAnswering:
         plan = prompt_support(question, self.prompt_preferences(), known if shown is question else None)
         presentation = {"prompt_furigana_visible": plan["furigana_visible"],
                         "prompt_accent_visible": plan["accent_visible"], "audio_used": session.audio_ok}
+        duration_ms = self._elapsed_ms(session)
         if is_day0_question(question):
             from ..domain import utc_now
             now = utc_now()
@@ -219,7 +232,7 @@ class CourseAnswering:
                 "correct": None if graded.outcome in {"unresolved", "device_failure"} else graded.result["status"] == "correct",
                 "assisted": bool(session.state.get("assisted")),
                 "outcome": graded.outcome,
-                "duration_ms": None,
+                "duration_ms": duration_ms,
                 "submitted_at_utc": now.isoformat(),
                 "presentation": presentation,
                 "day0_practice": True,
@@ -244,7 +257,7 @@ class CourseAnswering:
                 question["id"], str(answer),
                 None if graded.outcome in {"unresolved", "device_failure"} else graded.result["status"] == "correct",
                 assisted=bool(session.state.get("assisted")), outcome=graded.outcome,
-                presentation=presentation,
+                duration_ms=duration_ms, presentation=presentation,
                 **self._early_submit(question["id"]))
         except Exception as exc:
             from ..draft_debounce import is_database_locked

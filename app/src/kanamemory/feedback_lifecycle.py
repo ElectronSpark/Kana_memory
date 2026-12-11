@@ -72,9 +72,11 @@ class FeedbackLifecycleMixin:
         from . import ink_runtime as _ink_rt
         extra = {name: getattr(self, name) for name in REPORT_BINDINGS.get(self.page, ()) if hasattr(self, name)}
         extra["_active_stroke"] = _ink_rt.active_stroke(self)
+        from .course_answer_runtime import answer_session
         from .kana_practice_runtime import kana_evidence
         frame = {"page": previous, "stack": list(self.back_stack.pages), "bindings": extra,
-                 "entered": time.monotonic(), "question_started": kana_evidence(self).question_started}
+                 "entered": time.monotonic(), "question_started": kana_evidence(self).question_started,
+                 "course_question_started": answer_session(self).started_at}
         self._feedback_return_stack.append(frame)
         self._audio_serial += 1
         _ink_rt.bump_revision(self)
@@ -135,10 +137,15 @@ class FeedbackLifecycleMixin:
             controls = _feedback_rt.manager_controls(self)
             for key, value in draft.items():
                 controls[key].value = value
+        away = time.monotonic() - frame["entered"]
         started = frame["question_started"]
         if started is not None:
             from .kana_practice_runtime import restore_question_started
-            restore_question_started(self, started + time.monotonic() - frame["entered"])
+            restore_question_started(self, started + away)
+        course_started = frame.get("course_question_started")
+        if course_started is not None:
+            from .course_answer_runtime import assign as assign_course_answer
+            assign_course_answer(self, started_at=course_started + away)
 
     def return_from_feedback_detail(self):
         state = dict(_feedback_rt.manager_state(self) or {})

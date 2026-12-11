@@ -275,3 +275,19 @@ def test_an_answered_listening_task_is_recognised_by_its_audio_text(no_word_pool
     assert select_practice_plan(item, "listening", [HEARD], state, [])["variant"] == 0
     assert select_practice_plan(item, "listening", [HEARD], state, [answered(0)])["variant"] == 1
     assert select_practice_plan(item, "listening", [HEARD], state, [answered(1)])["variant"] == 0
+
+
+def test_support_rotates_to_fresh_lower_stage_before_repeating_recent_cued_task():
+    item = lesson()
+    # First retrieval lapse picks the sole cued (stage=1) task.
+    first_lapse = [observed(item, "grammar_transform", 1, correct=False)]
+    assert choose(item, first_lapse) == {"kind": "grammar_transform", "variant": 0, "input_mode": "text"}
+    # After passing that cued task and lapsing again on retrieval, do not immediately repeat the
+    # same recent cued task while fresh recognition (stage=0) support tasks remain available.
+    second_lapse = [
+        observed(item, "grammar_transform", 1, correct=False),
+        observed(item, "grammar_transform", 0, correct=True),
+        observed(item, "grammar_transform", 1, correct=False),
+    ]
+    plan = choose(item, second_lapse)
+    assert plan["kind"] == "grammar_cloze" and plan["input_mode"] == "choice"

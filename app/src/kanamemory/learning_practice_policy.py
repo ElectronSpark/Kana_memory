@@ -596,9 +596,11 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         stage_gap = abs(candidate["stage"] - desired)
         recent = candidate["fingerprint"] in recent_fingerprints
         family_count = min(4, families[candidate["family"]])
-        # A just-failed unfamiliar task first gets a usable support level.
+        # A just-failed unfamiliar task first stays at or below the desired support
+        # level, preferring fresh stimuli before repeating a single recent cued task.
         # Otherwise prefer a fresh task before repeating the same stimulus.
-        first = (stage_gap, recent) if support else (recent, 0 if coverage else stage_gap)
+        needs_higher = candidate["stage"] > desired
+        first = (needs_higher, recent, stage_gap) if support else (False, recent, 0 if coverage else stage_gap)
         return (*first, family_count if coverage else 0,
                 candidate["context"] in recent_contexts,
                 -int(targeted and candidate["family"] in errors),

@@ -332,8 +332,25 @@ def test_the_replaced_question_and_the_lesson_of_the_question(stores):
 def test_a_session_starts_empty_and_its_fields_that_pages_set_are_none_until_then():
     assert [(field.name, getattr(AnswerSession(), field.name)) for field in fields(AnswerSession)] == [
         ("question", None), ("state", None), ("answer", ""), ("parts", None), ("used", None), ("audio_ok", None),
-        ("prompt_known", (None, None)), ("feedback_view", (None, {}))]
+        ("prompt_known", (None, None)), ("feedback_view", (None, {})), ("started_at", None)]
     assert AnswerSession() != AnswerSession()      # compared by identity: a page holds ITS session
+
+
+def test_course_answering_records_elapsed_duration_ms(stores):
+    store, learning = stores
+    _, _, session, _ = opened(stores)
+    current = {"question": session.question, "draft": {}}
+    ticks = iter([10.0, 14.25])
+    service = CourseAnswering(learning, store, fair_new=lambda: False, early_submit=lambda qid: {},
+                              record_error=lambda *a: None, monotonic_fn=lambda: next(ticks))
+    ask = service.settle_open(service.begin(AnswerSession(), current), current)
+    assert ask.session.started_at == 10.0
+    graded = service.grade(ask.session, RIGHT, revealed=False)
+    calls = record(learning, "submit")
+    recorded = service.record(ask.session, RIGHT, graded)
+    assert isinstance(recorded, Recorded)
+    assert calls and calls[-1][2]["duration_ms"] == 4250
+    assert recorded.result["duration_ms"] == 4250
 
 
 def test_assigning_a_field_gives_the_app_a_new_session_and_leaves_the_old_one_alone():
@@ -490,9 +507,13 @@ def test_the_record_of_an_answer(stores, monkeypatch, outcome, status, correct):
     writes = record(stores[1], *WRITES)
     recorded = service.record(session, RIGHT, Graded({"status": status}, outcome))
     assert isinstance(recorded, Recorded) and recorded.result["outcome"] == outcome
-    assert writes == [("submit", ("q1", RIGHT, correct), {
+    assert len(writes) == 1 and writes[0][0] == "submit" and writes[0][1] == ("q1", RIGHT, correct)
+    kwargs = dict(writes[0][2])
+    duration_ms = kwargs.pop("duration_ms")
+    assert type(duration_ms) is int and duration_ms >= 0
+    assert kwargs == {
         "assisted": outcome == "revealed", "outcome": outcome,
-        "presentation": {"prompt_furigana_visible": True, "prompt_accent_visible": False, "audio_used": False}})]
+        "presentation": {"prompt_furigana_visible": True, "prompt_accent_visible": False, "audio_used": False}}
     assert plans == [(session.question, service.prompt_preferences(), None)]
 
 

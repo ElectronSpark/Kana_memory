@@ -30,6 +30,7 @@ class AnswerSession:
     audio_ok: bool | None = None      # the question's audio has played successfully
     prompt_known: tuple = (None, None)                                # (the question whose prompt the page drew, the known ids it was drawn with or None)
     feedback_view: tuple = field(default_factory=lambda: (None, {}))  # (question id, the result as its page showed it)
+    started_at: float | None = None   # monotonic timestamp when the question page opened for answering
 
 
 # --- opening a question (CourseAnswering.settle_open) -------------------------------------------------------
