@@ -4,6 +4,23 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from ..kanji_profiles import (
+    CATEGORY_ALL,
+    COMPARISON_CATEGORIES,
+    COMPARISON_CATEGORY_LABELS,
+    SCOPE_ALL,
+    SCOPE_COURSE,
+    SCOPE_HISTORICAL,
+    comparison_category_label,
+    get_kanji_profile,
+    kanji_catalog_caption,
+    kanji_profiles_metadata,
+    list_kanji_profiles,
+    mainland_simplified_line,
+    simplification_detail_line,
+    traditional_form_line,
+    word_form_variants,
+)
 from ..practice_preferences import PRACTICE_KINDS
 from ..presentation import CATEGORY_LABELS
 from .model import (
@@ -15,12 +32,17 @@ from .model import (
     CardSpellingRowModel,
     ChineseVoiceEntry,
     KanaBrowseModel,
+    KanjiCatalogEntryModel,
+    KanjiCatalogPageModel,
+    KanjiDetailPageModel,
+    KanjiDetailWordLinkModel,
     ModelControlsModel,
     NoticesPageModel,
     ProgressEventModel,
     ProgressPageModel,
     SettingsPageModel,
     WordsBrowseModel,
+    WordScriptSupplementModel,
 )
 
 CARD_STATES: dict[str, str] = {
@@ -283,4 +305,240 @@ def build_notices_page_model(text: str, page: int) -> NoticesPageModel:
         body=text[clamped * 5000 : (clamped + 1) * 5000],
         has_prev=bool(clamped),
         has_next=clamped + 1 < pages,
+    )
+
+
+KANJI_PAGE_SIZE = 20
+
+
+def build_word_script_supplement_model(written_form: str | None) -> WordScriptSupplementModel | None:
+    """Build the dual-script replacement supplement model for a Japanese word containing kanji."""
+    variants = word_form_variants(written_form)
+    if variants is None:
+        return None
+    simp_line = (
+        f"{variants.zh_cn_simplified_form}（与日语原形相同）"
+        if variants.simplified_same_as_ja
+        else variants.zh_cn_simplified_form
+    )
+    trad_line = (
+        f"{variants.zh_traditional_form}（与日语原形相同）"
+        if variants.traditional_same_as_ja
+        else variants.zh_traditional_form
+    )
+    exp_simp = (
+        f"叠字展开：{variants.iteration_expanded_simplified}"
+        if variants.iteration_expanded_simplified
+        else None
+    )
+    exp_trad = (
+        f"叠字展开：{variants.iteration_expanded_traditional}"
+        if variants.iteration_expanded_traditional
+        else None
+    )
+    note_line = f"说明：{variants.note_zh}" if variants.note_zh else None
+    return WordScriptSupplementModel(
+        form=variants.form,
+        simplified_line=simp_line,
+        traditional_line=trad_line,
+        expanded_simplified_line=exp_simp,
+        expanded_traditional_line=exp_trad,
+        note_line=note_line,
+        disclaimer=variants.disclaimer,
+        kanji_characters=variants.kanji_list,
+    )
+
+
+def build_kanji_catalog_model(
+    *,
+    scope: str = SCOPE_COURSE,
+    category: str = CATEGORY_ALL,
+    query: str = "",
+    offset: int = 0,
+    historical_chars: Sequence[str] = (),
+    page_size: int = KANJI_PAGE_SIZE,
+) -> KanjiCatalogPageModel:
+    meta = kanji_profiles_metadata()
+    hist_count = len(dict.fromkeys(ch for ch in historical_chars if isinstance(ch, str) and ch))
+    scope_choices: list[tuple[str, str]] = [
+        (SCOPE_COURSE, f"学习包汉字 ({meta['course_characters']})"),
+        (SCOPE_ALL, f"全部词典 ({meta['total_characters']})"),
+    ]
+    if hist_count:
+        scope_choices.append((SCOPE_HISTORICAL, f"历史字音 ({hist_count})"))
+
+    valid_scopes = {key for key, _ in scope_choices}
+    active_scope = scope if scope in valid_scopes else SCOPE_COURSE
+
+    matched, counts = list_kanji_profiles(
+        scope=active_scope,
+        category=category,
+        query=query,
+        historical_chars=historical_chars,
+    )
+    total = len(matched)
+    safe_size = max(1, int(page_size))
+    clamped_offset = max(0, min(int(offset), max(0, total - 1)))
+    if clamped_offset % safe_size:
+        clamped_offset = (clamped_offset // safe_size) * safe_size
+    page_items = matched[clamped_offset : clamped_offset + safe_size]
+
+    category_choices: list[str] = []
+    label_to_key: list[tuple[str, str]] = []
+    selected_label = ""
+    for key, label in COMPARISON_CATEGORIES:
+        item_label = f"{label} ({counts.get(key, 0)})"
+        category_choices.append(item_label)
+        label_to_key.append((item_label, key))
+        if key == category:
+            selected_label = item_label
+    if not selected_label and category_choices:
+        selected_label = category_choices[0]
+
+    if total == 0:
+        count_line = "共 0 字"
+    else:
+        start_num = clamped_offset + 1
+        end_num = min(total, clamped_offset + len(page_items))
+        count_line = f"共 {total} 字 · 显示第 {start_num}–{end_num} 字"
+
+    entries = tuple(
+        KanjiCatalogEntryModel(
+            character=str(p.get("character") or ""),
+            caption=kanji_catalog_caption(p),
+        )
+        for p in page_items
+        if p.get("character")
+    )
+    return KanjiCatalogPageModel(
+        scope=active_scope,
+        scope_choices=tuple(scope_choices),
+        category=category if category in COMPARISON_CATEGORY_LABELS else CATEGORY_ALL,
+        category_choices=tuple(category_choices),
+        category_label_to_key=tuple(label_to_key),
+        selected_category_label=selected_label,
+        query=(query or "").strip(),
+        count_line=count_line,
+        offset=clamped_offset,
+        entries=entries,
+        has_previous=clamped_offset > 0,
+        has_next=clamped_offset + safe_size < total,
+        previous_offset=max(0, clamped_offset - safe_size),
+        next_offset=clamped_offset + safe_size,
+        matched_characters=tuple(str(p.get("character") or "") for p in matched if p.get("character")),
+    )
+
+
+def build_kanji_detail_model(
+    character: str,
+    *,
+    position_line: str | None = None,
+    previous_character: str | None = None,
+    next_character: str | None = None,
+) -> KanjiDetailPageModel:
+    profile = get_kanji_profile(character)
+    codepoint = f"U+{ord(character):04X}" if len(character) == 1 else ""
+    if profile is None:
+        return KanjiDetailPageModel(
+            character=character,
+            codepoint=codepoint,
+            has_profile=False,
+            scope_badge="",
+            category_badge="",
+            simplification_status_line="",
+            mainland_simplified_line="",
+            traditional_form_line="",
+            orthography_note=None,
+            false_friend_warning=None,
+            on_readings_line=None,
+            kun_readings_line=None,
+            mandarin_pinyin_line=None,
+            meanings_line=None,
+            attributes_line=None,
+            course_words=(),
+            lexicon_words=(),
+            lexicon_word_count=0,
+            position_line=position_line,
+            previous_character=previous_character,
+            next_character=next_character,
+        )
+
+    scope_badge = "学习包核心汉字" if profile.get("in_course_pack") else "词典收录汉字"
+    category_badge = comparison_category_label(profile.get("comparison_category"))
+
+    on_vals = [str(x) for x in (profile.get("on_readings") or ()) if x]
+    kun_vals = [str(x) for x in (profile.get("kun_readings") or ()) if x]
+    py_vals = [str(x) for x in (profile.get("mandarin_pinyin") or ()) if x]
+    zh_vals = [str(x) for x in (profile.get("meanings_zh") or ()) if x]
+    en_vals = [str(x) for x in (profile.get("meanings_en") or ()) if x]
+
+    attrs: list[str] = []
+    if profile.get("joyo"):
+        attrs.append("常用汉字")
+    elif profile.get("jinmeiyo"):
+        attrs.append("人名用汉字")
+    grade = profile.get("grade")
+    if isinstance(grade, int) and 1 <= grade <= 6:
+        attrs.append(f"小学{grade}年级")
+    elif isinstance(grade, int) and grade > 6:
+        attrs.append("中学常用")
+    jlpt = profile.get("jlpt")
+    if isinstance(jlpt, int) and jlpt > 0:
+        attrs.append(f"JLPT 旧{jlpt}级" if jlpt <= 4 else f"JLPT N{jlpt}")
+    strokes = profile.get("strokes")
+    if isinstance(strokes, int) and strokes > 0:
+        attrs.append(f"{strokes}画")
+
+    meanings_line: str | None = None
+    if zh_vals:
+        meanings_line = "字义：" + "；".join(zh_vals)
+    elif en_vals:
+        meanings_line = "英文释义：" + "; ".join(en_vals[:5])
+
+    course_links: list[KanjiDetailWordLinkModel] = []
+    for entry in profile.get("course_words") or ():
+        if not isinstance(entry, Mapping) or not entry.get("id"):
+            continue
+        form = str(entry.get("form") or "")
+        reading = str(entry.get("reading") or "")
+        meaning = str(entry.get("meaning") or "")
+        head = f"{form}（{reading}）" if reading and reading != form else form
+        caption = f"{head} · {meaning}" if meaning else head
+        course_links.append(KanjiDetailWordLinkModel(target_id=str(entry["id"]), caption=caption, kind="course"))
+
+    lex_links: list[KanjiDetailWordLinkModel] = []
+    for entry in (profile.get("lexicon_words") or ())[:12]:
+        if not isinstance(entry, Mapping) or not entry.get("id"):
+            continue
+        form = str(entry.get("form") or "")
+        reading = str(entry.get("reading") or "")
+        gloss = str(entry.get("gloss") or "")
+        head = f"{form}（{reading}）" if reading and reading != form else form
+        caption = f"{head} · {gloss}" if gloss else head
+        lex_links.append(KanjiDetailWordLinkModel(target_id=str(entry["id"]), caption=caption, kind="lexicon"))
+
+    ortho_note = profile.get("orthography_note_zh")
+    warning = profile.get("false_friend_warning_zh")
+    return KanjiDetailPageModel(
+        character=character,
+        codepoint=str(profile.get("codepoint") or codepoint),
+        has_profile=True,
+        scope_badge=scope_badge,
+        category_badge=category_badge,
+        simplification_status_line=simplification_detail_line(profile),
+        mainland_simplified_line=mainland_simplified_line(profile),
+        traditional_form_line=traditional_form_line(profile),
+        orthography_note=str(ortho_note) if isinstance(ortho_note, str) and ortho_note.strip() else None,
+        false_friend_warning=str(warning) if isinstance(warning, str) and warning.strip() else None,
+        on_readings_line=("音读：" + "、".join(on_vals)) if on_vals else None,
+        kun_readings_line=("训读：" + "、".join(kun_vals)) if kun_vals else None,
+        mandarin_pinyin_line=("普通话拼音：" + "、".join(py_vals)) if py_vals else None,
+        meanings_line=meanings_line,
+        attributes_line=(" · ".join(attrs)) if attrs else None,
+        course_words=tuple(course_links),
+        lexicon_words=tuple(lex_links),
+        lexicon_word_count=int(profile.get("lexicon_word_count") or len(lex_links)),
+        position_line=position_line,
+        previous_character=previous_character,
+        next_character=next_character,
     )

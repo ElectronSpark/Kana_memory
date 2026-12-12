@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..app_views.display import CARD_STATES, WORD_COLLECTION_MAP
+from ..app_views.display import CARD_STATES, WORD_COLLECTION_MAP, build_kanji_detail_model
 from ..app_views.service import BrowseService, CardsViewService, PitchSettingsService, ProgressResetService
 from ..audio_overview import kana_audio_choices
 from ..browse_bank.model import ALL_FAMILIES, ALL_KINDS
@@ -21,6 +21,19 @@ from ..detail_content import dialect_entry, sense_entries
 from ..detail_enrichment import history_entries, japanese_entries, reference_entries, source_cards
 from ..enrichment_presentation import external_word_blocks, historical_blocks, word_enrichment_blocks
 from ..kana_audio import kana_audio_plan
+from ..kanji_profiles import (
+    CATEGORY_ALL,
+    COMPARISON_CATEGORIES,
+    SCOPE_ALL,
+    SCOPE_COURSE,
+    SCOPE_HISTORICAL,
+    get_kanji_profile,
+    has_kanji_profiles,
+    kanji_catalog_caption,
+    kanji_profiles_metadata,
+    list_kanji_profiles,
+    word_form_variants,
+)
 from ..learning.service import LearningViewService
 from ..learning_content import get_learning_item, learning_items
 from ..practice_round import restart as restart_main_round
@@ -38,6 +51,7 @@ class _BrowseState:
     library_ids: list[str] = field(default_factory=list)
     kana_ids: list[str] = field(default_factory=list)
     word_ids: list[str] = field(default_factory=list)
+    kanji_ids: list[str] = field(default_factory=list)
     bank_lesson_ids: list[str] = field(default_factory=list)
     bank_item_entries: tuple[dict[str, Any], ...] = ()
     bank_item_cid: str = ""
@@ -155,6 +169,11 @@ def register_browse_handlers(shell: WebShellController) -> None:
             font_scale=runtime.platform.capabilities.font_scale,
         )
         swipe = _swipe_meta(state.library_ids, cid, "browse.learning_detail")
+        kanji_variants = (
+            word_form_variants(str(item.get("title") or ""))
+            if item.get("family") == "word"
+            else None
+        )
         shell.navigate(
             runtime,
             "learning_detail",
@@ -164,6 +183,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
                 "enrolled": enrolled,
                 "dependency_status": to_jsonable(dep_status),
                 "diagram": diagram,
+                "kanji_supplement": kanji_variants.to_dict() if kanji_variants is not None else None,
             },
             view_key=("learning_detail", cid),
             replace=in_place,
@@ -348,6 +368,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
         enrichment = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in word_enrichment_blocks(data)]
         external = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in external_word_blocks(data)]
         examples = runtime.repo.examples_for_word(word_id)[:10] if hasattr(runtime.repo, "examples_for_word") else []
+        kanji_variants = word_form_variants(str(word.get("form") or ""))
         swipe = _swipe_meta(state.word_ids, word_id, "browse.word_detail")
         shell.navigate(
             runtime,
@@ -360,6 +381,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
                 "enrichment": enrichment,
                 "external": external,
                 "examples": to_jsonable(examples),
+                "kanji_supplement": kanji_variants.to_dict() if kanji_variants is not None else None,
             },
             view_key=("word_detail", word_id),
             replace=in_place,
@@ -396,6 +418,99 @@ def register_browse_handlers(shell: WebShellController) -> None:
             str(src.get("title") or "资料来源"),
             {"source": to_jsonable(src)},
             view_key=("source", sid),
+        )
+
+    # --- Kanji Catalog & Detail ---
+
+    def show_character_catalog(runtime: WebRuntime, params: dict[str, Any] | None = None) -> None:
+        opts = params if isinstance(params, dict) else {}
+        scope = str(opts.get("scope") or (SCOPE_COURSE if has_kanji_profiles() else SCOPE_HISTORICAL))
+        category = str(opts.get("category") or CATEGORY_ALL)
+        query = str(opts.get("query") or "")
+        offset = max(0, int(opts.get("offset") or 0))
+        limit = max(1, min(100, int(opts.get("limit") or 30)))
+        hist_fn = getattr(runtime.repo, "historical_characters", None)
+        historical = tuple(hist_fn()) if callable(hist_fn) else ()
+        matched, counts = list_kanji_profiles(
+            scope=scope,
+            category=category,
+            query=query,
+            historical_chars=historical,
+        )
+        state.kanji_ids = [str(p.get("character") or "") for p in matched if p.get("character")]
+        page_items = matched[offset : offset + limit]
+        meta = kanji_profiles_metadata()
+        scopes = [
+            {"key": SCOPE_COURSE, "label": "当前学习包汉字", "count": meta["course_characters"]},
+            {"key": SCOPE_ALL, "label": "全部词典汉字", "count": meta["total_characters"]},
+            {"key": SCOPE_HISTORICAL, "label": "历史字音汉字", "count": len(historical)},
+        ]
+        categories = [
+            {"key": key, "label": label, "count": counts.get(key, 0)}
+            for key, label in COMPARISON_CATEGORIES
+        ]
+        shell.navigate(
+            runtime,
+            "character_catalog",
+            "汉字详解目录" if has_kanji_profiles() else "历史字音目录",
+            {
+                "scope": scope,
+                "scopes": scopes,
+                "category": category,
+                "categories": categories,
+                "query": query,
+                "offset": offset,
+                "total": len(matched),
+                "has_previous": offset > 0,
+                "has_next": offset + len(page_items) < len(matched),
+                "items": [
+                    {
+                        "character": str(p.get("character") or ""),
+                        "caption": kanji_catalog_caption(p),
+                        "profile": to_jsonable(p),
+                    }
+                    for p in page_items
+                ],
+            },
+            view_key=("character_catalog", f"{scope}:{category}:{query}:{offset}"),
+            replace=bool(opts.get("in_place", False)),
+        )
+
+    def show_character_readings(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        character = str(params.get("character") or params.get("id") or "").strip()
+        if not character:
+            shell.toast("未指定汉字。")
+            return
+        in_place = bool(params.get("in_place", False))
+        profile = get_kanji_profile(character)
+        detail_model = build_kanji_detail_model(character)
+        dialects = [to_jsonable(dialect_entry(d)) for d in runtime.repo.dialects_for_hanzi(character)]
+        historical = to_jsonable(runtime.repo.historical_for_hanzi(character))
+        variants_raw = runtime.repo.variants_for_hanzi(character)
+        related: set[str] = set()
+        source_ids: list[str] = []
+        for rel in variants_raw:
+            related.update([rel["character"], rel["related_character"]])
+            source_ids.extend(rel.get("source_ids", ()))
+        related.discard(character)
+        sources = [runtime.source_map[sid] for sid in dict.fromkeys(source_ids) if sid in runtime.source_map]
+        swipe = _swipe_meta(state.kanji_ids, character, "browse.character_readings")
+        shell.navigate(
+            runtime,
+            "character_readings",
+            f"汉字详情 · {character}" if profile is not None else f"汉字读音参照 · {character}",
+            {
+                "character": character,
+                "profile": to_jsonable(profile),
+                "detail": to_jsonable(detail_model),
+                "dialects": dialects,
+                "historical": historical,
+                "related_characters": sorted(related),
+                "sources": to_jsonable(sources),
+            },
+            view_key=("character_readings", character),
+            replace=in_place,
+            swipe=swipe,
         )
 
     # --- Strictly Read-Only Question Bank Browser (zero DB writes!) ---
@@ -654,6 +769,8 @@ def register_browse_handlers(shell: WebShellController) -> None:
     shell.register_action("browse.words", show_words_list)
     shell.register_action("browse.word_detail", show_word_detail)
     shell.register_action("browse.word_references", show_word_references)
+    shell.register_action("browse.character_catalog", show_character_catalog)
+    shell.register_action("browse.character_readings", show_character_readings)
     shell.register_action("browse.source", show_source)
     shell.register_action("bank.open", show_bank_lessons)
     shell.register_action("bank.open_item", show_bank_item)

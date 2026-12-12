@@ -26,6 +26,7 @@ def _patch_fake_ui(monkeypatch):
 def test_app_views_ui_modules_obey_c4_contract():
     assert_page_module_holds_no_app_store_or_service(ROOT / "browse_pages.py")
     assert_page_module_holds_no_app_store_or_service(ROOT / "cards_pages.py")
+    assert_page_module_holds_no_app_store_or_service(ROOT / "kanji_pages.py")
     assert_page_module_holds_no_app_store_or_service(ROOT / "settings_pages.py")
 
 

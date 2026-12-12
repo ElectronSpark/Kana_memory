@@ -1325,11 +1325,14 @@ app/src/kanamemory/app_views/service.py
 app/src/kanamemory/app_views/ui/__init__.py
 app/src/kanamemory/app_views/ui/browse_pages.py
 app/src/kanamemory/app_views/ui/cards_pages.py
+app/src/kanamemory/app_views/ui/kanji_pages.py
 app/src/kanamemory/app_views/ui/settings_pages.py
 app/src/kanamemory/app_views_runtime.py
+app/src/kanamemory/kanji_profiles.py
 tests/support/app_views_support.py
 tests/test_app_views_service.py
 tests/test_app_views_pages.py
+tests/test_kanji_profiles.py
 app/src/kanamemory/kana_practice/ui/ink_pages.py
 app/src/kanamemory/ink_runtime.py
 tests/support/ink_support.py

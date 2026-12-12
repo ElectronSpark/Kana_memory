@@ -65,6 +65,7 @@ def build_words_page(
     on_toggle_help: Callable[..., Any],
     on_prev: Callable[..., Any],
     on_next: Callable[..., Any],
+    on_open_kanji_catalog: Callable[..., Any] | None = None,
 ) -> WordsPageHandles:
     word_query = u.toga.TextInput(placeholder="汉字、假名、罗马音或释义", style=u.Pack(flex=1, margin_right=6))
     word_collection = u.selection(
@@ -92,6 +93,7 @@ def build_words_page(
     )
     children = (
         u.button("单词拼写", on_open_word_drill, primary=True),
+        *([u.button("汉字详解目录", on_open_kanji_catalog, compact=True)] if on_open_kanji_catalog is not None else []),
         u.row(word_query, u.button("搜索", on_search, width=68)),
         word_collection,
         u.button("搜索与资料说明", on_toggle_help),

@@ -1426,9 +1426,21 @@
       "__future__",
       "collections.abc",
       "typing",
+      "..kanji_profiles",
       "..practice_preferences",
       "..presentation",
       ".model"
+    ],
+    "app/src/kanamemory/kanji_profiles.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "re",
+      "typing",
+      "unicodedata",
+      ".",
+      ".content_caches",
+      ".romaji_input"
     ],
     "app/src/kanamemory/app_views/ui/__init__.py": [],
     "app/src/kanamemory/app_views/ui/browse_pages.py": [
@@ -1440,6 +1452,14 @@
       "..model"
     ],
     "app/src/kanamemory/app_views/ui/cards_pages.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "typing",
+      "kanamemory.ui_components",
+      "..model"
+    ],
+    "app/src/kanamemory/app_views/ui/kanji_pages.py": [
       "__future__",
       "collections.abc",
       "dataclasses",

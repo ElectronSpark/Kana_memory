@@ -418,6 +418,22 @@ def _capture_content(c, app, page, key):
             item = c.attr(app, "_learning_detail_item", "content/current_learning_item")
         if isinstance(item, Mapping) and item.get("id") == identity:
             result["learning_item"] = c.copy(item, "content/current_learning_item")
+    if page == "character_readings" and route == "show_character_readings" and isinstance(identity, str):
+        result["selected_character"] = identity
+        try:
+            from .kanji_profiles import get_kanji_profile
+
+            profile = get_kanji_profile(identity)
+            if profile is not None:
+                result["kanji_profile"] = c.copy(profile, "content/kanji_profile")
+        except Exception as exc:
+            c.warn("content/kanji_profile", "content_read_failed", error_type=type(exc).__name__)
+    if page == "character_catalog":
+        from . import app_views_runtime as _views_rt
+
+        cat_state = _views_rt.kanji_catalog_state(app)
+        if cat_state:
+            result["kanji_catalog_state"] = c.copy(cat_state, "content/kanji_catalog_state")
     example_page = c.attr(app, "_example_page", "content/example_page", _MISSING)
     ep = example_page if example_page is not _MISSING and example_page is not None else None
     if page == "example_detail":

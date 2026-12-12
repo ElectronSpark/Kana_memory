@@ -34,6 +34,7 @@ def build_detail_page(
     on_open_references: Callable[[Any], Any],
     on_open_question_bank: Callable[[Any], Any] | None = None,
     on_move_item: Callable[[str], Any] | None = None,
+    kanji_supplement_widgets: Sequence[Any] = (),
 ) -> tuple[Any, ...]:
     children: list[Any] = [
         u.label(model.item["title"], size=25, bold=True, color=u.GREEN, text_role=model.title_role),
@@ -41,6 +42,7 @@ def build_detail_page(
         *reading_widgets,
         *origin_widgets,
         teaching_widget,
+        *kanji_supplement_widgets,
         example_widget,
     ]
     if model.unverified_notice is not None:

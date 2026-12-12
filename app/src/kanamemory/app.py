@@ -74,6 +74,8 @@ from . import practice_setup_runtime as _setup_rt
 from . import app_views_runtime as _views_rt
 from . import ink_runtime as _ink_rt
 from . import swipe_runtime as _swipe_rt
+from . import kanji_profiles as _kanji_profiles
+from .swipe_navigation import SWIPE_NEXT, SWIPE_PREVIOUS
 from .kana_practice.model import KanaStepKind
 from .home_counts import practice_header
 from .kana_learning_intro import should_introduce
@@ -1897,12 +1899,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 primary_reading_notes.extend(lines[2:])
             else:
                 form_entries.append(self.entry_card(*lines, index=index + 1))
+        kanji_supplement = _views_rt.build_word_script_supplement_widgets(self, word.get("form"))
         children = [self.content_label(word["form"], size=34, color=GREEN, bold=True, text_role="study"),
                     self.entry_card(self.japanese_reading(word["reading"], word=word), *primary_reading_notes, *self.recording_controls(data)),
                     self.note(("基础词主要读音与简明词义经 AI 辅助核对，可用于听词练习；其他资料保留原审核状态。" if data.get("practice_approved") is True else "研究候选，尚待教学审核；中文释义含 AI 辅助译文。") + "罗马音按假名离线转换，不标音调。"),
                     self.heading("日语词义与词性"), *self.detail_entries(sense_entries(word)),
                     self.heading("字形与读法"), *form_entries,
                     self.mixed_label("长音符 → ā / ī / ū / ē / ō；", ContentText("おう"), "、", ContentText("えい"), "保留 ou、ei。", size=12, color=MUTED),
+                    *kanji_supplement,
                     self.heading("词源与来源词")]
         if hasattr(self, "learning_store"):
             children.insert(2, ui.button("加入词汇学习", lambda w: self.open_word_learning(word), primary=True))
@@ -2018,16 +2022,46 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def open_character_readings(self, character):
         key = ("show_character_readings", character)
+        profile = _kanji_profiles.get_kanji_profile(character)
         readings = self.repo.dialects_for_hanzi(character)
+        if profile is not None:
+            summary = (
+                f"{character} · {_kanji_profiles.simplification_detail_line(profile)}\n"
+                f"大陆简体：{_kanji_profiles.mainland_simplified_line(profile)}"
+            )
+            if readings:
+                summary += f"\n另含 {len(readings)} 条现代方言单字音资料。"
+            self._preview_link(key, "汉字详解速览", summary, lambda: self.show_character_readings(character), assisted=True)
+            return
         summary = character + " · " + str(len(readings)) + " 条单字音资料\n按地点和来源分别展示；不是整词或连续语流的读音。"
         self._preview_link(key, "汉字读音速览", summary, lambda: self.show_character_readings(character), assisted=True)
 
     def open_character_catalog(self, widget=None, **kwargs):
+        if _kanji_profiles.has_kanji_profiles():
+            meta = _kanji_profiles.kanji_profiles_metadata()
+            self._preview_link(
+                ("show_character_catalog", None),
+                "汉字详解目录速览",
+                f"收录学习包核心汉字 {meta['course_characters']} 字（全词典 {meta['total_characters']} 字），支持按简化前旧字体、大陆简体、读音和分类检索，并整合历史方言字音资料。",
+                self.show_character_catalog,
+                assisted=True,
+            )
+            return
         self._preview_link(("show_character_catalog", None), "历史资料速览", "按汉字查看有来源的中古音、上代日语音符和异体字资料。历史比较记录不等于假名首次出现时的唯一实音。",
                            self.show_character_catalog, assisted=True)
 
     @page_view()
-    def show_character_catalog(self, widget=None, **kwargs):
+    def show_character_catalog(self, widget=None, *, scope=None, category=None, query=None, offset=0, **kwargs):
+        if _kanji_profiles.has_kanji_profiles():
+            _, handles = _views_rt.build_kanji_catalog_page(
+                self,
+                scope=scope,
+                category=category,
+                query=query,
+                offset=offset,
+            )
+            self.screen("character_catalog", "汉字详解目录", *handles.children)
+            return
         children = [self.note("收录字源字与异体比较字的历史资料，按字分别查看。ゐ、ゑ等直接以假名讨论的音系证据见各假名详情。")]
         characters = self.repo.historical_characters()
 
@@ -2061,10 +2095,25 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     @page_view(detail=True)
     def show_character_readings(self, character):
-        children = [self.content_label(character, size=42)]
+        self._render_character_readings(character)
+
+    def _render_character_readings(self, character):
+        def move_char(target: str) -> None:
+            self._render_character_readings(target)
+
+        model, top_sections, bottom_sections = _views_rt.build_kanji_detail_sections(
+            self,
+            character,
+            on_move_character=move_char,
+        )
+        children = list(top_sections) if model.has_profile else [self.content_label(character, size=42)]
         source_ids = []
-        children.extend(self.pronunciation_panel(dialects=self.repo.dialects_for_hanzi(character),
-            historical=self.repo.historical_for_hanzi(character), characters=[character]))
+        dialects = self.repo.dialects_for_hanzi(character)
+        historical = self.repo.historical_for_hanzi(character)
+        if model.has_profile and (dialects or historical):
+            children.append(self.heading("方言与历史字音参照"))
+        if not model.has_profile or dialects or historical:
+            children.extend(self.pronunciation_panel(dialects=dialects, historical=historical, characters=[character]))
         related = set()
         for relation in self.repo.variants_for_hanzi(character):
             related.update([relation["character"], relation["related_character"]])
@@ -2076,7 +2125,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 children.append(ui.button("相关字形 · " + other, lambda w, c=other, **kw: self.open_character_readings(c)))
         if source_ids:
             children.append(self.disclosure("字形关系来源", lambda: self.source_buttons(source_ids)))
-        self.screen("character_readings", "汉字读音参照", *children)
+        children.extend(bottom_sections)
+        self.screen("character_readings", "汉字详情" if model.has_profile else "汉字读音参照", *children)
+        _swipe_rt.sync_inplace_view_key(self, "show_character_readings", character)
+        if model.previous_character is not None or model.next_character is not None:
+            def on_step(direction: int) -> bool:
+                target = (
+                    model.next_character
+                    if direction == SWIPE_NEXT
+                    else (model.previous_character if direction == SWIPE_PREVIOUS else None)
+                )
+                if target is None:
+                    return False
+                self._render_character_readings(target)
+                return True
+
+            _swipe_rt.bind(self, on_step)
+        else:
+            _swipe_rt.bind(self, None)
 
     @page_view(detail=True)
     def show_source(self, source):

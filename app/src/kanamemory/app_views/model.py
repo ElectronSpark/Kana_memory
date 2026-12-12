@@ -56,6 +56,8 @@ class AppViewsRuntimeState:
     model_checking: bool = False
     model_downloading: bool = False
     service_message: str = "正在检查语音与手写服务…"
+    kanji_browse_characters: tuple[str, ...] = ()
+    kanji_catalog_state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -173,3 +175,72 @@ class NoticesPageModel:
     body: str
     has_prev: bool
     has_next: bool
+
+
+@dataclass(frozen=True)
+class KanjiCatalogEntryModel:
+    character: str
+    caption: str
+
+
+@dataclass(frozen=True)
+class KanjiCatalogPageModel:
+    scope: str
+    scope_choices: tuple[tuple[str, str], ...]
+    category: str
+    category_choices: tuple[str, ...]
+    category_label_to_key: tuple[tuple[str, str], ...]
+    selected_category_label: str
+    query: str
+    count_line: str
+    offset: int
+    entries: tuple[KanjiCatalogEntryModel, ...]
+    has_previous: bool
+    has_next: bool
+    previous_offset: int
+    next_offset: int
+    matched_characters: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class KanjiDetailWordLinkModel:
+    target_id: str
+    caption: str
+    kind: str  # "course" or "lexicon"
+
+
+@dataclass(frozen=True)
+class KanjiDetailPageModel:
+    character: str
+    codepoint: str
+    has_profile: bool
+    scope_badge: str
+    category_badge: str
+    simplification_status_line: str
+    mainland_simplified_line: str
+    traditional_form_line: str
+    orthography_note: str | None
+    false_friend_warning: str | None
+    on_readings_line: str | None
+    kun_readings_line: str | None
+    mandarin_pinyin_line: str | None
+    meanings_line: str | None
+    attributes_line: str | None
+    course_words: tuple[KanjiDetailWordLinkModel, ...]
+    lexicon_words: tuple[KanjiDetailWordLinkModel, ...]
+    lexicon_word_count: int
+    position_line: str | None = None
+    previous_character: str | None = None
+    next_character: str | None = None
+
+
+@dataclass(frozen=True)
+class WordScriptSupplementModel:
+    form: str
+    simplified_line: str
+    traditional_line: str
+    expanded_simplified_line: str | None
+    expanded_traditional_line: str | None
+    note_line: str | None
+    disclaimer: str
+    kanji_characters: tuple[str, ...]

@@ -16,6 +16,8 @@ from . import backup_runtime as _backup_rt
 from . import home_counts
 from . import ink_runtime as _ink_rt
 from . import kana_practice_runtime as _kana_rt
+from . import kanji_profiles as _kp
+from .swipe_navigation import adjacent_ids
 from .app_views import display as _display
 from .app_views.model import (
     AppViewsRuntimeState,
@@ -462,6 +464,7 @@ def build_words_page(app: Any) -> Any:
         on_toggle_help=app.toggle_word_help,
         on_prev=lambda w, **kw: app.page_words(-1),
         on_next=lambda w, **kw: app.page_words(1),
+        on_open_kanji_catalog=getattr(app, "show_character_catalog", None),
     )
     bind_words_page(app, handles.binding)
     return handles
@@ -672,3 +675,130 @@ def build_notices_page(app: Any, text: str, page: int) -> tuple[Any, ...]:
         on_prev=lambda w, **kw: app.show_notices(page=clamped - 1),
         on_next=lambda w, **kw: app.show_notices(page=clamped + 1),
     )
+
+
+# --- Kanji Catalog, Kanji Detail & Word Script Supplement ---
+
+
+def kanji_browse_characters(app: Any) -> tuple[str, ...]:
+    rt = peek_state(app)
+    return rt.kanji_browse_characters if rt is not None else ()
+
+
+def set_kanji_browse_characters(app: Any, characters: Any) -> None:
+    state(app).kanji_browse_characters = tuple(str(ch) for ch in (characters or ()) if ch)
+
+
+def kanji_catalog_state(app: Any) -> dict[str, Any]:
+    rt = peek_state(app)
+    return dict(rt.kanji_catalog_state) if rt is not None else {}
+
+
+def set_kanji_catalog_state(app: Any, *, scope: str, category: str, query: str, offset: int) -> None:
+    state(app).kanji_catalog_state = {
+        "scope": scope,
+        "category": category,
+        "query": query,
+        "offset": offset,
+    }
+
+
+def build_word_script_supplement_widgets(app: Any, written_form: str | None) -> tuple[Any, ...]:
+    """Return dual-script replacement card + per-kanji jump buttons for a kanji word, or ``()``."""
+    model = _display.build_word_script_supplement_model(written_form)
+    if model is None:
+        return ()
+    from .app_views.ui import kanji_pages
+
+    def open_kanji(character: str) -> None:
+        set_kanji_browse_characters(app, model.kanji_characters)
+        app.show_character_readings(character)
+
+    return kanji_pages.build_word_script_supplement_card(model, on_open_kanji=open_kanji)
+
+
+def build_kanji_catalog_page(
+    app: Any,
+    *,
+    scope: str | None = None,
+    category: str | None = None,
+    query: str | None = None,
+    offset: int = 0,
+) -> tuple[Any, Any]:
+    """Build the unified Kanji catalog page and return ``(model, handles)``."""
+    from .app_views.ui import kanji_pages
+
+    saved = kanji_catalog_state(app)
+    active_scope = scope if scope is not None else str(saved.get("scope") or _kp.SCOPE_COURSE)
+    active_category = category if category is not None else str(saved.get("category") or _kp.CATEGORY_ALL)
+    active_query = query if query is not None else str(saved.get("query") or "")
+    active_offset = int(offset) if scope is not None or category is not None or query is not None or offset else int(saved.get("offset") or 0)
+
+    repo = getattr(app, "repo", None)
+    hist_fn = getattr(repo, "historical_characters", None)
+    historical_chars = tuple(hist_fn()) if callable(hist_fn) else ()
+
+    model = _display.build_kanji_catalog_model(
+        scope=active_scope,
+        category=active_category,
+        query=active_query,
+        offset=active_offset,
+        historical_chars=historical_chars,
+    )
+    set_kanji_catalog_state(
+        app,
+        scope=model.scope,
+        category=model.category,
+        query=model.query,
+        offset=model.offset,
+    )
+    set_kanji_browse_characters(app, model.matched_characters)
+
+    def select_scope(new_scope: str) -> None:
+        app.show_character_catalog(scope=new_scope, category=_kp.CATEGORY_ALL, query=model.query, offset=0)
+
+    def apply_filter(new_query: str, new_category: str) -> None:
+        app.show_character_catalog(scope=model.scope, category=new_category, query=new_query, offset=0)
+
+    def open_kanji(character: str) -> None:
+        set_kanji_browse_characters(app, model.matched_characters)
+        app.show_character_readings(character)
+
+    def move_page(new_offset: int) -> None:
+        app.show_character_catalog(scope=model.scope, category=model.category, query=model.query, offset=new_offset)
+
+    handles = kanji_pages.build_kanji_catalog_page(
+        model,
+        on_select_scope=select_scope,
+        on_filter=apply_filter,
+        on_open_kanji=open_kanji,
+        on_page_move=move_page,
+    )
+    return model, handles
+
+
+def build_kanji_detail_sections(
+    app: Any,
+    character: str,
+    *,
+    on_move_character: Any | None = None,
+) -> tuple[Any, tuple[Any, ...], tuple[Any, ...]]:
+    """Build top & bottom sections for the unified kanji detail screen; returns ``(model, top, bottom)``."""
+    from .app_views.ui import kanji_pages
+
+    sequence = kanji_browse_characters(app)
+    idx, total, prev_ch, next_ch = adjacent_ids(sequence, character)
+    pos_line = f"第 {idx + 1} / {total} 字 · 可左右滑动切换" if idx >= 0 and total > 1 else None
+    model = _display.build_kanji_detail_model(
+        character,
+        position_line=pos_line,
+        previous_character=prev_ch,
+        next_character=next_ch,
+    )
+    top, bottom = kanji_pages.build_kanji_detail_sections(
+        model,
+        on_open_course_word=lambda cid: app.show_learning_detail(cid),
+        on_open_lexicon_word=lambda wid: app.show_word_detail(wid),
+        on_move_character=on_move_character if (prev_ch is not None or next_ch is not None) else None,
+    )
+    return model, top, bottom

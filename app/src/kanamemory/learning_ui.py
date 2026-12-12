@@ -39,6 +39,7 @@ from .content_library_ui import ContentLibraryUIMixin
 from . import course_answer_runtime
 from . import course_teaching_runtime as teaching
 from . import browse_bank_runtime as _browse_bank_rt
+from . import app_views_runtime as _views_rt
 from . import learning_runtime as _learning_rt
 from . import swipe_runtime as _swipe_rt
 from .swipe_navigation import SWIPE_NEXT, SWIPE_PREVIOUS, adjacent_ids
@@ -508,6 +509,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             ),
             on_open_question_bank=self.show_question_bank,
             on_open_records_browse=self.show_records_browse,
+            on_open_kanji_catalog=getattr(self, "show_character_catalog", None),
         )
         _learning_rt.bind_library_page(
             self,
@@ -545,6 +547,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         reading_widgets = self.learning_reading_rows(item)
         origin_widgets = origin_labels(item)
         teaching_widget = teaching_block(u, item, speak=self.speak_text, **card)
+        kanji_supplement_widgets = (
+            _views_rt.build_word_script_supplement_widgets(self, item.get("title"))
+            if item.get("family") == "word"
+            else ()
+        )
         example_widget = self.example_cards(item, known_ids=self._intro_batch_known_ids(known=card.get("known_ids")))
         pitch_widget = self.pronunciation_pitch_examples(item)
         rendered_so_far = [
@@ -596,6 +603,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_references=lambda _w: self.show_learning_sources(item),
             on_open_question_bank=lambda _w: self.show_question_bank_item(item["id"]),
             on_move_item=move_item if (prev_id is not None or next_id is not None) else None,
+            kanji_supplement_widgets=kanji_supplement_widgets,
         )
         self.screen("learning_detail", model.page_title, *children)
         _swipe_rt.sync_inplace_view_key(self, "show_learning_detail", item["id"])
