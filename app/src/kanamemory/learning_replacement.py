@@ -164,8 +164,9 @@ class LearningReplacementStore:
     def prepare_question(self, question_id, *, now=None, diagnostic_retirement=None, withdrawn=False, retired=False):
         """withdrawn: also accept an unanswered task of a form the app no longer asks
         (learning_questions.withdrawn_task); such a task needs no blocked material to be exchanged.
-        retired: also accept an unstarted, unassisted non-probe pending task whose (kind, variant)
-        is in retired_practice_variants (learning_questions.retired_queued_question).
+        retired: also accept an unstarted, unassisted pending task (including an untouched open
+        probe / initial diagnostic) whose template is retired (learning_questions.retired_queued_question).
+        Open probe_v1 probes are rebuilt via learning_probe.plan_probe so probe qualification holds.
         The receipt and every other check are those of an ordinary replacement."""
         from .learning_store import _utc, _latest_due
         from .learning_questions import build_learning_question
@@ -197,14 +198,14 @@ class LearningReplacementStore:
         scope = scope_for(self.db, unit['content_id'], unit['ability'])
         item, source = self._context(unit['content_id'], scope, replacing_unit=unit['unit_id'])
         current = self.learning.get_question(question_id)
+        inst_row = self.learning.instruction_row(unit['content_id'], scope)
+        initial_diag = inst_row is not None and self.learning._initial_diagnostic(inst_row, unit)
         if withdrawn:
             from .learning_questions import withdrawn_task
             withdrawn = withdrawn_task(current)
         if retired:
             from .learning_questions import retired_queued_question
-            inst_row = self.learning.instruction_row(unit['content_id'], scope)
             retired = (inst_row is not None
-                       and not self.learning._initial_diagnostic(inst_row, unit)
                        and untouched_queued_draft(json.loads(row['draft_json']))
                        and retired_queued_question(source, current))
         if unit['suspended'] or not (diagnostic_retirement or withdrawn or retired
@@ -220,11 +221,27 @@ class LearningReplacementStore:
         state['met_sentences'] = lesson_sentences_reader(
             item, unit['ability'], self.learning, pending=self.store.queries.pending_abilities(item['id']),
             shown=[current] if isinstance(current, dict) else ())
-        plan = select_practice_plan(source, unit['ability'], kinds, state,
-                                    self.learning.practice_history(item['id'], unit['ability']))
-        if plan is None:
-            raise ValueError('当前题型设置下没有合格的替代题。')
-        q = build_learning_question(source, plan['kind'], variant=plan['variant'])
+        q = None
+        if initial_diag:
+            from . import learning_probe, probe_rules
+            profile = (json.loads(inst_row['checkpoint_json']) or {}).get('initial_familiarity')
+            if probe_rules.is_probe(profile):
+                q = learning_probe.plan_probe(
+                    self.learning,
+                    source,
+                    unit['ability'],
+                    enabled_kinds=kinds,
+                    known=state['known_background_ids'],
+                    system_japanese=state['system_japanese_input'],
+                )
+                if q is None:
+                    raise ValueError('当前题型设置下没有合格的替代题。')
+        if q is None:
+            plan = select_practice_plan(source, unit['ability'], kinds, state,
+                                        self.learning.practice_history(item['id'], unit['ability']))
+            if plan is None:
+                raise ValueError('当前题型设置下没有合格的替代题。')
+            q = build_learning_question(source, plan['kind'], variant=plan['variant'])
         if not self._eligible(source, q):
             raise ValueError('新题尚未通过评分与输入方式检查。')
         q['id'] = q['question_id'] = 'replacement:' + uuid4().hex

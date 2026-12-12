@@ -1253,34 +1253,82 @@ def withdrawn_task(question):
     return bool(isinstance(question, dict) and sound_questions.is_kana_audio_word_question(question))
 
 
+def _retired_template_hashes(content_id, kind, *, source_fingerprint=None):
+    """Union of retired template SHA-256 hashes for ``content_id`` and ``kind`` (plus derived source kind)."""
+    entries = _PRACTICE.get("template_retirements", {}).get(content_id, {})
+    if not isinstance(entries, dict) or not entries:
+        return frozenset()
+    kinds = (kind, DERIVED_KINDS[kind]) if kind in DERIVED_KINDS else (kind,)
+    hashes = set()
+    ordered = []
+    if isinstance(source_fingerprint, str) and source_fingerprint and isinstance(entries.get(source_fingerprint), dict):
+        ordered.append(entries[source_fingerprint])
+    for fp, retired_map in entries.items():
+        if fp != source_fingerprint and isinstance(retired_map, dict):
+            ordered.append(retired_map)
+    for retired_map in ordered:
+        for check_kind in kinds:
+            values = retired_map.get(check_kind)
+            if isinstance(values, list):
+                for value in values:
+                    if isinstance(value, str) and value:
+                        hashes.add(value)
+    return frozenset(hashes)
+
+
+def _historical_templates(content_id, kind):
+    """Raw templates archived under ``history`` for ``content_id`` and ``kind``."""
+    source_pack = _kind_source(kind)
+    record = (_PRACTICE if source_pack is None else source_pack).get("items", {}).get(content_id, {})
+    history = record.get("history") if isinstance(record, dict) else None
+    if not isinstance(history, dict):
+        return []
+    found = []
+    for entry in history.values():
+        if not isinstance(entry, dict):
+            continue
+        raws = (entry.get("templates") or {}).get(kind)
+        if isinstance(raws, list):
+            found.extend(raw for raw in raws if isinstance(raw, dict))
+    return found
+
+
 def retired_queued_question(item, question):
     """Whether an untouched pending snapshot ``question`` of ``item`` is retired by ``retired_practice_variants``.
 
     Applies to every non-AI, non-personal question kind so that queued, unstarted, unassisted
-    pending snapshots whose template has since been retired (including derived twins whose source
-    is retired or unhearable) are silently exchanged via ``LearningReplacementStore`` before
-    presentation, while drafted/assisted questions, probes, completed history, and
-    user-edited or AI-authored lessons remain untouched.
+    pending snapshots whose template has since been retired (including templates from prior lesson
+    revisions / ``history`` fingerprints and derived twins whose source is retired or unhearable)
+    are silently exchanged via ``LearningReplacementStore`` before presentation, while drafted or
+    assisted questions, completed history, and user-edited or AI-authored lessons remain untouched.
     """
     if (not isinstance(item, dict) or not isinstance(question, dict)
             or item.get("ai_generated") or question.get("personal_rubric")):
         return False
-    if question.get("target_id") != item.get("id"):
+    cid = item.get("id")
+    if question.get("target_id") != cid:
         return False
     kind, variant = question.get("kind"), question.get("variant")
     if not isinstance(kind, str) or type(variant) is not int or variant < 0:
         return False
     if kind in SOUND_KINDS and sound_questions.is_known_variant(variant):
         return False
-    templates = practice_templates(item)
-    variants = (templates or {}).get(kind, [])
-    if not isinstance(variants, list) or not variants:
-        return False
-    retired = retired_practice_variants(item, templates)
-    if not retired:
-        return False
-    source_sha = (question.get("practice_source") or {}).get("template_sha256")
+
+    practice_source = question.get("practice_source")
+    source_sha = practice_source.get("template_sha256") if isinstance(practice_source, dict) else None
+    source_fp = practice_source.get("item_fingerprint") if isinstance(practice_source, dict) else None
+    retired_hashes = _retired_template_hashes(cid, kind, source_fingerprint=source_fp)
+
     if isinstance(source_sha, str) and source_sha:
+        if source_sha in retired_hashes:
+            return True
+        templates = practice_templates(item)
+        variants = (templates or {}).get(kind, [])
+        if not isinstance(variants, list) or not variants:
+            return False
+        retired = retired_practice_variants(item, templates)
+        if not retired:
+            return False
         index = next(
             (i for i, raw in enumerate(variants)
              if isinstance(raw, dict)
@@ -1289,22 +1337,53 @@ def retired_queued_question(item, question):
             None,
         )
         return index is not None and (kind, index) in retired
-    if str(question.get("revision")) != str(item.get("revision")):
+
+    templates = practice_templates(item)
+    variants = (templates or {}).get(kind, [])
+    retired = retired_practice_variants(item, templates) if isinstance(variants, list) and variants else frozenset()
+    if not retired and not retired_hashes:
         return False
+
     prompt, answer = question.get("prompt"), question.get("answer")
+    q_choices = question.get("choices")
 
     def _matches_raw(raw):
-        return (isinstance(raw, dict)
-                and raw.get("prompt") == prompt
-                and raw.get("answer") == answer)
+        if not (isinstance(raw, dict) and raw.get("prompt") == prompt and raw.get("answer") == answer):
+            return False
+        if isinstance(q_choices, list) and q_choices:
+            r_choices = raw.get("choices")
+            if not isinstance(r_choices, list) or sorted(r_choices) != sorted(q_choices):
+                return False
+        return True
 
-    index = variant % len(variants)
-    if _matches_raw(variants[index]):
-        return (kind, index) in retired
-    # History tail-append may have grown len(variants) after a snapshot with variant >= old_len was built:
-    # if the current modulo slot no longer matches, check whether every matching raw template is retired.
-    matched = [i for i, raw in enumerate(variants) if _matches_raw(raw)]
-    return bool(matched) and all((kind, i) in retired for i in matched)
+    def _is_retired_raw(raw, idx=None):
+        if idx is not None and (kind, idx) in retired:
+            return True
+        if not retired_hashes:
+            return False
+        if _template_fingerprint(raw) in retired_hashes:
+            return True
+        if kind in DERIVED_KINDS and dependency_fingerprint(kind, raw)[1] in retired_hashes:
+            return True
+        return False
+
+    if isinstance(variants, list) and variants:
+        if str(question.get("revision")) == str(item.get("revision")):
+            index = variant % len(variants)
+            if _matches_raw(variants[index]):
+                return _is_retired_raw(variants[index], index)
+        # Revision bumps (e.g. content landing) or history tail-appends may shift len(variants)
+        # after an early snapshot without practice_source was queued: match by prompt, answer,
+        # and choices, and retire only when every matching current slot is retired.
+        matched = [i for i, raw in enumerate(variants) if _matches_raw(raw)]
+        if matched:
+            return all(_is_retired_raw(variants[i], i) for i in matched)
+
+    if retired_hashes:
+        hist_matched = [raw for raw in _historical_templates(cid, kind) if _matches_raw(raw)]
+        if hist_matched:
+            return all(_is_retired_raw(raw) for raw in hist_matched)
+    return False
 
 
 def _known_sound_template(item, kind, variant):

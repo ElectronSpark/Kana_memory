@@ -97,8 +97,7 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         needs_exchange = bool(
             q is not None and not current.get("result")
             and (withdrawn_task(q)
-                 or (not current.get("probe")
-                     and untouched_queued_draft(current.get("draft"))
+                 or (untouched_queued_draft(current.get("draft"))
                      and retired_queued_question(current.get("content"), q)))
         )
         if not (needs_exchange and app._replace_withdrawn_questions(q["id"])):

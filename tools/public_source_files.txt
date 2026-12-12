@@ -1333,6 +1333,7 @@ tests/support/app_views_support.py
 tests/test_app_views_service.py
 tests/test_app_views_pages.py
 tests/test_kanji_profiles.py
+tests/test_retired_queued_replacement.py
 app/src/kanamemory/kana_practice/ui/ink_pages.py
 app/src/kanamemory/ink_runtime.py
 tests/support/ink_support.py

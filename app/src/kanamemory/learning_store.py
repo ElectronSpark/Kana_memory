@@ -1787,11 +1787,11 @@ class LearningStore:
         return [row["question_id"] for row in rows if withdrawn_task(_load(row["snapshot_json"]))]
 
     def retired_pending_ids(self):
-        """Unstarted, unassisted, non-probe pending questions hitting ``retired_practice_variants``.
+        """Unstarted, unassisted pending questions (including open probes) hitting ``retired_practice_variants``.
 
         Ordered soonest answerable first, read-only; the caller exchanges them via
         ``LearningReplacementStore.prepare_question(..., retired=True)`` so immutable history,
-        replacement receipts, and review schedules remain intact.
+        replacement receipts, probe qualification, and review schedules remain intact.
         """
         from .learning_questions import retired_queued_question
         from .learning_replacement import untouched_queued_draft
@@ -1810,7 +1810,7 @@ class LearningStore:
             if inst_key not in inst_cache:
                 inst_cache[inst_key] = self.ability_instruction_row(cid, ability)
             inst_row = inst_cache[inst_key]
-            if inst_row is None or self._initial_diagnostic(inst_row, row):
+            if inst_row is None:
                 continue
             if cid not in items_cache:
                 items_cache[cid] = self.get_item(cid)
