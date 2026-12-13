@@ -263,6 +263,7 @@ app/src/kanamemory/first_teaching_dispatch.py
 app/src/kanamemory/explicit_learning_start.py
 app/src/kanamemory/first_teaching_kana.py
 app/src/kanamemory/grammar_curriculum.py
+app/src/kanamemory/grammar_taxonomy.py
 app/src/kanamemory/ink_candidates.py
 app/src/kanamemory/ink_renderer.py
 app/src/kanamemory/intro_batch.py

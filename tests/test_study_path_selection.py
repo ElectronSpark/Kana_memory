@@ -247,3 +247,50 @@ def test_line_filter_scopes_selection_and_review_without_touching_other_line():
     assert review.state(("stage", "st_mix"), line_filter="grammar") == "none"
     assert review.state(("stage", "st_mix"), line_filter="word") == "all"
     assert review.state(("stage", "st_mix")) == "partial"
+
+
+def test_grammar_taxonomy_nodes_share_leaf_selection_and_review_state_across_views():
+    from kanamemory.grammar_taxonomy import GRAMMAR_CATEGORY_KIND, GRAMMAR_SECTION_KIND
+    from kanamemory.study_path_selection import StudyPathReviewSelection
+
+    source = {
+        "stages": [{
+            "id": "st1",
+            "units": [{
+                "id": "u1",
+                "sections": [{
+                    "id": "s1",
+                    "entries": [
+                        {"id": "grammar:topic:wa", "content_id": "grammar:topic:wa", "kind": "learning",
+                         "family": "grammar", "title": "は", "state": "completed"},
+                        {"id": "grammar:particle_mo:additive", "content_id": "grammar:particle_mo:additive",
+                         "kind": "learning", "family": "grammar", "title": "も", "state": "new"},
+                        {"id": "word:neko", "content_id": "word:neko", "kind": "learning",
+                         "family": "word", "title": "猫", "state": "new"},
+                    ],
+                }],
+            }],
+        }]
+    }
+    selection = StudyPathSelection(source)
+    review = StudyPathReviewSelection(source)
+
+    cat_key = (GRAMMAR_CATEGORY_KIND, "case_particles_quantity")
+    sec_mo = (GRAMMAR_SECTION_KIND, "additive_listing")
+    assert selection.has_line(cat_key, "grammar")
+    assert selection.node_status(cat_key, line_filter="grammar").counts() == {
+        "total_count": 2, "new_count": 1, "added_count": 1, "selected_count": 0,
+    }
+    # Ticking a grammar taxonomy section selects the underlying leaf and updates stage status in 全部 view.
+    selection.toggle(sec_mo, line_filter="grammar")
+    assert selection.selected_entry_ids == ["grammar:particle_mo:additive"]
+    assert selection.node_status(("stage", "st1")).selected_count == 1
+    assert selection.state(("stage", "st1")) == "partial"
+
+    # Pausing review on a grammar taxonomy section pauses only its grammar member.
+    members, paused = review.toggle_plan(sec_mo, line_filter="grammar")
+    assert members == ("grammar:particle_mo:additive",) and paused is True
+    review.set_paused(members)
+    assert review.state(sec_mo, line_filter="grammar") == "none"
+    assert review.state(cat_key, line_filter="grammar") == "partial"
+    assert review.state(("stage", "st1"), line_filter="word") == "all"

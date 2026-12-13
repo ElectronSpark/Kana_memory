@@ -120,6 +120,9 @@ def test_android_tree_checkbox_reuses_single_cached_class_and_avoids_wrapper_mea
     first._impl.rehint()
     first._impl.native.measure.assert_not_called()
     assert first.intrinsic.height == 48
+    compact = tree_checkbox.tree_checkbox(fake_u, lambda w: None, width=36, height=34, margin_right=2)
+    compact._impl.rehint()
+    assert compact.intrinsic.height == 34
 
 
 def test_text_layout_caches_width_measurements_and_skips_detached_rehint(monkeypatch):
@@ -217,7 +220,7 @@ def test_add_page_large_stage_paginates_incrementally_and_guards_reentrancy(fake
     stage_a_btn.on_press(stage_a_btn)
     assert stage_a in page.expanded
     assert page.node_controls[stage_a][2] is stage_a_block
-    assert _heading(page, stage_a) is stage_a_btn and stage_a_btn.text == "▾ 大阶段"
+    assert _heading(page, stage_a) is stage_a_btn and stage_a_btn.text == "▾ 大阶段  0/75"
     assert page.node_controls[stage_b][2] is stage_b_block
     assert len(page.node_controls) == 2 + add_page.CHILD_PAGE_SIZE
     more_buttons = [w for w in descendants(page.tree) if "展开更多" in str(w.text) and w.on_press]

@@ -500,10 +500,10 @@ def test_add_page_renders_dual_line_progress_card_filter_bar_and_stage_breakdown
                             "title": "は",
                             "new_count": 1,
                             "entries": [
-                                {"id": "g1", "content_id": "g1", "kind": "learning", "family": "grammar",
-                                 "title": "は", "state": "completed"},
-                                {"id": "g2", "content_id": "g2", "kind": "learning", "family": "grammar",
-                                 "title": "も", "state": "new"},
+                                {"id": "grammar:topic:wa", "content_id": "grammar:topic:wa", "kind": "learning",
+                                 "family": "grammar", "title": "は", "state": "completed"},
+                                {"id": "grammar:particle_mo:additive", "content_id": "grammar:particle_mo:additive",
+                                 "kind": "learning", "family": "grammar", "title": "も", "state": "new"},
                             ],
                         }],
                     },
@@ -554,6 +554,7 @@ def test_add_page_renders_dual_line_progress_card_filter_bar_and_stage_breakdown
         on_detail=lambda detail: None,
         on_switch_route=lambda rid: None,
         alert=lambda message: None,
+        on_node_detail=lambda key: None,
     )
 
     assert texts(page.progress_box) == [
@@ -564,27 +565,44 @@ def test_add_page_renders_dual_line_progress_card_filter_bar_and_stage_breakdown
     assert texts(page.filter_bar) == ["全部", "语法", "词汇表达"]
     assert ("stage", "st_kana") in page.node_controls
     assert ("stage", "st_main") in page.node_controls
-    main_desc = page.node_controls[("stage", "st_main")][1].text
-    assert "语法 初学完成 1/2（50%） · 已加 1" in main_desc
-    assert "词汇表达 初学完成 0/2（0%） · 学习中 1 · 已加 1" in main_desc
+    # Compact single-box caption merges title and progress; NodeModel.description keeps full breakdown.
+    assert page.node_controls[("stage", "st_main")][1].text == "▸ 基础阶段  完1·加2/4"
+    assert "详情" in texts(page.node_controls[("stage", "st_main")][2])
+    main_model = page.node_controls[("stage", "st_main")][3]
+    assert "语法 初学完成 1/2（50%） · 已加 1" in main_model.description
+    assert "词汇表达 初学完成 0/2（0%） · 学习中 1 · 已加 1" in main_model.description
 
-    # Switch to 语法: kana-only stage disappears; ticking st_main selects only grammar item g2.
+    # Switch to 语法: displays the 3-level grammar taxonomy (category -> point-named section -> entry),
+    # with no 详情 button on virtual taxonomy groups.
     press(page.filter_bar, "语法")
     assert page.line_filter == GRAMMAR
-    assert ("stage", "st_kana") not in page.node_controls
-    assert list(page.node_controls) == [("stage", "st_main")]
-    assert "语法 初学完成 1/2（50%）" in page.node_controls[("stage", "st_main")][1].text
-    assert "词汇表达" not in page.node_controls[("stage", "st_main")][1].text
-    page.expand(("stage", "st_main"))
-    assert ("unit", "u_g") in page.node_controls and ("unit", "u_w") not in page.node_controls
-    page.tick(("stage", "st_main"))
-    assert session.selection.selected_entry_ids == ["g2"]
+    cat_key = ("grammar_category", "case_particles_quantity")
+    assert list(page.node_controls) == [cat_key]
+    assert page.node_controls[cat_key][1].text == "▸ 格助词・并列与数量范围  完1/2"
+    assert "详情" not in texts(page.node_controls[cat_key][2])
 
-    # Switch to 词汇表达: only u_w is shown under expanded st_main, and g2 stays selected in session.
+    page.expand(cat_key)
+    sec_wa = ("grammar_section", "topic_and_subject")
+    sec_mo = ("grammar_section", "additive_listing")
+    assert list(page.node_controls) == [cat_key, sec_wa, sec_mo]
+    assert "话题与主语：は" in page.node_controls[sec_wa][1].text
+    assert "追加与并列列举：も" in page.node_controls[sec_mo][1].text
+    assert "详情" not in texts(page.node_controls[sec_mo][2])
+
+    page.expand(sec_mo)
+    assert ("entry", "grammar:particle_mo:additive") in page.node_controls
+    assert page.node_controls[("entry", "grammar:particle_mo:additive")][1].text == "も · 未加入"
+    page.tick(sec_mo)
+    assert session.selection.selected_entry_ids == ["grammar:particle_mo:additive"]
+    assert "+选1" in page.node_controls[sec_mo][1].text
+
+    # Switch to 词汇表达: returns to stage/unit tree while keeping grammar selection intact.
     press(page.filter_bar, "词汇表达")
     assert page.line_filter == WORD
+    assert ("stage", "st_main") in page.node_controls and ("stage", "st_kana") not in page.node_controls
+    page.expand(("stage", "st_main"))
     assert ("unit", "u_w") in page.node_controls and ("unit", "u_g") not in page.node_controls
-    assert session.selection.selected_entry_ids == ["g2"]
+    assert session.selection.selected_entry_ids == ["grammar:particle_mo:additive"]
     assert page.tree._feedback_fragment["line_filter"] == WORD
 
     # Rebase keeps active filter and updates progress card when overview changes.

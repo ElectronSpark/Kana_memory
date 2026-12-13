@@ -55,7 +55,7 @@ def _serialize_node(row: NodeModel, expanded: set[NodeKey]) -> dict[str, Any]:
         "status": str(st_state),
         "removed_count": removed_count,
         "review_status": str(rst_state) if rst_state is not None else None,
-        "expandable": row.key[0] in {"stage", "unit", "section"},
+        "expandable": row.key[0] in {"stage", "unit", "section", "grammar_category", "grammar_section"},
         "expanded": row.key in expanded,
         "selectable": selectable,
         "reviewable": reviewable,

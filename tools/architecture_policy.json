@@ -347,7 +347,8 @@
       "__future__",
       "copy",
       "dataclasses",
-      "typing"
+      "typing",
+      ".grammar_taxonomy"
     ],
     "app/src/kanamemory/study_path_display.py": [
       "__future__",
@@ -366,6 +367,7 @@
       "collections.abc",
       "copy",
       "dataclasses",
+      "..grammar_taxonomy",
       "..study_lines",
       "..study_path_display",
       "..study_path_selection"
@@ -375,6 +377,7 @@
       "__future__",
       "collections.abc",
       "typing",
+      "kanamemory.typography",
       "kanamemory.ui_components",
       "kanamemory.tree_checkbox",
       "..display"
@@ -1503,6 +1506,10 @@
       "__future__",
       "collections.abc",
       "time"
+    ],
+    "app/src/kanamemory/grammar_taxonomy.py": [
+      "__future__",
+      "collections.abc"
     ]
   },
   "page_coupling": {

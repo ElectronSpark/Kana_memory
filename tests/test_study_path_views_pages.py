@@ -197,3 +197,62 @@ def test_stage_and_unit_pages_render_optional_line_progress_lines(fake_ui):
         "初学完成 1/2 节 · 未加入 1 节",
         "语法：初学完成 1/2 项（50%）· 已加入 1/2 项",
     ]
+
+
+def test_study_path_detail_pages_use_compact_dense_rows(fake_ui):
+    from kanamemory.study_path_views.model import SectionRowModel, UnitRowModel
+
+    stage = pages.build_stage_page(
+        "初学完成 1/4 节 · 未加入 2 节",
+        focus_widgets=(),
+        unit_rows=(UnitRowModel(unit_id="u1", label="单元一  完1/2节 · 未加1", feedback_fragment={}),),
+        on_open_unit=lambda _u: None,
+    )
+    unit_btn = stage[-1]
+    assert unit_btn.style[0] == "button"
+    assert unit_btn.style[1]["dense"] is True and unit_btn.style[1]["start_aligned"] is True
+
+    unit = pages.build_unit_page(
+        "初学完成 1/2 节 · 未加入 1 节",
+        focus_widgets=(),
+        has_remaining=False,
+        section_rows=(SectionRowModel(section_id="s1", label="小节一  学习中 · 完0/2项 · 未加1", feedback_fragment={}),),
+        on_open_unit_add=lambda _w: None,
+        on_open_section=lambda _s: None,
+    )
+    sec_btn = unit[-1]
+    assert sec_btn.style[0] == "button" and sec_btn.style[1]["dense"] is True
+
+    sec = pages.build_section_page(
+        SectionPageModel(
+            section_id="s1",
+            title="小节一",
+            progress_line="初学完成 0/1 项",
+            is_optional=False,
+            external_prerequisite_lines=(),
+            reference_only=False,
+            is_completed=False,
+            following_section_id=None,
+            has_new_entries=False,
+            entries=(
+                SectionEntryRowModel(
+                    kind="item",
+                    title="先生",
+                    status="已加入",
+                    content_id="w1",
+                    text_role="study",
+                    index=0,
+                    feedback_fragment={"kind": "study_path_entry"},
+                ),
+            ),
+            mark_read_label=None,
+        ),
+        focus_widgets=(),
+        on_continue=lambda _w: None,
+        on_add_following=lambda _s: None,
+        on_open_section_add=lambda _w: None,
+        on_open_kana_detail=lambda _c: None,
+        on_mark_read=lambda _w: None,
+    )
+    entry_row = sec[-1]
+    assert entry_row.style[0] == "row" and entry_row.style[1]["padding"] == 6

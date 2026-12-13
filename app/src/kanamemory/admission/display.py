@@ -12,6 +12,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 
+from ..grammar_taxonomy import build_grammar_taxonomy_tree, grammar_taxonomy_nodes
 from ..study_lines import (
     GRAMMAR,
     PROGRESS_LINE_TITLES,
@@ -20,6 +21,7 @@ from ..study_lines import (
     LineProgress,
     RouteLines,
     counts_text,
+    iter_node_entries,
     line_progress_compact,
     line_progress_for,
     line_progress_text,
@@ -141,6 +143,7 @@ class NodeModel:
     base_description: str = ""
     line_breakdown: str = ""
     line_filter: str | None = None
+    completed_count: int = 0
 
     @classmethod
     def of(
@@ -158,6 +161,12 @@ class NodeModel:
         if key[0] == "entry":
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
             study_text = value.get("kind") in {"kana", "reference"} or value.get("family") == "word"
+            completed_count = 1 if value.get("state") == "completed" else 0
+        elif line_filter is not None:
+            progress = line_progress_for(value, line_filter)
+            completed_count = progress.completed if progress is not None else 0
+        else:
+            completed_count = sum(1 for item in iter_node_entries(value) if item.get("state") == "completed")
         base = node_description(key, value, status.counts())
         breakdown = node_line_breakdown(key, value, line_filter=line_filter)
         description = _compose_node_description(key, base, status.removed_count, review_status, breakdown)
@@ -165,7 +174,7 @@ class NodeModel:
         # before the move). The values stay the selection's overview copy's, unchanged after its refresh().
         return cls(key, depth, title, status, description,
                    path_display_snapshot(value, "study_path_" + key[0], copy=False), detail, study_text,
-                   review_status, base, breakdown, line_filter)
+                   review_status, base, breakdown, line_filter, completed_count)
 
     def with_status(
         self,
@@ -184,6 +193,44 @@ class NodeModel:
                 self.key, base, status.removed_count, resolved_review, self.line_breakdown
             ),
         )
+
+    def _entry_compact_status(self) -> str:
+        base = self.base_description or self.description
+        if base.startswith("阅读参考 · "):
+            short = base.removeprefix("阅读参考 · ")
+        elif base == "初学完成":
+            short = "已完成"
+        else:
+            short = base
+        parts = [short]
+        if self.status.removed_count:
+            parts.append("待移出")
+        if self.review_status is not None and self.review_status.paused_count:
+            parts.append("暂不复习")
+        return "·".join(parts)
+
+    def compact_caption(self, expanded: bool = False) -> str:
+        """Single-box compact row caption combining title and live progress/selection status."""
+        if self.key[0] == "entry":
+            return f"{self.title} · {self._entry_compact_status()}"
+        arrow = "▾ " if expanded else "▸ "
+        added = self.status.added_count
+        total = self.status.total_count
+        if self.completed_count > 0:
+            if self.completed_count >= added and added > 0:
+                progress = f"完{self.completed_count}/{total}"
+            else:
+                progress = f"完{self.completed_count}·加{added}/{total}"
+        else:
+            progress = f"{added}/{total}"
+        parts = [f"{arrow}{self.title}  {progress}"]
+        if self.status.selected_count:
+            parts.append(f"+选{self.status.selected_count}")
+        if self.status.removed_count:
+            parts.append(f"-移{self.status.removed_count}")
+        if self.review_status is not None and self.review_status.paused_count:
+            parts.append(f"停复{self.review_status.paused_count}")
+        return " · ".join(parts)
 
     @property
     def state(self) -> str:
@@ -294,7 +341,14 @@ def visible_rows(
 ) -> tuple[NodeModel, ...]:
     """The rows whose ancestors are all expanded, in tree order (``selection``: a StudyPathSelection)."""
     rows, parents = [], []
-    for key, value, depth in tree_nodes(selection.overview):
+    if line_filter == GRAMMAR:
+        taxonomy = getattr(selection, "grammar_taxonomy", None)
+        if taxonomy is None:
+            taxonomy = build_grammar_taxonomy_tree(selection.overview)
+        source = grammar_taxonomy_nodes(taxonomy)
+    else:
+        source = tree_nodes(selection.overview)
+    for key, value, depth in source:
         parents = parents[:depth]
         visible = all(parent in expanded for parent in parents)
         parents.append(key)

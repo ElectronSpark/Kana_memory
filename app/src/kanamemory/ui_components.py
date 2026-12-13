@@ -165,7 +165,7 @@ def label(text: object, size: float = 14, color: str = INK, bold: bool = False, 
     return configure_text(widget)
 
 
-def button(text: str, handler: Callable[..., Any], *, primary: bool = False, selected: bool = False, compact: bool = False, multiline: bool = False, text_role: str = "ui", start_aligned: bool = False, **style: Any) -> toga.Button:
+def button(text: str, handler: Callable[..., Any], *, primary: bool = False, selected: bool = False, compact: bool = False, dense: bool = False, multiline: bool = False, text_role: str = "ui", start_aligned: bool = False, **style: Any) -> toga.Button:
     # start_aligned: on Android the caption starts at the leading edge on every wrapped line (tree captions).
     # selected: the chosen one of a row of choices (a tab row): the neutral shape on a light tint of GREEN, its
     # caption GREEN and bold; not an action, so never together with primary. Toga's Android button applies the
@@ -174,13 +174,21 @@ def button(text: str, handler: Callable[..., Any], *, primary: bool = False, sel
         raise ValueError("A button is either the primary action or the selected choice")
     # The app loop exists once pages build buttons: keep its task errors too.
     install_app_loop_hook()
-    options = dict(font_size=14, height=46, margin_bottom=6, color=WHITE if primary else GREEN,
-                   background_color=GREEN if primary else SELECTED_TINT if selected else NEUTRAL)
+    options = dict(
+        font_size=13 if dense else 14,
+        height=34 if dense else 46,
+        margin_bottom=2 if dense else 6,
+        color=WHITE if primary else GREEN,
+        background_color=GREEN if primary else SELECTED_TINT if selected else NEUTRAL,
+    )
     if selected:
         options["font_weight"] = "bold"
     options.update(style)
     options["font_family"] = font_family(text_role, options.get("font_family"))
-    options["height"] = max(options["height"], 2 * options["font_size"] + 20)
+    if dense:
+        options["height"] = max(options["height"], options["font_size"] + 16)
+    else:
+        options["height"] = max(options["height"], 2 * options["font_size"] + 20)
     minimum_height = options["height"]
     if current_platform == "android":
         del options["height"]
@@ -196,7 +204,18 @@ def button(text: str, handler: Callable[..., Any], *, primary: bool = False, sel
             # Toga's Button constructor keeps only the first text line.
             # Restore the complete caption after enabling native wrapping.
             native.setText(str(text))
-        if compact:
+        if dense:
+            native.setMinHeight(0)
+            native.setMinimumHeight(0)
+            if compact:
+                native.setMinWidth(0)
+                native.setMinimumWidth(0)
+            scale_in = getattr(widget._impl, "scale_in", None)
+            pad_v = scale_in(4) if callable(scale_in) else max(2, native.getPaddingTop() // 3)
+            pad_h = (scale_in(4 if compact else 8) if callable(scale_in)
+                     else (0 if compact else max(4, native.getPaddingLeft() // 2)))
+            native.setPadding(pad_h, pad_v, pad_h, pad_v)
+        elif compact:
             native.setPadding(0, native.getPaddingTop(), 0, native.getPaddingBottom())
         configure_text(widget, minimum_height=minimum_height)
         if start_aligned:

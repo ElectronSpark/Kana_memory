@@ -11,6 +11,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Literal
 
+from .grammar_taxonomy import GRAMMAR_CATEGORY_KIND, GRAMMAR_SECTION_KIND, build_grammar_taxonomy_tree
+
 NodeKey = tuple[str, str]
 SelectionState = Literal["none", "all", "partial"]
 
@@ -224,7 +226,20 @@ class StudyPathSelection:
 
         for stage in snapshot["stages"]:
             visit("stage", stage)
+        grammar_taxonomy = build_grammar_taxonomy_tree(snapshot)
+        for category in grammar_taxonomy:
+            cat_entries: list[str] = []
+            for section in category["sections"]:
+                sec_eids = tuple(str(entry["id"]) for entry in section["entries"])
+                sec_key = (GRAMMAR_SECTION_KIND, section["id"])
+                nodes[sec_key] = section
+                descendants[sec_key] = sec_eids
+                cat_entries.extend(sec_eids)
+            cat_key = (GRAMMAR_CATEGORY_KIND, category["id"])
+            nodes[cat_key] = category
+            descendants[cat_key] = tuple(cat_entries)
         self.overview = snapshot
+        self.grammar_taxonomy = grammar_taxonomy
         self._nodes, self._descendants = nodes, descendants
         self._order, self._new, self._enrolled = tuple(order), new, enrolled
         self._entry_lines = entry_lines
@@ -359,6 +374,30 @@ class StudyPathReviewSelection:
 
         for stage in overview["stages"]:
             visit("stage", stage)
+        for category in build_grammar_taxonomy_tree(overview):
+            cat_total = 0
+            cat_members: list[str] = []
+            cat_entries: list[tuple[str | None, str | None]] = []
+            for section in category["sections"]:
+                sec_total = len(section["entries"])
+                sec_members: list[str] = []
+                sec_entries: list[tuple[str | None, str | None]] = []
+                for entry in section["entries"]:
+                    member = entry_review_member(entry)
+                    if member:
+                        sec_members.append(member)
+                    sec_entries.append((member, _entry_line(entry)))
+                sec_key = (GRAMMAR_SECTION_KIND, section["id"])
+                totals[sec_key] = sec_total
+                members[sec_key] = tuple(sec_members)
+                entries_by_node[sec_key] = tuple(sec_entries)
+                cat_total += sec_total
+                cat_members.extend(sec_members)
+                cat_entries.extend(sec_entries)
+            cat_key = (GRAMMAR_CATEGORY_KIND, category["id"])
+            totals[cat_key] = cat_total
+            members[cat_key] = tuple(cat_members)
+            entries_by_node[cat_key] = tuple(cat_entries)
         self._descendant_total = totals
         self._descendant_members = members
         self._descendant_entries = entries_by_node

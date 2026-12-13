@@ -69,6 +69,16 @@ def progress_text(progress: Mapping[str, Any], *, sections: bool = True) -> str:
     return result + (f" · 部分加入 {partial} {unit}" if partial else "")
 
 
+def compact_progress_text(progress: Mapping[str, Any], *, sections: bool = True) -> str:
+    unit = "节" if sections else "项"
+    total = int(progress.get("total", 0))
+    added = int(progress.get("added", 0))
+    completed = int(progress.get("completed", 0))
+    partial = int(progress.get("partial", 0)) if sections else 0
+    result = f"完{completed}/{total}{unit} · 未加{max(0, total - added - partial)}"
+    return result + (f" · 部分{partial}" if partial else "")
+
+
 def feedback_fragment(kind: str, value: Any) -> dict[str, Any]:
     return {
         "kind": kind,
@@ -79,11 +89,11 @@ def feedback_fragment(kind: str, value: Any) -> dict[str, Any]:
 
 def section_caption(section: Mapping[str, Any]) -> str:
     status = SECTION_STATES.get(section.get("state"), "未加入")
-    progress = progress_text(section.get("progress", {}), sections=False)
+    progress = compact_progress_text(section.get("progress", {}), sections=False)
     if section.get("entries") and all(entry.get("kind") == "reference" for entry in section["entries"]):
         status = "已读" if section.get("state") == "completed" else "参考"
-        progress = progress.replace("初学完成", "已读")
-    return section["title"] + "\n" + status + " · " + progress
+        progress = progress.replace("完", "已读", 1)
+    return f"{section['title']}  {status} · {progress}"
 
 
 def build_next_controls_model(
@@ -182,7 +192,7 @@ def build_stage_rows(stages: Sequence[Mapping[str, Any]]) -> tuple[StageRowModel
     return tuple(
         StageRowModel(
             stage_id=stage["id"],
-            label=stage["title"] + "\n" + progress_text(stage.get("progress", {})),
+            label=f"{stage['title']}  {compact_progress_text(stage.get('progress', {}))}",
             feedback_fragment=feedback_fragment("study_path_stage", stage),
         )
         for stage in stages
@@ -193,7 +203,7 @@ def build_unit_rows(units: Sequence[Mapping[str, Any]]) -> tuple[UnitRowModel, .
     return tuple(
         UnitRowModel(
             unit_id=unit["id"],
-            label=unit["title"] + "\n" + progress_text(unit.get("progress", {})),
+            label=f"{unit['title']}  {compact_progress_text(unit.get('progress', {}))}",
             feedback_fragment=feedback_fragment("study_path_unit", unit),
         )
         for unit in units

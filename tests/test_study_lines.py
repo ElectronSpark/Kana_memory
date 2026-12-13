@@ -294,3 +294,63 @@ def test_selection_entry_line_matches_study_lines_entry_line():
     ]
     for sample in samples:
         assert _entry_line(sample) == lines.entry_line(sample)
+
+
+def test_grammar_taxonomy_has_unique_ids_and_builds_3_level_tree_with_fallback():
+    from kanamemory import grammar_taxonomy as gt
+
+    seen_cats: set[str] = set()
+    seen_secs: set[str] = set()
+    seen_items: list[str] = []
+    for cat_id, cat_title, sections in gt.GRAMMAR_TAXONOMY:
+        assert cat_id not in seen_cats and cat_title
+        seen_cats.add(cat_id)
+        for sec_id, sec_title, item_ids in sections:
+            assert sec_id not in seen_secs and sec_title and item_ids
+            seen_secs.add(sec_id)
+            seen_items.extend(item_ids)
+    assert len(seen_cats) == 15
+    assert len(seen_secs) == 82
+    assert len(seen_items) == 346 and len(set(seen_items)) == 346
+
+    sample_overview = {
+        "stages": [{
+            "id": "st1",
+            "units": [{
+                "id": "u1",
+                "sections": [{
+                    "id": "s1",
+                    "entries": [
+                        {"id": "k1", "content_id": "k1", "kind": "kana", "title": "あ", "state": "completed"},
+                        {"id": "w1", "content_id": "w1", "kind": "learning", "family": "word", "title": "猫", "state": "new"},
+                        {"id": "expr1", "content_id": "expr1", "kind": "learning", "family": "grammar",
+                         "domain": "expression", "title": "ありがとう", "state": "new"},
+                        {"id": "grammar:topic:wa", "content_id": "grammar:topic:wa", "kind": "learning",
+                         "family": "grammar", "title": "は：话题", "state": "completed"},
+                        {"id": "grammar:copula:polite", "content_id": "grammar:copula:polite", "kind": "learning",
+                         "family": "grammar", "title": "です：礼貌判断", "state": "started"},
+                        {"id": "grammar:custom:extra1", "content_id": "grammar:custom:extra1", "kind": "learning",
+                         "family": "grammar", "title": "〜がてら：顺便", "state": "new"},
+                    ],
+                }],
+            }],
+        }]
+    }
+    tree = gt.build_grammar_taxonomy_tree(sample_overview)
+    assert [cat["id"] for cat in tree] == [
+        "predication_reference",
+        "case_particles_quantity",
+        gt.CUSTOM_GRAMMAR_CATEGORY_ID,
+    ]
+    assert tree[0]["sections"][0]["id"] == "copula_and_ka"
+    assert tree[0]["progress"] == {"total": 1, "added": 1, "started": 1, "completed": 0, "new": 0}
+    assert tree[1]["sections"][0]["id"] == "topic_and_subject"
+    assert tree[1]["progress"] == {"total": 1, "added": 1, "started": 0, "completed": 1, "new": 0}
+    assert tree[2]["title"] == gt.CUSTOM_GRAMMAR_CATEGORY_TITLE
+    assert tree[2]["sections"][0]["title"] == "〜がてら"
+    nodes = list(gt.grammar_taxonomy_nodes(tree))
+    assert [key for key, _, depth in nodes if depth == 2] == [
+        ("entry", "grammar:copula:polite"),
+        ("entry", "grammar:topic:wa"),
+        ("entry", "grammar:custom:extra1"),
+    ]

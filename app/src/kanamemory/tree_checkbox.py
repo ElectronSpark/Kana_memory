@@ -36,9 +36,14 @@ def _android_tree_checkbox_class(switch_cls):
             self.native.setChecked(bool(value))
 
         def rehint(self):
-            # Tree checkboxes always carry explicit Pack(width=44..48, height=48); avoid JNI measure().
-            self.interface.intrinsic.width = at_least(44)
-            self.interface.intrinsic.height = 48
+            # Tree checkboxes carry explicit Pack(width=..., height=...); read them directly to avoid JNI measure().
+            style = getattr(self.interface, "style", None)
+            raw_w = style.get("width") if isinstance(style, dict) else getattr(style, "width", None)
+            raw_h = style.get("height") if isinstance(style, dict) else getattr(style, "height", None)
+            resolved_w = raw_w if isinstance(raw_w, (int, float)) and raw_w > 0 else 36
+            resolved_h = raw_h if isinstance(raw_h, (int, float)) and raw_h > 0 else 34
+            self.interface.intrinsic.width = at_least(resolved_w)
+            self.interface.intrinsic.height = resolved_h
 
     class TreeSwitch(switch_cls):
         def _create(self):
@@ -48,10 +53,10 @@ def _android_tree_checkbox_class(switch_cls):
     return TreeSwitch
 
 
-def tree_checkbox(u, on_change, *, width=48, margin_right=6):
+def tree_checkbox(u, on_change, *, width=48, height=48, margin_right=6):
     factory = _android_tree_checkbox_class(u.toga.Switch) if u.current_platform == "android" else u.toga.Switch
     return factory("", on_change=on_change,
-                   style=u.Pack(width=width, height=48, margin_right=margin_right, margin_bottom=0))
+                   style=u.Pack(width=width, height=height, margin_right=margin_right, margin_bottom=0))
 
 
 def _apply_native_state(widget, u, visual, *, checked, enabled, description):

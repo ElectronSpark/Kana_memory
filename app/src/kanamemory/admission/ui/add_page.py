@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Sequence
 from typing import Protocol
 
+from kanamemory.typography import configure_study_ranges
 import kanamemory.ui_components as u
 from kanamemory.tree_checkbox import tree_checkbox, update_review_checkbox, update_tree_checkbox
 from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE,
@@ -86,32 +87,32 @@ class AddPage:
         # Widgets, in the page's order.
         self.header_slot = u.col(*header_widgets)
         self.progress_box = u.col()
-        self.summary = u.label("", size=16, bold=True, color=u.GREEN)
-        self.workload = u.label("", size=13, color=u.MUTED)
-        self.routes = u.label("", size=13, color=u.MUTED)   # the closure line, mounted on a non-core route only
-        self.action = u.button(SUBMIT, self.submit, primary=True)
+        self.summary = u.label("", size=15, bold=True, color=u.GREEN, margin_bottom=2)
+        self.workload = u.label("", size=12, color=u.MUTED, margin_bottom=3)
+        self.routes = u.label("", size=12, color=u.MUTED, margin_bottom=3)   # the closure line, mounted on a non-core route only
+        self.action = u.button(SUBMIT, self.submit, primary=True, dense=True, font_size=14, height=38, margin_bottom=3)
         self.filter_bar = u.col()
         self.tree_header = u.row(
-            u.label(ADD_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_left=4, margin_right=4),
-            u.label(REVIEW_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_right=6),
-            u.label(REVIEW_COLUMN_HINT, size=12, color=u.MUTED, flex=1),
+            u.label(ADD_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=36, margin_left=2, margin_right=2, margin_bottom=0),
+            u.label(REVIEW_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=36, margin_right=4, margin_bottom=0),
+            u.label(REVIEW_COLUMN_HINT, size=11, color=u.MUTED, flex=1, margin_bottom=0),
             align_items="center",
-            margin_top=4,
-            margin_bottom=2,
+            margin_top=2,
+            margin_bottom=1,
         )
         self.tree = u.col()
         self.lines = u.col()     # each line's next section (two-line design)
         self.dependencies = u.col()
         self.shortcut = u.col()
         self.section_count = u.toga.TextInput(value="1", placeholder=SECTION_COUNT_PLACEHOLDER,
-                                              style=u.Pack(margin_bottom=6))
+                                              style=u.Pack(margin_bottom=4))
         self.section_preview = u.col()
         self.section_count.on_change = lambda w: self.preview_sections()
-        self.route_save = u.button(SAVE_ROUTE, self.toggle_route_save, compact=True)
+        self.route_save = u.button(SAVE_ROUTE, self.toggle_route_save, compact=True, dense=True, margin_top=4, margin_bottom=2)
         self.route_save_form = u.col()
         self.footer_slot = u.col(*footer_widgets)
         self.route_title = None              # the title field, once the form was opened
-        self.node_controls: dict = {}        # key -> (check, description, block, NodeModel), in display order
+        self.node_controls: dict = {}        # key -> (check, heading, block, NodeModel), in display order
         self.review_controls: dict = {}      # key -> review checkbox widget (when review controls are enabled)
         self._row_headings: dict = {}        # group key -> heading Button (updated in place on expand/collapse)
         self._child_limits: dict[Key, int] = {}
@@ -130,8 +131,8 @@ class AddPage:
         tree_legend = [self.tree_header] if self._has_review else []
         footer = [self.footer_slot] if self._has_footer else []
         return [*header, *switch, self.progress_box, self.summary, *routes, self.workload, self.action, self.lines,
-                u.row(u.button(CLEAR, self.clear, flex=1, compact=True),
-                      u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, multiline=True)),
+                u.row(u.button(CLEAR, self.clear, flex=1, compact=True, dense=True, margin_right=6, margin_bottom=2),
+                      u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, dense=True, multiline=True, margin_bottom=2)),
                 self.shortcut, self.dependencies, self.filter_bar, *tree_legend, self.tree,
                 self.route_save, self.route_save_form, *footer]
 
@@ -357,19 +358,19 @@ class AddPage:
         line_labels = [
             u.label(
                 text,
-                size=13,
+                size=12,
                 bold=(active == item.line),
                 color=u.GREEN if active == item.line else (u.MUTED if active is not None else u.INK),
-                margin_bottom=2,
+                margin_bottom=1,
             )
             for item, text in zip(progress.lines, progress.texts)
         ]
         card = u.col(
-            u.label(PROGRESS_HEADING, size=14, bold=True, color=u.GREEN, margin_bottom=2),
+            u.label(PROGRESS_HEADING, size=13, bold=True, color=u.GREEN, margin_bottom=1),
             *line_labels,
-            padding=10,
-            margin_top=4,
-            margin_bottom=6,
+            padding=7,
+            margin_top=2,
+            margin_bottom=3,
             background_color=u.WHITE,
         )
         self.progress_box.add(card)
@@ -389,10 +390,12 @@ class AddPage:
                     primary=(value == self.line_filter),
                     flex=1,
                     compact=True,
-                    margin_right=6 if index < last_index else 0,
+                    dense=True,
+                    margin_right=4 if index < last_index else 0,
+                    margin_bottom=0,
                 )
             )
-        self.filter_bar.add(u.row(*buttons, margin_top=4, margin_bottom=4))
+        self.filter_bar.add(u.row(*buttons, margin_top=2, margin_bottom=2))
     def _switch_widgets(self) -> list:
         """The route line at the top; [] for the core route alone."""
         switch = self._route_switch
@@ -459,9 +462,9 @@ class AddPage:
         step = min(self._child_page_size, remaining)
         caption = f"展开更多（已显示 {shown}/{total} 项，再显示 {step} 项）"
         button = u.button(caption, lambda w, p=parent_key: self.show_more(p),
-                          compact=True, multiline=True, flex=1, margin_bottom=0)
+                          compact=True, dense=True, multiline=True, flex=1, margin_bottom=0)
         return u.row(button, align_items="center",
-                     margin_top=2, margin_right=4, margin_left=4 + depth * 12, margin_bottom=6)
+                     margin_top=1, margin_right=2, margin_left=2 + depth * 8, margin_bottom=2)
 
     def _draw_tree(self, rows: tuple[NodeModel, ...]) -> None:
         self.node_controls = {}
@@ -494,17 +497,17 @@ class AddPage:
             existing = old_nodes.get(key)
             has_review = item.review_status is not None
             if existing is not None and has_review == (key in old_reviews):
-                check, description, block, old_row = existing
-                self.node_controls[key] = (check, description, block, item)
+                check, heading_widget, block, old_row = existing
+                self.node_controls[key] = (check, heading_widget, block, item)
                 if has_review:
                     self.review_controls[key] = old_reviews[key]
+                now_expanded = key in self.expanded
                 heading = old_headings.get(key)
                 if heading is not None:
                     self._row_headings[key] = heading
-                    expected = ("▾ " if key in self.expanded else "▸ ") + item.title
+                    expected = item.compact_caption(now_expanded)
                     if heading.text != expected:
                         heading.text = expected
-                now_expanded = key in self.expanded
                 old_expanded = bool(getattr(block, "_feedback_fragment", {}).get("expanded"))
                 if item != old_row:
                     self._draw_row(key, item)
@@ -520,47 +523,49 @@ class AddPage:
         check = tree_checkbox(
             u,
             lambda w, k=row.key: self.tick(k),
-            width=44 if has_review else 48,
-            margin_right=4 if has_review else 6,
+            width=36 if has_review else 38,
+            height=34,
+            margin_right=2 if has_review else 4,
         )
         review_check = (
-            tree_checkbox(u, lambda w, k=row.key: self.tick_review(k), width=44, margin_right=6)
+            tree_checkbox(u, lambda w, k=row.key: self.tick_review(k), width=36, height=34, margin_right=4)
             if has_review
             else None
         )
-        description = u.label(row.description, size=12, color=u.MUTED, margin_bottom=3)
+        caption = row.compact_caption(row.key in self.expanded)
         if row.detail is not None:
-            heading = u.button(row.title, lambda w, d=row.detail: self.open_detail(d), multiline=True,
-                               text_role="study" if row.study_text else "ui", margin_bottom=0, start_aligned=True)
+            heading = u.button(caption, lambda w, d=row.detail: self.open_detail(d), dense=True, multiline=True,
+                               flex=1, margin_bottom=0, start_aligned=True)
+            if row.study_text and row.title:
+                configure_study_ranges(heading, [(0, len(row.title))])
         else:
-            heading = u.button(("▾ " if row.key in self.expanded else "▸ ") + row.title,
-                               lambda w, k=row.key: self.expand(k, _widget=w), multiline=True,
-                               margin_bottom=0, start_aligned=True)
+            heading = u.button(caption, lambda w, k=row.key: self.expand(k, _widget=w), dense=True, multiline=True,
+                               flex=1, margin_bottom=0, start_aligned=True)
             self._row_headings[row.key] = heading
         row_children = [check]
         if review_check is not None:
             row_children.append(review_check)
-        row_children.append(u.col(heading, description, flex=1))
-        if row.detail is None and self._on_node_detail is not None:
+        row_children.append(heading)
+        if row.detail is None and self._on_node_detail is not None and row.key[0] in {"stage", "unit", "section"}:
             row_children.append(
                 u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
-                         compact=True, width=56, margin_left=6))
+                         compact=True, dense=True, width=44, font_size=12, margin_left=3, margin_bottom=0))
         block = u.row(*row_children, align_items="center",
-                      margin_top=4, margin_right=4, margin_left=4 + row.depth * 12, margin_bottom=5,
+                      margin_top=1, margin_right=2, margin_left=2 + row.depth * 8, margin_bottom=1,
                       background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
-        self.node_controls[row.key] = (check, description, block, row)
+        self.node_controls[row.key] = (check, heading, block, row)
         if review_check is not None:
             self.review_controls[row.key] = review_check
         self._draw_row(row.key)
         return block
 
     def _draw_row(self, key: Key, row: NodeModel | None = None) -> None:
-        """Project one row model into its checkbox(es), description and feedback without redundant setters."""
-        check, description, block, shown = self.node_controls[key]
+        """Project one row model into its checkbox(es), compact heading caption and feedback."""
+        check, heading, block, shown = self.node_controls[key]
         if row is None:
             row = shown
         else:
-            self.node_controls[key] = (check, description, block, row)
+            self.node_controls[key] = (check, heading, block, row)
         if (getattr(check, "_study_render_status", None) != (row.status, row.title)
                 or bool(check.value) != (getattr(check, "_study_selection_state", None) in {"all", "added"})
                 or check.enabled != row.enabled):
@@ -575,8 +580,11 @@ class AddPage:
                 update_review_checkbox(review_check, u, row.review_status, row.title)
                 review_check._study_review_render_status = (row.review_status, row.title)
             review_check._study_review_key = key
-        if description.text != row.description:
-            description.text = row.description
+        expected = row.compact_caption(key in self.expanded)
+        if heading.text != expected:
+            heading.text = expected
+            if row.detail is not None and row.study_text and row.title:
+                configure_study_ranges(heading, [(0, len(row.title))])
         block._feedback_fragment = row.feedback(key in self.expanded)
 
     def _draw_delta(self, delta: AddDelta) -> None:
