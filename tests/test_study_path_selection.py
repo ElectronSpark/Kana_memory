@@ -172,3 +172,78 @@ def test_review_selection_follows_same_hierarchical_tri_state_rules_independentl
     assert review.state(("stage", "st1")) == "partial"
     members_all, paused_all = review.toggle_plan(("stage", "st1"))
     assert set(members_all) == {"word:a", "kana:a:hiragana"} and paused_all is False
+
+
+def test_line_filter_scopes_selection_and_review_without_touching_other_line():
+    source = {
+        "stages": [
+            {
+                "id": "st_kana",
+                "units": [{
+                    "id": "u_kana",
+                    "sections": [{
+                        "id": "s_kana",
+                        "entries": [
+                            {"id": "k1", "kind": "kana", "content_id": "k1", "state": "completed"},
+                        ],
+                    }],
+                }],
+            },
+            {
+                "id": "st_mix",
+                "units": [{
+                    "id": "u_mix",
+                    "sections": [
+                        {
+                            "id": "s_g",
+                            "entries": [
+                                {"id": "g1", "kind": "learning", "family": "grammar", "content_id": "grammar:1", "state": "completed"},
+                                {"id": "g2", "kind": "learning", "family": "grammar", "content_id": "grammar:2", "state": "new"},
+                            ],
+                        },
+                        {
+                            "id": "s_w",
+                            "entries": [
+                                {"id": "w1", "kind": "learning", "family": "word", "content_id": "word:1", "state": "new"},
+                                {"id": "e1", "kind": "learning", "family": "grammar", "domain": "expression", "content_id": "grammar:expr", "state": "added"},
+                            ],
+                        },
+                    ],
+                }],
+            },
+        ]
+    }
+    selection = StudyPathSelection(source)
+    from kanamemory.study_path_selection import StudyPathReviewSelection
+
+    review = StudyPathReviewSelection(source)
+
+    assert not selection.has_line(("stage", "st_kana"), "grammar")
+    assert not selection.has_line(("stage", "st_kana"), "word")
+    assert selection.has_line(("stage", "st_mix"), "grammar")
+    assert selection.has_line(("stage", "st_mix"), "word")
+    assert not selection.has_line(("section", "s_w"), "grammar")
+    assert selection.has_line(("section", "s_w"), "word")
+
+    # Ticking the mixed stage under 语法 selects only new grammar entries.
+    selection.toggle(("stage", "st_mix"), line_filter="grammar")
+    assert selection.selected_entry_ids == ["g2"]
+    assert selection.node_status(("stage", "st_mix"), line_filter="grammar").checked_count == 2
+    assert selection.node_status(("stage", "st_mix"), line_filter="word").selected_count == 0
+
+    # Switching to 词汇表达 and toggling selects only word/expression entries while preserving g2.
+    selection.toggle(("stage", "st_mix"), line_filter="word")
+    assert selection.selected_entry_ids == ["g2", "w1"]
+
+    # Toggling 词汇表达 again unchecks only word/expression items (g2 stays selected, g1 is not removed).
+    selection.toggle(("stage", "st_mix"), line_filter="word")
+    assert selection.selected_entry_ids == ["g2"]
+    assert selection.removed_entry_ids == ["e1"]
+
+    # Review toggle under 语法 only pauses grammar members, leaving word/expression active.
+    members_g, paused_g = review.toggle_plan(("stage", "st_mix"), line_filter="grammar")
+    assert set(members_g) == {"grammar:1", "grammar:2"} and paused_g is True
+    review.set_paused(members_g)
+    assert review.state(("stage", "st_mix"), line_filter="grammar") == "none"
+    assert review.state(("stage", "st_mix"), line_filter="word") == "all"
+    assert review.state(("stage", "st_mix")) == "partial"

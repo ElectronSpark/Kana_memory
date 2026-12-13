@@ -205,3 +205,92 @@ def test_the_module_imports_no_toga_store_or_app():
     names = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     names |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     assert names <= {"__future__", "collections.abc", "dataclasses", "route_mix.readiness"}
+
+
+def test_node_line_progress_separates_grammar_and_word_expression_lines():
+    route = {
+        "stages": [
+            {
+                "id": "st_kana",
+                "title": "假名",
+                "units": [{
+                    "id": "u_kana",
+                    "title": "五十音",
+                    "sections": [{
+                        "id": "s_kana",
+                        "title": "清音",
+                        "entries": [
+                            {"id": "k1", "kind": "kana", "state": "completed"},
+                            {"id": "r1", "kind": "reference", "state": "new"},
+                        ],
+                    }],
+                }],
+            },
+            {
+                "id": "st_main",
+                "title": "基础",
+                "units": [{
+                    "id": "u_main",
+                    "title": "寒暄与判断",
+                    "sections": [
+                        {
+                            "id": "s_g",
+                            "title": "语法",
+                            "entries": [
+                                grammar("g1", state="completed"),
+                                grammar("g2", state="started"),
+                                grammar("g3", state="added"),
+                                grammar("g4", state="new"),
+                            ],
+                        },
+                        {
+                            "id": "s_w",
+                            "title": "词与表达",
+                            "entries": [
+                                entry("w1", state="completed"),
+                                {"id": "expr1", "content_id": "expr1", "kind": "learning", "family": "grammar",
+                                 "domain": "expression", "state": "completed"},
+                                {"id": "pron1", "content_id": "pron1", "kind": "learning", "family": "grammar",
+                                 "domain": "pronunciation", "state": "added"},
+                                entry("w2", state="new"),
+                            ],
+                        },
+                    ],
+                }],
+            },
+        ]
+    }
+    assert lines.node_line_progress(route["stages"][0]) == ()
+    progress = lines.node_line_progress(route)
+    assert progress == (
+        lines.LineProgress(lines.GRAMMAR, total=4, added=3, started=1, completed=1),
+        lines.LineProgress(lines.WORD, total=4, added=3, started=0, completed=2),
+    )
+    assert progress[0].title == "语法" and progress[0].percent == 25 and progress[0].new_count == 1
+    assert progress[1].title == "词汇表达" and progress[1].percent == 50 and progress[1].new_count == 1
+    assert lines.line_progress_text(progress[0]) == "语法：初学完成 1/4 项（25%） · 学习中 1 项 · 已加入 3/4 项"
+    assert lines.line_progress_text(progress[1]) == "词汇表达：初学完成 2/4 项（50%） · 已加入 3/4 项"
+    assert lines.line_progress_compact(progress[0]) == "语法 初学完成 1/4（25%） · 学习中 1 · 已加 3"
+    assert lines.line_progress_compact(progress[1], include_added=False) == "词汇表达 初学完成 2/4（50%）"
+    assert lines.line_progress_for(route["stages"][1]["units"][0]["sections"][0], lines.WORD) is None
+    assert lines.line_progress_lines(route["stages"][1]) == (
+        "语法：初学完成 1/4 项（25%） · 学习中 1 项 · 已加入 3/4 项",
+        "词汇表达：初学完成 2/4 项（50%） · 已加入 3/4 项",
+    )
+
+
+def test_selection_entry_line_matches_study_lines_entry_line():
+    from kanamemory.study_path_selection import _entry_line
+
+    samples = [
+        {"kind": "learning", "family": "word"},
+        {"kind": "learning", "family": "word", "domain": "expression"},
+        {"kind": "learning", "family": "grammar"},
+        {"kind": "learning", "family": "grammar", "domain": "grammar"},
+        {"kind": "learning", "family": "grammar", "domain": "expression"},
+        {"kind": "learning", "family": "grammar", "domain": "pronunciation"},
+        {"kind": "kana", "family": "kana"},
+        {"kind": "reference"},
+    ]
+    for sample in samples:
+        assert _entry_line(sample) == lines.entry_line(sample)

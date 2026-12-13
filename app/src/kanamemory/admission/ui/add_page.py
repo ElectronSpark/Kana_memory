@@ -25,9 +25,10 @@ from typing import Protocol
 import kanamemory.ui_components as u
 from kanamemory.tree_checkbox import tree_checkbox, update_review_checkbox, update_tree_checkbox
 from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE,
-                       NODE_DETAIL, REMOVAL_HINT, REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE,
-                       ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE, SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta,
-                       AddPageModel, LinesModel, NodeModel, PlanModel, Prerequisites, RemovalModel, ShortcutPreview)
+                       FILTER_EMPTY, LINE_FILTER_OPTIONS, NODE_DETAIL, PROGRESS_HEADING, REMOVAL_HINT,
+                       REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE,
+                       SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta, AddPageModel, LinesModel, NodeModel,
+                       PlanModel, Prerequisites, RemovalModel, RouteProgressModel, ShortcutPreview)
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
@@ -38,6 +39,9 @@ class Operations(Protocol):
     """What the page asks of the service bound to its session (admission.service.AddOperations)."""
 
     def rows(self, expanded: Collection[Key]) -> tuple[NodeModel, ...]: ...
+    def set_line_filter(
+        self, line_filter: str | None, *, expanded: Collection[Key]
+    ) -> tuple[tuple[NodeModel, ...], RouteProgressModel]: ...
     def toggle(self, key: Key) -> AddDelta: ...
     def toggle_review(self, key: Key) -> AddDelta: ...
     def clear(self, *, replan: bool = True) -> AddDelta | None: ...
@@ -76,13 +80,17 @@ class AddPage:
         self._has_review = bool(model.has_review) or any(row.review_status is not None for row in model.nodes)
         # Display state.
         self.expanded = set(model.expanded)
+        self.line_filter: str | None = model.line_filter
+        self._route_progress: RouteProgressModel | None = model.route_progress
         self.shortcut_open = self.prerequisites_open = self.removal_open = self.route_save_open = False
         # Widgets, in the page's order.
         self.header_slot = u.col(*header_widgets)
+        self.progress_box = u.col()
         self.summary = u.label("", size=16, bold=True, color=u.GREEN)
         self.workload = u.label("", size=13, color=u.MUTED)
         self.routes = u.label("", size=13, color=u.MUTED)   # the closure line, mounted on a non-core route only
         self.action = u.button(SUBMIT, self.submit, primary=True)
+        self.filter_bar = u.col()
         self.tree_header = u.row(
             u.label(ADD_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_left=4, margin_right=4),
             u.label(REVIEW_COLUMN_LABEL, size=12, bold=True, color=u.MUTED, width=44, margin_right=6),
@@ -110,6 +118,8 @@ class AddPage:
         self._child_page_size = CHILD_PAGE_SIZE
         self._expanding = False
         # The tree is filled while detached: mounted per-row additions trigger whole-window layouts.
+        self._draw_progress(model.route_progress)
+        self._draw_filter_bar()
         self._draw_tree(model.nodes)
         self._draw_plan(model.plan, model.prerequisites)
 
@@ -119,11 +129,11 @@ class AddPage:
         routes = [self.routes] if self._on_route else []
         tree_legend = [self.tree_header] if self._has_review else []
         footer = [self.footer_slot] if self._has_footer else []
-        return [*header, *switch, self.summary, *routes, self.workload, self.action, self.lines,
+        return [*header, *switch, self.progress_box, self.summary, *routes, self.workload, self.action, self.lines,
                 u.row(u.button(CLEAR, self.clear, flex=1, compact=True),
                       u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, multiline=True)),
-                self.shortcut, self.dependencies, *tree_legend, self.tree, self.route_save, self.route_save_form,
-                *footer]
+                self.shortcut, self.dependencies, self.filter_bar, *tree_legend, self.tree,
+                self.route_save, self.route_save_form, *footer]
 
     def shown(self) -> dict:
         """The display state the service needs for a rebase or 加入并继续."""
@@ -166,6 +176,25 @@ class AddPage:
             if key not in self.expanded:
                 self._child_limits.pop(key, None)
             self._sync_tree(self._ops.rows(self.expanded))
+            self._draw_feedback()
+        finally:
+            self._expanding = False
+
+    def set_line_filter(self, line_filter: str | None) -> None:
+        """Switch between 全部, 语法 and 词汇表达 in the selection tree without changing staged selection."""
+        if self._expanding or line_filter == self.line_filter:
+            return
+        setter = getattr(self._ops, "set_line_filter", None)
+        if not callable(setter):
+            return
+        self._expanding = True
+        try:
+            rows, progress = setter(line_filter, expanded=self.expanded)
+            self.line_filter = progress.active_filter
+            self._child_limits.clear()
+            self._draw_progress(progress)
+            self._draw_filter_bar()
+            self._draw_tree(rows)
             self._draw_feedback()
         finally:
             self._expanding = False
@@ -309,13 +338,61 @@ class AddPage:
         return plan
 
     def redraw(self, model: AddPageModel) -> None:
-        """A whole page model (a rebase): the tree, the open preview and the plan."""
+        """A whole page model (a rebase): the progress card, filter bar, tree, open preview and plan."""
+        self.line_filter = model.line_filter
+        self._draw_progress(model.route_progress)
+        self._draw_filter_bar()
         self._draw_tree(model.nodes)
         if model.preview is not None:
             self._draw_preview(model.preview)
         self._draw_plan(model.plan, model.prerequisites)
 
     # ------------------------------------------------------------ drawing
+    def _draw_progress(self, progress: RouteProgressModel | None) -> None:
+        self._route_progress = progress
+        self.progress_box.clear()
+        if progress is None or not progress.lines:
+            return
+        active = progress.active_filter
+        line_labels = [
+            u.label(
+                text,
+                size=13,
+                bold=(active == item.line),
+                color=u.GREEN if active == item.line else (u.MUTED if active is not None else u.INK),
+                margin_bottom=2,
+            )
+            for item, text in zip(progress.lines, progress.texts)
+        ]
+        card = u.col(
+            u.label(PROGRESS_HEADING, size=14, bold=True, color=u.GREEN, margin_bottom=2),
+            *line_labels,
+            padding=10,
+            margin_top=4,
+            margin_bottom=6,
+            background_color=u.WHITE,
+        )
+        self.progress_box.add(card)
+
+    def _draw_filter_bar(self) -> None:
+        self.filter_bar.clear()
+        progress = self._route_progress
+        if progress is None or not progress.has_filter:
+            return
+        buttons = []
+        last_index = len(LINE_FILTER_OPTIONS) - 1
+        for index, (value, label) in enumerate(LINE_FILTER_OPTIONS):
+            buttons.append(
+                u.button(
+                    label,
+                    lambda w, v=value: self.set_line_filter(v),
+                    primary=(value == self.line_filter),
+                    flex=1,
+                    compact=True,
+                    margin_right=6 if index < last_index else 0,
+                )
+            )
+        self.filter_bar.add(u.row(*buttons, margin_top=4, margin_bottom=4))
     def _switch_widgets(self) -> list:
         """The route line at the top; [] for the core route alone."""
         switch = self._route_switch
@@ -395,7 +472,10 @@ class AddPage:
             for item in self._window_items(rows)
         ]
         self.tree.clear()
-        self.tree.add(*blocks)
+        if blocks:
+            self.tree.add(*blocks)
+        elif self.line_filter is not None:
+            self.tree.add(u.label(FILTER_EMPTY, size=13, color=u.MUTED, margin_top=6, margin_bottom=6))
 
     def _sync_tree(self, rows: tuple[NodeModel, ...]) -> None:
         """Incrementally sync tree rows in place without destroying unchanged rows or the clicked button."""
@@ -613,6 +693,7 @@ class AddPage:
             "visible_node_ids": [list(key) for key in self.node_controls],
             "shortcut_open": self.shortcut_open,
             "prerequisites_open": self.prerequisites_open,
+            "line_filter": self.line_filter,
         }
         selection = self._ops.selection_feedback()
         if selection is None:

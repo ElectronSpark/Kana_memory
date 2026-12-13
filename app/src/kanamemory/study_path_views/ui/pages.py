@@ -207,11 +207,14 @@ def build_route_page(
 def build_stage_page(
     progress_line: str,
     *,
+    line_progress_lines: Sequence[str] = (),
     focus_widgets: Sequence[Any],
     unit_rows: Sequence[UnitRowModel],
     on_open_unit: Callable[[str], Any],
 ) -> tuple[Any, ...]:
-    children: list[Any] = [u.label(progress_line, size=14, color=u.MUTED), *focus_widgets]
+    children: list[Any] = [u.label(progress_line, size=14, color=u.MUTED)]
+    children.extend(u.label(line, size=13, color=u.INK) for line in line_progress_lines)
+    children.extend(focus_widgets)
     for unit in unit_rows:
         entry = u.button(unit.label, lambda _w, uid=unit.unit_id: on_open_unit(uid), multiline=True)
         children.append(_with_fragment(entry, unit.feedback_fragment))
@@ -221,13 +224,16 @@ def build_stage_page(
 def build_unit_page(
     progress_line: str,
     *,
+    line_progress_lines: Sequence[str] = (),
     focus_widgets: Sequence[Any],
     has_remaining: bool,
     section_rows: Sequence[SectionRowModel],
     on_open_unit_add: Callable[[Any], Any],
     on_open_section: Callable[[str], Any],
 ) -> tuple[Any, ...]:
-    children: list[Any] = [u.label(progress_line, size=14, color=u.MUTED), *focus_widgets]
+    children: list[Any] = [u.label(progress_line, size=14, color=u.MUTED)]
+    children.extend(u.label(line, size=13, color=u.INK) for line in line_progress_lines)
+    children.extend(focus_widgets)
     if has_remaining:
         children.append(u.button("选择本单元内容", on_open_unit_add, primary=True, multiline=True))
     for section in section_rows:

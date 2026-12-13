@@ -12,7 +12,19 @@ from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 
-from ..study_lines import SUGGEST_MARK, RouteLines, counts_text
+from ..study_lines import (
+    GRAMMAR,
+    PROGRESS_LINE_TITLES,
+    SUGGEST_MARK,
+    WORD,
+    LineProgress,
+    RouteLines,
+    counts_text,
+    line_progress_compact,
+    line_progress_for,
+    line_progress_text,
+    node_line_progress,
+)
 from ..study_path_display import SECTION_STATES, path_display_snapshot
 from ..study_path_selection import NodeKey, NodeReviewStatus, NodeSelectionStatus
 
@@ -63,6 +75,34 @@ MISSING_ITEM = "{title}（{section}）"
 MISSING_VISIBLE = 6   # missing lessons named before "等 N 项"
 MISSING_MORE = " 等 {count} 项"
 ADD_MISSING = "一并加入"
+LINE_FILTER_ALL: str | None = None
+LINE_FILTER_OPTIONS: tuple[tuple[str | None, str], ...] = (
+    (None, "全部"),
+    (GRAMMAR, PROGRESS_LINE_TITLES[GRAMMAR]),
+    (WORD, PROGRESS_LINE_TITLES[WORD]),
+)
+PROGRESS_HEADING = "分类进度"
+FILTER_EMPTY = "当前分类下暂无内容。"
+
+
+@dataclass(frozen=True)
+class RouteProgressModel:
+    """Route-level progress broken down by study line (语法 and 词汇表达) plus active tree filter."""
+
+    lines: tuple[LineProgress, ...] = ()
+    active_filter: str | None = None
+
+    @classmethod
+    def of(cls, overview: Mapping, active_filter: str | None = None) -> RouteProgressModel:
+        return cls(node_line_progress(overview), active_filter)
+
+    @property
+    def texts(self) -> tuple[str, ...]:
+        return tuple(line_progress_text(item) for item in self.lines)
+
+    @property
+    def has_filter(self) -> bool:
+        return len(self.lines) > 1 or self.active_filter is not None
 
 
 @dataclass(frozen=True)
@@ -99,6 +139,8 @@ class NodeModel:
     study_text: bool = False        # an entry title in Japanese study type (kana, reference, word)
     review_status: NodeReviewStatus | None = None
     base_description: str = ""
+    line_breakdown: str = ""
+    line_filter: str | None = None
 
     @classmethod
     def of(
@@ -108,6 +150,8 @@ class NodeModel:
         depth: int,
         status: NodeSelectionStatus,
         review_status: NodeReviewStatus | None = None,
+        *,
+        line_filter: str | None = None,
     ) -> NodeModel:
         title = value.get("title") or value.get("label") or UNTITLED
         detail, study_text = None, False
@@ -115,12 +159,13 @@ class NodeModel:
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
             study_text = value.get("kind") in {"kana", "reference"} or value.get("family") == "word"
         base = node_description(key, value, status.counts())
-        description = with_review_description(key, _with_entry_removal_mark(key, base, status.removed_count), review_status)
+        breakdown = node_line_breakdown(key, value, line_filter=line_filter)
+        description = _compose_node_description(key, base, status.removed_count, review_status, breakdown)
         # Not copied here: feedback() deep-copies it at every draw, so each fragment is still its own copy (as
         # before the move). The values stay the selection's overview copy's, unchanged after its refresh().
         return cls(key, depth, title, status, description,
                    path_display_snapshot(value, "study_path_" + key[0], copy=False), detail, study_text,
-                   review_status, base)
+                   review_status, base, breakdown, line_filter)
 
     def with_status(
         self,
@@ -130,13 +175,14 @@ class NodeModel:
         """The same row after the selection or review state changed."""
         resolved_review = self.review_status if review_status is None else review_status
         base = (self.base_description or self.description) if self.key[0] == "entry" else group_description(status.counts())
-        marked = _with_entry_removal_mark(self.key, base, status.removed_count)
         return replace(
             self,
             status=status,
             review_status=resolved_review,
             base_description=base,
-            description=with_review_description(self.key, marked, resolved_review),
+            description=_compose_node_description(
+                self.key, base, status.removed_count, resolved_review, self.line_breakdown
+            ),
         )
 
     @property
@@ -161,6 +207,35 @@ class NodeModel:
             fragment["review_state"] = self.review_status.state if self.review_status.enabled else "empty"
             fragment["review_counts"] = self.review_status.counts()
         return fragment
+
+
+def _compose_node_description(
+    key: NodeKey,
+    base: str,
+    removed_count: int,
+    review_status: NodeReviewStatus | None,
+    line_breakdown: str = "",
+) -> str:
+    text = with_review_description(key, _with_entry_removal_mark(key, base, removed_count), review_status)
+    return f"{text}\n{line_breakdown}" if line_breakdown else text
+
+
+def node_line_breakdown(key: NodeKey, value: Mapping, *, line_filter: str | None = None) -> str:
+    """Compact per-line completion breakdown under stage/unit rows (or filtered stage/unit/section rows)."""
+    kind = key[0]
+    if kind == "entry":
+        return ""
+    if line_filter is not None:
+        progress = line_progress_for(value, line_filter)
+        if progress is None:
+            return ""
+        return line_progress_compact(progress, include_added=False)
+    if kind not in {"stage", "unit"}:
+        return ""
+    items = node_line_progress(value)
+    if not items:
+        return ""
+    return "\n".join(line_progress_compact(item, include_added=True) for item in items)
 
 
 def _with_entry_removal_mark(key: NodeKey, base: str, removed_count: int) -> str:
@@ -210,16 +285,34 @@ def tree_nodes(overview: Mapping) -> Iterator[tuple[NodeKey, Mapping, int]]:
                     yield ("entry", entry["id"]), entry, 3
 
 
-def visible_rows(selection, expanded, review=None) -> tuple[NodeModel, ...]:
+def visible_rows(
+    selection,
+    expanded,
+    review=None,
+    *,
+    line_filter: str | None = None,
+) -> tuple[NodeModel, ...]:
     """The rows whose ancestors are all expanded, in tree order (``selection``: a StudyPathSelection)."""
     rows, parents = [], []
     for key, value, depth in tree_nodes(selection.overview):
         parents = parents[:depth]
         visible = all(parent in expanded for parent in parents)
         parents.append(key)
-        if visible:
-            review_status = None if review is None else review.node_status(key)
-            rows.append(NodeModel.of(key, value, depth, selection.node_status(key), review_status))
+        if not visible:
+            continue
+        if line_filter is not None and not selection.has_line(key, line_filter):
+            continue
+        review_status = None if review is None else review.node_status(key, line_filter=line_filter)
+        rows.append(
+            NodeModel.of(
+                key,
+                value,
+                depth,
+                selection.node_status(key, line_filter=line_filter),
+                review_status,
+                line_filter=line_filter,
+            )
+        )
     return tuple(rows)
 
 
@@ -528,3 +621,5 @@ class AddPageModel:
     # 加入并继续 reads the titles before the enrollment is written, as the page always did.
     prerequisites: Prerequisites | None = None
     has_review: bool = False
+    route_progress: RouteProgressModel | None = None
+    line_filter: str | None = None

@@ -101,12 +101,36 @@ def _build_path_payload(
             "personal": bool(st.get("personal")),
             "active": rid == shown_route,
         })
+    route_progress = (
+        model.route_progress
+        if model is not None and model.route_progress is not None
+        else state.session.route_progress()
+    )
     return {
         "route_id": shown_route,
         "route_title": route_title(svc, shown_route),
         "is_core": shown_route == CORE_ROUTE_ID,
         "routes": routes,
         "has_review": state.has_review,
+        "line_filter": state.session.line_filter,
+        "route_progress": {
+            "active_filter": route_progress.active_filter,
+            "has_filter": route_progress.has_filter,
+            "lines": [
+                {
+                    "line": item.line,
+                    "title": item.title,
+                    "total": item.total,
+                    "added": item.added,
+                    "started": item.started,
+                    "completed": item.completed,
+                    "new_count": item.new_count,
+                    "percent": item.percent,
+                    "text": text,
+                }
+                for item, text in zip(route_progress.lines, route_progress.texts)
+            ],
+        },
         "nodes": [_serialize_node(row, state.expanded) for row in nodes],
         "plan": to_jsonable(state.last_plan),
         "prerequisites": to_jsonable(prereqs),
@@ -153,6 +177,17 @@ def register_path_handlers(shell: WebShellController) -> None:
             state.expanded.discard(key)
         else:
             state.expanded.add(key)
+        _render(runtime, replace=True)
+
+    def set_line_filter(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        if state.session is None:
+            open_path(runtime, {})
+            return
+        raw = params.get("line_filter")
+        line_filter = None if raw in {None, "", "all"} else str(raw)
+        runtime.study_admission().service.set_line_filter(
+            state.session, line_filter, expanded=state.expanded
+        )
         _render(runtime, replace=True)
 
     def toggle_add(runtime: WebRuntime, params: dict[str, Any]) -> None:
@@ -399,6 +434,7 @@ def register_path_handlers(shell: WebShellController) -> None:
     shell.register_leave_guard("study_path", _leave_guard)
     shell.register_action("path.open", open_path)
     shell.register_action("path.toggle_expand", toggle_expand)
+    shell.register_action("path.set_line_filter", set_line_filter)
     shell.register_action("path.toggle_add", toggle_add)
     shell.register_action("path.toggle_review", toggle_review)
     shell.register_action("path.clear", clear_selection)

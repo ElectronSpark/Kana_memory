@@ -14,6 +14,7 @@ from . import study_path_view_runtime as _view_rt
 from .admission import display as add_text
 from .admission.ui.add_page import AddPage
 from .navigation import page_view
+from .study_lines import line_progress_lines
 from .study_path_display import (  # noqa: F401
     SECTION_STATES,
     active_route,
@@ -389,6 +390,7 @@ class StudyPathUIMixin:
         )
         children = _pages.build_stage_page(
             progress_text(stage.get("progress", {})),
+            line_progress_lines=line_progress_lines(stage),
             focus_widgets=focus_widgets,
             unit_rows=_display.build_unit_rows(stage.get("units", [])),
             on_open_unit=lambda uid: self.show_study_unit(uid, identity, **route),
@@ -413,6 +415,7 @@ class StudyPathUIMixin:
         has_remaining = any(section.get("new_count", 0) > 0 for section in sections)
         children = _pages.build_unit_page(
             progress_text(unit.get("progress", {})),
+            line_progress_lines=line_progress_lines(unit),
             focus_widgets=focus_widgets,
             has_remaining=has_remaining,
             section_rows=_display.build_section_rows(sections),

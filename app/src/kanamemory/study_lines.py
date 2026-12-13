@@ -29,6 +29,8 @@ from .route_mix.readiness import is_choice_key
 WORD, GRAMMAR = "word", "grammar"
 LINES = (WORD, GRAMMAR)
 LINE_TITLES = {WORD: "词汇", GRAMMAR: "语法"}
+PROGRESS_LINE_ORDER = (GRAMMAR, WORD)
+PROGRESS_LINE_TITLES = {GRAMMAR: "语法", WORD: "词汇表达"}
 # Grammar-family domains practised like words (whole-chunk recall): they stay on the word line.
 WORD_LINE_DOMAINS = frozenset({"pronunciation", "expression"})
 # The floor of the main-route mix (design 11 section 16, M5): a lesson is short of questions for an ability
@@ -390,4 +392,99 @@ def line_sections(overview: Mapping) -> dict[str, int]:
         line = section_line(section)
         result[line] = result.get(line, 0) + 1
     return result
+
+
+# ------------------------------------------------------------------ per-line progress
+
+@dataclass(frozen=True)
+class LineProgress:
+    """Progress of one study line (语法 or 词汇表达) over a route, stage, unit or section."""
+
+    line: str
+    total: int
+    added: int
+    started: int
+    completed: int
+
+    @property
+    def title(self) -> str:
+        return PROGRESS_LINE_TITLES.get(self.line, LINE_TITLES.get(self.line, self.line))
+
+    @property
+    def new_count(self) -> int:
+        return max(0, self.total - self.added)
+
+    @property
+    def percent(self) -> int:
+        return round(self.completed * 100 / self.total) if self.total else 0
+
+
+def iter_node_entries(node: Mapping) -> Iterator[Mapping]:
+    """Yield every entry under an overview, stage, unit, section or single entry in route order."""
+    if "stages" in node:
+        for section in route_sections(node):
+            yield from section.get("entries", ())
+    elif "units" in node:
+        for unit in node.get("units", ()):
+            for section in unit.get("sections", ()):
+                yield from section.get("entries", ())
+    elif "sections" in node:
+        for section in node.get("sections", ()):
+            yield from section.get("entries", ())
+    elif "entries" in node:
+        yield from node.get("entries", ())
+    elif "kind" in node:
+        yield node
+
+
+def node_line_progress(node: Mapping) -> tuple[LineProgress, ...]:
+    """Progress per study line (语法 first, then 词汇表达) for any route node; omits empty lines."""
+    counts = {line: [0, 0, 0, 0] for line in PROGRESS_LINE_ORDER}
+    for entry in iter_node_entries(node):
+        line = entry_line(entry)
+        if line not in counts:
+            continue
+        bucket = counts[line]
+        bucket[0] += 1
+        state = entry.get("state", "new")
+        if state != "new":
+            bucket[1] += 1
+        if state == "started":
+            bucket[2] += 1
+        elif state == "completed":
+            bucket[3] += 1
+    return tuple(
+        LineProgress(line, total, added, started, completed)
+        for line in PROGRESS_LINE_ORDER
+        for total, added, started, completed in (counts[line],)
+        if total
+    )
+
+
+def line_progress_for(node: Mapping, line: str) -> LineProgress | None:
+    """Progress of ``line`` (GRAMMAR or WORD) under ``node``, or None when ``node`` has no such items."""
+    return next((item for item in node_line_progress(node) if item.line == line), None)
+
+
+def line_progress_text(progress: LineProgress) -> str:
+    """Detailed single-line summary for route summary cards and stage/unit detail pages."""
+    head = f"{progress.title}：初学完成 {progress.completed}/{progress.total} 项（{progress.percent}%）"
+    mid = f" · 学习中 {progress.started} 项" if progress.started else ""
+    return f"{head}{mid} · 已加入 {progress.added}/{progress.total} 项"
+
+
+def line_progress_compact(progress: LineProgress, *, include_added: bool = True) -> str:
+    """Compact single-line summary for tree rows."""
+    head = f"{progress.title} 初学完成 {progress.completed}/{progress.total}（{progress.percent}%）"
+    parts = [head]
+    if progress.started:
+        parts.append(f"学习中 {progress.started}")
+    if include_added:
+        parts.append(f"已加 {progress.added}")
+    return " · ".join(parts)
+
+
+def line_progress_lines(node: Mapping) -> tuple[str, ...]:
+    """Formatted per-line progress strings for a route, stage, unit or section."""
+    return tuple(line_progress_text(item) for item in node_line_progress(node))
 

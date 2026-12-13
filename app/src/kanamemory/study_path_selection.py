@@ -95,6 +95,21 @@ def entry_review_member(entry) -> str | None:
     return None
 
 
+_WORD_LINE_DOMAINS = frozenset({"pronunciation", "expression"})
+
+
+def _entry_line(entry) -> str | None:
+    """Match study_lines.entry_line without adding a module dependency."""
+    if entry.get("kind") != "learning":
+        return None
+    family = entry.get("family")
+    if family == "word":
+        return "word"
+    if family == "grammar":
+        return "word" if entry.get("domain") in _WORD_LINE_DOMAINS else "grammar"
+    return None
+
+
 _LEVELS = ("stages", "units", "sections", "entries")
 
 
@@ -179,6 +194,7 @@ class StudyPathSelection:
                     removed_units.add(unit["id"])
             stage["units"] = [unit for unit in stage["units"] if unit["id"] not in removed_units]
         nodes, descendants, order, new, enrolled = {}, {}, [], set(), set()
+        entry_lines: dict[str, str | None] = {}
 
         def visit(kind, value):
             identity = (kind, value["id"])
@@ -188,6 +204,7 @@ class StudyPathSelection:
             if kind == "entry":
                 eid = value["id"]
                 order.append(eid)
+                entry_lines[eid] = _entry_line(value)
                 if value.get("state") == "new":
                     new.add(eid)
                 else:
@@ -210,6 +227,7 @@ class StudyPathSelection:
         self.overview = snapshot
         self._nodes, self._descendants = nodes, descendants
         self._order, self._new, self._enrolled = tuple(order), new, enrolled
+        self._entry_lines = entry_lines
         self._selected &= new
         self._removed &= enrolled
         return self.selected_entry_ids
@@ -230,8 +248,20 @@ class StudyPathSelection:
     def removed_count(self):
         return len(self._removed)
 
-    def node_status(self, key: NodeKey) -> NodeSelectionStatus:
+    def _filtered_descendants(self, key: NodeKey, line_filter: str | None = None) -> tuple[str, ...]:
         entries = self._descendants[key]
+        if line_filter is None:
+            return entries
+        return tuple(eid for eid in entries if self._entry_lines.get(eid) == line_filter)
+
+    def has_line(self, key: NodeKey, line_filter: str | None = None) -> bool:
+        """Whether ``key`` contains at least one descendant matching ``line_filter``."""
+        if line_filter is None:
+            return key in self._descendants
+        return any(self._entry_lines.get(eid) == line_filter for eid in self._descendants.get(key, ()))
+
+    def node_status(self, key: NodeKey, *, line_filter: str | None = None) -> NodeSelectionStatus:
+        entries = self._filtered_descendants(key, line_filter)
         eligible_new = [eid for eid in entries if eid in self._new]
         eligible_enrolled = [eid for eid in entries if eid in self._enrolled]
         return NodeSelectionStatus(
@@ -241,16 +271,16 @@ class StudyPathSelection:
             removed_count=sum(eid in self._removed for eid in eligible_enrolled),
         )
 
-    def counts(self, key: NodeKey) -> dict[str, int]:
-        return self.node_status(key).counts()
+    def counts(self, key: NodeKey, *, line_filter: str | None = None) -> dict[str, int]:
+        return self.node_status(key, line_filter=line_filter).counts()
 
-    def state(self, key: NodeKey) -> SelectionState:
-        return self.node_status(key).state
+    def state(self, key: NodeKey, *, line_filter: str | None = None) -> SelectionState:
+        return self.node_status(key, line_filter=line_filter).state
 
-    def select(self, key, selected=True):
+    def select(self, key, selected=True, *, line_filter: str | None = None):
         if type(selected) is not bool:
             raise ValueError("选择状态必须是布尔值。")
-        entries = set(self._descendants[key])
+        entries = set(self._filtered_descendants(key, line_filter))
         eligible_new = entries & self._new
         eligible_enrolled = entries & self._enrolled
         if selected:
@@ -261,11 +291,11 @@ class StudyPathSelection:
             self._removed.update(eligible_enrolled)
         return self.selected_entry_ids
 
-    def toggle(self, key):
-        status = self.node_status(key)
+    def toggle(self, key, *, line_filter: str | None = None):
+        status = self.node_status(key, line_filter=line_filter)
         if not status.total_count:
             return self.selected_entry_ids
-        return self.select(key, status.checked_count < status.total_count)
+        return self.select(key, status.checked_count < status.total_count, line_filter=line_filter)
 
     def clear(self):
         self._selected.clear()
@@ -292,19 +322,23 @@ class StudyPathReviewSelection:
         self._paused: set[str] = set()
         self._descendant_total: dict[NodeKey, int] = {}
         self._descendant_members: dict[NodeKey, tuple[str, ...]] = {}
+        self._descendant_entries: dict[NodeKey, tuple[tuple[str | None, str | None], ...]] = {}
         self.refresh(overview, paused_members)
 
     def refresh(self, overview, paused_members=()):
         totals: dict[NodeKey, int] = {}
         members: dict[NodeKey, tuple[str, ...]] = {}
+        entries_by_node: dict[NodeKey, tuple[tuple[str | None, str | None], ...]] = {}
 
         def visit(kind, value):
             key = (kind, value["id"])
             if kind == "entry":
                 member = entry_review_member(value)
+                line = _entry_line(value)
                 totals[key] = 1
                 members[key] = (member,) if member else ()
-                return 1, members[key]
+                entries_by_node[key] = ((member, line),)
+                return 1, members[key], entries_by_node[key]
             child_kind, field = {
                 "stage": ("unit", "units"),
                 "unit": ("section", "sections"),
@@ -312,39 +346,50 @@ class StudyPathReviewSelection:
             }[kind]
             total = 0
             found: list[str] = []
+            found_entries: list[tuple[str | None, str | None]] = []
             for child in value[field]:
-                child_total, child_members = visit(child_kind, child)
+                child_total, child_members, child_entries = visit(child_kind, child)
                 total += child_total
                 found.extend(child_members)
+                found_entries.extend(child_entries)
             totals[key] = total
             members[key] = tuple(found)
-            return total, members[key]
+            entries_by_node[key] = tuple(found_entries)
+            return total, members[key], entries_by_node[key]
 
         for stage in overview["stages"]:
             visit("stage", stage)
         self._descendant_total = totals
         self._descendant_members = members
+        self._descendant_entries = entries_by_node
         self._paused = set(paused_members)
 
     def set_paused(self, paused_members) -> None:
         self._paused = set(paused_members)
 
-    def node_status(self, key: NodeKey) -> NodeReviewStatus:
-        members = self._descendant_members[key]
+    def _filtered_members(self, key: NodeKey, line_filter: str | None = None) -> tuple[int, tuple[str, ...]]:
+        if line_filter is None:
+            return self._descendant_total[key], self._descendant_members[key]
+        matching = [item for item in self._descendant_entries[key] if item[1] == line_filter]
+        return len(matching), tuple(member for member, _ in matching if member)
+
+    def node_status(self, key: NodeKey, *, line_filter: str | None = None) -> NodeReviewStatus:
+        total, members = self._filtered_members(key, line_filter)
         reviewed = sum(member not in self._paused for member in members)
         return NodeReviewStatus(
-            total_count=self._descendant_total[key],
+            total_count=total,
             reviewable_count=len(members),
             reviewed_count=reviewed,
         )
 
-    def state(self, key: NodeKey) -> SelectionState:
-        return self.node_status(key).state
+    def state(self, key: NodeKey, *, line_filter: str | None = None) -> SelectionState:
+        return self.node_status(key, line_filter=line_filter).state
 
-    def toggle_plan(self, key: NodeKey) -> tuple[tuple[str, ...], bool]:
+    def toggle_plan(self, key: NodeKey, *, line_filter: str | None = None) -> tuple[tuple[str, ...], bool]:
         """Return ``(member_ids, paused)`` to apply when toggling ``key``."""
-        status = self.node_status(key)
+        _, members = self._filtered_members(key, line_filter)
+        status = self.node_status(key, line_filter=line_filter)
         if not status.reviewable_count:
             return (), False
         should_review = status.state != "all"
-        return tuple(dict.fromkeys(self._descendant_members[key])), not should_review
+        return tuple(dict.fromkeys(members)), not should_review

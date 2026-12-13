@@ -29,15 +29,15 @@ import sqlite3
 from typing import Any
 
 from .. import admission_workload
-from ..study_lines import LINES, SectionNames, next_sections, readiness_ids, route_lines
+from ..study_lines import GRAMMAR, LINES, WORD, SectionNames, next_sections, readiness_ids, route_lines
 from ..study_path_display import active_route, closure_text, has_other_routes, route_key, route_kwargs, route_title
 from ..study_path_selection import NodeKey, StudyPathReviewSelection, StudyPathSelection
 from ..study_routes import CORE_ROUTE_ID, CORE_ROUTE_TITLE
 from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, REMOVAL_SAVE_FAILED,
                       REVIEW_SAVE_FAILED, ROUTE_EMPTY, ROUTE_SAVE_FAILED, SELECTION_SAVE_FAILED, UNTITLED,
                       AddDelta, AddPageModel, LinePreview, LinesModel, NodeModel, PlanModel, Prerequisites,
-                      RemovalModel, ShortcutPreview, removal_confirm_message, route_switch, selection_feedback,
-                      tree_nodes, visible_rows)
+                      RemovalModel, RouteProgressModel, ShortcutPreview, removal_confirm_message, route_switch,
+                      selection_feedback, tree_nodes, visible_rows)
 from .model import AddResult, section_count
 
 # What 加入并继续 turns into a message (the enrollment, the round restart and what the outer layer does next).
@@ -72,6 +72,7 @@ class AddSession:
         self.saving_route = False
         self.breadth = False   # the learner's orientation is 广度优先 (read at opening and at each rebase)
         self.behind: str | None = None   # the line behind its share of new content (read with ``breadth``)
+        self.line_filter: str | None = None   # None (全部), GRAMMAR (语法), or WORD (词汇表达)
         self._shown: dict[NodeKey, NodeModel] = {}   # the rows last drawn; a delta reports on these
 
     @property
@@ -85,16 +86,22 @@ class AddSession:
 
     def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
         """The visible rows under ``expanded`` (expanding is display only: no read, no plan)."""
-        rows = visible_rows(self.selection, expanded, self.review)
+        rows = visible_rows(self.selection, expanded, self.review, line_filter=self.line_filter)
         self._shown = {row.key: row for row in rows}
         return rows
+
+    def route_progress(self) -> RouteProgressModel:
+        """Current route-level per-line progress summary (语法 and 词汇表达) with active tree filter."""
+        return RouteProgressModel.of(self.selection.overview, active_filter=self.line_filter)
 
     def changed_rows(self) -> tuple[NodeModel, ...]:
         """The drawn rows whose selection or review state changed since they were last handed out."""
         changed = []
         for key, row in self._shown.items():
-            status = self.selection.node_status(key)
-            review_status = None if self.review is None else self.review.node_status(key)
+            status = self.selection.node_status(key, line_filter=self.line_filter)
+            review_status = (
+                None if self.review is None else self.review.node_status(key, line_filter=self.line_filter)
+            )
             if status != row.status or review_status != row.review_status:
                 row = self._shown[key] = row.with_status(status, review_status)
                 changed.append(row)
@@ -171,7 +178,9 @@ class AddContentService:
             switch = _route_switch(read.service, shown)
         return session, AddPageModel(nodes, frozenset(expanded), plan, bool(route), route_switch=switch,
                                      prerequisites=self.prerequisites(session, open=False),
-                                     has_review=session.review is not None)
+                                     has_review=session.review is not None,
+                                     route_progress=session.route_progress(),
+                                     line_filter=session.line_filter)
 
     def refresh(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
                 prerequisites_open: bool = False) -> AddPageModel:
@@ -190,7 +199,9 @@ class AddContentService:
             plan = self._plan(session, read)
         return AddPageModel(nodes, frozenset(expanded), plan, bool(route), preview=preview,
                             prerequisites=self.prerequisites(session, open=prerequisites_open),
-                            has_review=session.review is not None)
+                            has_review=session.review is not None,
+                            route_progress=session.route_progress(),
+                            line_filter=session.line_filter)
 
     def replan(self, session: AddSession, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]:
         """Recompute only the current selection plan and lines (e.g. after background readiness loads)."""
@@ -198,17 +209,29 @@ class AddContentService:
             plan = self._plan(session, read)
         return plan, self.prerequisites(session, open=prerequisites_open)
 
+    def set_line_filter(
+        self,
+        session: AddSession,
+        line_filter: str | None,
+        *,
+        expanded: Collection[NodeKey],
+    ) -> tuple[tuple[NodeModel, ...], RouteProgressModel]:
+        """Switch the visible tree filter (None=全部, GRAMMAR=语法, WORD=词汇表达) without changing selection."""
+        normalized = line_filter if line_filter in {GRAMMAR, WORD} else None
+        session.line_filter = normalized
+        return session.rows(expanded), session.route_progress()
+
     # ------------------------------------------------------------ changing the selection
     def toggle(self, session: AddSession, key: NodeKey) -> AddDelta:
-        """Tick or untick one node (all of its entries that are not enrolled yet)."""
-        session.selection.toggle(key)
+        """Tick or untick one node (scoped to the active line filter when filtered)."""
+        session.selection.toggle(key, line_filter=session.line_filter)
         return self._replan(session)
 
     def toggle_review(self, session: AddSession, key: NodeKey) -> AddDelta:
         """Toggle review participation for one node and persist immediately without altering add selection."""
         if session.review is None or self._set_review_paused is None:
             return AddDelta()
-        members, paused = session.review.toggle_plan(key)
+        members, paused = session.review.toggle_plan(key, line_filter=session.line_filter)
         if not members:
             return AddDelta()
         try:
@@ -532,6 +555,14 @@ class AddOperations:
     # ------------------------------------------------------------ the page's
     def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
         return self.session.rows(expanded)
+
+    def set_line_filter(
+        self,
+        line_filter: str | None,
+        *,
+        expanded: Collection[NodeKey],
+    ) -> tuple[tuple[NodeModel, ...], RouteProgressModel]:
+        return self._service.set_line_filter(self.session, line_filter, expanded=expanded)
 
     def toggle(self, key: NodeKey) -> AddDelta:
         return self._service.toggle(self.session, key)

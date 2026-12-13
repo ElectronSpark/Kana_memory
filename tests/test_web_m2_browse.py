@@ -118,3 +118,44 @@ def test_settings_roundtrips_and_notices(m2_server):
     r6 = shell.dispatch_action("settings.notices", {}, client_token=r5["screen"]["page_token"])
     assert r6["ok"] is True and r6["screen"]["page"] == "notices"
     assert r6["screen"]["payload"]["text"]
+
+
+def test_study_path_route_progress_and_line_filter_action(m2_server):
+    shell = m2_server.shell
+    boot = shell.bootstrap()
+    rev_before = m2_server.actor.call(lambda rt: rt.store.read_revision())
+
+    r1 = shell.dispatch_action("path.open", {}, client_token=boot["screen"]["page_token"])
+    assert r1["ok"] is True and r1["screen"]["page"] == "study_path"
+    payload = r1["screen"]["payload"]
+    assert payload["line_filter"] is None
+    rp = payload["route_progress"]
+    assert rp["active_filter"] is None
+    lines_by_id = {row["line"]: row for row in rp["lines"]}
+    assert "grammar" in lines_by_id
+    assert lines_by_id["grammar"]["title"] == "语法" and lines_by_id["grammar"]["total"] > 0
+    assert "语法：初学完成" in lines_by_id["grammar"]["text"]
+    all_nodes = len(payload["nodes"])
+
+    r2 = shell.dispatch_action("path.set_line_filter", {"line_filter": "grammar"}, client_token=r1["screen"]["page_token"])
+    assert r2["ok"] is True
+    p2 = r2["screen"]["payload"]
+    assert p2["line_filter"] == "grammar"
+    assert p2["route_progress"]["active_filter"] == "grammar"
+    assert 0 < len(p2["nodes"]) <= all_nodes
+
+    r3 = shell.dispatch_action("path.set_line_filter", {"line_filter": "word"}, client_token=r2["screen"]["page_token"])
+    assert r3["ok"] is True
+    p3 = r3["screen"]["payload"]
+    assert p3["line_filter"] == "word"
+    assert p3["route_progress"]["active_filter"] == "word"
+    if "word" not in lines_by_id:
+        assert p3["nodes"] == []
+
+    r4 = shell.dispatch_action("path.set_line_filter", {"line_filter": "all"}, client_token=r3["screen"]["page_token"])
+    assert r4["ok"] is True
+    assert r4["screen"]["payload"]["line_filter"] is None
+    assert len(r4["screen"]["payload"]["nodes"]) == all_nodes
+
+    rev_after = m2_server.actor.call(lambda rt: rt.store.read_revision())
+    assert rev_after == rev_before

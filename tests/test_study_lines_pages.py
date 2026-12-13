@@ -464,3 +464,132 @@ def test_the_admission_asks_the_arrangement_s_dispatcher_with_breadth_known():
                                  or GRAMMAR)
     assert assembly._behind(lambda: SimpleNamespace(dispatcher=dispatcher)) == GRAMMAR
     assert calls == [(True, True)]
+
+
+def test_add_page_renders_dual_line_progress_card_filter_bar_and_stage_breakdown(fake_ui, monkeypatch):
+    from kanamemory.admission.service import AddOperations
+
+    monkeypatch.setattr(component_ui.toga, "Switch", lambda text, **kw: View(text=text, **kw))
+    mixed_overview = {
+        "stages": [
+            {
+                "id": "st_kana",
+                "title": "假名阶段",
+                "units": [{
+                    "id": "u_kana",
+                    "title": "假名单元",
+                    "sections": [{
+                        "id": "s_kana",
+                        "title": "清音",
+                        "new_count": 0,
+                        "entries": [
+                            {"id": "k1", "content_id": "k1", "kind": "kana", "title": "あ", "state": "completed"},
+                        ],
+                    }],
+                }],
+            },
+            {
+                "id": "st_main",
+                "title": "基础阶段",
+                "units": [
+                    {
+                        "id": "u_g",
+                        "title": "句型单元",
+                        "sections": [{
+                            "id": "s_g",
+                            "title": "は",
+                            "new_count": 1,
+                            "entries": [
+                                {"id": "g1", "content_id": "g1", "kind": "learning", "family": "grammar",
+                                 "title": "は", "state": "completed"},
+                                {"id": "g2", "content_id": "g2", "kind": "learning", "family": "grammar",
+                                 "title": "も", "state": "new"},
+                            ],
+                        }],
+                    },
+                    {
+                        "id": "u_w",
+                        "title": "词汇与表达单元",
+                        "sections": [{
+                            "id": "s_w",
+                            "title": "日常寒暄",
+                            "new_count": 1,
+                            "entries": [
+                                {"id": "w1", "content_id": "w1", "kind": "learning", "family": "word",
+                                 "title": "猫", "state": "started"},
+                                {"id": "e1", "content_id": "e1", "kind": "learning", "family": "grammar",
+                                 "domain": "expression", "title": "ありがとう", "state": "new"},
+                            ],
+                        }],
+                    },
+                ],
+            },
+        ]
+    }
+
+    class MixedPaths(LinePaths):
+        def __init__(self, data):
+            super().__init__()
+            self._data = data
+
+        def overview(self, route_id=None):
+            return self._data
+
+        def preview_entries(self, ids, route_id=None):
+            selected = list(ids)
+            return {"selected_entry_ids": selected, "prerequisite_entry_ids": [], "entry_ids": selected,
+                    "selected_count": len(selected), "prerequisite_count": 0, "total_count": len(selected),
+                    "section_count": 1, "summary": f"已选 {len(selected)} 项"}
+
+    paths = MixedPaths(mixed_overview)
+    service = service_of(paths, monkeypatch=monkeypatch)
+    session, model = service.open()
+    ops = AddOperations(service, session)
+    page = add_page.AddPage(
+        model,
+        ops,
+        live=lambda: True,
+        on_submit=lambda shown: None,
+        on_save_route=lambda title: None,
+        on_detail=lambda detail: None,
+        on_switch_route=lambda rid: None,
+        alert=lambda message: None,
+    )
+
+    assert texts(page.progress_box) == [
+        "分类进度",
+        "语法：初学完成 1/2 项（50%） · 已加入 1/2 项",
+        "词汇表达：初学完成 0/2 项（0%） · 学习中 1 项 · 已加入 1/2 项",
+    ]
+    assert texts(page.filter_bar) == ["全部", "语法", "词汇表达"]
+    assert ("stage", "st_kana") in page.node_controls
+    assert ("stage", "st_main") in page.node_controls
+    main_desc = page.node_controls[("stage", "st_main")][1].text
+    assert "语法 初学完成 1/2（50%） · 已加 1" in main_desc
+    assert "词汇表达 初学完成 0/2（0%） · 学习中 1 · 已加 1" in main_desc
+
+    # Switch to 语法: kana-only stage disappears; ticking st_main selects only grammar item g2.
+    press(page.filter_bar, "语法")
+    assert page.line_filter == GRAMMAR
+    assert ("stage", "st_kana") not in page.node_controls
+    assert list(page.node_controls) == [("stage", "st_main")]
+    assert "语法 初学完成 1/2（50%）" in page.node_controls[("stage", "st_main")][1].text
+    assert "词汇表达" not in page.node_controls[("stage", "st_main")][1].text
+    page.expand(("stage", "st_main"))
+    assert ("unit", "u_g") in page.node_controls and ("unit", "u_w") not in page.node_controls
+    page.tick(("stage", "st_main"))
+    assert session.selection.selected_entry_ids == ["g2"]
+
+    # Switch to 词汇表达: only u_w is shown under expanded st_main, and g2 stays selected in session.
+    press(page.filter_bar, "词汇表达")
+    assert page.line_filter == WORD
+    assert ("unit", "u_w") in page.node_controls and ("unit", "u_g") not in page.node_controls
+    assert session.selection.selected_entry_ids == ["g2"]
+    assert page.tree._feedback_fragment["line_filter"] == WORD
+
+    # Rebase keeps active filter and updates progress card when overview changes.
+    mixed_overview["stages"][1]["units"][1]["sections"][0]["entries"][0]["state"] = "completed"
+    refreshed = page.rebase()
+    assert refreshed is not None and refreshed.line_filter == WORD
+    assert page.line_filter == WORD
+    assert "词汇表达：初学完成 1/2 项（50%） · 已加入 1/2 项" in texts(page.progress_box)

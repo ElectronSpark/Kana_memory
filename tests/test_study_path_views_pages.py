@@ -163,3 +163,37 @@ def test_study_path_view_pages_builders(fake_ui):
 
     notes = pages.build_notes_page(on_open_url=lambda _u, _t, _s: None)
     assert "先会用，再逐步扩展" in text_of(View(*notes))
+
+
+def test_stage_and_unit_pages_render_optional_line_progress_lines(fake_ui):
+    stage = pages.build_stage_page(
+        "初学完成 1/4 节 · 未加入 2 节",
+        line_progress_lines=(
+            "语法：初学完成 2/10 项（20%）· 已加入 4/10 项",
+            "词汇表达：初学完成 5/20 项（25%）· 已加入 8/20 项",
+        ),
+        focus_widgets=(),
+        unit_rows=(),
+        on_open_unit=lambda _u: None,
+    )
+    stage_texts = [line for line in text_of(View(*stage)).splitlines() if line]
+    assert stage_texts[:3] == [
+        "初学完成 1/4 节 · 未加入 2 节",
+        "语法：初学完成 2/10 项（20%）· 已加入 4/10 项",
+        "词汇表达：初学完成 5/20 项（25%）· 已加入 8/20 项",
+    ]
+
+    unit = pages.build_unit_page(
+        "初学完成 1/2 节 · 未加入 1 节",
+        line_progress_lines=("语法：初学完成 1/2 项（50%）· 已加入 1/2 项",),
+        focus_widgets=(),
+        has_remaining=True,
+        section_rows=(),
+        on_open_unit_add=lambda _w: None,
+        on_open_section=lambda _s: None,
+    )
+    unit_texts = [line for line in text_of(View(*unit)).splitlines() if line]
+    assert unit_texts[:2] == [
+        "初学完成 1/2 节 · 未加入 1 节",
+        "语法：初学完成 1/2 项（50%）· 已加入 1/2 项",
+    ]
