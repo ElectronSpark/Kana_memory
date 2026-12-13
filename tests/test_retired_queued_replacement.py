@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -320,7 +321,7 @@ def test_retired_queued_question_without_source_sha_matches_history_when_removed
     assert lq.retired_queued_question(new_item, old_snapshot) is True
 
 
-def test_untouched_open_probe_with_retired_template_is_exchanged_for_qualifying_probe(learning_app, monkeypatch):
+def test_untouched_normal_queued_question_with_retired_template_is_exchanged(learning_app, monkeypatch):
     app = learning_app
     app.store.set_setting(
         LEARNING_PREFS,
@@ -329,14 +330,18 @@ def test_untouched_open_probe_with_retired_template_is_exchanged_for_qualifying_
     item = _word_probe_item()
     app.learning_store.enroll([item])
     app.continue_learning()
+    assert app.page == "learning_intro"
+    _cs.press(app, "开始练习")
+    app._test_clock[0] += timedelta(minutes=11)
+    app.continue_learning()
     assert app.page == "learning_question"
     old_q = _cs.course_question(app)
     assert old_q["kind"] == "vocab_meaning"
     assert old_q["prompt"] == "友達は読みます。"
     head_before = app.learning_store.current(KINDS)
-    assert head_before["probe"] is True
+    assert not head_before.get("probe")
 
-    # Retire the queued probe's template after it was presented (untouched draft: no answer, no help).
+    # Retire the queued question's template after it was presented (untouched draft: no answer, no help).
     retired_tpl = item["question_templates"]["vocab_meaning"][0]
     fp = item_fingerprint(item)
     _set_practice(
@@ -352,38 +357,24 @@ def test_untouched_open_probe_with_retired_template_is_exchanged_for_qualifying_
         },
     )
 
-    # 1) retired_pending_ids now includes the untouched open probe.
     assert old_q["id"] in app.learning_store.retired_pending_ids()
 
-    # 2) Continuing silently replaces the retired probe with the qualifying active probe template.
+    # Continuing silently replaces the retired question with the active template and writes a receipt.
     app.continue_learning()
     assert app.page == "learning_question"
-    new_q = _cs.course_question(app)
+    receipt = learning_replacement.question_receipt(app.store, old_q["id"])
+    assert receipt is not None
+    new_q = app.learning_store.get_question(receipt["question"]["id"])
     assert new_q["id"] != old_q["id"]
     assert new_q["id"].startswith("replacement:")
     assert new_q["replacement_of"] == old_q["id"]
     assert new_q["kind"] == "vocab_meaning"
     assert new_q["prompt"] == "本を読みます。"
-
-    # 3) Replacement stays a valid open probe and passes full DB/receipt validation.
-    head_after = app.learning_store.current(KINDS)
-    assert head_after["probe"] is True
-    assert head_after["question"]["id"] == new_q["id"]
-    assert learning_replacement.question_receipt(app.store, old_q["id"]) is not None
-    validate_backup_rows(app.learning_store._db)
-
-    # 4) Declining the replaced probe still writes the failed diagnostic cleanly.
-    app.learning_store.decline_probe(new_q["id"], now=NOW)
-    scope = app.learning_store.ability_instruction_scope(WORD_CID, "understanding")
-    saved_item = app.learning_store.instruction_item(WORD_CID, scope)
-    assert saved_item["stage"] == "intro"
-    assert saved_item["checkpoint"]["initial_familiarity"]["diagnostic_state"] == "needs_teaching"
-    assert saved_item["checkpoint"]["initial_familiarity"]["probe_declined"] is True
+    assert not app.learning_store.current(["vocab_meaning"]).get("probe")
     validate_backup_rows(app.learning_store._db)
 
 
-def test_open_probe_replacement_keeps_probe_qualification_for_typed_reading_probe(learning_app, monkeypatch):
-    """Replacing a retired typed reading probe must NOT downgrade to vocab_reading_choice."""
+def test_drafted_or_unreplaceable_queued_question_stays_intact(learning_app, monkeypatch):
     app = learning_app
     app.store.set_setting(
         LEARNING_PREFS,
@@ -391,53 +382,9 @@ def test_open_probe_replacement_keeps_probe_qualification_for_typed_reading_prob
     )
     item = _word_probe_item()
     app.learning_store.enroll([item])
-    # Open reading probe directly via a reading-only probe profile.
     app.continue_learning()
-    # Pass understanding probe so reading probe becomes active.
-    q1 = _cs.course_question(app)
-    now = app._test_clock[0]
-    app.learning_store.submit(q1["id"], q1["answer"], True, outcome="correct", now=now)
-    app.learning_store.finalize(q1["id"], 4, now=now)
+    _cs.press(app, "开始练习")
     app._test_clock[0] += timedelta(minutes=11)
-    app.continue_learning()
-    old_reading = _cs.course_question(app)
-    assert old_reading["ability"] == "reading"
-    assert old_reading["kind"] == "vocab_reading"
-    assert old_reading["prompt"] == "読む（旧）"
-
-    # Retire the first typed reading template while vocab_reading_choice is also enabled.
-    retired_tpl = item["question_templates"]["vocab_reading"][0]
-    fp = item_fingerprint(item)
-    _set_practice(
-        monkeypatch,
-        {
-            "schema_version": 1,
-            "items": {},
-            "template_retirements": {
-                WORD_CID: {
-                    fp: {"vocab_reading": [lq.template_fingerprint(retired_tpl)]},
-                }
-            },
-        },
-    )
-
-    app.continue_learning()
-    new_reading = _cs.course_question(app)
-    assert new_reading["id"] != old_reading["id"]
-    assert new_reading["kind"] == "vocab_reading"
-    assert new_reading["prompt"] == "読む（新）"
-    assert probe_rules.qualifies(new_reading, "word", "reading", kana_answer=True)
-    validate_backup_rows(app.learning_store._db)
-
-
-def test_drafted_or_unreplaceable_probe_stays_intact(learning_app, monkeypatch):
-    app = learning_app
-    app.store.set_setting(
-        LEARNING_PREFS,
-        {"enabled": KINDS, lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION},
-    )
-    item = _word_probe_item()
-    app.learning_store.enroll([item])
     app.continue_learning()
     old_q = _cs.course_question(app)
 
@@ -484,7 +431,10 @@ def test_drafted_or_unreplaceable_probe_stays_intact(learning_app, monkeypatch):
     validate_backup_rows(app.learning_store._db)
 
 
-def test_untouched_legacy_initial_diagnostic_is_replaced_when_retired(learning_app, monkeypatch):
+def test_legacy_open_diagnostic_recovers_and_replaces_retired_template(learning_app, monkeypatch):
+    """A pre-0.36.76 DB with an open diagnostic scope recovers cleanly:
+    - untaught -> reverts to stage='intro' with plain_profile
+    - already taught -> converts to stage='check' normal consolidation and still replaces retired templates."""
     app = learning_app
     app.store.set_setting(
         LEARNING_PREFS,
@@ -499,9 +449,18 @@ def test_untouched_legacy_initial_diagnostic_is_replaced_when_retired(learning_a
         expected_introduction_id=enrolled["introduction_id"],
         now=app._test_clock[0],
     )
+    # Mark explanation as already shown to verify the taught-open-diagnostic -> normal consolidation + replacement path.
+    with app.learning_store._db:
+        row = app.learning_store.instruction_row(WORD_CID, None)
+        cp = json.loads(row["checkpoint_json"])
+        cp["instruction_exposed_at_utc"] = app._test_clock[0].isoformat()
+        app.learning_store._db.execute(
+            "UPDATE learning_content SET checkpoint_json=? WHERE content_id=?",
+            (json.dumps(cp, ensure_ascii=False), WORD_CID),
+        )
     app._queue_missing_learning_questions()
     head = app.learning_store.current(KINDS)
-    assert head["type"] == "question" and head.get("probe") is True
+    assert head["type"] == "question" and not head.get("probe")
     old_q = head["question"]
     assert old_q["prompt"] == "友達は読みます。"
 
@@ -526,6 +485,6 @@ def test_untouched_legacy_initial_diagnostic_is_replaced_when_retired(learning_a
     assert replaced_q["replacement_of"] == old_q["id"]
     assert replaced_q["prompt"] == "本を読みます。"
     new_head = app.learning_store.current(["vocab_meaning"])
-    assert new_head["probe"] is True
+    assert not new_head.get("probe")
     assert new_head["question"]["id"] == replaced_q["id"]
     validate_backup_rows(app.learning_store._db)

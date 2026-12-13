@@ -541,14 +541,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     recent_successes = [r for r in assessed[-4:]
                         if r["outcome"] == "correct" and r.get("correct") is True and not r.get("assisted")]
     retrieval = [c for c in candidates if c["stage"] == 2 and c["input_mode"] in _TEXT_MODES]
-    probe = state.get("probe_due_at_utc")
-    due = state.get("due_at_utc")
-    try:
-        probe_due = bool(probe and due and datetime.fromisoformat(probe) <= datetime.fromisoformat(due))
-    except (ValueError, TypeError):
-        probe_due = False
-    require_retrieval = bool(retrieval and not support and (
-        probe_due or len(recent_successes) >= 2 and not any(r["stage"] == 2 for r in recent_successes)))
+    require_retrieval = bool(retrieval and not support
+                             and len(recent_successes) >= 2 and not any(r["stage"] == 2 for r in recent_successes))
     if require_retrieval:
         candidates = retrieval
         desired = 2

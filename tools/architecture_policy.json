@@ -3535,18 +3535,6 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/kana_context_words.py",
-      "scope": "ensure_kana_rule_probe",
-      "shape": "store._db",
-      "count": 7,
-      "status": "retained",
-      "owner": "kana_context_words.ensure_kana_rule_probe",
-      "reason": "Context-word reservation and rule-probe queue coordination with current transactional evidence. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/kana_context_words.py",
       "scope": "formal_count",
       "shape": "store._db",
       "count": 1,
@@ -3768,18 +3756,6 @@
       "count": 1,
       "status": "retained",
       "owner": "kana_rule_evidence.active_probe",
-      "reason": "Rule probe evidence, reservation, retirement and scoring transaction ownership. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/kana_rule_evidence.py",
-      "scope": "next_rule_probe",
-      "shape": "store._db",
-      "count": 2,
-      "status": "retained",
-      "owner": "kana_rule_evidence.next_rule_probe",
       "reason": "Rule probe evidence, reservation, retirement and scoring transaction ownership. Exact scope only; not permission for UI callers to access the connection.",
       "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
@@ -4063,14 +4039,14 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/learning_store.py",
-      "scope": "LearningStore.open_probe_question",
+      "scope": "LearningStore.recover_open_probes",
       "shape": "self._db",
       "count": 1,
       "status": "retained",
-      "owner": "learning_store.LearningStore.open_probe_question",
-      "reason": "Reads the one saved unit row of an open probe for the queue pass (learning_probe.open_probe_plan decides); reads only. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "tests/test_probe_first.py",
-      "exit_condition": "Retain while this scope reads the unit row; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
+      "owner": "LearningStore",
+      "reason": "LearningStore owns learning_* schema recovery for legacy open diagnostic probes",
+      "evidence": "Single transaction check and recovery pass in LearningStore.recover_open_probes",
+      "exit_condition": "Retained as LearningStore storage-owner method"
     },
     {
       "rule": "private_storage",
@@ -4080,18 +4056,6 @@
       "count": 1,
       "status": "retained",
       "owner": "learning_store.LearningStore.probe_head",
-      "reason": "LearningStore owns course content, abilities, questions, drafts and atomic formal grading. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_store.py",
-      "scope": "LearningStore.probe_result_reduced",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_store.LearningStore.probe_result_reduced",
       "reason": "LearningStore owns course content, abilities, questions, drafts and atomic formal grading. Exact scope only; not permission for UI callers to access the connection.",
       "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."

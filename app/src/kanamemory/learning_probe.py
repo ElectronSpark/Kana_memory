@@ -77,13 +77,8 @@ class LessonView:
 
     @property
     def probing(self) -> bool:
-        """Its next abilities open as probes: a lesson started by a probe that was never taught.
-
-        A lesson with no profile at all is probing only for its first start (fresh); one saved
-        by an earlier release without a probe keeps its own route (ordinary first checks).
-        """
-        started = any(probe_rules.is_probe(checkpoint.get("initial_familiarity")) for checkpoint in self.checkpoints)
-        return (started or self.fresh) and probe_rules.probing(self.checkpoints, batch_route=self.batch_route)
+        """Probe-first is retired: lessons never open or continue as probes."""
+        return False
 
     @property
     def shown(self) -> bool:
@@ -111,29 +106,7 @@ class LessonView:
 
 def next_probe_available(learning, view: LessonView, answered: str, *, enabled_kinds, known,
                          system_japanese: bool) -> bool:
-    """Whether another ability of the lesson can be probed now (reads only).
-
-    Its probe is already open (an active, unrated diagnostic), or its scope has
-    no profile yet and a qualifying probe exists for it at this moment.
-    """
-    candidates = view.other_candidates(answered)
-    if not candidates:
-        return False
-    source = None
-    abilities = view.abilities()
-    for ability in candidates:
-        if abilities[ability]["active"]:
-            return True
-        scope, stage, checkpoint = view.scopes.get(ability, (None, None, {}))
-        if checkpoint.get("initial_familiarity") or stage != "intro":
-            continue
-        if source is None:
-            from .personal_content_versions import teaching_source, resolve
-            source = resolve(learning.store, teaching_source(_load(view.row["content_json"])))
-        kept, planned = qualifying_probe(learning, view.content_id, ability, source, enabled_kinds=enabled_kinds,
-                                         known=known, system_japanese=system_japanese)
-        if kept is not None or planned is not None:
-            return True
+    """Probe-first is retired: no follow-up probe is ever pending."""
     return False
 
 
@@ -177,9 +150,9 @@ class GateReader:
     def unit(self, content_id, ability, content_row):
         """The same answer for one unit, queued or not (``content_row``: its ability_instruction_row).
 
-        Everything it reads is stored (the lesson's profiles and its answers), so a unit whose question an
-        app start ended waits as its queued question would (design 12 N6); the home's unqueued preview
-        reads it for the units without a question.
+        Probe-first is retired: never hold an ability for an earlier probe or inter-probe spacing.
+        Only hold a separated addition scope until the lesson's own introduction has been shown
+        when the original scope (or a legacy failed-probe scope) is waiting to show that introduction.
         """
         if content_row["stage"] != "intro":
             return None
@@ -187,24 +160,17 @@ class GateReader:
         if checkpoint.get("initial_familiarity"):
             return None
         view = self.view(content_id)
-        if view.fresh or view.track is None:
-            return None   # the lesson's very first start, or not a course track
-        if not view.probing:
-            # Taught: later abilities open as ordinary first checks. A failed probe whose teaching
-            # has not been opened yet goes first.
-            return "hold" if probe_rules.teaching_pending(view.checkpoints) and not view.shown else None
-        if probe_rules.earlier_in_flight(view.track, ability, view.abilities()):
+        if view.fresh or view.track is None or view.shown:
+            return None
+        my_scope = dict(content_row).get("instruction_scope")
+        if my_scope is None:
+            return None
+        if ((view.row is not None and view.row["stage"] == "intro")
+                or probe_rules.teaching_pending(view.checkpoints)
+                or any(s != my_scope and st == "intro" and cp.get("initial_familiarity")
+                       for s, st, cp in view.scopes.values())):
             return "hold"
-        anchor = view.last_answer
-        if anchor is None:
-            return None
-        others = self._others.get(content_id)
-        if others is None:
-            others = self._others[content_id] = self._learning.other_answers_since(
-                content_id, anchor, limit=probe_rules.OTHER_ANSWERS)
-        if probe_rules.spacing_ready(anchor, others, self._now):
-            return None
-        return probe_rules.spacing_until(anchor).isoformat()
+        return None
 
 
 def kana_answer(question) -> bool:
@@ -303,24 +269,8 @@ def probe_by_form(learning, source, ability: str, *, enabled_kinds, system_japan
 
 
 def open_probe_plan(learning, content_id, ability, unit, *, enabled_kinds, known, system_japanese: bool):
-    """A qualifying probe of ``ability`` when its scope is an open probe, else None (reads only).
-
-    Open: the scope's profile is a probe's, its diagnostic is active and the
-    unit is unrated (LearningStore._initial_diagnostic). The queue pass plans
-    such a unit with this question under the unit's usual id, so a probe whose
-    queued question an app start archived comes back as a probe; None leaves
-    the ordinary plan. ``unit``: the unit's saved row (None: not enrolled).
-    """
-    if unit is None or unit["review_count"]:
-        return None
-    row = learning.ability_instruction_row(content_id, ability)
-    profile = (_load(row["checkpoint_json"]) or {}).get("initial_familiarity") if row is not None else None
-    if not (probe_rules.is_probe(profile) and learning._initial_diagnostic(row, unit)):
-        return None
-    from .personal_content_versions import teaching_source, resolve
-    source = resolve(learning.store, teaching_source(_load(row["content_json"])))
-    return plan_probe(learning, source, ability, enabled_kinds=enabled_kinds, known=known,
-                      system_japanese=system_japanese)
+    """Probe-first is retired: unrated units always use ordinary practice planning."""
+    return None
 
 
 def pending_qualifies(learning, source, ability, pending, *, enabled_kinds, known, system_japanese: bool) -> bool:
@@ -384,10 +334,9 @@ def open_scope_in_transaction(learning, content_id, *, instruction_scope, expect
                               enabled_kinds, known, system_japanese, now, fair_new=False) -> dict:
     """Start one introduction scope that has no profile; the caller owns the transaction.
 
-    Returns {"route": "probe", "question_id", "ability", "instruction_scope"},
-    {"route": "teach"}, {"route": "check"}, {"route": "wait"} (no qualifying
-    probe now; nothing written) or {"route": "existing"} (a profile is
-    already saved: nothing written).
+    Probe-first is retired: a new lesson always opens directly to its introduction page
+    ({"route": "teach"}), and a later ability on an already-introduced lesson opens straight
+    into ordinary bridge/practice consolidation ({"route": "check"}).
     """
     from .learning_store import _retrieval_delay
     db = learning._db
@@ -405,66 +354,21 @@ def open_scope_in_transaction(learning, content_id, *, instruction_scope, expect
     abilities = [ability for ability in _teaching.abilities(db, row) if not retired_ability(content_id, ability)]
     if not abilities:
         return {"route": "existing"}
-    from .personal_content_versions import teaching_source, resolve
-    source = resolve(learning.store, teaching_source(_load(row["content_json"])))
-    track = view.track
-
-    def probe_question(ability):
-        return qualifying_probe(learning, content_id, ability, source, enabled_kinds=enabled_kinds,
-                                known=known, system_japanese=system_japanese)
-
-    def start_probe(row, ability, kept, planned):
-        _write_profile(db, row, probe_rules.probe_profile(ability, now), stage="check")
-        row = learning.instruction_row(content_id, _teaching.scope_for(db, content_id, ability))
-        _teaching.ready_units(db, row)
-        question_id = kept or _place_question(learning, content_id, ability, source, planned, now)
-        _claim(db, row, now)
-        _count_new(db, fair_new)
-        return {"route": "probe", "question_id": question_id, "ability": ability,
-                "instruction_scope": dict(row).get("instruction_scope")}
-
-    untouched = track is not None and _untouched(learning, row, abilities)
     if instruction_scope is None and view.fresh:
-        # Design 12 N15: a lesson whose own page was opened within the learning day (24 hours) is taught, not probed.
-        from .arrangement.rules.recent import LEARNING_DAY
-        from .retention_check import page_viewed_at
-        read = probe_rules.page_read_recently(page_viewed_at(db, content_id), now, LEARNING_DAY)
-        if untouched and view.probing and not read:
-            for ability in probe_rules.order(track):
-                if ability not in abilities:
-                    continue
-                kept, planned = probe_question(ability)
-                if kept is None and planned is None:
-                    continue
-                if len(abilities) > 1:
-                    # The draft is dropped first: separation keeps only an untouched checkpoint.
-                    if "familiarity_draft" in checkpoint:
-                        clean = {k: v for k, v in checkpoint.items() if k != "familiarity_draft"}
-                        from .learning_store import _dump
-                        _teaching.update(db, row, checkpoint_json=_dump(clean))
-                        row = learning.instruction_row(content_id, None)
-                    _teaching.separate_untouched(db, row, first_ability=ability)
-                    row = learning.instruction_row(content_id, None)
-                    if [a for a in _teaching.abilities(db, row) if not retired_ability(content_id, a)] != [ability]:
-                        break   # the abilities could not be given their own starts: teach the lesson
-                return start_probe(row, ability, kept, planned)
-            abilities = [a for a in _teaching.abilities(db, row) if not retired_ability(content_id, a)]
-        # Nothing to probe, the explanation was already shown, or its page was just read (N15): the lesson is taught.
         _write_profile(db, row, probe_rules.plain_profile(abilities, now))
         _claim(db, row, now)
         return {"route": "teach"}
-    if view.probing and untouched and len(abilities) == 1 and probe_rules.probed(track, abilities[0]):
-        kept, planned = probe_question(abilities[0])
-        if kept is not None or planned is not None:
-            return start_probe(row, abilities[0], kept, planned)
-        if probe_by_form(learning, source, abilities[0], enabled_kinds=enabled_kinds,
-                         system_japanese=system_japanese):
-            return {"route": "wait"}   # a probe exists by its form; only its requirements are not met yet
-        # J6 R5: no template of this ability can ever be its probe: an ordinary first check (below), as an
-        # ability outside the probe order opens, instead of waiting for ever.
-    if probe_rules.teaching_pending(view.checkpoints) and not view.shown:
-        return {"route": "wait"}
-    # An ordinary first check: the lesson was taught, or the ability is never probed (listening).
+    if not view.shown:
+        if instruction_scope is not None and (
+                (view.row is not None and view.row["stage"] == "intro")
+                or probe_rules.teaching_pending(view.checkpoints)
+                or any(s != instruction_scope and st == "intro" and cp.get("initial_familiarity")
+                       for s, st, cp in view.scopes.values())):
+            return {"route": "wait"}
+        _write_profile(db, row, probe_rules.plain_profile(abilities, now))
+        _claim(db, row, now)
+        return {"route": "teach"}
+    # An ordinary first check: the lesson's explanation has already been shown.
     profile = probe_rules.plain_profile(abilities, now)
     _write_profile(db, row, profile, stage="bridge", guided_at_utc=now.isoformat(),
                    retrieval_at_utc=(now + timedelta(seconds=_retrieval_delay({"initial_familiarity": profile}))).isoformat())
@@ -472,3 +376,69 @@ def open_scope_in_transaction(learning, content_id, *, instruction_scope, expect
     _claim(db, row, now)
     _count_new(db, fair_new)
     return {"route": "check"}
+
+
+def recover_open_probes_in_transaction(learning, db, *, now) -> int:
+    """Convert any open mid-flight probe scopes from prior releases into normal teaching/practice.
+
+    - Untaught lesson (not explanation_shown): revert to stage='intro' with plain_profile and
+      instruction_ready=0 so the learner sees the introduction page first.
+    - Already-taught lesson (explanation_shown): convert to plain_profile in stage='check'/'bridge'
+      with instruction_ready=1 so the learner receives an ordinary consolidation question.
+    Leaves already-rated units or already-submitted/started pending answers untouched.
+    """
+    from .learning_dependencies import has_started_answer
+    from .learning_store import _dump
+    recovered = 0
+    views = {}
+    for row in _teaching.rows(db):
+        checkpoint = _load(row["checkpoint_json"]) or {}
+        profile = checkpoint.get("initial_familiarity")
+        if not isinstance(profile, dict):
+            continue
+        if profile.get("route") != "diagnostic" or profile.get("diagnostic_state") != "active":
+            continue
+        cid = row["content_id"]
+        scope_abilities = list(_teaching.abilities(db, row))
+        if not scope_abilities:
+            continue
+        placeholders = ",".join("?" for _ in scope_abilities)
+        units = list(db.execute(
+            f"SELECT * FROM learning_unit WHERE content_id=? AND ability IN ({placeholders})",
+            (cid, *scope_abilities),
+        ))
+        if not units:
+            continue
+        if any(u["review_count"] > 0 or u["scheduler_state_json"] is not None for u in units):
+            continue
+        unit_ids = [u["unit_id"] for u in units]
+        u_placeholders = ",".join("?" for _ in unit_ids)
+        pending = list(db.execute(
+            f"SELECT draft_json, result_json FROM learning_question WHERE unit_id IN ({u_placeholders}) AND status='pending'",
+            unit_ids,
+        ))
+        if any(p["result_json"] is not None or has_started_answer(_load(p["draft_json"]) or {}) for p in pending):
+            continue
+        view = views.get(cid)
+        if view is None:
+            view = views[cid] = LessonView(learning, cid)
+        plain = probe_rules.plain_profile(scope_abilities, now)
+        updated_cp = dict(checkpoint)
+        updated_cp.pop("familiarity_draft", None)
+        updated_cp["initial_familiarity"] = plain
+        if not view.shown:
+            _teaching.update(db, row, stage="intro", guided_at_utc=None, retrieval_at_utc=None,
+                             checkpoint_json=_dump(updated_cp))
+            db.execute(
+                f"UPDATE learning_unit SET instruction_ready=0 WHERE content_id=? AND ability IN ({placeholders}) "
+                "AND review_count=0 AND scheduler_state_json IS NULL",
+                (cid, *scope_abilities),
+            )
+        else:
+            stage = "bridge" if row["stage"] == "bridge" else "check"
+            _teaching.update(db, row, stage=stage, checkpoint_json=_dump(updated_cp))
+            fresh_row = learning.instruction_row(cid, dict(row).get("instruction_scope"))
+            if fresh_row is not None:
+                _teaching.ready_units(db, fresh_row)
+        recovered += 1
+    return recovered

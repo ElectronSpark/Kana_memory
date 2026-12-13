@@ -138,14 +138,17 @@ def test_legacy_templates_still_work_without_metadata_and_are_not_mutated():
     assert result["kind"] == "grammar_cloze" and item == before
 
 
-def test_legacy_text_probe_keeps_original_retrieval_classification():
+def test_legacy_text_probe_due_is_ignored_while_retrieval_classification_stays():
     item = lesson()
     for values in item['question_templates'].values():
         for value in values:
             value.pop('practice')
+    # Legacy probe_due_at_utc no longer forces early free-retrieval; normal 2-success progression still does.
     state = {'attempt_count': 2, 'probe_due_at_utc': '2026-10-31T12:00:00+00:00',
              'due_at_utc': '2026-11-03T12:00:00+00:00'}
-    result = choose(item, state=state)
+    assert choose(item, state=state)['kind'] == 'grammar_cloze'
+    history = [observed(item, 'grammar_cloze', 0), observed(item, 'grammar_cloze', 1)]
+    result = choose(item, history, state=state)
     assert result['kind'] == 'grammar_transform' and result['input_mode'] == 'text'
     assert question_scaffold({'kind':'grammar_transform','input_mode':'text'}) == 'retrieval'
     # Explicitly reviewed new tasks still require independent retrieval evidence.

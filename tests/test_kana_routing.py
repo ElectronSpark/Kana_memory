@@ -56,8 +56,8 @@ def test_auxiliary_live_due_is_used_by_next_formal_answer_and_restore(store, tmp
     adjustment, = result["word_spelling_evidence"]["schedule_adjustments"]
     assert adjustment["card_id"] == before["card_id"] and adjustment["weight"] == .25
     after = store.get_scheduling_card(CID, "kana_romaji", "hiragana")
-    assert after["base_due_at_utc"] != before["base_due_at_utc"]
-    assert after["due_at_utc"] == before["due_at_utc"]  # Input deadline is protected.
+    assert after["due_at_utc"] != before["due_at_utc"]
+    assert "base_due_at_utc" not in after and "probe_due_at_utc" not in after
     assert after["review_count"] == before["review_count"]
     assert store.get_card(CID, "kana_romaji", "hiragana") == sibling
     assert store.record_review("word:aa", "word_meaning_kana", "hiragana", None, **args)["already_recorded"]
@@ -73,7 +73,7 @@ def test_auxiliary_live_due_is_used_by_next_formal_answer_and_restore(store, tmp
         assert restored.get_scheduling_card(CID, "kana_romaji", "hiragana") == after
         reviewed, _, _ = answer(restored)
         event = restored.review_history(newest_first=True, limit=1)[0]
-        assert event["state_before"]["due"] == after["base_due_at_utc"]
+        assert event["state_before"]["due"] == after["due_at_utc"]
         assert reviewed["card"]["card_id"] == before["card_id"]
     LearningEvidenceStore(store).retract(adjustment["evidence_event_id"], reason="test", now=now + timedelta(seconds=1))
     assert store.get_scheduling_card(CID, "kana_romaji", "hiragana")["due_at_utc"] == before["due_at_utc"]

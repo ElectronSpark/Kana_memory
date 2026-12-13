@@ -109,11 +109,14 @@ def test_cued_typing_does_not_set_independent_production_but_retrieval_does(stor
     q['id'] = 'retrieve'
     learning.append_questions(q, now=now)
     projected = next(learning.dispatch_pending())
-    probe_unit = {**dict(projected), 'due_at_utc': (now + timedelta(days=10)).isoformat(),
+    future_due = (now + timedelta(days=10)).isoformat()
+    probe_unit = {**dict(projected), 'due_at_utc': future_due,
                   'probe_due_at_utc': now.isoformat()}
-    assert _ability_due(probe_unit, json.loads(projected['snapshot_json'])) == now.isoformat()
+    # Free-retrieval probe jump-queue is retired: due_at_utc always governs scheduling.
+    assert _ability_due(probe_unit, json.loads(projected['snapshot_json'])) == future_due
     learning.submit(q['id'], q['answer'], True, now=now)
     result = learning.finalize(q['id'], 3, now=now)
+    assert learning.get_unit(CID, 'application')['probe_due_at_utc'] is None
     assert learning.get_unit(CID, 'application')['last_unassisted_success_at_utc'] == now.isoformat()
     before = all_rows(store)
     assert learning.finalize(q['id'], 4, now=now + timedelta(days=1)) == result

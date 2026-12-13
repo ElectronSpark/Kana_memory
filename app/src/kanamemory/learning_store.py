@@ -414,13 +414,8 @@ def _latest_due(*values):
 
 
 def _ability_due(unit, question):
-    """A free-retrieval probe replaces the due test, never a second card."""
-    due = unit["due_at_utc"]
-    probe = unit["probe_due_at_utc"]
-    free = _independent_retrieval(question)
-    if free and due and probe:
-        return min(datetime.fromisoformat(value).astimezone(timezone.utc) for value in (due, probe)).isoformat()
-    return due
+    """Scheduled due time for a learning unit (free-retrieval probe jump-queue is retired)."""
+    return unit["due_at_utc"]
 
 
 def _probe_era(checkpoint):
@@ -1430,17 +1425,28 @@ class LearningStore:
                 now=now, fair_new=fair_new)
 
     def open_probe_question(self, content_id, ability, *, enabled_kinds, known, system_japanese_input):
-        """A qualifying probe of a unit whose scope is an OPEN probe, else None (reads only).
+        """Probe-first is retired: never re-plan a unit as an open probe."""
+        return None
 
-        For the queue pass (course_planning.iter_question_plans): after an app
-        start ended the queue, the unit is planned again as a probe, not with
-        its ordinary plan. learning_probe.open_probe_plan decides.
-        """
-        from .learning_probe import open_probe_plan
-        unit = self._db.execute("SELECT * FROM learning_unit WHERE content_id=? AND ability=?",
-                                (content_id, _ability(ability))).fetchone()
-        return open_probe_plan(self, content_id, ability, unit, enabled_kinds=enabled_kinds, known=known,
-                               system_japanese=system_japanese_input)
+    def recover_open_probes(self, now=None):
+        """Convert any legacy open probe scopes to normal introduction or consolidation."""
+        from .learning_probe import recover_open_probes_in_transaction
+        db = self._db
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_content'").fetchone():
+            return 0
+        has_open = db.execute(
+            "SELECT 1 FROM learning_content WHERE checkpoint_json LIKE '%\"diagnostic_state\"%' "
+            "AND checkpoint_json LIKE '%\"active\"%' LIMIT 1"
+        ).fetchone() or db.execute(
+            "SELECT 1 FROM app_setting WHERE key GLOB 'ability_teaching_v1:*' "
+            "AND value_json LIKE '%\"diagnostic_state\"%' AND value_json LIKE '%\"active\"%' LIMIT 1"
+        ).fetchone()
+        if not has_open:
+            return 0
+        now = _utc(now)
+        with db:
+            self._transaction()
+            return recover_open_probes_in_transaction(self, db, now=now)
 
     def probe_head(self, question_id, now=None):
         """A started probe question as a head, in the shape current() gives a question, when it can be
@@ -1485,32 +1491,8 @@ class LearningStore:
             return self._finalize_in_transaction(question_id, None, now=now)
 
     def probe_result_reduced(self, question_id, *, enabled_kinds):
-        """Whether the right answer to ``question_id`` gets the reduced result page (reads only).
-
-        probe_rules.reduced_result: the lesson is still probing and another
-        ability of it than the question's own has a probe open or one that can
-        be opened now, whether or not the question is itself a probe. Unlocks
-        the full result page if this unit was previously rated Again (1)
-        (preventing probe-reduced loop lock for pre-0.36.49 DBs), while Hard (2)
-        stays in the concise practice loop without forcing repeated detail views.
-        """
-        from .learning_probe import LessonView, next_probe_available
-        from .probe_rules import reduced_result
-        from .course_planning import known_ids
-        from .answer_input import system_japanese_enabled
-        unit = self._db.execute("""SELECT u.*,
-            EXISTS(SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id
-                   AND e.role='primary' AND e.rating=1) AS again_rated
-            FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
-            WHERE q.question_id=?""", (question_id,)).fetchone()
-        if unit is None or (unit["review_count"] >= 1 and unit["again_rated"]):
-            return False
-        view = LessonView(self, unit["content_id"])
-        if not view.probing or view.track != "word":
-            return False
-        return reduced_result(lesson_probing=True, next_probe_available=next_probe_available(
-            self, view, unit["ability"], enabled_kinds=list(enabled_kinds), known=known_ids(self.queries),
-            system_japanese=system_japanese_enabled(self.store)), track_name=view.track)
+        """Probe-first is retired: result pages always show full feedback."""
+        return False
 
     def ensure_prerequisites(self, catalogue=None, now=None):
         """Append missing prerequisites of already enrolled, untouched lessons.
@@ -1519,6 +1501,7 @@ class LearningStore:
         unchanged. Call on an explicit continue/add action, never on browsing.
         The caller's normal question builder can queue the returned new IDs.
         """
+        self.recover_open_probes(now=now)
         from .learning_dependencies import (
             build_dependency_plan, effective_dependencies, preserves_existing_route)
         bundled = catalogue is None
@@ -2038,12 +2021,6 @@ class LearningStore:
             cooldown = _latest_due(cooldown, (datetime.fromisoformat(result["finalized_at_utc"])
                 + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)).isoformat())
         effective_due = _ability_due(unit, question)
-        if (latest and effective_due and unit["due_at_utc"]
-                and datetime.fromisoformat(effective_due) < datetime.fromisoformat(unit["due_at_utc"])):
-            # A legacy choice may finish past its free-retrieval deadline.
-            # Feedback exposure still needs a pause before that next probe.
-            cooldown = _latest_due(cooldown, (datetime.fromisoformat(latest["occurred_at_utc"])
-                + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)).isoformat())
         return _latest_due(self.effective_question_due(unit, question, now=now,
             exposure_times=exposure_times, tables=tables), effective_due, cooldown)
 
@@ -2940,8 +2917,6 @@ class LearningStore:
             if unassessed(row):
                 result.update(protected_unassessed_ability=True, service_reason="first_ability_check",
                               new_dispatch_continue=False)
-            if q["result"] is None and self._initial_diagnostic(content_row, row):
-                result["probe"] = True   # its page shows no aid on the item itself (probe_rules)
             head = {**result, "type": "question", "stage": "check"}
             if not include_unassessed:
                 return facts.own(head)
@@ -3176,7 +3151,11 @@ class LearningStore:
         records are read at (None: the current time).
         """
         scheduled = _ability_due(unit, question)
-        if floor and scheduled and datetime.fromisoformat(floor) == datetime.fromisoformat(scheduled):
+        legacy_probe = unit.get("probe_due_at_utc")
+        if floor and (
+            (scheduled and datetime.fromisoformat(floor) == datetime.fromisoformat(scheduled))
+            or (legacy_probe and datetime.fromisoformat(floor) == datetime.fromisoformat(legacy_probe))
+        ):
             floor = None
         detached = {**dict(unit), "due_at_utc": None, "probe_due_at_utc": None, "not_before_utc": floor}
         return self.question_not_before(detached, {**question, "not_before_utc": floor}, now=now)
@@ -3507,21 +3486,12 @@ class LearningStore:
             after, log = updated.to_dict(), review.to_dict()
             q = _load(row["snapshot_json"])
             free = _independent_retrieval(q)
-            probe = updated.due.isoformat() if free or unit["probe_due_at_utc"] is None else min(unit["probe_due_at_utc"], updated.due.isoformat())
             self._db.execute("""UPDATE learning_unit SET scheduler_state_json=?,due_at_utc=?,review_count=review_count+1,
-                probe_due_at_utc=?,last_unassisted_success_at_utc=CASE WHEN ? THEN ? ELSE last_unassisted_success_at_utc END
-                WHERE unit_id=?""", (_dump(after), updated.due.isoformat(), probe,
+                probe_due_at_utc=NULL,last_unassisted_success_at_utc=CASE WHEN ? THEN ? ELSE last_unassisted_success_at_utc END
+                WHERE unit_id=?""", (_dump(after), updated.due.isoformat(),
                 int(free and rating > 1 and not answer["assisted"]), submitted_at.isoformat(), unit["unit_id"]))
             scope_row = self.ability_instruction_row(unit["content_id"], unit["ability"])
-            scope_fields = {"stage": "done"}
-            if rating == 1:
-                from .learning_probe import LessonView
-                if LessonView(self, unit["content_id"]).probing:
-                    cp = _load(scope_row["checkpoint_json"])
-                    if not cp.get("instruction_exposed_at_utc"):
-                        cp["instruction_exposed_at_utc"] = now.isoformat()
-                        scope_fields["checkpoint_json"] = _dump(cp)
-            _teaching.update(self._db, scope_row, **scope_fields)
+            _teaching.update(self._db, scope_row, stage="done")
         result = {"question_id": question_id, "unit_id": unit["unit_id"], "target_id": unit["content_id"],
             "ability": unit["ability"], "scheduled": scheduled, "rating": rating,
             "due_at_utc": after["due"] if after else None,

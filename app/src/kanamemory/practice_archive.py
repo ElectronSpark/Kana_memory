@@ -492,6 +492,9 @@ def archive_previous_rounds(store, *, now=None):
                 written.append(key)
                 summary['course'] += 1
         _validate_written(db, written)
+    if _table(db, 'learning_content'):
+        from .learning_store import LearningStore
+        LearningStore(store).recover_open_probes(now=now)
     return summary
 
 

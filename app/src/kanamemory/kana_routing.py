@@ -123,43 +123,18 @@ def reserve_new_units(store, items, session_id):
 
 
 def projected_card(unit, row, skill, *, include_probes=True):
-    result = {**dict(row), "skill": skill, "carrier_skill": unit["carrier_skill"],
-              "ability_unit_id": unit["unit_id"], "ability": unit["ability"],
-              "mode_reviewed": skill in unit.get("mode_reviews", unit.get("legacy_skills", ())),
-              "last_kind": unit.get("last_kind", unit["carrier_skill"])}
-    probe = probe_due(unit)
-    if include_probes and probe and skill == PROBE_SKILLS.get(unit["ability"]):
-        # Shared short steps always retain their actual learning/relearning due.
-        state = json.loads(row["scheduler_state_json"])
-        if state.get("state") == 2:
-            result["base_due_at_utc"] = row["due_at_utc"]
-            result["probe_due_at_utc"] = probe
-            result["due_at_utc"] = min((row["due_at_utc"], probe), key=datetime.fromisoformat)
-    return result
+    return {**dict(row), "skill": skill, "carrier_skill": unit["carrier_skill"],
+            "ability_unit_id": unit["unit_id"], "ability": unit["ability"],
+            "mode_reviewed": skill in unit.get("mode_reviews", unit.get("legacy_skills", ())),
+            "last_kind": unit.get("last_kind", unit["carrier_skill"])}
 
 
 def probe_due(unit):
-    if unit["ability"] not in PROBE_SKILLS:
-        return None
-    if unit.get("probe_due_at_utc"):
-        return unit["probe_due_at_utc"]
-    # Earlier opt-in records predate probe metadata. Preserve their oldest
-    # documented recall deadline; never claim an unobserved input success.
-    dates = list(unit.get("legacy_due_at_bridge", {}).values())
-    if unit.get("scheduler_state", {}).get("due"):
-        dates.append(unit["scheduler_state"]["due"])
-    return min(dates, key=datetime.fromisoformat) if dates else None
+    """Free-retrieval probe jump-queue is retired for kana abilities."""
+    return None
 
 
 def initialize_legacy_support(store, unit):
-    free = PROBE_SKILLS.get(unit["ability"])
-    if free:
-        dates = [unit["scheduler_state"]["due"]]
-        if unit["carrier_skill"] != free:
-            previous = store.get_card(unit["content_id"], free, unit["script"])
-            if previous:
-                dates.append(previous["due_at_utc"])
-        unit["probe_due_at_utc"] = min(dates, key=datetime.fromisoformat)
     unit["last_kind"] = unit["carrier_skill"]
     unit["mode_reviews"] = {}
     for cid, skill in zip(unit["legacy_card_ids"], unit["legacy_skills"]):
@@ -361,13 +336,7 @@ def finish_review(store, unit, event_id, state, *, skill, independent):
         raise RuntimeError("Ability anchor updates require the answer transaction")
     value = store.get_setting(BRIDGE_SETTING)
     current = value["units"][unit["unit_id"]]
-    probe = probe_due(current)
-    if current["ability"] in PROBE_SKILLS:
-        if probe is None or independent and skill == PROBE_SKILLS[current["ability"]]:
-            probe = state["due"]
-        else:
-            probe = min((probe, state["due"]), key=datetime.fromisoformat)
-        current["probe_due_at_utc"] = probe
+    current.pop("probe_due_at_utc", None)
     if current["status"] == "planned":
         current.update(legacy_card_ids=[current["carrier_card_id"]], legacy_skills=[current["carrier_skill"]])
     current.setdefault("mode_reviews", {})[skill] = event_id

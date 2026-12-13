@@ -179,29 +179,6 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
                 record.due.add((item['id'], unit['ability']))
         return record
 
-    def may_be_free(item, ability):
-        """Whether a plan of ``ability`` can be a free retrieval: one of its templates under the enabled kinds
-        is (LearningStore.free_retrieval of the plan the planner would make of it); a lesson without a
-        template table may be (its questions are built by the legacy builders)."""
-        from ..learning_questions import practice_templates
-        from ..learning_store import free_retrieval
-        table = practice_templates(item)
-        if not isinstance(table, dict):
-            return True
-        for kind in enabled:
-            if KIND_ABILITIES.get(kind) != ability:
-                continue
-            for raw in table.get(kind) or ():
-                if not isinstance(raw, dict):
-                    return True
-                plan = {"target_id": item['id'], "ability": ability, "kind": kind,
-                        "input_mode": raw.get("input_mode", "choice")}
-                if "practice" in raw:
-                    plan.update(prompt=raw.get("prompt", ""), practice=raw["practice"])
-                if free_retrieval(plan):
-                    return True
-        return False
-
     def live_template(item, ability):
         """Whether the lesson's template table (practice_templates, shared) has, for ``ability``, a template of an
         enabled kind the planner may ask (question_kinds) that is not retired (retired_practice_variants: the
@@ -251,11 +228,7 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
                 continue   # iter_question_plans plans none of these, or the preview skips it (suspended)
             if not live_template(item, unit['ability']):
                 return None   # its templates of the enabled kinds are all retired: no question, planned as before
-            # The probe due counts only for a plan that is a free retrieval (_ability_due): an ability whose
-            # enabled templates offer none is planned at its stored due whatever its probe due says.
-            probe = unit['probe_due_at_utc'] if may_be_free(item, unit['ability']) else None
-            if not unit['due_at_utc'] or datetime.fromisoformat(unit['due_at_utc']) <= now or (
-                    probe and datetime.fromisoformat(probe) <= now):
+            if not unit['due_at_utc'] or datetime.fromisoformat(unit['due_at_utc']) <= now:
                 return None   # due now as stored, or without a due: planned as before (no bound is read)
             reading = serviceable(unit, unit['due_at_utc'], firsts, now)[0]
             if reading and datetime.fromisoformat(reading) <= now:
@@ -266,8 +239,6 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
             if content_row["stage"] in {"intro", "guide"} or prerequisites_block(item, content_row):
                 return None   # counted as blocked or teaching only with a question: planned as before
             lower = learning_store.planned_question_due(unit, _NO_PLAN, now=now, exposure_times=exposures)
-            if lower and probe:
-                lower = min((lower, probe), key=datetime.fromisoformat)
             if content_row["stage"] == "bridge" and not learning_store.retrieval_ready(content_row, now):
                 lower = max(lower or "", content_row["retrieval_at_utc"])
             if not lower or datetime.fromisoformat(lower) <= now:

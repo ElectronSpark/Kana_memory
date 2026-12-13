@@ -115,8 +115,10 @@ class CourseQueueService:
         replace_withdrawn_fn: Callable[[], int],
         queue_item_fn: Callable[..., None],
     ) -> None:
-        replace_withdrawn_fn()
         learning = self._learning_store
+        if hasattr(learning, "recover_open_probes"):
+            learning.recover_open_probes()
+        replace_withdrawn_fn()
         tables = facts = None
         for item in learning.items_needing_questions():
             if tables is None:

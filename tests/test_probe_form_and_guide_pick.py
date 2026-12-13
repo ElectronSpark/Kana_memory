@@ -73,30 +73,33 @@ USE_TYPED = {"vocab_meaning": [choice("語一", "词一", "别的词")],
              "vocab_usage": [typed("（　）です。", "ごいち", task="用本课表示“词一”的单词补全，用假名作答。")]}
 
 
-# R5
+# R5 (probe-first retired: new lessons open directly to teach, never probe or wait for probe requirements)
 
-def test_no_template_qualifies_by_form_opens_an_ordinary_first_check(learning_app):
+def test_new_lesson_opens_directly_to_teach_and_later_ability_checks_without_probing(learning_app):
     app = learning_app
     start(app, word(["understanding", "use"], USE_CHOICE))
-    probe_understanding(app)
+    opened = open_scope(app, "understanding")
+    assert opened["route"] == "teach"
     view = learning_probe.LessonView(app.learning_store, CID)
-    assert view.probing   # never taught, no probe failed
-    assert open_scope(app, "use")["route"] == "check"
-    item = app.learning_store.instruction_item(CID, app.learning_store.ability_instruction_scope(CID, "use"))
-    assert item["stage"] == "bridge"
-    assert item["checkpoint"]["initial_familiarity"]["route"] == "full"
+    assert not view.probing
+    assert app.learning_store.instruction_item(CID)["stage"] == "intro"
 
 
-def test_a_form_qualifying_template_with_unmet_requirements_waits(learning_app, monkeypatch):
+def test_separated_later_ability_never_waits_for_probe_requirements_once_taught(learning_app, monkeypatch):
+    from kanamemory import ability_teaching as _teaching
     app = learning_app
     start(app, word(["understanding", "use"], USE_TYPED))
-    probe_understanding(app)
+    with app.learning_store._db:
+        app.learning_store._transaction()
+        _teaching.separate_untouched(app.learning_store._db, app.learning_store.instruction_row(CID, None),
+                                     first_ability="understanding")
+    assert open_scope(app, "understanding")["route"] == "teach"
+    app.learning_store.mark_instruction_exposed(CID)
     monkeypatch.setattr(learning_probe, "_requirements_met", lambda item, question, known: False)
-    assert open_scope(app, "use") == {"route": "wait"}
+    assert open_scope(app, "use")["route"] == "check"
     stored = app.learning_store.instruction_item(CID, app.learning_store.ability_instruction_scope(CID, "use"))
-    assert stored["stage"] == "intro" and not stored["checkpoint"].get("initial_familiarity")
-    monkeypatch.undo()
-    assert open_scope(app, "use")["route"] == "probe"
+    assert stored["stage"] == "bridge"
+    assert stored["checkpoint"]["initial_familiarity"]["route"] == "full"
 
 
 def test_probe_by_form_reads_the_rules_without_the_dependency_gate(learning_app):
@@ -110,10 +113,14 @@ def test_probe_by_form_reads_the_rules_without_the_dependency_gate(learning_app)
                                             system_japanese=False)
 
 
-def test_a_lesson_with_nothing_left_to_probe_or_check_is_complete(learning_app):
+def test_a_lesson_completes_after_intro_and_ordinary_check(learning_app):
+    from datetime import timedelta
     app = learning_app
     start(app, word(["understanding"], {"vocab_meaning": [choice("語一", "词一", "别的词")]}))
-    probe_understanding(app)
+    app.continue_learning()
+    assert app.page == "learning_intro"
+    click(app, "开始练习")
+    app._test_clock[0] += timedelta(minutes=11)
     app.continue_learning()
     click(app, "词一")
     click(app, "很轻松")
@@ -122,13 +129,16 @@ def test_a_lesson_with_nothing_left_to_probe_or_check_is_complete(learning_app):
 
 # R6
 
-def test_a_reading_probe_shows_the_cue_alone(learning_app):
+def test_reading_question_uses_normal_cue_and_bare_view_pure_helper_stays_intact(learning_app):
+    from datetime import timedelta
     app = learning_app
     start(app, word(["reading"], {"vocab_reading": [typed("語一", "ごいち", task=SENSE)]}))
     app.continue_learning()
+    assert app.page == "learning_intro"
+    click(app, "开始练习")
+    app._test_clock[0] += timedelta(minutes=11)
+    app.continue_learning()
     assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "vocab_reading"
-    shown = text_of(app.body)
-    assert "読" in shown and "词一" not in shown and "ごいち" not in shown
     from kanamemory.question_presentation import question_presentation
     question = _cs.course_question(app)
     assert question_presentation(question)["instruction"] == "読み · 词一"   # an ordinary reading question
@@ -154,20 +164,16 @@ def test_a_probe_page_draws_no_gloss_of_its_own_target(learning_app, monkeypatch
 
 # R7
 
-def failed_probe_intro(app):
-    """A grammar lesson whose probe failed: advances to its introduction page."""
+def direct_intro(app):
+    """A new grammar lesson opens directly on its introduction page."""
     start(app, grammar())
-    app.continue_learning()
-    assert app.page == "learning_question"
-    click(app, "还不会")
-    app._test_clock[0] = app._test_clock[0].replace(hour=app._test_clock[0].hour + 1)
     app.continue_learning()
     assert app.page == "learning_intro"
 
 
 def test_the_guide_result_shows_the_learners_own_pick(learning_app):
     app = learning_app
-    failed_probe_intro(app)
+    direct_intro(app)
     click(app, "开始练习")
     assert app.page != "learning_guide"
     assert app.learning_store.get_item(GID)["stage"] == "bridge"
@@ -175,7 +181,7 @@ def test_the_guide_result_shows_the_learners_own_pick(learning_app):
 
 def test_the_export_carries_the_checkpoint_of_the_guides_scope(learning_app):
     app = learning_app
-    failed_probe_intro(app)
+    direct_intro(app)
     app.learning_store.advance_instruction(GID, "intro_done")
     item = app.learning_store.get_item(GID)
     guide = app.learning_store.guided_question(item, "grammar_meaning")
@@ -192,9 +198,13 @@ def test_the_export_carries_the_checkpoint_of_the_guides_scope(learning_app):
 
 
 def test_the_export_reads_a_separated_scope(learning_app):
+    from kanamemory import ability_teaching as _teaching
     app = learning_app
     start(app, word(["understanding", "use"], USE_TYPED))
-    probe_understanding(app)
+    with app.learning_store._db:
+        app.learning_store._transaction()
+        _teaching.separate_untouched(app.learning_store._db, app.learning_store.instruction_row(CID, None),
+                                     first_ability="understanding")
     scope = app.learning_store.ability_instruction_scope(CID, "use")
     assert scope == "use"
     app.page = "learning_guide"
@@ -284,7 +294,7 @@ def app_store(app):
 def test_a_rebuilt_guide_page_shows_the_stored_pick_and_verdict_without_judging(learning_app, monkeypatch):
     """J6M meeting 6: reopening a legacy guide with a stored verdict bridges cleanly without re-judging."""
     app = learning_app
-    failed_probe_intro(app)
+    direct_intro(app)
     app.learning_store.advance_instruction(GID, "intro_done")
     item = app.learning_store.get_item(GID)
     guide = app.learning_store.guided_question(item, "grammar_meaning")

@@ -1526,12 +1526,11 @@ class StudyPathService:
             repaired = ensure_kana_prerequisites(self.repo, self.store, kinds, now=now,
                 audio_available=audio_available, handwriting_available=handwriting_available,
                 lazy_questions=lazy_questions)
-            from .kana_context_words import ensure_kana_context_word, ensure_kana_rule_probe
-            probe = ensure_kana_rule_probe(self.repo, self.store, kinds, now=now)
+            from .kana_context_words import ensure_kana_context_word
             context = ensure_kana_context_word(self.repo, self.store, requested_kinds,
                 audio_available=audio_available, now=now)
             return {"added": result["added"] + repaired["added"] + context["added"],
-                    "session_id": result["session_id"] or repaired["session_id"] or context["session_id"] or probe["session_id"]}
+                    "session_id": result["session_id"] or repaired["session_id"] or context["session_id"]}
         if not kinds:
             return with_prerequisites({"added": 0, "session_id": None})
         if plan is not None and (route_id is not None or not plan.current(

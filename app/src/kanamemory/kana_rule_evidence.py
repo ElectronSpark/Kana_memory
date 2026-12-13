@@ -331,76 +331,7 @@ def _familiar(store, content_id, script, now, kind=None):
 
 
 def next_rule_probe(store, candidates, *, enabled_kinds, now=None, reserve=False):
-    """Choose at most one already-qualified, familiar transfer context.
-
-    Callers apply their existing prerequisites, adaptive stage and pending-queue
-    filter before supplying candidates. ``reserve=True`` joins the queue append
-    transaction; a rollback releases the reservation too. Disabled reservations
-    are preserved and are not returned here, so they cannot monopolize dispatch.
-    """
-    now = _now(now)
-    if reserve:
-        _transaction(store)
-    if not isinstance(candidates, (list, tuple)) or len(candidates) > 128:
-        raise ValueError("Rule probe candidates must be bounded")
-    enabled = set(enabled_kinds)
-    state = _state(store)
-    for rule in READING_RULE_IDS:
-        entry = state["rules"].get(rule)
-        from .content_history import contribution_valid
-        if entry and not contribution_valid(store._db, entry['trigger_event_id'], rule, 'application'):
-            # Keep the original reservation and exposure history. A withdrawn
-            # trigger cannot generate another transfer probe or refill a pair.
-            continue
-        if (entry is None or len(entry["probes"]) >= PROBE_LIMIT
-                or now < datetime.fromisoformat(entry["not_before_utc"])
-                or not store.is_content_available(rule, now)):
-            continue
-        used = {entry["trigger_context_id"], *(p["context_id"] for p in entry["probes"])}
-        for candidate in candidates:
-            if not isinstance(candidate, dict) or candidate.get("rule_id") != rule:
-                continue
-            cid, script, kind = (candidate.get(k) for k in ("content_id", "script", "kind"))
-            source = candidate.get("source")
-            if (not isinstance(cid, str) or script not in {"hiragana", "katakana"}
-                    or kind not in enabled or source not in {"kana", "word"}):
-                continue
-            context = _context(candidate.get("context_id"))
-            if context in used:
-                continue
-            if rule == SMALL_KANA_RULE and small_kana_context(context) != context:
-                # A word ID, script swap or second word containing the same
-                # contraction is not a distinct small-kana transfer probe.
-                continue
-            # A regular question can already have supplied this transfer
-            # observation. Do not ask it again merely because it wasn't tagged
-            # as our probe. Assisted/unresolved/retracted observations remain
-            # exposure, and a future clock record is not evidence available now.
-            condition_key = sha256(_dump(_conditions(context)).encode()).hexdigest()[:24]
-            tested = store._db.execute("""SELECT 1 FROM learning_evidence WHERE target_id=?
-                AND ability='application' AND kind=? AND condition_key=? AND eligible=1 AND retracted=0
-                AND julianday(occurred_at_utc)>=julianday(?)
-                AND julianday(occurred_at_utc)<=julianday(?) LIMIT 1""",
-                (rule, KIND, condition_key, entry["triggered_at_utc"], now.isoformat())).fetchone()
-            if tested:
-                continue
-            if source == "kana":
-                if rule != SMALL_KANA_RULE or not _familiar(store, cid, script, now, kind):
-                    continue
-            else:
-                needed = candidate.get("required_kana_ids")
-                if (not isinstance(needed, (list, tuple)) or not 0 < len(needed) <= 32
-                        or any(not isinstance(value, str) or not _familiar(store, value, script, now) for value in needed)):
-                    continue
-            identity = "rule-probe:" + sha256(_dump([entry["trigger_event_id"], context]).encode()).hexdigest()
-            proposal = {**deepcopy(candidate), "context_id": context, "probe_id": identity,
-                        "trigger_event_id": entry["trigger_event_id"]}
-            if reserve:
-                entry["probes"].append({"probe_id": identity, "context_id": context, "content_id": cid,
-                    "kind": kind, "script": script, "source": source, "status": "reserved",
-                    "reserved_at_utc": now.isoformat(), "completed_at_utc": None, "outcome": None})
-                _save(store, state)
-            return proposal
+    """Reading-rule auxiliary probes are retired: never select or reserve a transfer probe."""
     return None
 
 

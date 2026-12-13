@@ -254,44 +254,14 @@ def _bounded_dues(ctx, cid, units, enabled, system_input, unavailable, facts, no
     if states is None:
         return None
     found = {}
-    for ability, (state, kinds) in states.items():
+    for ability, (state, _kinds) in states.items():
         if state["unit_id"] not in units:
             continue
         lower = learning.planned_question_due(state, _NO_PLAN, now=now, exposure_times=exposures)
-        probe = state["probe_due_at_utc"] if _may_be_free(item, ability, kinds) else None
-        if lower and probe:
-            lower = min((lower, probe), key=datetime.fromisoformat)
         if not lower or datetime.fromisoformat(lower) <= limit:
             return None
         found[state["unit_id"]] = lower
     return found
-
-
-def _may_be_free(item, ability, kinds):
-    """Whether the plan of ``ability`` chosen from ``kinds`` can be a free retrieval (its probe due then counts).
-
-    The plan is built from one of the lesson's templates of those kinds (course_planning.iter_question_plans:
-    its input mode, prompt and practice); a generated sound kind takes its templates from sound_variants, a
-    non-dict entry from the legacy builders: either may be. False only when no template of those kinds is.
-    """
-    from .learning_questions import SOUND_KINDS, practice_templates
-    from .learning_store import free_retrieval
-    table = practice_templates(item)
-    if not isinstance(table, dict):
-        return True
-    for kind in kinds:
-        if kind in SOUND_KINDS:
-            return True
-        for variant, raw in enumerate(table.get(kind) or ()):
-            if not isinstance(raw, dict):
-                return True
-            plan = {"target_id": item["id"], "ability": ability, "kind": kind, "variant": variant,
-                    "input_mode": raw.get("input_mode", "choice")}
-            if "practice" in raw:
-                plan.update(prompt=raw.get("prompt", ""), practice=raw["practice"])
-            if free_retrieval(plan):
-                return True
-    return False
 
 
 def _kana_dues(ctx, repo, pending, kinds, now):

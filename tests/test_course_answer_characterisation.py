@@ -591,25 +591,17 @@ def test_a_heard_question_autoplays_its_prompt_once_when_shown(app, monkeypatch)
     app.platform.play.assert_awaited_once_with("ほん")
 
 
-def test_a_probe_question_shows_bare_actions_skips_prompt_autoplay_and_decline_hands_back(app, monkeypatch):
-    """A probe question offers only the single unified 还不会 button (no 显示答案/再看讲解/问 AI), skips prompt
-    autoplay, and pressing 还不会 calls decline_probe(question_id) then continue_added_learning()."""
+def test_question_page_ignores_legacy_probe_flag_and_keeps_normal_actions_and_autoplay(app, monkeypatch):
+    """Probe-first UI is retired: even if a legacy head carries probe=True, the question page shows normal help
+    actions (再看讲解/问 AI/显示答案), never 还不会, and plays prompt audio normally."""
     q = heard_course(app, "probe")
     course_line.record_controls(monkeypatch)
     autoplays = course_line.record_prompt_autoplay(monkeypatch)
     head = {"type": "question", "question": q, "draft": {}, "result": None, "probe": True}
     app.show_learning_question(head)
-    assert autoplays == []
-    assert made(app)[-2:] == [
-        ("row", "", {}),
-        ("button", "还不会", {"flex": 1}),
-    ]
-    assert "显示答案" not in course_line.captions(app)
-    assert "再看讲解" not in course_line.captions(app) and "问 AI" not in course_line.captions(app)
-    log = course_line.record_store_calls(app, monkeypatch, "decline_probe", answers={"decline_probe": lambda qid: None})
-    course_line.watch(app, monkeypatch, names=HAND_BACKS, log=log)
-    course_line.press(app, "还不会")
-    assert course_line.calls(log) == [("decline_probe", (q["id"],), {}), ("continue_added_learning", (), {})]
+    assert [call.args for call in autoplays] == [(("learning", q["id"]),)]
+    assert "还不会" not in course_line.captions(app)
+    assert {"再看讲解", "问 AI", "显示答案"} <= set(course_line.captions(app))
 
 
 # --- e. controls of an earlier drawing ------------------------------------------------------------------

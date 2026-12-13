@@ -518,6 +518,10 @@ def restart_like_before(app, directory):
 def test_restart_with_the_question_on_screen_archives_it(learning_app, tmp_path, draft):
     app = learning_app
     app_start(app)
+    assert app.page == 'learning_intro'
+    click(app, '开始练习')
+    app._test_clock[0] += timedelta(minutes=11)
+    app.continue_learning()
     assert app.page == 'learning_question'
     shown = _cs.course_question(app)['id']
     assert json.loads(app.store._db.execute('SELECT draft_json FROM learning_question WHERE question_id=?',
@@ -531,19 +535,10 @@ def test_restart_with_the_question_on_screen_archives_it(learning_app, tmp_path,
     assert app.page == 'learning_question' and _cs.course_question(app)['id'] != shown
 
 
-def test_restart_right_after_still_unknown_and_while_teaching_keeps_the_lesson_state(learning_app, tmp_path):
+def test_restart_while_teaching_keeps_the_lesson_state(learning_app, tmp_path):
     app = learning_app
     app_start(app)
-    probe = _cs.course_question(app)['id']
-    click(app, '还不会')        # the probe's failed diagnostic; the round is sealed
-    lesson = rows(app.store, 'learning_content')
-    events = rows(app.store, 'learning_event')
-    restart_like_before(app, tmp_path / 'after_decline')
-    assert rows(app.store, 'learning_content') == lesson and rows(app.store, 'learning_event') == events
-    assert archived_question(app.store, probe) is None     # answered (an event), not archived
-    app._test_clock[0] += timedelta(minutes=2)
-    app.continue_learning()
-    assert app.page == 'learning_intro'                     # in the middle of the teaching block
+    assert app.page == 'learning_intro'
     lesson = rows(app.store, 'learning_content')
     restart_like_before(app, tmp_path / 'teaching')
     assert rows(app.store, 'learning_content') == lesson

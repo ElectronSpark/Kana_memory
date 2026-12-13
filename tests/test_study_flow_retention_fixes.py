@@ -154,18 +154,32 @@ def _enroll_words(app, count: int, *, prefix: str, abilities=("understanding",))
     return items
 
 
+def _teach_through_intro(app):
+    """Advance from a new lesson's introduction page into bridge -> first formal question."""
+    assert app.page == "learning_intro"
+    _press(app, "开始练习")
+
+
 # --- Item 1: Sealed-round timely re-entry ------------------------------------------------------------
 
-def test_sealed_round_admits_due_short_learning_step_ahead_of_untouched_probes(path_app, monkeypatch):
+def test_sealed_round_admits_due_short_learning_step_ahead_of_untouched_lessons(path_app, monkeypatch):
     app = _setup_path_app(path_app, monkeypatch)
-    items = _enroll_words(app, 6, prefix="short", abilities=("understanding",))
+    first_item = _enroll_words(app, 1, prefix="short0", abilities=("understanding",))[0]
+    # Teach item #0 through its intro page so its first normal consolidation question is ready.
+    app.continue_study_path()
+    _teach_through_intro(app)
+    app._test_clock[0] += timedelta(minutes=10, seconds=5)
+    later_items = _enroll_words(app, 5, prefix="short", abilities=("understanding",))
+    items = [first_item, *later_items]
+    practice_round.reset(app.store)
+    practice_round.enable(app.store)
     app.continue_study_path()
     assert practice_round.sealed(app.store)
     first_q = _cs.course_question(app)
     first_cid = first_q["target_id"]
     assert first_cid == items[0]["id"]
 
-    # Pass the probe with "记住了" (Good -> state=1, step=1, due=+10 min).
+    # Pass the formal question with "记住了" (Good -> state=1, step=1, due=+10 min).
     app.submit_learning_answer(first_q["answer"], question_id=first_q["id"])
     assert app.page == "learning_feedback"
     _press(app, "记住了")
@@ -175,8 +189,8 @@ def test_sealed_round_admits_due_short_learning_step_ahead_of_untouched_probes(p
     followup_id = app.store.queries.first_pending_question_id(unit["unit_id"])
     assert followup_id is not None and followup_id != first_q["id"]
     assert followup_id in practice_round.frozen_course_ids(app.store)
-    # Before +10 min, the round serves untouched word #2 cleanly (not premature).
-    assert app.page == "learning_question" and _cs.course_question(app)["target_id"] == items[1]["id"]
+    # Before +10 min, the round serves untouched word #2's intro cleanly (not premature).
+    assert app.page == "learning_intro" and items[1]["title"] in text_of(app.body)
 
     # After +10 min inside the SAME sealed round, word #1's due short step jumps ahead of words #2..#5!
     app._test_clock[0] += timedelta(minutes=10, seconds=5)
@@ -186,82 +200,29 @@ def test_sealed_round_admits_due_short_learning_step_ahead_of_untouched_probes(p
     assert _cs.course_question(app)["id"] == followup_id
 
 
-def test_sealed_round_admits_failed_probe_teaching_immediately_ahead_of_untouched_probes(path_app, monkeypatch):
+def test_new_lesson_enters_intro_directly_and_consolidates_without_probe(path_app, monkeypatch):
     app = _setup_path_app(path_app, monkeypatch)
-    items = _enroll_words(app, 6, prefix="failprobe", abilities=("understanding",))
+    items = _enroll_words(app, 2, prefix="direct_intro", abilities=("understanding", "reading"))
+    cid = items[0]["id"]
     app.continue_study_path()
-    assert practice_round.sealed(app.store)
-    q = _cs.course_question(app)
-    assert q["target_id"] == items[0]["id"]
-
-    # Pressing the single unified "还不会" button immediately surfaces word #1's explanation inside the sealed round,
-    # instead of hiding it behind words #2..#5 for 30+ minutes.
-    assert "还不会" in _captions(app)
-    assert "显示答案" not in _captions(app)
-    _press(app, "还不会")
     assert app.page == "learning_intro"
     assert items[0]["title"] in text_of(app.body)
     assert "核心讲解" in text_of(app.body)
-
-
-# --- Item 2: Probe right + rating 1 (Again) -> explanation without bouncing back ---------------------
-
-def test_probe_right_and_again_shows_full_explanation_without_bouncing_back(path_app, monkeypatch):
-    app = _setup_path_app(path_app, monkeypatch)
-    items = _enroll_words(app, 2, prefix="probe_again", abilities=("understanding", "reading"))
-    cid = items[0]["id"]
+    assert "开始练习" in _captions(app)
+    assert "还不会" not in _captions(app)
+    _press(app, "开始练习")
+    assert app.learning_store.instruction_item(cid)["stage"] == "bridge"
+    app._test_clock[0] += timedelta(minutes=10, seconds=5)
     app.continue_study_path()
+    assert app.page == "learning_question"
     q = _cs.course_question(app)
-    assert q["target_id"] == cid and q["ability"] == "understanding"
-
-    # Answer probe right and choose 1 (再学一次 / again).
+    assert q["target_id"] == cid
+    assert "还不会" not in _captions(app)
+    assert {"再看讲解", "问 AI", "显示答案"} <= set(_captions(app))
     app.submit_learning_answer(q["answer"], question_id=q["id"])
     assert app.page == "learning_feedback"
-    _press(app, "再学一次")
-
-    # Immediately jumps to the full explanation page ("知识点讲解"), NOT skipped and NOT collapsed.
-    assert app.page == "learning_intro"
-    assert app.title == "知识点讲解"
-    assert "核心讲解" in text_of(app.body)
-    assert "继续练习" in _captions(app)
-
-    # instruction_exposed_at_utc recorded, stage stays "done", and backup validation passes.
-    saved = app.learning_store.instruction_item(cid)
-    assert saved["stage"] == "done"
-    assert saved["checkpoint"].get("instruction_exposed_at_utc")
+    assert "还有待测项，暂不展开讲解。" not in text_of(app.body)
     validate_backup_rows(app.learning_store._db)
-
-    # Pressing "继续练习" moves smoothly onward and MUST NOT bounce back to learning_intro
-    # for this lesson (neither for understanding nor for its sibling reading ability!).
-    _press(app, "继续练习")
-    assert app.page != "learning_intro" or cid not in text_of(app.body)
-    assert app.learning_store.instruction_item(cid)["stage"] == "done"
-
-    # Sibling ability (reading) opens directly as stage="bridge" (ordinary check, NEVER learning_intro).
-    reading_scope = app.learning_store.ability_instruction_scope(cid, "reading")
-    reading_item = app.learning_store.instruction_item(cid, reading_scope)
-    if reading_item["stage"] == "intro":
-        app._test_clock[0] += timedelta(minutes=11)
-        opened = app.learning_store.open_new_scope(
-            cid,
-            instruction_scope=reading_scope,
-            expected_introduction_id=reading_item["introduction_id"],
-            enabled_kinds=WORD_KINDS,
-            now=app._test_clock[0],
-        )
-        assert opened["route"] == "check"
-    assert app.learning_store.instruction_item(cid, reading_scope)["stage"] == "bridge"
-
-
-def test_probe_right_and_hard_does_not_jump_to_explanation(path_app, monkeypatch):
-    app = _setup_path_app(path_app, monkeypatch)
-    items = _enroll_words(app, 2, prefix="probe_hard", abilities=("understanding",))
-    app.continue_study_path()
-    q = _cs.course_question(app)
-    app.submit_learning_answer(q["answer"], question_id=q["id"])
-    _press(app, "有些困难")
-    assert app.page != "learning_intro"
-    assert "instruction_exposed_at_utc" not in app.learning_store.instruction_item(items[0]["id"])["checkpoint"]
 
 
 # --- Item 3: Tightened study_path "completed" status -------------------------------------------------
@@ -339,9 +300,13 @@ def test_new_content_uses_only_normal_rated_fsrs_day0_steps_never_unrated_day0_p
 
     assert app.store.scheduler.learning_steps == domain.DEFAULT_LEARNING_STEPS
 
-    # All 4 native Day-0 steps (0m -> +10m -> +30m -> +2h -> State.Review) use ordinary formal rated questions.
-    step_waits = (timedelta(0), timedelta(minutes=10, seconds=5), timedelta(minutes=30, seconds=5),
-                  timedelta(hours=2, seconds=5))
+    # New item opens at its introduction page first, then enters normal bridge -> formal FSRS steps.
+    app.continue_study_path()
+    _teach_through_intro(app)
+
+    # All 4 native Day-0 steps (bridge +10m -> +10m -> +30m -> +2h -> State.Review) use ordinary formal rated questions.
+    step_waits = (timedelta(minutes=10, seconds=5), timedelta(minutes=10, seconds=5),
+                  timedelta(minutes=30, seconds=5), timedelta(hours=2, seconds=5))
     seen_ids = set()
     for step_idx, wait in enumerate(step_waits):
         app._test_clock[0] += wait
@@ -401,6 +366,9 @@ def test_easy_rating_graduates_new_item_immediately_without_day0_repetition(path
     service = app.study_path_service()
     entry = {"id": f"learning:{cid}", "kind": "learning", "content_id": cid}
 
+    app.continue_study_path()
+    _teach_through_intro(app)
+    app._test_clock[0] += timedelta(minutes=10, seconds=5)
     app.continue_study_path()
     q = _cs.course_question(app)
     app.submit_learning_answer(q["answer"], question_id=q["id"])

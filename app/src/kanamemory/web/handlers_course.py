@@ -245,7 +245,7 @@ def register_course_handlers(shell: WebShellController) -> None:
 
         prefs = answering.prompt_preferences()
         plan = prompt_support(question, prefs, known)
-        is_probe = bool(question.get("probe") or question.get("diagnostic_probe") or current.get("probe"))
+        is_probe = False
         input_mode = str(question.get("input_mode") or ("choice" if question.get("choices") else "text"))
 
         raw_choices = list(question.get("choices") or [])
@@ -293,9 +293,7 @@ def register_course_handlers(shell: WebShellController) -> None:
 
         target_item = answering.item(question["target_id"]) or {}
         title_base = target_item.get("title") or question.get("title") or "课程练习"
-        header_title = day0_practice.HEADER_TEMPLATE.format(title=title_base) if state.day0_active else (
-            f"先测一题 · {title_base}" if is_probe else "课程练习"
-        )
+        header_title = day0_practice.HEADER_TEMPLATE.format(title=title_base) if state.day0_active else "课程练习"
         can_input = input_available(question, system_japanese=answering.system_japanese())
         audio_text = str(question.get("audio_text") or "")
 
@@ -733,19 +731,7 @@ def register_course_handlers(shell: WebShellController) -> None:
         _show_feedback(runtime, recorded.result)
 
     def decline_probe(runtime: WebRuntime, _params: dict[str, Any]) -> None:
-        session = state.session
-        if session.question is None:
-            continue_dispatch(runtime, {})
-            return
-        answering = _course_answering(runtime)
-        answering.decline_probe(session.question["id"])
-        item = runtime.learning_store.instruction_item(
-            session.question["target_id"], session.question.get("instruction_scope")
-        )
-        if item is not None:
-            _show_intro(runtime, item)
-        else:
-            continue_dispatch(runtime, {})
+        continue_dispatch(runtime, {})
 
     def mark_audio_played(runtime: WebRuntime, _params: dict[str, Any]) -> None:
         session = state.session
@@ -822,18 +808,12 @@ def register_course_handlers(shell: WebShellController) -> None:
             continue_dispatch(runtime, {})
             return
         rating = str(params.get("rating") or "good")
-        is_probe = bool(question.get("probe") or question.get("diagnostic_probe"))
-        was_correct = bool((state.feedback_model.result if state.feedback_model else {}).get("correct"))
         answering = _course_answering(runtime)
         res = answering.rate(session, rating)
         if isinstance(res, Busy):
             shell.toast("数据库正忙，请稍后再试。")
             return
         assert isinstance(res, Rated)
-        # 0.36.46 parity: probe-correct rated "again" (1) opens full lesson intro with "继续练习"
-        if is_probe and was_correct and rating == "again" and res.item is not None:
-            _show_intro(runtime, res.item, from_probe_again=True)
-            return
         continue_dispatch(runtime, {})
 
     def open_feedback_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:

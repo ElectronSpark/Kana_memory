@@ -352,7 +352,6 @@ def rate(app, rating):
         else:
             app.continue_learning()
         return
-    was_probing = _is_lesson_probing(app, session.question)
     rated = service(app).rate(session, rating)
     if isinstance(rated, Busy):
         app.alert(answer_display.BUSY_RATING)
@@ -360,10 +359,6 @@ def rate(app, rating):
     from .extra_practice_runtime import early_queue
     app._queue_learning_questions(rated.item, **early_queue(app, session.question))
     admit_urgent_followup(app, session.question, item=rated.item)
-    explanation_item = _probe_again_explanation_item(app, session, rating, was_probing=was_probing)
-    if explanation_item is not None:
-        app.show_learning_instruction(explanation_item)
-        return
     if study_path_available(app):
         app.continue_study_path(_checkpoint_saved=True)
     else:

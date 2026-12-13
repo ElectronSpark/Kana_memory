@@ -199,7 +199,6 @@ class LearningReplacementStore:
         item, source = self._context(unit['content_id'], scope, replacing_unit=unit['unit_id'])
         current = self.learning.get_question(question_id)
         inst_row = self.learning.instruction_row(unit['content_id'], scope)
-        initial_diag = inst_row is not None and self.learning._initial_diagnostic(inst_row, unit)
         if withdrawn:
             from .learning_questions import withdrawn_task
             withdrawn = withdrawn_task(current)
@@ -221,27 +220,11 @@ class LearningReplacementStore:
         state['met_sentences'] = lesson_sentences_reader(
             item, unit['ability'], self.learning, pending=self.store.queries.pending_abilities(item['id']),
             shown=[current] if isinstance(current, dict) else ())
-        q = None
-        if initial_diag:
-            from . import learning_probe, probe_rules
-            profile = (json.loads(inst_row['checkpoint_json']) or {}).get('initial_familiarity')
-            if probe_rules.is_probe(profile):
-                q = learning_probe.plan_probe(
-                    self.learning,
-                    source,
-                    unit['ability'],
-                    enabled_kinds=kinds,
-                    known=state['known_background_ids'],
-                    system_japanese=state['system_japanese_input'],
-                )
-                if q is None:
-                    raise ValueError('当前题型设置下没有合格的替代题。')
-        if q is None:
-            plan = select_practice_plan(source, unit['ability'], kinds, state,
-                                        self.learning.practice_history(item['id'], unit['ability']))
-            if plan is None:
-                raise ValueError('当前题型设置下没有合格的替代题。')
-            q = build_learning_question(source, plan['kind'], variant=plan['variant'])
+        plan = select_practice_plan(source, unit['ability'], kinds, state,
+                                    self.learning.practice_history(item['id'], unit['ability']))
+        if plan is None:
+            raise ValueError('当前题型设置下没有合格的替代题。')
+        q = build_learning_question(source, plan['kind'], variant=plan['variant'])
         if not self._eligible(source, q):
             raise ValueError('新题尚未通过评分与输入方式检查。')
         q['id'] = q['question_id'] = 'replacement:' + uuid4().hex

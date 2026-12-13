@@ -2422,17 +2422,6 @@ class StudyStore:
                 {"outcome": outcome, "correct": outcome == "correct", "assisted": bool(assisted),
                  "answered_text": answered_text}, source="kana", role="primary", now=now,
                 trusted=question_index is not None and outcome in {"correct", "incorrect"})
-            if question_index is not None:
-                from .kana_reading_rules import SMALL_KANA_RULE, explicit_reading_rules
-                symbol = expected.get("metadata", {}).get("kana_symbol", "")
-                if len(symbol) > 1 and SMALL_KANA_RULE in explicit_reading_rules(symbol):
-                    from .kana_rule_evidence import record_rule_attempt, active_probe
-                    probe = active_probe(self, expected.get("metadata", {}).get("kana_rule_probe_v1")) or {}
-                    record_rule_attempt(self, "kana:" + event_id, rule_id=SMALL_KANA_RULE,
-                        context_id=probe.get("context_id", "kana:" + symbol),
-                        outcome="correct" if outcome == "correct" else "unresolved",
-                        source="kana", script=script, now=now, assisted=bool(assisted),
-                        probe_id=probe.get("probe_id"))
             queue_extended = False
             if question_index is not None:
                 config = expected.get("metadata", {}).get("practice_config", {})
@@ -2595,9 +2584,6 @@ class StudyStore:
                     spelling["kana_context_v1"] = dict(context)
                 spelling["schedule_adjustments"] = apply_word_interval_adjustments(
                     self, spelling, script, now, event_id="word:" + attempt_id)
-            from .kana_rule_evidence import record_word_rule_evidence
-            record_word_rule_evidence(self, "word:" + attempt_id, spelling, now=now,
-                probe=expected.get("metadata", {}).get("kana_rule_probe_v1"))
             corrections = [] if drill or converted else self._validated_spelling_corrections(session_id, question_index,
                 questions, spelling, spelling_corrections, kana_rows or [], now)
             from .practice_round import active as fixed_round

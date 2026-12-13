@@ -59,19 +59,15 @@ def context_active(question, store):
         return True
     if any(k in question.metadata for k in ('relearning_of_index', 'spelling_correction_of', 'spelling_correction_index')):
         return True
-    from .kana_rule_evidence import active_probe
-    return active_probe(store, question.metadata.get('kana_rule_probe_v1')) is not None
+    # Reading-rule auxiliary probes are retired: park any non-periodic probe word
+    # left over from a prior release so it is never presented.
+    return False
 
 
 def context_priority(question, store=None):
-    if store is not None and question.metadata.get('kana_rule_probe_v1'):
-        from .kana_rule_evidence import active_probe
-        if not active_probe(store, question.metadata['kana_rule_probe_v1']):
-            if question.metadata.get('kana_context_v1', {}).get('periodic') is not True:
-                return None
-    return (2.5, 0) if ((question.kind in KINDS and isinstance(
-        question.metadata.get("kana_context_v1"), dict))
-        or isinstance(question.metadata.get("kana_rule_probe_v1"), dict)) else None
+    marker = question.metadata.get("kana_context_v1")
+    return (2.5, 0) if (question.kind in KINDS and isinstance(marker, dict)
+                        and marker.get("periodic") is not False) else None
 
 
 def _knowledge(repo, store, now, unavailable=None):
@@ -204,36 +200,15 @@ def context_candidates(repo, store, kinds, *, audio_available=False, now=None, l
 def preview_context_word(repo, store, kinds, *, audio_available=False, now=None):
     """One potential context for home counts, with no queue/credit writes."""
     from .domain import _utc
-    from .kana_rule_evidence import SETTING as PROBE_SETTING, next_rule_probe
     now = _utc(now)
     if not KINDS.intersection(kinds):
         return False
     pending = store.load_session_progress(lane="main", lazy_questions=True)
     if pending and any(q.kind in KINDS and context_active(q, store) for q in pending["questions"][pending["question_index"]:]):
         return False
-    credit = formal_count(store, now) - _state(store)["last_review_count"] >= EVERY_REVIEWS
-    active = [rule for rule, entry in store.get_setting(PROBE_SETTING, {}).get("rules", {}).items()
-        if len(entry["probes"]) < 2 and datetime.fromisoformat(entry["not_before_utc"]) <= now]
-    if not credit and not active:
+    if formal_count(store, now) - _state(store)["last_review_count"] < EVERY_REVIEWS:
         return False
-    candidates = context_candidates(repo, store, kinds, audio_available=audio_available, now=now,
-        limit=32 if active else 1, preferred_rules=active)
-    if credit:
-        return bool(candidates)
-    return next_rule_probe(store, _probe_candidates(candidates), enabled_kinds=kinds,
-                           now=now, reserve=False) is not None
-
-
-def _probe_candidates(candidates):
-    from .kana_reading_rules import SMALL_KANA_RULE
-    from .kana_rule_evidence import small_kana_context
-    probes = []
-    for row in candidates:
-        for rule in row["rules"]:
-            context = small_kana_context(row["question"].answer) if rule == SMALL_KANA_RULE else row["context_id"]
-            if context:
-                probes.append({**row, "rule_id": rule, "context_id": context})
-    return probes[:128]
+    return bool(context_candidates(repo, store, kinds, audio_available=audio_available, now=now, limit=1))
 
 
 def _context_plan(repo, store, kinds, pending, *, audio_available, now):
@@ -242,23 +217,15 @@ def _context_plan(repo, store, kinds, pending, *, audio_available, now):
     Reserves nothing and writes nothing, so it may run outside the write
     transaction. The caller re-validates the revision before using it.
     """
-    from .kana_rule_evidence import next_rule_probe, SETTING as PROBE_SETTING
     if pending and any(q.kind in KINDS and context_active(q, store) for q in pending["questions"][pending["question_index"]:]):
         return None
     state, count = _state(store), formal_count(store, now)
-    active_rules = [rule for rule, entry in store.get_setting(PROBE_SETTING, {}).get("rules", {}).items()
-        if len(entry.get("probes", [])) < 2
-        and datetime.fromisoformat(entry["not_before_utc"]) <= now
-        and store.is_content_available(rule, now)]
-    if count - state["last_review_count"] < EVERY_REVIEWS and not active_rules:
+    if count - state["last_review_count"] < EVERY_REVIEWS:
         return None
-    candidates = context_candidates(repo, store, kinds, audio_available=audio_available, now=now,
-        limit=32 if active_rules else 1, preferred_rules=active_rules)
-    probes = _probe_candidates(candidates)
-    probe = next_rule_probe(store, probes, enabled_kinds=kinds, now=now, reserve=False)
-    if not candidates or (count - state["last_review_count"] < EVERY_REVIEWS and probe is None):
+    candidates = context_candidates(repo, store, kinds, audio_available=audio_available, now=now, limit=1)
+    if not candidates:
         return None
-    return {"state": state, "count": count, "candidates": candidates, "probes": probes, "probe": probe}
+    return {"state": state, "count": count, "candidates": candidates}
 
 
 def ensure_kana_context_word(repo, store, kinds, *, audio_available=False, now=None):
@@ -270,7 +237,6 @@ def ensure_kana_context_word(repo, store, kinds, *, audio_available=False, now=N
     """
     from .domain import _utc, prepare_session_snapshot
     from . import session_questions
-    from .kana_rule_evidence import next_rule_probe
     from .progress_backup import MAX_BYTES
     now = _utc(now)
     if not KINDS.intersection(kinds):
@@ -294,13 +260,9 @@ def ensure_kana_context_word(repo, store, kinds, *, audio_available=False, now=N
             if plan is None:
                 store._db.commit()
                 return {"added": 0, "session_id": None}
-        state, count, candidates, probes, probe = (plan[key] for key in ("state", "count", "candidates", "probes", "probe"))
-        if probe:
-            probe = next_rule_probe(store, probes, enabled_kinds=kinds, now=now, reserve=True)
-        question = (probe or candidates[0])["question"]
-        question.metadata['kana_context_v1']['periodic'] = count - state['last_review_count'] >= EVERY_REVIEWS
-        if probe:
-            question.metadata["kana_rule_probe_v1"] = {key: probe[key] for key in ("rule_id", "probe_id", "context_id", "trigger_event_id")}
+        state, count, candidates = plan["state"], plan["count"], plan["candidates"]
+        question = candidates[0]["question"]
+        question.metadata['kana_context_v1']['periodic'] = True
         prepared = prepare_session_snapshot([question], count)
         if pending:
             sid = pending["session_id"]
@@ -325,93 +287,6 @@ def ensure_kana_context_word(repo, store, kinds, *, audio_available=False, now=N
         raise
 
 
-def _rule_probe_candidates(repo, store, kinds, pending, *, now):
-    """Read-only due, independently known combinations in the main suffix.
-
-    None means there is nothing to probe (no queue or an active probe).
-    """
-    from .domain import WORD_SKILLS
-    from .kana_reading_rules import SMALL_KANA_RULE
-    from .kana_rule_evidence import small_kana_context, active_probe
-    from .kana_question_policy import question_allowed
-    from .kana_dependency_runtime import kana_dependency_state, kana_dependency_graph, kana_prerequisite_status
-    from .review_dispatch import kana_resume_priority
-    if not pending:
-        return None
-    index = pending["question_index"]
-    suffix = pending["questions"][index:]
-    if any(active_probe(store, q.metadata.get("kana_rule_probe_v1")) for q in suffix):
-        return None
-    catalogue = {r.get("id", r.get("entry_id")): r for r in repo.kana_list()}
-    state, graph = kana_dependency_state(store), kana_dependency_graph()
-    candidates = []
-    for position, q in enumerate(suffix, start=index):
-        if (q.kind not in kinds or q.kind in WORD_SKILLS or not question_allowed(q)
-                or position == index and kana_resume_priority(pending["state"]) is not None):
-            continue
-        card = store.get_scheduling_card(q.content_id, q.kind, q.script)
-        if (not card or not card["review_count"] or card["suspended"]
-                or datetime.fromisoformat(card["due_at_utc"]) > now
-                or q.metadata.get("not_before_utc") and datetime.fromisoformat(q.metadata["not_before_utc"]) > now
-                or kana_prerequisite_status(q, graph, state)["blocked"]):
-            continue
-        symbol = q.metadata.get("kana_symbol") or catalogue.get(q.content_id, {}).get(q.script, "")
-        context = small_kana_context(symbol)
-        if context:
-            candidates.append({"rule_id": SMALL_KANA_RULE, "context_id": context,
-                "content_id": q.content_id, "kind": q.kind, "script": q.script,
-                "source": "kana", "question": q, "position": position, "symbol": symbol})
-        if len(candidates) >= 128:
-            break
-    return candidates
-
-
 def ensure_kana_rule_probe(repo, store, kinds, *, now=None):
-    """Reserve an already-due, independently known combination in its queue.
-
-    No new review is invented and no future timer is removed. A genuine answer
-    receives its normal rating; every other combination keeps its exact state.
-    This works even with all word exercise kinds disabled. Candidates are read
-    before the write lock; the transaction re-validates the revision (else
-    recomputes them on locked rows) and then reserves and writes.
-    """
-    from .domain import _utc
-    from . import session_questions
-    from .kana_reading_rules import SMALL_KANA_RULE
-    from .kana_rule_evidence import next_rule_probe, SETTING as PROBE_SETTING
-    now = _utc(now)
-    empty = {"added": 0, "session_id": None}
-    trigger = store.get_setting(PROBE_SETTING, {}).get("rules", {}).get(SMALL_KANA_RULE)
-    if (not trigger or len(trigger["probes"]) >= 2
-            or datetime.fromisoformat(trigger["not_before_utc"]) > now):
-        return empty
-    if store._db.in_transaction:
-        raise RuntimeError("Rule reservation requires its own transaction")
-    revision = store.read_revision()
-    pending = store.load_session_progress(lane="main", lazy_questions=True)
-    candidates = _rule_probe_candidates(repo, store, kinds, pending, now=now)
-    if candidates is None or next_rule_probe(store, candidates, enabled_kinds=kinds, now=now, reserve=False) is None:
-        return empty
-    try:
-        store._db.execute("BEGIN IMMEDIATE")
-        if store.read_revision() != revision:
-            pending = store.load_session_progress(lane="main", lazy_questions=True)
-            candidates = _rule_probe_candidates(repo, store, kinds, pending, now=now)
-            if candidates is None:
-                store._db.commit()
-                return empty
-        proposal = next_rule_probe(store, candidates, enabled_kinds=kinds, now=now, reserve=True)
-        if proposal is None:
-            store._db.commit()
-            return empty
-        rows = deepcopy(store._session_snapshot(pending["session_id"]))
-        rows[proposal["position"]].setdefault("metadata", {})["kana_rule_probe_v1"] = {
-            key: proposal[key] for key in ("rule_id", "probe_id", "context_id", "trigger_event_id")}
-        rows[proposal["position"]]["metadata"].setdefault("kana_symbol", proposal["symbol"])
-        rows[proposal["position"]]["metadata"]["reading_rule_ids"] = [SMALL_KANA_RULE]
-        session_questions.replace(store._db, pending["session_id"], rows)
-        store._db.commit()
-        return {"added": 0, "session_id": pending["session_id"], "probe_reserved": True}
-    except Exception:
-        store._db.rollback()
-        raise
+    """Reading-rule auxiliary probes are retired: never reserve or patch kana queue items."""
+    return {"added": 0, "session_id": None}
