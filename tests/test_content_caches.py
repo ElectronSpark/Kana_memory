@@ -48,6 +48,7 @@ CACHES = {
     "kana_dependency_runtime.py::_bundled_graph": REGISTERED,
     "loanword_origins.py::_installed_items": REGISTERED,
     "kana_reading_rules.py::_SHARED": REGISTERED,   # keyed by the pack file only, not by the library layers
+    "kanji_profiles.py::_CACHE": REGISTERED,        # cleared on content reload with the catalogue
     "semantic_errors.py::_SHARED": REGISTERED,      # keyed by the pack file only, not by the library layers
     "semantic_errors.py::_LOCAL": "a per-thread flag while an entry is resolved; holds no content",
     "content_library_service.py::_DEPENDENCIES": REGISTERED,  # keyed by the catalogue ids only

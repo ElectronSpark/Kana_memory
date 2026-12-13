@@ -1,6 +1,7 @@
 """Regression tests for pressing Enter / Android IME Done to submit typed answers."""
 from __future__ import annotations
 
+from datetime import timedelta
 import gc
 import sys
 from types import SimpleNamespace
@@ -230,6 +231,9 @@ def test_learning_question_enter_submits_romaji_refuses_incomplete_and_grades_in
         _typed_reading_word("word:synthetic:enter-submit-1"),
         _typed_reading_word("word:synthetic:enter-submit-2"),
     ])
+    for cid in ("word:synthetic:enter-submit-1", "word:synthetic:enter-submit-2"):
+        app.learning_store.advance_instruction(cid, "bridge", now=app._test_clock[0], skip_guide=True)
+    app._test_clock[0] += timedelta(minutes=11)
     app.continue_learning()
     assert app.page == "learning_question"
 
@@ -271,6 +275,9 @@ def test_learning_question_does_not_bind_enter_when_input_unavailable(learning_a
         {"enabled": ["vocab_reading"], SOUND_PREFERENCE_VERSION: PREFERENCE_VERSION},
     )
     app.learning_store.enroll([_typed_reading_word("word:synthetic:enter-unavailable")])
+    app.learning_store.advance_instruction("word:synthetic:enter-unavailable", "bridge",
+                                           now=app._test_clock[0], skip_guide=True)
+    app._test_clock[0] += timedelta(minutes=11)
     app.continue_learning()
     assert app.page == "learning_question"
     q = course_answer_runtime.answer_session(app).question

@@ -146,7 +146,7 @@ def test_unknown_ability_cannot_be_created_by_pause(stores):
     assert len(learning.get_item(item()["id"])["units"]) == 2
 
 
-def test_records_use_probe_queue_time_and_match_home_after_pause_and_disable(stores):
+def test_records_ignore_legacy_probe_due_and_match_home_after_pause_and_disable(stores):
     from support.learning_probe_support import overdue_probe
     store, learning = stores
     deadline, original = overdue_probe(learning)
@@ -155,12 +155,11 @@ def test_records_use_probe_queue_time_and_match_home_after_pause_and_disable(sto
     before = learning_records.learning_records_snapshot(learning, now=deadline)
     assert before["due"] == learning.counts(["grammar_text"], now=deadline)["ready"] == 0
     unit = next(x for x in before["items"][0]["units"] if x["ability"] == "understanding")
-    assert unit["practice_due_at_utc"] == (deadline + timedelta(seconds=60)).isoformat()
+    assert unit["practice_due_at_utc"] == original["due_at_utc"]
     assert unit["due_at_utc"] == original["due_at_utc"]
-    now = deadline + timedelta(seconds=60)
+    now = datetime.fromisoformat(original["due_at_utc"])
     snapshot = learning_records.learning_records_snapshot(learning, now=now)
     assert snapshot["due"] == learning.counts(["grammar_text"], now=now)["ready"] == 1
-    assert datetime.fromisoformat(original["due_at_utc"]) > now
     learning.set_suspended(item()["id"], "understanding", True)
     assert learning_records.learning_records_snapshot(learning, now=now)["due"] == learning.counts(["grammar_text"], now=now)["ready"] == 0
     learning.set_suspended(item()["id"], "understanding", False)
@@ -192,7 +191,7 @@ def test_records_exclude_teaching_and_show_unscored_feedback_cooldown(stores):
     assert learning_records.learning_records_snapshot(learning, now=when+timedelta(seconds=UNRESOLVED_RETRY_SECONDS))["due"] == 1
 
 
-def test_record_widgets_display_effective_probe_time_not_later_fsrs_time(stores, monkeypatch):
+def test_record_widgets_display_fsrs_due_time_and_ignore_legacy_probe_due(stores, monkeypatch):
     from support.learning_probe_support import overdue_probe
     store, learning = stores
     fake_ui(monkeypatch)
@@ -202,6 +201,5 @@ def test_record_widgets_display_effective_probe_time_not_later_fsrs_time(stores,
     app = SimpleNamespace(store=store, learning_store=learning, page="learning_records")
     panel = learning_records.build_learning_records(app)
     labels = [node.text for node in all_nodes(panel)]
-    expected = (deadline+timedelta(seconds=60)).strftime("%m月%d日 %H:%M:%S")
-    assert "待练：" + expected in labels
-    assert not any(label.startswith(("待练：", "复习时间：")) and datetime.fromisoformat(original["due_at_utc"]).strftime("%m月%d日 %H:%M:%S") in label for label in labels)
+    expected = datetime.fromisoformat(original["due_at_utc"]).strftime("%m月%d日 %H:%M:%S")
+    assert any(expected in label for label in labels)

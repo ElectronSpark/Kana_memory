@@ -148,16 +148,16 @@ def test_saved_familiarity_keeps_old_intro(learning_app):
     assert app.learning_store.intro_batch() is None
 
 
-def test_pronunciation_item_starts_with_a_probe(learning_app):
+def test_pronunciation_item_starts_at_intro_without_batch_or_probe(learning_app):
     app = learning_app
     cid = "grammar:synthetic:sound"
     item = {**grammar(), "id": cid, "content_id": cid, "domain": "pronunciation",
             "question_templates": {"pronunciation_rule": [{**choice("合成", "规则", "别的")[0],
                                                            "text_roles": {"prompt": "study", "answer": "ui"}}]}}
     start(app, [item])
-    # Probe first (2026-11-21): no picker and no batch; the rule's first question is its probe.
-    assert app.page == "learning_question" and _cs.course_question(app)["kind"] == "pronunciation_rule"
-    assert checkpoint(app, cid)["initial_familiarity"]["evidence"] == "probe_v1"
+    # Probe-first retired (0.36.76): no picker, no batch, no probe — enters introduction directly.
+    assert app.page == "learning_intro"
+    assert checkpoint(app, cid)["initial_familiarity"]["route"] == "full"
     assert app.learning_store.intro_batch() is None
 
 

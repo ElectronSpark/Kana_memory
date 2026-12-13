@@ -54,18 +54,18 @@ WORD_SCRIPT_DISCLAIMER = (
     "仅将词中汉字按字形替换为大陆简体与繁体作识记参考（保留送假名），不代表现代汉语词形或词义等同。"
 )
 
-_CACHE: list[dict[str, Any] | None] = [None]
+_CACHE = {}
 
 
 def _clear_cache() -> None:
-    _CACHE[0] = None
+    _CACHE.clear()
 
 
 register_content_cache(_clear_cache, "kanji_profiles._CACHE")
 
 
 def _load_raw() -> dict[str, Any]:
-    cached = _CACHE[0]
+    cached = _CACHE.get("data")
     if cached is not None:
         return cached
     try:
@@ -82,7 +82,7 @@ def _load_raw() -> dict[str, Any]:
         "characters": chars if isinstance(chars, Mapping) else {},
         "word_forms": forms if isinstance(forms, Mapping) else {},
     }
-    _CACHE[0] = normalized
+    _CACHE["data"] = normalized
     return normalized
 
 

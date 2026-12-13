@@ -3151,7 +3151,7 @@ class LearningStore:
         records are read at (None: the current time).
         """
         scheduled = _ability_due(unit, question)
-        legacy_probe = unit.get("probe_due_at_utc")
+        legacy_probe = dict(unit).get("probe_due_at_utc")
         if floor and (
             (scheduled and datetime.fromisoformat(floor) == datetime.fromisoformat(scheduled))
             or (legacy_probe and datetime.fromisoformat(floor) == datetime.fromisoformat(legacy_probe))
