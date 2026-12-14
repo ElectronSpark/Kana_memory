@@ -26,10 +26,10 @@ from kanamemory.typography import configure_study_ranges
 import kanamemory.ui_components as u
 from kanamemory.tree_checkbox import tree_checkbox, update_review_checkbox, update_tree_checkbox
 from ..display import (ADD_COLUMN_LABEL, ADD_LINE, ADD_MISSING, ADD_PREVIEWED, CANCEL, CLEAR, CREATE_ROUTE,
-                       FILTER_EMPTY, LINE_FILTER_OPTIONS, NODE_DETAIL, PROGRESS_HEADING, REMOVAL_HINT,
+                       FILTER_EMPTY, LINE_FILTER_OPTIONS, NODE_DETAIL, PROGRESS_HEADING, REMOVAL_HINT, REMOVAL_UNDO,
                        REVIEW_COLUMN_HINT, REVIEW_COLUMN_LABEL, ROUTE_SAVE_NOTE, ROUTE_TITLE_PLACEHOLDER, SAVE_ROUTE,
                        SECTION_COUNT_PLACEHOLDER, SHORTCUT, SUBMIT, AddDelta, AddPageModel, LinesModel, NodeModel,
-                       PlanModel, Prerequisites, RemovalModel, RouteProgressModel, ShortcutPreview)
+                       PlanModel, Prerequisites, RemovalModel, RouteProgressModel, ShortcutPreview, window_items)
 
 Key = tuple[str, str]
 _ASK = object()   # draw a plan without a prerequisites line: ask the operations for it
@@ -46,8 +46,12 @@ class Operations(Protocol):
     def toggle(self, key: Key) -> AddDelta: ...
     def toggle_review(self, key: Key) -> AddDelta: ...
     def clear(self, *, replan: bool = True) -> AddDelta | None: ...
+    def undo_removals(self) -> AddDelta: ...
+    def pending_changes(self): ...
     def select_next(self, count_text: str, line: str | None = None) -> AddDelta: ...
     def select_entries(self, entry_ids) -> AddDelta: ...
+    def select_optional_word(self, entry_id: str) -> AddDelta: ...
+    def select_recommendation(self, entry_id: str) -> AddDelta: ...
     def preview_sections(self, count_text: str) -> ShortcutPreview: ...
     def prerequisites(self, *, open: bool) -> Prerequisites | None: ...
     def selection_feedback(self) -> dict | None: ...
@@ -78,11 +82,16 @@ class AddPage:
         self._on_route = model.on_route
         self._has_header = bool(header_widgets)
         self._has_footer = bool(footer_widgets)
-        self._has_review = bool(model.has_review) or any(row.review_status is not None for row in model.nodes)
+        self._has_review = bool(model.has_review) or any(
+            isinstance(row, NodeModel) and row.review_status is not None for row in model.nodes)
+        self._android = u.current_platform == "android"
+        self._readable_rows = self._android and u.font_scale() >= 1.2
         # Display state.
         self.expanded = set(model.expanded)
         self.line_filter: str | None = model.line_filter
         self._route_progress: RouteProgressModel | None = model.route_progress
+        self._recommendation = model.recommendation
+        self._recommendation_notice = model.recommendation_notice
         self.shortcut_open = self.prerequisites_open = self.removal_open = self.route_save_open = False
         # Widgets, in the page's order.
         self.header_slot = u.col(*header_widgets)
@@ -90,11 +99,15 @@ class AddPage:
         self.summary = u.label("", size=15, bold=True, color=u.GREEN, margin_bottom=2)
         self.workload = u.label("", size=12, color=u.MUTED, margin_bottom=3)
         self.routes = u.label("", size=12, color=u.MUTED, margin_bottom=3)   # the closure line, mounted on a non-core route only
-        self.action = u.button(SUBMIT, self.submit, primary=True, dense=True, font_size=14, height=38, margin_bottom=3)
+        self.action = u.button(SUBMIT, self.submit, primary=True, dense=True, font_size=14,
+                               height=48 if self._android else 38, multiline=self._android, margin_bottom=3)
         self.filter_bar = u.col()
+        header_width = 48 if self._android else 36
         self.tree_header = u.row(
-            u.label(ADD_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=36, margin_left=2, margin_right=2, margin_bottom=0),
-            u.label(REVIEW_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=36, margin_right=4, margin_bottom=0),
+            u.label(ADD_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=header_width,
+                    margin_left=2, margin_right=4 if self._android else 2, margin_bottom=0),
+            u.label(REVIEW_COLUMN_LABEL, size=11, bold=True, color=u.MUTED, width=header_width,
+                    margin_right=4, margin_bottom=0),
             u.label(REVIEW_COLUMN_HINT, size=11, color=u.MUTED, flex=1, margin_bottom=0),
             align_items="center",
             margin_top=2,
@@ -103,6 +116,8 @@ class AddPage:
         self.tree = u.col()
         self.lines = u.col()     # each line's next section (two-line design)
         self.dependencies = u.col()
+        self.pending = u.label("", size=12, color=u.MUTED, margin_bottom=2)
+        self.recommendation_box = u.col()
         self.shortcut = u.col()
         self.section_count = u.toga.TextInput(value="1", placeholder=SECTION_COUNT_PLACEHOLDER,
                                               style=u.Pack(margin_bottom=4))
@@ -130,9 +145,12 @@ class AddPage:
         routes = [self.routes] if self._on_route else []
         tree_legend = [self.tree_header] if self._has_review else []
         footer = [self.footer_slot] if self._has_footer else []
-        return [*header, *switch, self.progress_box, self.summary, *routes, self.workload, self.action, self.lines,
-                u.row(u.button(CLEAR, self.clear, flex=1, compact=True, dense=True, margin_right=6, margin_bottom=2),
-                      u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, dense=True, multiline=True, margin_bottom=2)),
+        return [*header, *switch, self.progress_box, self.recommendation_box, self.summary, *routes,
+                self.workload, self.pending, self.action, self.lines,
+                u.row(u.button(CLEAR, self.clear, flex=1, compact=True, dense=True, multiline=self._android,
+                               height=48 if self._android else 34, margin_right=6, margin_bottom=2),
+                      u.button(SHORTCUT, self.toggle_shortcut, flex=1, compact=True, dense=True, multiline=True,
+                               height=48 if self._android else 34, margin_bottom=2)),
                 self.shortcut, self.dependencies, self.filter_bar, *tree_legend, self.tree,
                 self.route_save, self.route_save_form, *footer]
 
@@ -157,14 +175,11 @@ class AddPage:
         if not callable(toggle):
             return
         delta = toggle(key)
-        if delta.rejection:
-            self._alert(delta.rejection)
-            if key in self.node_controls:
-                self._draw_row(key)
-            return
         self._draw_delta(delta)
         if key in self.node_controls and all(row.key != key for row in delta.nodes):
             self._draw_row(key)   # the pressed box flipped natively although its state stayed: paint it back
+        if delta.rejection:
+            self._alert(delta.rejection)
 
     def expand(self, key: Key, *, _widget=None) -> None:
         if self._expanding:
@@ -176,7 +191,7 @@ class AddPage:
             self.expanded.symmetric_difference_update({key})
             if key not in self.expanded:
                 self._child_limits.pop(key, None)
-            self._sync_tree(self._ops.rows(self.expanded))
+            self._sync_tree(self._read_rows())
             self._draw_feedback()
         finally:
             self._expanding = False
@@ -190,12 +205,14 @@ class AddPage:
             return
         self._expanding = True
         try:
-            rows, progress = setter(line_filter, expanded=self.expanded)
-            self.line_filter = progress.active_filter
             self._child_limits.clear()
+            rows, progress = setter(line_filter, expanded=self.expanded, **self._window_options())
+            self.line_filter = progress.active_filter
             self._draw_progress(progress)
             self._draw_filter_bar()
+            self._draw_recommendation()
             self._draw_tree(rows)
+            self._draw_pending()
             self._draw_feedback()
         finally:
             self._expanding = False
@@ -208,7 +225,7 @@ class AddPage:
         try:
             current = self._child_limits.get(parent_key, self._child_page_size)
             self._child_limits[parent_key] = current + self._child_page_size
-            self._sync_tree(self._ops.rows(self.expanded))
+            self._sync_tree(self._read_rows())
             self._draw_feedback()
         finally:
             self._expanding = False
@@ -219,13 +236,23 @@ class AddPage:
             return
         self._draw_delta(self._ops.clear())
 
+    def undo_removals(self, widget=None) -> None:
+        if self._live():
+            self._draw_delta(self._ops.undo_removals())
+
     def toggle_shortcut(self, widget=None) -> None:
         self.shortcut_open = not self.shortcut_open
+        drawing = self._shortcut_drawing = object()
+        def choose(line=None):
+            if self._shortcut_drawing is drawing and self.shortcut_open:
+                self._add_sections(line)
         self.shortcut.clear()
         if self.shortcut_open:
-            self.shortcut.add(self.section_count, u.button(ADD_PREVIEWED, self.add_previewed_sections, compact=True),
-                              u.row(*(u.button(ADD_LINE[line], lambda w, l=line: self.add_line_sections(l), flex=1,
-                                               compact=True, margin_right=8 if line == "word" else 0)
+            touch = {"height": 48, "multiline": True} if self._android else {}
+            self.shortcut.add(self.section_count, u.button(ADD_PREVIEWED, lambda w: choose(), compact=True,
+                                                           **touch),
+                              u.row(*(u.button(ADD_LINE[line], lambda w, l=line: choose(l), flex=1,
+                                               compact=True, margin_right=8 if line == "word" else 0, **touch)
                                       for line in ADD_LINE)),
                               self.section_preview)
             self.preview_sections()
@@ -235,21 +262,14 @@ class AddPage:
         """The section count changed (or the shortcut opened)."""
         self._draw_preview(self._ops.preview_sections(self._count_text()))
 
-    def add_previewed_sections(self, widget=None) -> None:
-        if not self._live():
-            return
-        delta = self._ops.select_next(self._count_text())
-        if delta.rejection:
-            self._alert(delta.rejection)
-            return
-        self._draw_delta(delta)
-
-    def add_line_sections(self, line: str) -> None:
-        """只勾选词汇 / 只勾选语法: the next N sections of one line (N: the section count field)."""
+    def _add_sections(self, line=None) -> None:
+        """Tick only the sections shown by the current shortcut, optionally restricted by line."""
         if not self._live():
             return
         delta = self._ops.select_next(self._count_text(), line)
         if delta.rejection:
+            if delta.refresh_preview:
+                self.rebase()
             self._alert(delta.rejection)
             return
         self._draw_delta(delta)
@@ -259,6 +279,17 @@ class AddPage:
         if not self._live():
             return
         self._draw_delta(self._ops.select_entries(tuple(entry_ids)))
+
+    def _select_recommendation(self, entry_id: str, *, optional=False) -> None:
+        if not self._live():
+            return
+        delta = self._ops.select_optional_word(entry_id) if optional else self._ops.select_recommendation(entry_id)
+        if delta.rejection:
+            self.rebase()
+            self._alert(delta.rejection)
+            return
+        self._recommendation_notice = None
+        self._draw_delta(delta)
 
     def toggle_prerequisites(self, widget=None) -> None:
         self.prerequisites_open = not self.prerequisites_open
@@ -321,7 +352,7 @@ class AddPage:
     def rebase(self) -> AddPageModel | None:
         """Back, and a failed continue after 加入并继续: re-read and redraw the whole page."""
         if self._live():
-            model = self._ops.refresh(**self.shown())
+            model = self._ops.refresh(**self.shown(), **self._window_options())
             self.redraw(model)
             return model
         return None
@@ -340,15 +371,55 @@ class AddPage:
 
     def redraw(self, model: AddPageModel) -> None:
         """A whole page model (a rebase): the progress card, filter bar, tree, open preview and plan."""
+        prior_filter = self.line_filter
+        self._readable_rows = self._android and u.font_scale() >= 1.2
         self.line_filter = model.line_filter
+        self._recommendation = model.recommendation
+        self._recommendation_notice = model.recommendation_notice
         self._draw_progress(model.route_progress)
         self._draw_filter_bar()
-        self._draw_tree(model.nodes)
+        if prior_filter == model.line_filter and self.node_controls and model.nodes:
+            self._sync_tree(model.nodes)
+        else:
+            self._draw_tree(model.nodes)
         if model.preview is not None:
             self._draw_preview(model.preview)
         self._draw_plan(model.plan, model.prerequisites)
 
     # ------------------------------------------------------------ drawing
+    def _draw_recommendation(self) -> None:
+        # Android may deliver a second tap after the first selection has
+        # replaced these controls, while the same add page is still live.
+        drawing = self._recommendation_drawing = object()
+        def choose(_widget):
+            if self._recommendation_drawing is drawing:
+                self._select_recommendation(proposal.entry_id)
+        def supplement(entry_id):
+            if self._recommendation_drawing is drawing:
+                self._select_recommendation(entry_id, optional=True)
+        self.recommendation_box.clear()
+        if self._recommendation_notice:
+            self.recommendation_box.add(u.label(self._recommendation_notice, size=12, color=u.MUTED))
+        proposal = self._recommendation
+        if proposal is None or self.line_filter is not None:
+            return
+        selected = set(self.last_plan.feedback.get("selected_entry_ids", ()))
+        selected.update(self.last_plan.feedback.get("prerequisite_entry_ids", ()))
+        touch = {"height": 48, "multiline": True} if self._android else {}
+        self.recommendation_box.add(u.label(proposal.summary, size=13, bold=True))
+        if proposal.background is not None:
+            self.recommendation_box.add(u.label(proposal.background.label, size=12, color=u.MUTED))
+        if proposal.entry_id in selected:
+            self.recommendation_box.add(u.label("这门语法已在计划中", size=12, color=u.GREEN))
+        else:
+            self.recommendation_box.add(u.button("勾选这门语法", choose, compact=True, **touch))
+        for word in proposal.optional_words:
+            if word.entry_id in selected:
+                self.recommendation_box.add(u.label(f"已在计划中 · {word.title}", size=12, color=u.GREEN))
+            else:
+                self.recommendation_box.add(u.button(word.label,
+                    lambda _w, entry_id=word.entry_id: supplement(entry_id), compact=True, **touch))
+
     def _draw_progress(self, progress: RouteProgressModel | None) -> None:
         self._route_progress = progress
         self.progress_box.clear()
@@ -383,18 +454,21 @@ class AddPage:
         buttons = []
         last_index = len(LINE_FILTER_OPTIONS) - 1
         for index, (value, label) in enumerate(LINE_FILTER_OPTIONS):
-            buttons.append(
-                u.button(
-                    label,
-                    lambda w, v=value: self.set_line_filter(v),
-                    primary=(value == self.line_filter),
-                    flex=1,
-                    compact=True,
-                    dense=True,
-                    margin_right=4 if index < last_index else 0,
-                    margin_bottom=0,
-                )
+            selected = value == self.line_filter
+            button = u.button(
+                label,
+                lambda w, v=value: self.set_line_filter(v),
+                primary=selected,
+                flex=1,
+                compact=True,
+                dense=True,
+                multiline=self._android,
+                height=48 if self._android else 34,
+                margin_right=4 if index < last_index else 0,
+                margin_bottom=0,
             )
+            self._describe_button(button, f"{label}，当前筛选" if selected else f"筛选{label}")
+            buttons.append(button)
         self.filter_bar.add(u.row(*buttons, margin_top=2, margin_bottom=2))
     def _switch_widgets(self) -> list:
         """The route line at the top; [] for the core route alone."""
@@ -405,64 +479,30 @@ class AddPage:
                 *(u.button(choice.caption, lambda w, r=choice.route_id: self.switch_route(r), compact=True,
                            multiline=True) for choice in switch.choices)]
 
-    def _window_items(self, rows: tuple[NodeModel, ...]) -> list:
-        """Keep small groups complete; paginate huge expanded parents to bound native view count."""
-        page_size = self._child_page_size
-        if not rows or page_size <= 0:
-            return list(rows)
-        stack: list[Key] = []
-        parent_of: list[Key | None] = []
-        direct_children: dict[Key, list[int]] = {}
-        for index, row in enumerate(rows):
-            del stack[row.depth:]
-            parent = stack[-1] if stack else None
-            parent_of.append(parent)
-            if parent is not None:
-                direct_children.setdefault(parent, []).append(index)
-            stack.append(row.key)
-        limits: dict[Key, int] = {}
-        for parent, indices in direct_children.items():
-            total = len(indices)
-            if total <= page_size:
-                continue
-            limit = self._child_limits.get(parent, page_size)
-            for child_pos, row_index in enumerate(indices):
-                if rows[row_index].key in self.expanded and child_pos + 1 > limit:
-                    limit = child_pos + 1
-            if limit < total:
-                self._child_limits[parent] = limit
-                limits[parent] = limit
-        if not limits:
-            return list(rows)
-        items: list = []
-        seen_count: dict[Key, int] = {}
-        emitted_more: set[Key] = set()
-        skip_depth: int | None = None
-        for index, row in enumerate(rows):
-            if skip_depth is not None:
-                if row.depth > skip_depth:
-                    continue
-                skip_depth = None
-            parent = parent_of[index]
-            if parent in limits:
-                count = seen_count.get(parent, 0) + 1
-                seen_count[parent] = count
-                limit = limits[parent]
-                if count > limit:
-                    if parent not in emitted_more:
-                        emitted_more.add(parent)
-                        items.append((parent, limit, len(direct_children[parent]), row.depth))
-                    skip_depth = row.depth
-                    continue
-            items.append(row)
-        return items
+    def _window_options(self) -> dict:
+        if callable(getattr(self._ops, "window_rows", None)):
+            return {"window": (self._child_limits, self._child_page_size)}
+        return {}
+
+    def _read_rows(self) -> tuple:
+        options = self._window_options()
+        if options:
+            return self._ops.window_rows(self.expanded, options["window"])
+        return self._ops.rows(self.expanded)
+
+    def _window_items(self, rows: tuple) -> list:
+        if any(not isinstance(row, NodeModel) for row in rows):
+            return list(rows)  # The service already windowed these before creating the models.
+        return window_items(rows, expanded=self.expanded, limits=self._child_limits, page_size=self._child_page_size,
+                            outline=lambda row: (row.key, row.depth))
 
     def _more_block(self, parent_key: Key, shown: int, total: int, depth: int):
         remaining = total - shown
         step = min(self._child_page_size, remaining)
         caption = f"展开更多（已显示 {shown}/{total} 项，再显示 {step} 项）"
         button = u.button(caption, lambda w, p=parent_key: self.show_more(p),
-                          compact=True, dense=True, multiline=True, flex=1, margin_bottom=0)
+                          compact=True, dense=True, multiline=True, flex=1,
+                          height=48 if self._android else 34, margin_bottom=0)
         return u.row(button, align_items="center",
                      margin_top=1, margin_right=2, margin_left=2 + depth * 8, margin_bottom=2)
 
@@ -496,7 +536,8 @@ class AddPage:
             key = item.key
             existing = old_nodes.get(key)
             has_review = item.review_status is not None
-            if existing is not None and has_review == (key in old_reviews):
+            if (existing is not None and has_review == (key in old_reviews)
+                    and (existing[3].detail, existing[3].depth) == (item.detail, item.depth)):
                 check, heading_widget, block, old_row = existing
                 self.node_controls[key] = (check, heading_widget, block, item)
                 if has_review:
@@ -505,9 +546,7 @@ class AddPage:
                 heading = old_headings.get(key)
                 if heading is not None:
                     self._row_headings[key] = heading
-                    expected = item.compact_caption(now_expanded)
-                    if heading.text != expected:
-                        heading.text = expected
+                    self._update_row_heading(heading, item)
                 old_expanded = bool(getattr(block, "_feedback_fragment", {}).get("expanded"))
                 if item != old_row:
                     self._draw_row(key, item)
@@ -520,36 +559,43 @@ class AddPage:
 
     def _row_block(self, row: NodeModel):
         has_review = row.review_status is not None
+        control_height = 48 if self._android else 34
+        control_style = {"height": control_height}
         check = tree_checkbox(
             u,
             lambda w, k=row.key: self.tick(k),
-            width=36 if has_review else 38,
-            height=34,
-            margin_right=2 if has_review else 4,
+            width=48 if self._android else 36 if has_review else 38,
+            height=control_height,
+            margin_right=4 if self._android or not has_review else 2,
         )
         review_check = (
-            tree_checkbox(u, lambda w, k=row.key: self.tick_review(k), width=36, height=34, margin_right=4)
+            tree_checkbox(u, lambda w, k=row.key: self.tick_review(k), width=48 if self._android else 36,
+                          height=control_height, margin_right=4)
             if has_review
             else None
         )
-        caption = row.compact_caption(row.key in self.expanded)
+        caption = row.compact_caption(row.key in self.expanded, readable=self._readable_rows)
         if row.detail is not None:
             heading = u.button(caption, lambda w, d=row.detail: self.open_detail(d), dense=True, multiline=True,
-                               flex=1, margin_bottom=0, start_aligned=True)
+                               flex=1, margin_bottom=0, start_aligned=True, **control_style)
             if row.study_text and row.title:
                 configure_study_ranges(heading, [(0, len(row.title))])
         else:
             heading = u.button(caption, lambda w, k=row.key: self.expand(k, _widget=w), dense=True, multiline=True,
-                               flex=1, margin_bottom=0, start_aligned=True)
+                               flex=1, margin_bottom=0, start_aligned=True, **control_style)
             self._row_headings[row.key] = heading
+        heading._study_caption = caption
         row_children = [check]
         if review_check is not None:
             row_children.append(review_check)
         row_children.append(heading)
         if row.detail is None and self._on_node_detail is not None and row.key[0] in {"stage", "unit", "section"}:
-            row_children.append(
-                u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
-                         compact=True, dense=True, width=44, font_size=12, margin_left=3, margin_bottom=0))
+            detail_button = u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
+                                     compact=True, dense=True, multiline=self._android,
+                                     width=48 if self._android else 44, font_size=12, margin_left=3, margin_bottom=0,
+                                     **control_style)
+            self._describe_button(detail_button, f"查看{row.title}详情")
+            row_children.append(detail_button)
         block = u.row(*row_children, align_items="center",
                       margin_top=1, margin_right=2, margin_left=2 + row.depth * 8, margin_bottom=1,
                       background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
@@ -580,12 +626,28 @@ class AddPage:
                 update_review_checkbox(review_check, u, row.review_status, row.title)
                 review_check._study_review_render_status = (row.review_status, row.title)
             review_check._study_review_key = key
-        expected = row.compact_caption(key in self.expanded)
-        if heading.text != expected:
-            heading.text = expected
-            if row.detail is not None and row.study_text and row.title:
-                configure_study_ranges(heading, [(0, len(row.title))])
+        self._update_row_heading(heading, row)
         block._feedback_fragment = row.feedback(key in self.expanded)
+
+    def _update_row_heading(self, button, row: NodeModel) -> None:
+        expanded = row.key in self.expanded
+        caption = row.compact_caption(expanded, readable=self._readable_rows)
+        if getattr(button, "_study_caption", button.text) != caption:
+            button.text = caption
+            if self._android and "\n" in caption:
+                # Toga's Button text setter strips a hard line break even after wrapping was enabled.
+                button._impl.native.setText(caption)
+                button.refresh()
+            button._study_caption = caption
+            if row.detail is not None and row.study_text and row.title:
+                configure_study_ranges(button, [(0, len(row.title))])
+        if self._android:
+            self._describe_button(button, row.accessibility_label(expanded))
+
+    def _describe_button(self, button, description: str) -> None:
+        if self._android and getattr(button, "_study_description", None) != description:
+            button._impl.native.setContentDescription(description)
+            button._study_description = description
 
     def _draw_delta(self, delta: AddDelta) -> None:
         """Repaint only the drawn rows the delta names, then the plan when updated."""
@@ -596,10 +658,14 @@ class AddPage:
             self._draw_plan(delta.plan)
         else:
             self._draw_feedback()
+        if delta.notice:
+            self._alert(delta.notice)
 
     def _draw_plan(self, plan: PlanModel, prerequisites=_ASK) -> None:
         """``prerequisites``: the line a whole page model brought; a delta asks for it."""
         self.last_plan = plan
+        self._draw_recommendation()
+        self._draw_pending()
         self.route_save.enabled = plan.can_save_route
         if self.action.text != plan.action_caption:
             self.action.text = plan.action_caption
@@ -609,8 +675,8 @@ class AddPage:
             self.action.enabled = False
             self.summary.text = plan.summary
             self.workload.text = ""
-            self.dependencies.clear()
-            self.lines.clear()
+            self._draw_prerequisites(None, plan.removal)
+            self._draw_lines(None)
             self.tree._feedback_fragment = dict(plan.feedback)
             self._draw_feedback()
             return
@@ -624,7 +690,18 @@ class AddPage:
         self._draw_prerequisites(prerequisites, plan.removal)
         self._draw_feedback()
 
+    def _draw_pending(self) -> None:
+        reader = getattr(self._ops, "pending_changes", None)
+        text = reader().outside_filter_text if callable(reader) else ""
+        if self.pending.text != text:
+            self.pending.text = text
+
     def _draw_lines(self, lines: LinesModel | None) -> None:
+        drawing = self._lines_drawing = object()
+        def tick(ids):
+            if self._lines_drawing is drawing:
+                self.add_missing(ids)
+
         blocks = []
         for row in (lines.rows if lines is not None else ()):
             blocks.append(u.label(row.text, size=14, bold=row.suggested, color=u.GREEN if row.suggested else u.INK))
@@ -632,7 +709,10 @@ class AddPage:
                 blocks.append(u.label(row.readiness, size=12, color=u.MUTED))
             if row.missing:
                 blocks.append(u.label(row.missing, size=12, color=u.MUTED))
-                blocks.append(u.button(ADD_MISSING, lambda w, ids=row.missing_ids: self.add_missing(ids), compact=True))
+                blocks.append(u.button(ADD_MISSING, lambda w, ids=row.missing_ids: tick(ids), compact=True))
+            for entry_id, caption in row.word_choices:
+                touch = {"height": 48, "multiline": True} if self._android else {}
+                blocks.append(u.button(caption, lambda w, eid=entry_id: tick((eid,)), compact=True, **touch))
         if lines is not None and lines.suggestion:
             blocks.append(u.label(lines.suggestion, size=14, bold=True, color=u.GREEN))
         if lines is not None and lines.reason:
@@ -658,12 +738,16 @@ class AddPage:
             blocks.extend(u.label(title, size=14) for title in prerequisites.titles)
         if removal is not None and removal.active:
             blocks.append(u.label(REMOVAL_HINT, size=12, color=u.MUTED))
+            blocks.append(u.button(REMOVAL_UNDO, self.undo_removals, compact=True, multiline=self._android,
+                                   height=48 if self._android else 46))
             if removal.dependent_count:
                 cascade_switch = u.switch(removal.cascade_label, value=removal.cascade_dependents)
                 cascade_switch.on_change = lambda widget: self.toggle_cascade_dependents(bool(widget.value))
                 blocks.append(cascade_switch)
             blocks.append(u.button(removal.caption, self.toggle_removal_details, compact=True))
             if removal.open:
+                if removal.record_summary:
+                    blocks.append(u.label(removal.record_summary, size=13, bold=True))
                 blocks.extend(u.label(title, size=14) for title in removal.titles)
                 if removal.cascade_dependents and removal.dependent_titles:
                     blocks.extend(

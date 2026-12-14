@@ -138,7 +138,7 @@ class IntroBatchUIMixin:
         """
         intro_batch_runtime.open_ability(self, item)
 
-    def intro_batch_question_help(self, current):
+    def intro_batch_question_help(self, current, *, active=None):
         """(hint labels, action buttons) for a formal question of a batch item.
 
         Early questions (fewer than EARLY_REVIEWS reviews) may open the card;
@@ -147,6 +147,9 @@ class IntroBatchUIMixin:
         """
         help_ = intro_batch_runtime.service(self).question_help(current)
         hints = [u.label(help_.hint, size=13, color=u.MUTED)] if help_.hint is not None else []
-        actions = ([u.button(CARD_BUTTON, lambda w: self.learning_hint(w, card=True),
+        def open_card(widget):
+            if active is None or active():
+                self.learning_hint(widget, card=True)
+        actions = ([u.button(CARD_BUTTON, open_card,
                              compact=True, font_size=12, flex=1)] if help_.card else [])
         return hints, actions

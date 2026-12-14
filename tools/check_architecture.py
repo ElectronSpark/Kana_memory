@@ -35,7 +35,7 @@ def _test_module(module: str) -> bool:
     return any(part.startswith("test_") for part in module.split("."))
 
 
-def scan_source(source: str, file: str, pure_imports: dict | None = None) -> Counter:
+def scan_source(source: str | ast.Module, file: str, pure_imports: dict | None = None) -> Counter:
     """Return stable dependency edges; AST parsing never executes source code."""
     counts: Counter[Edge] = Counter()
     is_test = file.startswith("tests/")
@@ -124,20 +124,26 @@ def scan_source(source: str, file: str, pure_imports: dict | None = None) -> Cou
                 self.add("test_path", ast.unparse(node))
             self.generic_visit(node)
 
-    Scan().visit(ast.parse(source, filename=file))
+    Scan().visit(ast.parse(source, filename=file) if isinstance(source, str) else source)
     return counts
 
 
-def scan_tree(root: Path, pure_imports: dict) -> tuple[Counter, set[str]]:
+def scan_tree(root: Path, pure_imports: dict, *, pages=None, owner_calls=()) -> tuple[Counter, set[str]]:
+    """Fill the optional page report from the same parse, without caching syntax trees."""
     counts: Counter[Edge] = Counter()
     files: set[str] = set()
-    for directory in ("app/src/kanamemory", "tests"):
+    for directory in (PACKAGE, "tests"):
         for path in sorted((root / directory).rglob("*.py")):
             if {"resources", "__pycache__"} & set(path.relative_to(root).parts):
                 continue
             file = path.relative_to(root).as_posix()
             files.add(file)
-            counts.update(scan_source(path.read_text("utf-8-sig"), file, pure_imports))
+            tree = ast.parse(path.read_text("utf-8-sig"), filename=file)
+            counts.update(scan_source(tree, file, pure_imports))
+            if pages is not None and directory == PACKAGE:
+                coupling = scan_page_coupling(tree, file, owner_calls)
+                if coupling is not None:
+                    pages[file] = coupling
     return counts, files
 
 
@@ -255,7 +261,7 @@ def _chain_private_member(reference: ast.Attribute, parents: dict) -> ast.Attrib
     return None
 
 
-def scan_page_coupling(source: str, file: str, owner_calls=()) -> PageCoupling | None:
+def scan_page_coupling(source: str | ast.Module, file: str, owner_calls=()) -> PageCoupling | None:
     """None for files that create no controls. Never executes source code.
 
     G1 (the lead's rule for design 13 S0b): every store reference counts once
@@ -271,7 +277,7 @@ def scan_page_coupling(source: str, file: str, owner_calls=()) -> PageCoupling |
     *Mixin class, or app), as assignment, loop, with-as, tuple, list or
     starred targets, or by setattr with a constant name.
     """
-    tree = ast.parse(source, filename=file)
+    tree = ast.parse(source, filename=file) if isinstance(source, str) else source
     if not creates_controls(tree, file):
         return None
     result = PageCoupling()
@@ -401,9 +407,10 @@ def check_pages(pages: dict[str, PageCoupling], policy: dict, files: set[str], *
 
 def tree_report(root: Path, policy: dict) -> tuple[list[str], list[str]]:
     """Errors, and the G3 listing of private store members in files that create controls."""
-    actual, files = scan_tree(root, policy["pure_imports"])
+    pages = {}
+    actual, files = scan_tree(root, policy["pure_imports"], pages=pages,
+                              owner_calls=policy.get("page_coupling", {}).get("owner_calls", {}))
     public_subset = (root / "clean-source-manifest.json").is_file()
-    pages = scan_pages(root, policy.get("page_coupling", {}).get("owner_calls", {}))
     errors = check_edges(actual, policy, files, public_subset=public_subset)
     errors += check_pages(pages, policy, files, public_subset=public_subset)
     private = sorted((entry for coupling in pages.values() for entry in coupling.private),

@@ -152,6 +152,20 @@ def test_a_line_without_a_record_stays_as_the_page_draws_it_today(sidecar):
     assert shown_explanation(QUESTION, line) == annotate_explanation(QUESTION, line)
 
 
+@pytest.mark.parametrize("word, kana, meaning", [
+    ("学校", "がっこう", "学校"), ("妹", "いもうと", "妹妹"), ("歌", "うた", "唱（歌）"),
+])
+def test_readings_stop_before_the_exact_chinese_gloss_in_a_word_snapshot(monkeypatch, word, kana, meaning):
+    from kanamemory import result_readings
+    monkeypatch.setattr(result_readings, "known_pairs", lambda question: {word: kana})
+    monkeypatch.setattr(result_readings, "_course_word", lambda text, start: None)
+    tail = "う" if word == "歌" else ""
+    q = {"kind": "vocab_meaning", "answer": meaning}
+    line = f"{kana}{tail}＝{word}{tail}（{meaning}）"
+    assert annotate_explanation(q, line) == f"{kana}{tail}＝{word}（{kana}）{tail}（{meaning}）"
+    assert annotate_explanation(q, f"これは{word}{tail}です。") == f"これは{word}（{kana}）{tail}です。"
+
+
 def test_a_chinese_line_of_kanji_only_is_never_read(sidecar):
     save(sidecar, "学生", [seg("学生", "学生", "がくせい")])
     assert explanation_line_segments(QUESTION, "学生") is None
@@ -178,3 +192,18 @@ def test_a_record_never_removes_a_reading_the_line_shows_today(sidecar, monkeypa
     assert today == "明日（あす）は学校へ行きます。"
     # today's reading of 明日 stays; the record adds only the words the line shows without kana
     assert shown_explanation(QUESTION, line) == "明日（あす）は学校（がっこう）へ行（い）きます。"
+
+
+def test_reviewed_sentence_can_correct_a_borrowed_stem_but_never_the_questions_own_span(monkeypatch):
+    from kanamemory import result_readings
+    line = "行った。"
+    monkeypatch.setattr(result_readings, "known_pairs", lambda question: {"行": "い"})
+    monkeypatch.setattr(result_readings, "question_entry", lambda question: None)
+    monkeypatch.setattr(result_readings, "_course_word", lambda text, start: None)
+    record = dict(seg(line, "行った", "おこなった"), reading_derivation="exact_context_correction")
+    assert annotate_explanation(QUESTION, line, lambda _: [record]) == "行（おこな）った。"
+    pending = dict(record, review_status="pending")
+    assert annotate_explanation(QUESTION, line, lambda _: [pending]) == "行（い）った。"
+    own = {"fields": {"prompt": (line, [(0, 1, "い", -1)])}, "options": {}}
+    monkeypatch.setattr(result_readings, "question_entry", lambda question: own)
+    assert annotate_explanation(QUESTION, line, lambda _: [record]) == "行（い）った。"

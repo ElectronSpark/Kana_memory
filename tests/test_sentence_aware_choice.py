@@ -111,6 +111,182 @@ def plan(item, reader, **kwargs):
         system_japanese_input=False, **kwargs)]
 
 
+def test_heard_sentences_use_older_reading_exposures_once_per_pass_and_refresh_on_replanning():
+    import json
+    from kanamemory.course_planning import PassFacts
+
+    kind = "listening_comprehension"
+    def sound(text):
+        return dict(prompt="音声", task="听句选义", answer="票", choices=["票", "邮票"],
+                    audio_text=text, feedback="说明")
+
+    item = dict(id="word:ticket", revision="1", family="word", title="切符", reading="きっぷ",
+                abilities=["listening"], instruction={"rule": "名词", "example": "切符"}, meaning="票",
+                question_templates={kind: [sound(S0), sound(S1)]})
+    reader = Reader(item)
+    calls = []
+    def sources():
+        calls.append(1)
+        for i in range(40):
+            yield dict(source="question", content_id="grammar:other", draft_json='{"presented":true}',
+                       snapshot_json=json.dumps(dict(prompt="店員：" + (S0 if i == 0 else "別の文") + "。")),
+                       result_json=None)
+    reader.queries.course_sentence_sources = sources
+    facts = PassFacts(reader.queries)
+    for _ in range(2):
+        assert plan(item, reader, facts=facts) == [("listening", kind, 1)]
+    assert calls == [1]
+    reader.queries.course_sentence_sources = lambda: ()
+    assert plan(item, reader) == [("listening", kind, 0)]
+
+
+def _word_context_lesson(kind):
+    reading = kind == "vocab_reading"
+    ability = "reading" if reading else "use"
+    word, answer = ("買った", "かった") if reading else ("かった", "買った")
+    forms = []
+    for i, start in enumerate(("昨日、本を", "駅で切符を", "店で野菜を")):
+        meta = dict(schema_version=1, reviewed=True, context_id=f"purchase-{i}", background_ids=[],
+                    task_family="contextual_reading" if reading else "contextual_orthography",
+                    scaffold="retrieval" if reading else "recognition",
+                    target_spans=[dict(start=len(start), end=len(start) + len(word), quote=word)])
+        forms.append(dict(prompt=start + word + "。", task="标记部分怎么读？" if reading else "选出标记词的写法。",
+                          input_mode="text" if reading else "choice", answer=answer, strict=True,
+                          feedback="过去时", accepted_answers=[answer], choices=[] if reading else [answer, "売った"],
+                          practice=meta))
+    item = dict(id="word:buy", family="word", revision="v1", title="買う", reading="かう", meaning="买",
+                instruction={"title": "買う", "meaning": "买"}, abilities=[ability], question_templates={kind: forms})
+    return item, forms, ability
+
+
+@pytest.mark.parametrize("kind", ["vocab_reading", "vocab_orthography"])
+def test_marked_word_can_use_another_scene_without_switching_form_or_operation(kind):
+    import json
+    from kanamemory.course_planning import PassFacts
+    item, forms, ability = _word_context_lesson(kind)
+    previous = dict(seen(item, kind, 2, ability), rating=3)
+    reader = Reader(item, histories={ability: [previous]})
+
+    def choose():
+        step, = iter_question_plans(item, enabled_kinds=[kind], queries=reader.queries, learning_store=reader,
+                                    system_japanese_input=True, facts=PassFacts(reader.queries))
+        return step.question
+
+    usual = choose()
+    first = usual["variant"]
+    assert first in (0, 1)
+    def opened(i):
+        return dict(source="question", content_id="grammar:other", draft_json='{"presented":true}',
+                    snapshot_json=json.dumps(dict(prompt="友人：" + forms[i]["prompt"])), result_json=None)
+    reader.queries.course_sentence_sources = lambda: iter([opened(first)])
+    changed = choose()
+    assert changed["variant"] == 1 - first and changed["kind"] == kind
+    assert changed["selection_reason"] == "word_sentence_change"
+    reader.queries.course_sentence_sources = lambda: iter([opened(0), opened(1)])
+    assert choose() == usual
+
+
+@pytest.mark.parametrize("case", ["wrong", "reveal", "hidden", "translated", "again", "retracted",
+                                  "assisted", "changed_form", "guided", "other_task", "stale", "one"])
+def test_word_sentence_switch_does_not_infer_a_clean_success_or_mix_tasks(case):
+    kind = "vocab_reading"
+    item, forms, ability = _word_context_lesson(kind)
+    previous = dict(seen(item, kind, 2, ability), rating=3)
+    if case == "wrong":
+        previous.update(correct=False, outcome="incorrect")
+    elif case == "reveal":
+        previous.update(correct=False, outcome="revealed")
+    elif case == "hidden":
+        previous["question"]["prompt_visible"] = False
+    elif case == "translated":
+        previous["translation_opened"] = True
+    elif case == "again":
+        previous["rating"] = 1
+    elif case in ("assisted", "retracted"):
+        previous[case] = True
+    elif case == "guided":
+        previous["question"]["guided"] = True
+    elif case == "changed_form":
+        previous["question"]["answer"] = "かいました"
+    elif case == "other_task":
+        previous["question"]["task"] = "改写这个词。"
+    elif case == "stale":
+        previous["question"]["revision"] = "old"
+    else:
+        del forms[1:]
+
+    def unexpected():
+        pytest.fail("a different scene cannot be preferred here")
+    state = dict(system_japanese_input=True, explain_selection=True, met_sentences=lambda: {},
+                 word_sentence_exposures=unexpected)
+    result = select_practice_plan(item, ability, [kind], state, [previous])
+    assert result.get("selection_reason") != "word_sentence_change"
+
+
+@pytest.mark.parametrize("kind, label", [("vocab_reading", "写读音"), ("vocab_orthography", "选写法")])
+def test_context_summary_compares_adjacent_same_form_after_success_without_storing_inputs(kind, label):
+    import json
+    from datetime import datetime, timezone
+    from kanamemory.browse_bank.display import _answer_lines
+    from kanamemory.browse_bank.service import _formal_answer_progress
+    item, forms, ability = _word_context_lesson(kind)
+    now = datetime.now(timezone.utc)
+
+    def event(index, key, correct=True, **changes):
+        q = dict(forms[index], id=key, family="word", kind=kind, target_id=item["id"],
+                 revision="v1", ability=ability)
+        q.update(changes)
+        value = q["answer"] if correct else ("かう" if ability == "reading" else "売った")
+        outcome = "correct" if correct else "incorrect"
+        return dict(unit_id="u", question_id=key, occurred_at_utc=now.isoformat(), assisted=False,
+                    outcome=outcome, rating=3 if correct else 1, snapshot_json=json.dumps(q),
+                    result_json=json.dumps(dict(outcome=outcome, answered_text=value, presentation={})))
+
+    def summary(*rows):
+        return _formal_answer_progress(rows, datetime.date, now, item=item)["u"]
+
+    a, b, c = event(0, "a"), event(1, "b"), event(2, "c", False)
+    stats = summary(a, event(0, "copy", prompt=forms[0]["prompt"].rstrip("。")), b, c, event(0, "next"))
+    assert stats["word_context"] == {label: {"原句": (1, 1), "换句": (1, 2)}}
+    assert f"{label}答对后 · 同词形无提示答对 · 原句 1/1 · 换句 1/2" in _answer_lines(stats)
+    assert "買った" not in str(stats) and "売った" not in str(stats) and "かう" not in str(stats)
+    for filtered in (dict(stats, partial=True), dict(stats, unknown_action=True), summary(a, event(0, "same"))):
+        assert not any("同词形" in s for s in _answer_lines(filtered))
+    translated = json.loads(b["result_json"])
+    translated["presentation"]["translation_opened"] = True
+    for broken in (dict(b, assisted=True), dict(b, rating=1), dict(b, result_json=json.dumps(translated)),
+                   dict(b, question_id="foreign"), event(1, "b", prompt_visible=False), event(1, "b", guided=True),
+                   event(1, "b", task="另一种操作"), event(1, "b", revision="old"), event(1, "b", task=None),
+                   event(1, "b", practice={}), event(1, "b", target_id="word:other")):
+        assert "word_context" not in summary(a, broken, c)
+    assert "word_context" not in summary(a, dict(a))
+
+
+def test_first_grammar_background_uses_one_pass_and_keeps_unproven_words_eligible():
+    from kanamemory.course_planning import PassFacts
+    item = lesson(meaning=(S0, S1), cloze=(S2, S3))
+    for pair in item["question_templates"].values():
+        pair[0]["practice"]["background_ids"] = ["word:a"]
+        pair[1]["practice"]["background_ids"] = ["word:b"]
+    reader = Reader(item)
+    reader.queries.instruction_ready_ids = lambda: {"word:a", "word:b", CID}
+    calls = []
+    def answers(words):
+        calls.append(words)
+        return {"word:a": {"understanding"}, "word:b": {"understanding", "reading"}}
+    reader.queries.word_background_answers = answers
+    facts = PassFacts(reader.queries)
+    for _ in range(2):
+        assert [v for _, _, v in plan(item, reader, facts=facts)] == [1, 1]
+    assert calls == [{"word:a", "word:b"}]
+    reader.queries.word_background_answers = lambda _: {}
+    assert [v for _, _, v in plan(item, reader)] == [0, 0]
+    reader.queries.word_background_answers = answers
+    reader.queries.instruction_ready_ids = lambda: {"word:a", CID}
+    assert [v for _, _, v in plan(item, reader)] == [0, 0]
+    assert len(calls) == 1
+
+
 def test_without_a_met_sentence_the_first_template_is_chosen():
     item = lesson(meaning=(S2,))
     assert plan(item, Reader(item, pending={"understanding"})) == [("application", "grammar_cloze", 0)]

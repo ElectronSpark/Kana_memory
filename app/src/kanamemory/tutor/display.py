@@ -77,7 +77,7 @@ def build_background_gloss_model(glosses, known_ids) -> TutorBackgroundGlossMode
     return TutorBackgroundGlossModel(text=" · ".join(parts), study_ranges=tuple(ranges))
 
 
-def build_reorder_model(choices, used, labels: dict) -> TutorReorderModel:
+def build_reorder_model(choices, used, labels: dict, *, fixed=None, remaining=None, prompt=None) -> TutorReorderModel:
     used_list = list(used)
     submit_text = "".join(choices[index] for index in used_list)
     composed = "".join(labels.get(choices[index], choices[index]) for index in used_list)
@@ -88,12 +88,14 @@ def build_reorder_model(choices, used, labels: dict) -> TutorReorderModel:
             enabled=index not in used_list,
         )
         for index, choice in enumerate(choices)
+        if index != fixed
     )
     return TutorReorderModel(
-        composed_text=composed or "点击词块组成句子",
+        composed_text=prompt or composed or "点击词块组成句子",
         has_used=bool(used_list),
         options=options,
         submit_text=submit_text,
+        remaining=remaining,
     )
 
 

@@ -13,17 +13,26 @@ from pathlib import Path
 import queue
 import re
 import secrets
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from ..build_info import VERSION
-from ..enrichment_presentation import recording_path
-from .actor import StoreActor, WebRuntime
-from .serialize import json_dumps
-from .shell import WebShellController
+from ..content_library_rules import MAX_PACK_BYTES
+from . import content_environment
+
+if TYPE_CHECKING:
+    from .actor import StoreActor, WebRuntime
+    from .shell import WebShellController
+
+
+def json_dumps(data):
+    from .serialize import json_dumps as serialize
+    return serialize(data)
 
 MAX_JSON_BODY = 2 * 1024 * 1024
 MAX_BACKUP_UPLOAD = 64 * 1024 * 1024
+_UPLOAD_BLOCK_SIZE = 1024 * 1024
+_LIBRARY_UPLOAD_TIMEOUT = 30
 _ORIGIN_IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.png\Z", re.IGNORECASE)
 
 
@@ -52,6 +61,13 @@ class WebServer(ThreadingHTTPServer):
     def base_url(self) -> str:
         host, port = self.server_address[:2]
         return f"http://{host}:{port}"
+
+    def service_actions(self) -> None:
+        self.shell.downloads.prune()
+
+    def server_close(self) -> None:
+        self.shell.downloads.close()
+        super().server_close()
 
 
 class _RequestHandler(BaseHTTPRequestHandler):
@@ -207,14 +223,25 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "API 接口不存在。"})
 
-    def _read_bounded_bytes(self, limit: int) -> bytes | None:
+    def _upload_length(self, limit: int) -> int | None:
+        lengths = self.headers.get_all("Content-Length", [])
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            if len(lengths) != 1 or self.headers.get("Transfer-Encoding") is not None:
+                raise ValueError
+            length = int(lengths[0])
         except ValueError:
+            self.close_connection = True
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "无效的上传长度。"})
             return None
         if length <= 0 or length > limit:
+            self.close_connection = True
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "上传文件大小超出限制。"})
+            return None
+        return length
+
+    def _read_bounded_bytes(self, limit: int) -> bytes | None:
+        length = self._upload_length(limit)
+        if length is None:
             return None
         return self.rfile.read(length)
 
@@ -237,24 +264,49 @@ class _RequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_library_upload(self) -> None:
-        data = self._read_bounded_bytes(MAX_BACKUP_UPLOAD)
-        if data is None:
+        length = self._upload_length(MAX_PACK_BYTES)
+        if length is None:
             return
         filename = unquote(self.headers.get("X-KM-Filename") or "library.kmlib").strip()
         filename = Path(filename).name or "library.kmlib"
-        hook = getattr(self.web_server.shell, "_stage_library_pack", None)
-        if not callable(hook):
+        shell, actor = self.web_server.shell, self.web_server.actor
+        begin = getattr(shell, "_begin_library_upload", None)
+        finish = getattr(shell, "_finish_library_upload", None)
+        if not callable(begin) or not callable(finish):
+            self.close_connection = True
             self._send_json(HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "内容库上传未启用。"})
             return
+        staging = None
         try:
-            info = self.web_server.actor.call(lambda rt: hook(rt, filename, data))
+            upload_id, page_token, staging, registry, stage_file = actor.call(lambda rt: begin(rt, filename))
+            self._stream_library_upload(staging, length)
+            staged = stage_file(staging, registry=registry)
+            info, screen = actor.call(lambda rt: finish(rt, upload_id, page_token, staged))
         except Exception as exc:  # noqa: BLE001
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:240]})
+            if staging is not None:
+                staging.discard()
+            self.close_connection = True
+            error = (str(exc)[:240] if isinstance(exc, ValueError)
+                     else "未能上传内容库，请检查连接和可用存储后重试。")
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
             return
         self._send_json(
             HTTPStatus.OK,
-            {"ok": True, "info": info, "screen": self.web_server.shell.current_screen()},
+            {"ok": True, "info": info, "screen": screen},
         )
+
+    def _stream_library_upload(self, staging, remaining: int) -> None:
+        timeout = self.connection.gettimeout()
+        self.connection.settimeout(_LIBRARY_UPLOAD_TIMEOUT)
+        try:
+            while remaining:
+                block = self.rfile.read(min(_UPLOAD_BLOCK_SIZE, remaining))
+                if not block:
+                    raise ValueError("内容库上传不完整，请重新选择文件。")
+                staging.write(block)
+                remaining -= len(block)
+        finally:
+            self.connection.settimeout(timeout)
 
     def _serve_sse(self) -> None:
         self.send_response(HTTPStatus.OK)
@@ -287,6 +339,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             normalized = "media/" + normalized
 
         def _resolve(runtime: WebRuntime) -> Path | None:
+            from ..enrichment_presentation import recording_path
             try:
                 target = recording_path(runtime.resources_dir, {"local_path": normalized})
             except (ValueError, OSError):
@@ -326,18 +379,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(HTTPStatus.OK, target.read_bytes(), "image/png")
 
     def _serve_download(self, token: str) -> None:
-        item = self.web_server.shell.pop_download(token)
-        if item is None:
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "下载链接已失效。"})
-            return
-        filename, content_type, data = item
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename) or "download.bin"
-        self._send_bytes(
-            HTTPStatus.OK,
-            data,
-            content_type,
-            extra_headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
-        )
+        with self.web_server.shell.downloads.lease(token) as item:
+            if item is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "下载链接已失效，请重新导出。"})
+                return
+            filename, content_type, data = item
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename) or "download.bin"
+            self._send_bytes(
+                HTTPStatus.OK,
+                data,
+                content_type,
+                extra_headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            )
 
     def _serve_static(self, raw_path: str) -> None:
         static_dir = self.web_server.static_dir
@@ -378,6 +431,10 @@ def create_web_server(
     session_token: str | None = None,
 ) -> WebServer:
     """Create and wire StoreActor + WebShellController + WebServer."""
+    with content_environment(data_dir, content_root):
+        from .actor import StoreActor
+        from .shell import WebShellController
+
     actor = StoreActor(
         data_dir=data_dir,
         content_root=content_root,

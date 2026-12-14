@@ -32,6 +32,46 @@ def autoplay_answer(app, text, key):
     return _start_once(app, "_answer_autoplay_entries", key, lambda: player(spoken), "answer_autoplay")
 
 
+def play_deck_listening(app, text, key, finished):
+    """Report only a completed stimulus on this deck page. A retry supersedes autoplay."""
+    player = getattr(getattr(app, "platform", None), "play", None)
+    if not callable(player):
+        finished(False)
+        return
+    token = app._page_token
+
+    async def play():
+        # The autoplay scheduler already verifies its own generation before
+        # starting. Manual play owns the generation allocated at tap time.
+        started = app._audio_serial if key is not None else serial
+        if app.page != "practice_deck" or token != app._page_token or app._audio_serial != started:
+            return
+        try:
+            await player(text)
+        except Exception as exc:
+            if getattr(exc, "app_stopped", False):
+                return
+            record_error("prompt_autoplay", "play", exc)
+            success = False
+        else:
+            success = True
+        if app.page == "practice_deck" and token == app._page_token and app._audio_serial == started:
+            finished(success)
+
+    if key is not None:
+        if not autoplay_prompt(app, key, play, heard=lambda: False):
+            finished(False)
+        return
+    serial = app._audio_serial = getattr(app, "_audio_serial", 0) + 1
+    coroutine = play()
+    try:
+        app.loop.create_task(coroutine)
+    except Exception as exc:
+        coroutine.close()
+        record_error("prompt_autoplay", "schedule", exc)
+        finished(False)
+
+
 def autoplay_prompt(app, key, play, *, heard):
     """Start a must-hear prompt once per showing, through the page's own play path.
 

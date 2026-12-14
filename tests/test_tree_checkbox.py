@@ -47,6 +47,19 @@ def test_repainting_all_tree_states_does_not_toggle_selection_but_next_user_chan
     assert selections == [True]
 
 
+@pytest.mark.parametrize("total", [0, 3])
+def test_android_parent_announces_when_optional_items_are_independent(total):
+    checkbox = EagerCheckbox(lambda _: pytest.fail("Repaint triggered a selection"))
+    update_tree_checkbox(checkbox, SimpleNamespace(current_platform="android"), "none",
+                         dict(new_count=total, total_count=total, added_count=0, selected_count=0,
+                              separate_count=2), "条件")
+    assert checkbox.enabled is bool(total)
+    label, status = checkbox._impl.native.setTreeAccessibility.call_args.args
+    assert label == "选课，条件"
+    assert "单独勾选" in status
+    assert ("展开" in status) == (not total)
+
+
 def test_native_refresh_failure_does_not_detach_the_users_change_handler():
     received = []
 
@@ -120,10 +133,10 @@ def test_parent_tree_indicator_includes_enrolled_children_without_selecting_them
 
 
 @pytest.mark.parametrize("reviewable,reviewed,visual,checked,enabled,desc", [
-    (3, 3, "all", True, True, "参与复习，测试组"),
-    (3, 1, "partial", False, True, "部分暂不复习，测试组"),
-    (3, 0, "none", False, True, "暂不复习，测试组"),
-    (0, 0, "empty", False, False, "无需复习，测试组"),
+    (3, 3, "all", True, True, "参与复习"),
+    (3, 1, "partial", False, True, "部分暂不复习"),
+    (3, 0, "none", False, True, "暂不复习"),
+    (0, 0, "empty", False, False, "无需复习"),
 ])
 def test_review_tree_checkbox_states_do_not_trigger_callbacks(reviewable, reviewed, visual, checked, enabled, desc):
     from kanamemory.study_path_selection import NodeReviewStatus
@@ -136,5 +149,5 @@ def test_review_tree_checkbox_states_do_not_trigger_callbacks(reviewable, review
     assert checkbox._study_review_state == visual
     assert checkbox.value is checked and checkbox.enabled is enabled
     checkbox._impl.native.setMixed.assert_called_once_with(visual == "partial")
-    checkbox._impl.native.setContentDescription.assert_called_once_with(desc)
+    checkbox._impl.native.setTreeAccessibility.assert_called_once_with("复习，测试组", desc)
     assert not received

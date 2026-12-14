@@ -229,11 +229,18 @@ def edit_slot(question, draft, slot_id=None, value=None, *, clear=False):
     return {**deepcopy(draft), STATE_KEY: state, "answer": answer}
 
 
+def undo_target(slots, state):
+    """Last selection in a validated state, or the last filled slot in older drafts."""
+    if "selection_order" in state:
+        order = state["selection_order"]
+        return order[-1] if order else None
+    return next((slot["id"] for slot in reversed(slots) if slot["id"] in state["values"]), None)
+
+
 def undo_selection(question, draft):
-    """Remove the most recently chosen gap; legacy drafts use sentence order."""
-    spec, state = specification(question), _state(question, draft)
-    order = state.get('selection_order', [slot['id'] for slot in spec['slots'] if slot['id'] in state['values']])
-    return edit_slot(question, draft, slot_id=order[-1], clear=True) if order else deepcopy(draft)
+    """Remove only the gap indicated by the undo control."""
+    target = undo_target(specification(question)["slots"], _state(question, draft))
+    return edit_slot(question, draft, slot_id=target, clear=True) if target else deepcopy(draft)
 
 
 def grade_answer(question, answer):

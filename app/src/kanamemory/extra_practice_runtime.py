@@ -44,7 +44,7 @@ What the pages call (one line each at their sites):
 Entering (继续加练, or 开始加练 on the page 加练) switches the mode on and does
 exactly what an Arranged step does: one new scheduling pass of the main lane
 and continue_study_path. The dispatch serves everything it can first (due
-work, steps, new material); the first extra step is carried out by
+work and steps under the learned-only filter); the first extra step is carried out by
 take_over at its terminal outcome. The steps use the lanes' existing
 machinery: Arranged -> practice_round.restart + continue_study_path;
 EarlyKana -> kana_early_batch (a new marked main-lane session, started as
@@ -175,6 +175,25 @@ def _end_batch_reported(app, session):
         _record(exc)
 
 
+def practice_page_guard(app, page, body):
+    """Keep callbacks only on this store and this page, including a feedback remount."""
+    store = app.store
+    token = app._page_token
+
+    def mounted():
+        children = getattr(getattr(app, "content_slot", None), "children", None)
+        content = children[0] if children else None
+        return getattr(content, "content", content)
+
+    retained = body is not None and mounted() is body
+
+    def current():
+        return (app.store is store and app.page == page and not getattr(app, "_leave_confirmation_active", False)
+                and (mounted() is body if retained else app._page_token == token))
+
+    return current
+
+
 class ExtraPracticeFlow:
     """Extra practice of the app's current store: the button, entering, the steps and leaving."""
 
@@ -189,7 +208,7 @@ class ExtraPracticeFlow:
 
     # --- the button and entering ----------------------------------------------------------------------
 
-    def button_rows(self):
+    def button_rows(self, *, wait_current=None):
         if self.session.active:
             return []
         try:
@@ -198,6 +217,10 @@ class ExtraPracticeFlow:
             _record(exc)
             return []
         from .arrangement.ui.extra_practice import extra_button_rows
+        if wait_current is not None and available:
+            from .arrangement.display import EXTRA_ENTRY, ExtraButtonModel
+            return extra_button_rows(ExtraButtonModel(EXTRA_ENTRY),
+                                     on_start=lambda: self.enter() if wait_current() else None)
         return extra_button_rows(self.presenter.button(available), on_start=self.enter)
 
     def enter(self):
@@ -217,8 +240,13 @@ class ExtraPracticeFlow:
             self.app.alert(BUSY)
             return
         model = arrangement.presenter.extra_parts(counts, due=due)
-        self.app.screen("extra_intro", model.header, *extra_parts_page(
-            model, on_start=lambda part: self.start(Part(part)), on_back=self.app.leave_learning))
+        def current():
+            return page_current() and _main_lane(self.app) and not self.session.active
+
+        body = self.app.screen("extra_intro", model.header, *extra_parts_page(
+            model, on_start=lambda part: self.start(Part(part)) if current() else None,
+            on_back=lambda: self.app.leave_learning() if current() else None))
+        page_current = practice_page_guard(self.app, "extra_intro", body)
 
     def start(self, part=None):
         """The mode is on with ``part`` (None or Part.ALL: everything, as before E9), then exactly what an Arranged
@@ -229,6 +257,11 @@ class ExtraPracticeFlow:
         try:
             now = _now()
             members = None if part in (None, Part.ALL) else arrangement.extra_parts.members(part, now)
+            if part not in (None, Part.ALL) and not members:
+                # A disappeared focus must never turn the narrower request into Part.ALL.
+                self.enter()
+                self.app.alert("当前范围已变化，请重新选择加练内容。")
+                return
             # stop() forgets an earlier read of the pool and an earlier part; the part acts from the first read.
             self.session.stop()
             arrangement.review_filter.begin_extra(members)   # design 12 E11: only what is learned, in the part
@@ -356,11 +389,11 @@ class ExtraPracticeFlow:
 
 # --- what the pages call ----------------------------------------------------------------------------------
 
-def extra_button_rows(app):
+def extra_button_rows(app, *, wait_current=None):
     """继续加练 for an end or wait page of 继续学习 ([] off the main lane, in the mode, or with nothing to practise)."""
     if not _main_lane(app):
         return []
-    return ExtraPracticeFlow(app).button_rows()
+    return ExtraPracticeFlow(app).button_rows(wait_current=wait_current)
 
 
 def open_extra(app):

@@ -24,6 +24,16 @@ Outcome = Literal["ok", "ignored", "rejected", "failed"]
 
 
 @dataclass(frozen=True)
+class RemovalConfirmation:
+    """The exact plan the learner was shown before consenting to deletion."""
+
+    message: str
+    expected: tuple
+    action_label: str = "确认移出并清除记录"
+    record_count: int | None = None
+
+
+@dataclass(frozen=True)
 class AddResult:
     """What 加入并继续 or 创建路线 did.
 

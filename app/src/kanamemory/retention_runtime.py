@@ -188,6 +188,50 @@ def service(app) -> RetentionService:
     )
 
 
+def cancel_visit_retry(app):
+    rt = peek_runtime(app)
+    if rt is not None and rt.visit_retry is not None:
+        rt.visit_retry.cancel()
+        rt.visit_retry = None
+
+
+def record_foreground_visit(app):
+    """A locked activity stamp must not interrupt restoring an answer or a diagnostic timer."""
+    from .draft_debounce import call_later_awake, is_database_locked
+    from .diagnostic_events import record_error
+
+    rt = runtime(app)
+    store = app.store
+
+    def write():
+        try:
+            service(app).record_visit()
+        except Exception as error:
+            if not is_database_locked(error):
+                raise
+            record_error("retention_visit", "save", error)
+            return False
+        return True
+
+    # If foreground draft recovery is still blocked, avoid a second SQLite timeout on the UI thread.
+    draft = getattr(app, "_learning_draft", None)
+    if not (draft and draft.pending_count) and write():
+        return
+    loop = getattr(app, "loop", None)
+    if not callable(getattr(loop, "call_later", None)):
+        return
+
+    def retry():
+        if rt.visit_retry is not handle:
+            return
+        rt.visit_retry = None
+        if not rt.diagnostic_background and app.store is store:
+            write()  # Once only. A later foreground transition records its own visit.
+
+    handle = call_later_awake(loop, 2.0, retry)
+    rt.visit_retry = handle
+
+
 def make_retention_checks(app):
     from .retention_check import RetentionCheckStore
     return RetentionCheckStore(app.store)

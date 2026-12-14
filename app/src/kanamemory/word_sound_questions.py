@@ -107,9 +107,21 @@ def word_cohort(item: Mapping) -> str:
     return dates[0] if dates else ""
 
 
+class _WordPool(tuple):
+    """The normal tuple hash, computed once for the many cached passes over a catalogue."""
+
+    def __new__(cls, rows):
+        pool = super().__new__(cls, rows)
+        pool._hash = tuple.__hash__(pool)
+        return pool
+
+    def __hash__(self):
+        return self._hash
+
+
 def word_pool(items: Iterable[Mapping]) -> tuple[tuple[str, str, str, frozenset[str], str], ...]:
     """A hashable projection of (id, title, reading, attested readings, cohort)."""
-    return tuple((item["id"], item["title"], normal_reading(item["reading"]), word_readings(item),
+    return _WordPool((item["id"], item["title"], normal_reading(item["reading"]), word_readings(item),
                   word_cohort(item))
                  for item in items if item.get("title") and item.get("reading"))
 
@@ -127,7 +139,7 @@ def bank_pool(item: Mapping, pool) -> tuple:
 def _cohort_rows(pool, cohort):
     if all(len(row) < 5 or row[4] <= cohort for row in pool):
         return pool
-    return tuple(row for row in pool if len(row) < 5 or row[4] <= cohort)
+    return _WordPool(row for row in pool if len(row) < 5 or row[4] <= cohort)
 
 
 def _rank(identity: str, value: str) -> str:
@@ -250,6 +262,11 @@ def _pool_meta(pool):
     )
 
 
+def _eligible_sound_row(target_id, target_title, attested, sound, identity, title, others, other_sound):
+    return (identity != target_id and title != target_title and others.isdisjoint(attested)
+            and (sound is None or sound != other_sound))
+
+
 @lru_cache(maxsize=4096)
 def _ranked_order(target_id, target_title, target, attested, pool):
     """The pool positions of _ranked_rows in rank order: a few kilobytes per lesson and pool, so one ranking
@@ -261,9 +278,7 @@ def _ranked_order(target_id, target_title, target, attested, pool):
     distance_cache: dict[str, int] = {}
     base_rank = sha256(f"{target_id}|".encode("utf-8"))
     for index, identity, title, reading, others, other_sound, other_han, id_bytes in _pool_meta(pool):
-        if identity == target_id or title == target_title or not others.isdisjoint(attested):
-            continue
-        if sound is not None and sound == other_sound:  # same_kana_sound(target, reading, fold_script=True)
+        if not _eligible_sound_row(target_id, target_title, attested, sound, identity, title, others, other_sound):
             continue
         dist = distance_cache.get(reading)
         if dist is None:
@@ -325,6 +340,22 @@ def audio_word_templates(item: Mapping, pool) -> list[dict]:
     if not near:
         return []
     return [_audio_template(item, [near[index] for index in group]) for group in _audio_groups(len(near))]
+
+
+def audio_word_template_count(item: Mapping, pool) -> int:
+    """Count bank variants without ranking distractors or constructing any question."""
+    if not item.get("meaning"):
+        return 0
+    target_id, target_title = item["id"], item["title"]
+    sound, attested = _sound_key(normal_reading(item["reading"])), word_readings(item)
+    needed = AUDIO_VARIANTS * (OPTION_COUNT - 1)
+    seen: set[str] = set()
+    for _, identity, title, _, others, other_sound, _, _ in _pool_meta(bank_pool(item, pool)):
+        if _eligible_sound_row(target_id, target_title, attested, sound, identity, title, others, other_sound):
+            seen.add(title)
+            if len(seen) >= needed:
+                break
+    return len(_audio_groups(len(seen)))
 
 
 def _feedback(item: Mapping) -> str:

@@ -59,6 +59,22 @@ def _chinese_scenario(text: str) -> bool:
     return not _ANY_KANA.search(outside) and "、" not in outside and len(_HAN.findall(outside)) >= 6
 
 
+def tests_expression_reading(question: Mapping) -> bool:
+    """A written or heard expression can ask for kana even in the meaning pool.
+
+    For support suppression, honour the marker even on an incomplete snapshot.
+    Never infer the target from the offered answers.
+    """
+    if question.get("kind") not in (SOURCE_KIND, KIND):
+        return False
+    practice = question.get("practice")
+    if isinstance(practice, Mapping) and practice.get("task_family") == "reading_recognition":
+        return True
+    task = question.get("task")
+    return (question.get("kind") == SOURCE_KIND and isinstance(task, str)
+            and bool(re.fullmatch("句中「[^「」\\r\\n]+」正确的假名读音是什么？", task)))
+
+
 def eligible(item: Mapping) -> bool:
     """Only a bundled or library expression lesson; never AI or custom text."""
     return (isinstance(item, Mapping) and item.get("family") == "grammar" and item.get("domain") == DOMAIN

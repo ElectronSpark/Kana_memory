@@ -49,6 +49,7 @@ def test_browse_tabs_romaji_kana_words_and_swipe(m2_server):
     assert r4["ok"] is True and r4["screen"]["page"] == "kana_detail"
     assert r4["screen"]["swipe"] is not None
     assert r4["screen"]["swipe"]["next_id"] == kana_items[1]["id"]
+    assert [word["id"] for word in r4["screen"]["payload"]["words"]] == ["demo-word-ai"]
 
     # Swipe next does in-place replace without pushing onto BackStack
     stack_before = len(shell.back_stack.pages)
@@ -57,12 +58,17 @@ def test_browse_tabs_romaji_kana_words_and_swipe(m2_server):
     assert r5["screen"]["payload"]["item"]["id"] == kana_items[1]["id"]
     assert len(shell.back_stack.pages) == stack_before
 
-    r6 = shell.dispatch_action("browse.words", {}, client_token=r5["screen"]["page_token"])
+    r6 = shell.dispatch_action("browse.words", {"collection": "日常补充"}, client_token=r5["screen"]["page_token"])
     assert r6["ok"] is True and r6["screen"]["page"] == "words"
     words = r6["screen"]["payload"]["items"]
-    if words:
-        r7 = shell.dispatch_action("browse.word_detail", {"id": words[0]["id"]}, client_token=r6["screen"]["page_token"])
-        assert r7["ok"] is True and r7["screen"]["page"] == "word_detail"
+    assert words[0]["id"] == "demo-word-ai"
+    r7 = shell.dispatch_action("browse.word_detail", {"id": words[0]["id"]}, client_token=r6["screen"]["page_token"])
+    assert r7["ok"] is True and r7["screen"]["page"] == "word_detail"
+    examples = r7["screen"]["payload"]["examples"]
+    assert [(row["id"], row["text"]) for row in examples] == [("demo-example-ai", "これは愛です。")]
+    detail = shell.dispatch_action("examples.detail", {"id": examples[0]["id"], "lexical": True},
+                                   client_token=r7["screen"]["page_token"])
+    assert detail["ok"] and detail["screen"]["payload"]["example"]["text"] == "これは愛です。"
 
 
 def test_question_bank_and_records_browse_are_strictly_read_only(m2_server):
@@ -135,14 +141,19 @@ def test_study_path_route_progress_and_line_filter_action(m2_server):
     assert "grammar" in lines_by_id
     assert lines_by_id["grammar"]["title"] == "语法" and lines_by_id["grammar"]["total"] > 0
     assert "语法：初学完成" in lines_by_id["grammar"]["text"]
-    all_nodes = len(payload["nodes"])
+    all_node_keys = [tuple(node["key"]) for node in payload["nodes"]]
 
     r2 = shell.dispatch_action("path.set_line_filter", {"line_filter": "grammar"}, client_token=r1["screen"]["page_token"])
     assert r2["ok"] is True
     p2 = r2["screen"]["payload"]
     assert p2["line_filter"] == "grammar"
     assert p2["route_progress"]["active_filter"] == "grammar"
-    assert 0 < len(p2["nodes"]) <= all_nodes
+    grammar_keys = [tuple(node["key"]) for node in p2["nodes"]]
+    assert grammar_keys and len(grammar_keys) == len(set(grammar_keys))
+    grammar_line = next(line for line in p2["route_progress"]["lines"] if line["line"] == "grammar")
+    assert grammar_line["total"] == lines_by_id["grammar"]["total"]
+    if any(kind == "grammar_category" for kind, _ in grammar_keys):
+        assert all(kind in {"grammar_category", "grammar_section"} for kind, _ in grammar_keys)
 
     r3 = shell.dispatch_action("path.set_line_filter", {"line_filter": "word"}, client_token=r2["screen"]["page_token"])
     assert r3["ok"] is True
@@ -155,7 +166,7 @@ def test_study_path_route_progress_and_line_filter_action(m2_server):
     r4 = shell.dispatch_action("path.set_line_filter", {"line_filter": "all"}, client_token=r3["screen"]["page_token"])
     assert r4["ok"] is True
     assert r4["screen"]["payload"]["line_filter"] is None
-    assert len(r4["screen"]["payload"]["nodes"]) == all_nodes
+    assert [tuple(node["key"]) for node in r4["screen"]["payload"]["nodes"]] == all_node_keys
 
     rev_after = m2_server.actor.call(lambda rt: rt.store.read_revision())
     assert rev_after == rev_before

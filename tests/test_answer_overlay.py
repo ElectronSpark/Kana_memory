@@ -113,6 +113,29 @@ def test_a_row_of_another_template_or_a_revised_lesson_is_never_read(catalogue):
     assert status(frozen, "食べてください") == "unresolved"  # a frozen task of another template
 
 
+def test_extended_wrong_form_feedback_does_not_expand_accepted_forms_or_template_snapshots(catalogue):
+    from kanamemory.answer_policy import overlay
+
+    q = built(TRANSFORM)
+    before = deepcopy(q)
+    entries = [{"answer": f"別解{n}", "feedback": f"句尾再想一次 {n}"} for n in range(65)]
+    row = {"known_wrong": entries[:64]}
+    assert overlay.validate_row(row) == row
+    catalogue(TRANSFORM, row)
+    for i in (0, 29, 30, 47, 63):
+        text = entries[i]["answer"]
+        grade = grade_learning_answer(q, text)
+        assert grade["status"] == "incorrect"
+        assert known_wrong_note(q, dict(correct=False, answered_text=text)) == entries[i]["feedback"]
+    assert not known_wrong_note(q, dict(correct=False, answered_text=entries[64]["answer"]))
+    assert q == before
+    for invalid in ({"known_wrong": entries}, {"accepted": [f"答え{n}" for n in range(31)]},
+                    {"known_wrong": [*entries[:63], entries[1]]},
+                    {"known_wrong": entries[:64], "accepted": [entries[63]["answer"]]}):
+        with pytest.raises(overlay.OverlayError):
+            overlay.validate_row(invalid)
+
+
 def test_a_known_wrong_entry_is_wrong_with_its_feedback_first_on_the_result_page(catalogue):
     question = built(TRANSFORM)
     catalogue(TRANSFORM, {"known_wrong": [{"answer": "食べた", "feedback": "这是过去形，不是て形。"}]})

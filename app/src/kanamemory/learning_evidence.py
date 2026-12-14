@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from . import app_clock
+from .reading_reflection import check_report
 from hashlib import sha256
 import json
 import math
@@ -35,6 +36,11 @@ def _now(value=None):
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Evidence clock requires a timezone")
     return value.astimezone(timezone.utc)
+
+
+def recheck_event_id(question_id):
+    """The voluntary follow-up belongs only to this exact formal question."""
+    return "reading-recheck:" + sha256(question_id.encode()).hexdigest()
 
 
 def tables_present(db):
@@ -377,13 +383,29 @@ def _apply_kana_adjustment(db, event, card_id, question, now):
 class LearningEvidenceStore:
     def __init__(self, store):
         self.store = store
-        self._db = store._db
+        self._connection = store._db
+
+    def practice_exposure(self, event_id):
+        row = self._connection.execute(
+            "SELECT * FROM learning_evidence WHERE event_id=? AND source='course' AND role='exposure'",
+            (event_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def record_course_practice_exposure(self, event_id, question, result, *, now=None):
+        """Keep a short practice receipt without writing a lesson or due date."""
+        db = self._connection
+        if db.in_transaction:
+            raise RuntimeError("A course practice receipt requires its own transaction")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            return self.record_attempt(event_id, question, result, source="course", role="exposure", now=now)
 
     def record_attempt(self, event_id, question, result, *, source, role="auxiliary", now=None,
                        trusted=False, adjust=False, opportunity_id=None, budget_scope="shared",
                        auxiliary_weight=AUXILIARY_STEP, part_ids=("answer",), episode_id=""):
         """Called only by trusted local submit paths, inside their transaction."""
-        db = self._db
+        db = self._connection
         if not db.in_transaction or not tables_present(db):
             raise RuntimeError("Evidence writes require initialized tables and a transaction")
         if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
@@ -407,6 +429,11 @@ class LearningEvidenceStore:
         requested_role = role
         outcome = result.get("outcome", result.get("status", "unresolved"))
         assisted = bool(result.get("assisted") or result.get("revealed") or question.get("guided"))
+        # Course grading preserves the original answer. The separate evidence
+        # ledger must not treat an opened translation as independent recall.
+        presentation = result.get("presentation")
+        if source == "course" and isinstance(presentation, dict) and presentation.get("translation_opened") is True:
+            assisted = True
         eligible = bool(role != "exposure" and trusted and not assisted and outcome in {"correct", "incorrect"}
                         and type(result.get("correct")) is bool and result["correct"] == (outcome == "correct"))
         if not eligible:
@@ -434,6 +461,11 @@ class LearningEvidenceStore:
             "error_category": _text(result.get("error_category"), 160),
             "trusted": bool(trusted), "selection_reason": _text(question.get("selection_reason"), 160),
             "condition_source": _text(question.get("learning_condition_source"), 256)}
+        if "reading_self_report" in result:
+            report = result["reading_self_report"]
+            check_report(report, source=source, role=requested_role, event_id=event_id, ability=ability,
+                         kind=kind, selection_reason=snapshot["selection_reason"])
+            snapshot["reading_self_report"] = report
         if trusted and question.get("learning_condition_revision"):
             snapshot["condition_revision"] = question["learning_condition_revision"]
         if episode_id:
@@ -481,7 +513,7 @@ class LearningEvidenceStore:
         """
         if source not in {"course", "kana"} or (source == "kana") != bool(kana_card_id):
             raise ValueError("An auxiliary practice answer belongs to one course unit or one kana card")
-        db = self._db
+        db = self._connection
         if db.in_transaction:
             raise RuntimeError("Auxiliary practice evidence requires its own transaction")
         now = _now(now)
@@ -499,7 +531,7 @@ class LearningEvidenceStore:
 
     def context(self, target_ids, now=None, limit=24):
         result = {"format": FORMAT, "version": VERSION, "revision": 0, "targets": []}
-        db = self._db
+        db = self._connection
         if not tables_present(db):
             return result
         now = _now(now)
@@ -564,7 +596,7 @@ class LearningEvidenceStore:
 
     def retract(self, event_id, reason, now=None):
         """Retract an attribution, replay its aggregate and current-anchor effects."""
-        db = self._db
+        db = self._connection
         if db.in_transaction:
             raise RuntimeError("Evidence retraction requires its own transaction")
         with db:
@@ -578,7 +610,7 @@ class LearningEvidenceStore:
         entry lets heads, adjudications, aggregates and due projections commit
         together, including rollback on a later failure.
         """
-        db = self._db
+        db = self._connection
         if not db.in_transaction:
             raise RuntimeError("Evidence retraction requires an active transaction")
         now = _now(now)
@@ -696,10 +728,14 @@ def validate_backup_rows(db, *, kana_routes=None):
         snapshot = json.loads(row["snapshot_json"])
         if (not isinstance(snapshot, dict) or len(row["snapshot_json"].encode()) > 128 * 1024 or _SECRET.search(row["snapshot_json"])
                 or not {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason"} <= set(snapshot)
-                or set(snapshot) - {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason", "condition_source", "condition_revision", "opportunity", "semantic_errors", "episode_id", "assessment_question"}
+                or set(snapshot) - {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason", "condition_source", "condition_revision", "opportunity", "semantic_errors", "episode_id", "assessment_question", "reading_self_report"}
                 or type(snapshot.get("trusted")) is not bool
                 or any(not isinstance(v, str) or len(v) > 1000 for k, v in snapshot.items() if k not in {"trusted", "opportunity", "semantic_errors", "assessment_question"})):
             raise ValueError("Invalid evidence snapshot")
+        if "reading_self_report" in snapshot:
+            check_report(snapshot["reading_self_report"], source=row["source"], role=row["role"],
+                         event_id=row["event_id"], ability=row["ability"], kind=row["kind"],
+                         selection_reason=snapshot["selection_reason"])
         if 'assessment_question' in snapshot:
             q = snapshot['assessment_question']
             if (not isinstance(q, dict) or len(_json(q).encode('utf-8')) > 64 * 1024

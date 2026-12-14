@@ -23,6 +23,7 @@ class InstructionCurrent(CourseHead):
 class QuestionCurrent(CourseHead):
     type: Literal["question"]
     stage: Literal["check"]
+    input_recovery: NotRequired[bool]
 
 
 class PrerequisiteCurrent(CourseHead):

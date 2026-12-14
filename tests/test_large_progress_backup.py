@@ -89,6 +89,7 @@ def test_current_and_legacy_outer_expansion_caps_are_independent(tmp_path, monke
             store.export_backup()
 
 
+@pytest.mark.slow
 def test_60060_question_batch_export_restore_and_undo(tmp_path):
     """Equivalent byte pressure to 3,003 words × 2 forms × 10 rounds.
 

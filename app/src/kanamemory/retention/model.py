@@ -45,6 +45,7 @@ class RetentionRuntimeState:
 
     retention_episode_id: str | None = None
     diagnostic_timer: Any = None
+    visit_retry: Any = None
     diagnostic_tick_at: float | None = None
     diagnostic_background: bool = False
     diagnostic_pause_at: float | None = None

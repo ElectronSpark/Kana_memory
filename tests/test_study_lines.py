@@ -43,6 +43,18 @@ def test_words_rules_and_expressions_are_the_word_line_other_grammar_the_grammar
     assert lines.line_of(family, domain) == line
 
 
+def test_taxonomy_and_line_progress_use_the_same_lesson_members():
+    from kanamemory.grammar_taxonomy import build_grammar_taxonomy_tree
+
+    entries = [entry("word"), entry("expression", "grammar", "expression"),
+               entry("sound", "grammar", "pronunciation"), grammar("form"),
+               entry("kana", kind="kana"), entry("ref", "grammar", kind="reference")]
+    categories = build_grammar_taxonomy_tree(overview(section("mixed", *entries)))
+    grammar_ids = [row["id"] for category in categories
+                   for group in category["sections"] for row in group["entries"]]
+    assert grammar_ids == [row["id"] for row in entries if lines.entry_line(row) == lines.GRAMMAR] == ["form"]
+
+
 def test_a_section_is_grammar_only_when_all_its_lessons_are_of_the_grammar_line():
     assert lines.section_line(section("g", grammar("g1"), grammar("g2"))) == lines.GRAMMAR
     assert lines.section_line(section("m", grammar("g1"), entry("w1"))) == lines.WORD
@@ -142,7 +154,7 @@ def test_counts_sum_over_the_lessons_and_the_floor_is_min_of_templates_and_three
     assert verdict.counts == (("understanding", 3), ("application", 1))
     assert not verdict.ready
     assert verdict.missing == (lines.Missing("b", "猫", "w2", "动物"),)
-    assert lines.counts_text(verdict.counts) == "现在能出：理解 3／应用 1"
+    assert lines.counts_text(verdict.counts) == "按计划学后预计：理解 3／应用 1"
 
 
 def test_a_lesson_with_few_templates_needs_only_those():
@@ -169,6 +181,44 @@ def test_the_cheapest_templates_are_named_first_and_unreachable_lessons_are_coun
     # Floor 3, one met: the two cheapest of the others; t2 (one lesson) before t1 (two).
     assert [m.entry_id for m in lines.route_lines(GATED, readiness=one).get(lines.GRAMMAR).verdict.missing] == \
         ["b", "c", "d"]
+
+
+def test_optional_word_benefit_is_individual_and_does_not_steer_the_next_section():
+    route = overview(section("g", grammar("p")),
+                     section("extra", entry("b"), entry("c"), entry("d"), optional=True),
+                     section("w", entry("a")))
+    ready = table(p={"application": [("t1", ["b"]), ("t1", ["c"]), ("t2", ["b"])],
+                     "understanding": [("t3", ["b", "c"]), ("t4", ["d"]), ("t4", []), ("t5", ["b"])]})
+    result = lines.route_lines(route, readiness=ready, breadth=True)
+    assert result.suggestion.section_id == "g"
+    before = result.get(lines.GRAMMAR).verdict
+    assert before.missing == () and not before.unreachable
+    assert before.optional_words == (
+        lines.WordBenefit("b", "b", (("understanding", 1), ("application", 2))),
+        lines.WordBenefit("c", "c", (("application", 1),)),
+    )
+    after = lines.route_lines(route, readiness=ready, ticked=["b"]).get(lines.GRAMMAR).verdict
+    assert after.counts == (("understanding", 2), ("application", 2))
+    assert after.optional_words == (lines.WordBenefit("c", "c", (("understanding", 1),)),)
+
+
+def test_unselected_optional_word_never_joins_the_bulk_action():
+    route = overview(section("g", grammar("p")), section("extra", entry("b"), optional=True),
+                     section("w", entry("a")))
+    ready = table(p={"application": [("t1", ["b"]), ("t2", ["a"]), ("t3", ["a", "b"])]})
+    verdict = lines.route_lines(route, readiness=ready).get(lines.GRAMMAR).verdict
+    assert [m.entry_id for m in verdict.missing] == ["a"]
+    assert verdict.optional_words[0].gains == (("application", 1),)
+
+
+def test_local_optional_has_priority_only_if_it_actually_adds_questions():
+    route = overview(section("extra", entry("b"), entry("c"), optional=True),
+                     section("completed", grammar("done", state="completed")),
+                     section("local", entry("a"), entry("d"), optional=True), section("g", grammar("p")))
+    ready = table(p={"application": [("t1", ["b"]), ("t2", ["b"]), ("t3", ["c"]), ("t4", ["c"]),
+                                     ("t5", ["a"]), ("t6", ["d", "b"])]})
+    choices = lines.route_lines(route, readiness=ready).get(lines.GRAMMAR).verdict.optional_words
+    assert [word.entry_id for word in choices] == ["a", "b"]
 
 
 def test_choice_keys_are_not_shown():

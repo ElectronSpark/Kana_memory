@@ -12,6 +12,7 @@ from typing import Any
 
 from ..build_info import VERSION
 from ..content_library.service import ContentLibraryAppService
+from ..content_library_service import PendingRegistryMirrorError
 from ..feedback_store import CATEGORIES, STATUSES, FeedbackStore
 from ..progress_backup import export_backup, import_backup, inspect_backup
 from .actor import WebRuntime
@@ -19,11 +20,15 @@ from .serialize import to_jsonable
 from .shell import WebShellController
 
 
+_FEEDBACK_PAGE_SIZE = 50
+
+
 @dataclass
 class _SystemState:
     staged_backup_bytes: bytes | None = None
     staged_backup_summary: dict[str, Any] | None = None
     staged_library_inspection: Any = None
+    library_upload_id: str | None = None
     feedback_capture_context: dict[str, Any] = field(default_factory=dict)
     free_ink_strokes: list[list[list[float]]] = field(default_factory=list)
     free_ink_kana_id: str | None = None
@@ -131,40 +136,89 @@ def register_system_handlers(shell: WebShellController) -> None:
             shell.toast("已更新内容库状态，重启服务后完全生效。")
         open_libraries(runtime, {"in_place": True})
 
-    def stage_library_pack(runtime: WebRuntime, filename: str, data: bytes) -> dict[str, Any]:
+    def begin_library_upload(runtime: WebRuntime, filename: str):
         svc = runtime.content_library_service()
-        staging = svc.begin_staging(filename) if hasattr(svc, "begin_staging") else None
-        if staging is None:
-            raise ValueError("当前环境不支持导入内容库包。")
-        with staging as sink:
-            sink.write(data)
-        inspection = svc.inspect_staged(staging)
-        state.staged_library_inspection = inspection
-        app_svc = ContentLibraryAppService(svc)
-        diffs = app_svc.compute_differences(inspection) if hasattr(app_svc, "compute_differences") else {}
-        shell.navigate(
+        registry = svc.registry()
+        staging = svc.open_staging(filename)
+        if state.staged_library_inspection is not None:
+            svc.discard(state.staged_library_inspection)
+            state.staged_library_inspection = None
+        upload_id = secrets.token_urlsafe(16)
+        state.library_upload_id = upload_id
+        return upload_id, shell.page_token, staging, registry, svc.stage_file
+
+    def finish_library_upload(runtime: WebRuntime, upload_id: str, page_token: int, staged):
+        svc = runtime.content_library_service()
+        if state.library_upload_id != upload_id or shell.page_token != page_token:
+            raise ValueError("已离开上传页面或选择了其他内容库文件，请重新上传。")
+        inspection = svc.precheck_staged(staged)
+        diffs = ContentLibraryAppService(svc).compute_differences(inspection)
+        manifest = to_jsonable(inspection.manifest)
+        precheck = inspection.precheck
+        screen = shell.navigate(
             runtime,
             "content_library_precheck",
             "内容库导入预检",
             {
-                "filename": filename,
-                "manifest": to_jsonable(getattr(inspection, "manifest", {})),
-                "precheck": to_jsonable(getattr(inspection, "precheck", {})),
+                "filename": inspection.source_name,
+                "upload_id": upload_id,
+                "manifest": manifest,
+                "precheck": to_jsonable(precheck),
+                "blocking_reasons": list(precheck.blocking_reasons()),
                 "differences": to_jsonable(diffs),
             },
-            view_key=("content_library_precheck", filename),
+            view_key=("content_library_precheck", upload_id),
+            replace=shell.page == "content_library_precheck",
         )
-        return {"filename": filename, "manifest": to_jsonable(getattr(inspection, "manifest", {}))}
+        state.staged_library_inspection = inspection
+        return {"filename": inspection.source_name, "manifest": manifest, "upload_id": upload_id}, screen.to_dict()
 
-    def install_staged_library(runtime: WebRuntime, _params: dict[str, Any]) -> None:
-        if state.staged_library_inspection is None:
-            shell.toast("没有待安装的内容库包。")
-            return
+    def require_staged_library(params: dict[str, Any]):
+        if (state.staged_library_inspection is None or params.get("upload_id") != state.library_upload_id
+                or shell.page != "content_library_precheck"
+                or shell.payload.get("upload_id") != state.library_upload_id):
+            raise ValueError("此内容库预检已失效，请重新上传文件。")
+        return state.staged_library_inspection
+
+    def install_staged_library(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        inspection = require_staged_library(params)
+        accept_missing = params.get("accept_missing_references") is True
+        accept_overrides = params.get("accept_overrides") is True
+        confirm_duplicate = params.get("confirm_duplicate") is True
+        precheck = inspection.precheck
+        if precheck.blocking_reasons() and (precheck.refusals() or not accept_missing):
+            raise ValueError("；".join(precheck.blocking_reasons()))
+        if precheck.needs_duplicate_confirmation and not confirm_duplicate:
+            raise ValueError("检测到相同版本的内容库，需要确认后才能重复导入。")
         svc = runtime.content_library_service()
-        svc.install(state.staged_library_inspection)
         state.staged_library_inspection = None
-        shell.toast("内容库已安装，重启后生效。")
+        state.library_upload_id = None
+        try:
+            svc.install(inspection, accept_missing_references=accept_missing, accept_overrides=accept_overrides,
+                        confirm_duplicate=confirm_duplicate)
+        except PendingRegistryMirrorError as error:
+            shell.toast(str(error))
+        except Exception:
+            # The installer has discarded this upload. Do not leave a dead confirmation page.
+            open_libraries(runtime, {"in_place": True})
+            raise
+        else:
+            shell.toast("内容库已安装，重启后生效。")
         open_libraries(runtime, {"in_place": True})
+
+    def discard_library_upload(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        inspection = require_staged_library(params)
+        runtime.content_library_service().discard(inspection)
+        state.staged_library_inspection = None
+        state.library_upload_id = None
+        open_libraries(runtime, {"in_place": True})
+
+    def leave_library_precheck(runtime: WebRuntime, _destination: str, _proceed) -> bool:
+        if state.staged_library_inspection is not None:
+            runtime.content_library_service().discard(state.staged_library_inspection)
+            state.staged_library_inspection = None
+        state.library_upload_id = None
+        return False
 
     # --- Feedback Reports ---
 
@@ -201,13 +255,23 @@ def register_system_handlers(shell: WebShellController) -> None:
         shell.toast("反馈已保存在本地。")
         open_feedback_list(runtime, {})
 
-    def open_feedback_list(runtime: WebRuntime, params: dict[str, Any]) -> None:
-        status = params.get("status")
+    def feedback_filters(params: dict[str, Any], *, from_list: bool):
+        status = params.get("status", shell.payload.get("status") if from_list else None)
         if status not in STATUSES:
             status = None
-        query = str(params.get("query") or "")
+        query = str(params.get("query", shell.payload.get("query") if from_list else "") or "")
+        return status, query
+
+    def open_feedback_list(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        status, query = feedback_filters(params, from_list=shell.page == "report_list")
+        offset = params.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= 10**9:
+            raise ValueError("反馈分页范围不正确。")
         fb = runtime.feedback_store()
-        rows = fb.list_records(status=status, query=query)
+        total = fb.count_records(status=status, query=query)
+        if offset and offset >= total:
+            offset = max(0, (total - 1) // _FEEDBACK_PAGE_SIZE * _FEEDBACK_PAGE_SIZE)
+        rows = fb.list_records(status=status, query=query, limit=_FEEDBACK_PAGE_SIZE, offset=offset)
         shell.navigate(
             runtime,
             "report_list",
@@ -217,9 +281,14 @@ def register_system_handlers(shell: WebShellController) -> None:
                 "statuses": list(STATUSES),
                 "query": query,
                 "items": to_jsonable(rows),
+                "offset": offset,
+                "page_size": _FEEDBACK_PAGE_SIZE,
+                "total": total,
+                "has_previous": offset > 0,
+                "has_next": offset + len(rows) < total,
             },
-            view_key=("report_list", status or "all"),
-            replace=bool(params.get("in_place", False)),
+            view_key=("report_list", status or "all", query, offset),
+            replace=shell.page == "report_list" or bool(params.get("in_place", False)),
         )
 
     def open_feedback_detail(runtime: WebRuntime, params: dict[str, Any]) -> None:
@@ -246,19 +315,23 @@ def register_system_handlers(shell: WebShellController) -> None:
             shell.toast("反馈状态已更新。")
         open_feedback_detail(runtime, {"id": rid, "in_place": True})
 
-    def export_feedback_zip(runtime: WebRuntime, _params: dict[str, Any]) -> None:
+    def export_feedback_zip(runtime: WebRuntime, params: dict[str, Any]) -> None:
         fb = runtime.feedback_store()
-        rows = fb.list_records()
-        if not rows:
+        scope = params.get("scope", "filtered")
+        if scope not in {"all", "filtered"}:
+            raise ValueError("请选择反馈导出范围。")
+        status, query = (feedback_filters(params, from_list=shell.page == "report_list")
+                         if scope == "filtered" else (None, ""))
+        ids = fb.matching_ids(status=status, query=query)
+        if not ids:
             shell.toast("当前没有可导出的反馈记录。")
             return
-        ids = [r["id"] for r in rows]
         prepared = fb.prepare_export(ids, format="zip")
         token = secrets.token_urlsafe(16)
         filename = f"KanaMemory-feedback-{VERSION}.zip"
         url = shell.register_download(token, filename, "application/zip", prepared.payload)
         shell.emit_effect({"type": "download", "url": url, "filename": filename})
-        shell.toast(f"已导出 {len(ids)} 条反馈。")
+        shell.toast(f"已导出 {prepared.record_count} 条反馈。")
 
     # --- Free Handwriting Canvas (stroke capture + persistence, zero fake recognition) ---
 
@@ -301,7 +374,8 @@ def register_system_handlers(shell: WebShellController) -> None:
 
     # Attach helper upload hooks onto shell so server.py can invoke them on actor thread
     shell._stage_backup_bytes = stage_backup_bytes  # type: ignore[attr-defined]
-    shell._stage_library_pack = stage_library_pack  # type: ignore[attr-defined]
+    shell._begin_library_upload = begin_library_upload  # type: ignore[attr-defined]
+    shell._finish_library_upload = finish_library_upload  # type: ignore[attr-defined]
 
     shell.register_action("backup.open", open_backup)
     shell.register_action("backup.export", do_export_backup)
@@ -310,6 +384,8 @@ def register_system_handlers(shell: WebShellController) -> None:
     shell.register_action("libraries.open", open_libraries)
     shell.register_action("libraries.toggle_enabled", toggle_library_enabled)
     shell.register_action("libraries.install_staged", install_staged_library)
+    shell.register_action("libraries.discard_staged", discard_library_upload)
+    shell.register_leave_guard("content_library_precheck", leave_library_precheck)
     shell.register_action("feedback.open_editor", open_feedback_editor)
     shell.register_action("feedback.submit", submit_feedback)
     shell.register_action("feedback.open_list", open_feedback_list)

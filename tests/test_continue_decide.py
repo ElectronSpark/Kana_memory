@@ -85,6 +85,17 @@ def test_d7_a_reference_entry_is_the_reference_page(app, monkeypatch):
     assert decided(app, monkeypatch) == Reference("ref:synthetic")
 
 
+def test_learned_only_prefers_extra_over_an_unread_reference(app, monkeypatch):
+    from kanamemory.study_path_runtime import StudyPathRuntimeMixin
+
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    arrangement.review_filter.begin_extra(None)
+    monkeypatch.setattr(app.study_path_service(), "next_reference_entry",
+                        lambda: pytest.fail("extra practice should not seek unread references"))
+    cs.patch_dispatch_availability(monkeypatch, availability(waiting_count=1))
+    assert decided(app, monkeypatch) == ExtraOr(KanaItem())
+
+
 def test_d8_a_waiting_kana_is_extra_practice_before_the_kana_line_without_preserve_audio(app, monkeypatch):
     sid, _ = seed_main(app, waiting=True)
     step = decided(app, monkeypatch)

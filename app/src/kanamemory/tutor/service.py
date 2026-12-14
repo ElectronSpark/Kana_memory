@@ -166,6 +166,11 @@ class TutorAppService:
 
     # --- Draft persistence with lock notice --------------------------------------------------------------
 
+    @staticmethod
+    def valid_answer_text(value: str) -> bool:
+        from ..tutor_store import valid_answer_text
+        return valid_answer_text(value)
+
     def persist_answer_draft(self, row_id: str, state: dict, *, debouncer=None, on_busy=None):
         return persist_with_lock_notice(
             lambda: self._tutor_store().save_draft(row_id, state),

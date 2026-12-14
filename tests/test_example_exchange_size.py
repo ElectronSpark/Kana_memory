@@ -7,7 +7,8 @@ import pytest
 
 from kanamemory.example_catalogue import bundled_example_pack
 from kanamemory.example_store import (
-    ExampleStore, MAX_BYTES, MAX_IMPORT_BYTES, empty_pack, parse_pack, serialize_pack,
+    BUNDLED_LIMITS, ExampleStore, MAX_BYTES, MAX_EXAMPLES, MAX_IMPORT_BYTES,
+    empty_pack, parse_pack, serialize_pack, validate_pack,
 )
 from kanamemory.learning_content import learning_items
 from kanamemory.example_ui import ExampleUIMixin
@@ -22,9 +23,39 @@ def complete_material():
     return items, bundled_example_pack(items)
 
 
-def test_complete_pretty_bundle_roundtrip_preserves_learning_and_drafts(stores, complete_material):
-    store, learning = stores
+@pytest.fixture(scope="module")
+def exchange_material(complete_material):
+    """One learner-sized batch, keeping every link attached to the chosen examples."""
     items, pack = complete_material
+    examples = pack["examples"][:128]
+    ids = {row["id"] for row in examples}
+    refs = [row for row in pack["references"] if row["example_id"] in ids]
+    assert examples and refs
+    return items, {**pack, "examples": examples, "references": refs}
+
+
+def test_complete_material_uses_the_bundled_budget(complete_material):
+    items, pack = complete_material
+    assert validate_pack(pack, items, limits=BUNDLED_LIMITS) == pack
+    if len(pack["examples"]) > MAX_EXAMPLES:
+        with pytest.raises(ValueError, match="超出范围|32 MiB"):
+            serialize_pack(pack)
+
+
+def test_learner_row_limit_roundtrips_at_the_boundary_and_rejects_one_more():
+    pack = empty_pack()
+    pack["examples"] = [{"id": f"e{i}", "revision": "1", "text": "例。"} for i in range(MAX_EXAMPLES)]
+    assert parse_pack(serialize_pack(pack)) == pack
+    pack["examples"].append({"id": "overflow", "revision": "1", "text": "例。"})
+    with pytest.raises(ValueError, match="数量超出范围"):
+        parse_pack(json.dumps(pack))
+    with pytest.raises(ValueError, match="数量超出范围"):
+        serialize_pack(pack)
+
+
+def test_pretty_batch_roundtrip_preserves_learning_and_drafts(stores, exchange_material):
+    store, learning = stores
+    items, pack = exchange_material
     # Keep a real pending learning record alongside the material import.
     saved_item = item("grammar:exchange-preserved")
     learning.enroll(saved_item, now=START)
@@ -33,9 +64,7 @@ def test_complete_pretty_bundle_roundtrip_preserves_learning_and_drafts(stores, 
     learning.save_draft(saved_question["id"], {"answer": "未完成的草稿"})
     before = snapshot(store)
     pretty = json.dumps(pack, ensure_ascii=False, indent=2).encode("utf-8")
-    # The normalized budget now equals the 32 MiB raw allowance: the indented
-    # catalogue (24.2 MiB with the 2026-11-09 expansion) is larger than its
-    # compact form and must still import.
+    # Pretty and compact forms of a valid learner batch must both import.
     assert len(serialize_pack(pack)) < len(pretty) <= MAX_IMPORT_BYTES
     decoded = parse_pack(pretty, items)
     assert decoded == pack
@@ -51,9 +80,9 @@ def test_complete_pretty_bundle_roundtrip_preserves_learning_and_drafts(stores, 
     assert learning.history() == []
 
 
-def test_complete_bundle_import_deduplicates_and_full_export_roundtrips(stores, complete_material):
+def test_batch_import_deduplicates_and_full_export_roundtrips(stores, exchange_material):
     store, learning = stores
-    items, pack = complete_material
+    items, pack = exchange_material
     resources = ExampleStore(store, learning, items, bundled_pack=pack)
     before = snapshot(store)
     assert resources.import_pack(pack) == {"examples": 0, "references": 0}
@@ -61,8 +90,8 @@ def test_complete_bundle_import_deduplicates_and_full_export_roundtrips(stores, 
     assert snapshot(store) == before
 
 
-def test_ui_exports_compact_and_reads_the_full_legacy_pretty_file(complete_material):
-    _, pack = complete_material
+def test_ui_exports_compact_and_reads_the_legacy_pretty_file(exchange_material):
+    _, pack = exchange_material
     captured = []
     pretty = json.dumps(pack, ensure_ascii=False, indent=2).encode("utf-8")
 

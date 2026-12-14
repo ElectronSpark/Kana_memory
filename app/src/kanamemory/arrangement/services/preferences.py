@@ -15,10 +15,11 @@ from __future__ import annotations
 
 from ..model import Focus, LineTilt, Orientation, ReviewFilterSetting
 from ..rules.depth import KanaDepth
-from ..settings import (FOCUS_KEY, LINES_KEY, ORIENTATION_KEY, REVIEW_FILTER_KEY, SCOPE_SNAPSHOTS_KEY, focus_of,
+from ..settings import (FOCUS_KEY, GRAMMAR_FIRST_KEY, LINES_KEY, ORIENTATION_KEY, REVIEW_FILTER_KEY,
+                        SCOPE_SNAPSHOTS_KEY, focus_of,
                         focus_value, lines_of, lines_value, orientation_of, orientation_value, review_filter_of,
                         review_filter_value, scope_snapshots_of, scope_snapshots_value, validate_focus, validate_lines,
-                        validate_orientation, validate_review_filter, validate_scope_snapshots)
+                        validate_grammar_first, validate_orientation, validate_review_filter, validate_scope_snapshots)
 from .kana_depth import KanaDepthSetting
 
 _MISSING = object()
@@ -26,6 +27,7 @@ _MISSING = object()
 # The arrangement keys and their strict validators: the backup validation chain and the
 # feedback settings snapshot use these (design 12 section 10 (1), (5), (7), (8)).
 _VALIDATORS = {ORIENTATION_KEY: validate_orientation, FOCUS_KEY: validate_focus,
+               GRAMMAR_FIRST_KEY: validate_grammar_first,
                REVIEW_FILTER_KEY: validate_review_filter, LINES_KEY: validate_lines,
                SCOPE_SNAPSHOTS_KEY: validate_scope_snapshots}
 KEYS = tuple(_VALIDATORS)
@@ -35,8 +37,8 @@ def _with_lines(focus: Focus, lines: LineTilt) -> Focus:
     return Focus(focus.tilt, focus.kana, focus.scope, lines)
 
 
-def validate_stored(key: str, value) -> dict:
-    """Strictly validate a stored value of one of the four keys; raise ValueError otherwise."""
+def validate_stored(key: str, value) -> dict | bool:
+    """Validate a stored arrangement value before restoring a backup."""
     if key not in _VALIDATORS:
         raise ValueError("Not a study arrangement setting")
     return _VALIDATORS[key](value)
@@ -76,6 +78,13 @@ class ArrangementPreferences:
     def focus(self) -> Focus:
         """The stored focus with the stored line tilt (two settings reads: study_focus_v1 and study_lines_v1)."""
         return _with_lines(focus_of(self._read(FOCUS_KEY)), self.lines())
+
+    def grammar_first(self) -> bool:
+        return validate_grammar_first(self._store.get_setting(GRAMMAR_FIRST_KEY, False))
+
+    def set_grammar_first(self, enabled: bool) -> None:
+        if validate_grammar_first(enabled) != self.grammar_first():
+            self._store.set_setting(GRAMMAR_FIRST_KEY, enabled)
 
     def lines(self) -> LineTilt:
         """The line tilt between words and grammar (design 12 LS4); 正常 when the key is missing (one read)."""

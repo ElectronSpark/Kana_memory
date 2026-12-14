@@ -17,6 +17,8 @@ from ..furigana_ui import _annotation_text
 from ..lesson_diagram_scene import build_scene, svg_for_scene
 from ..pitch_display import clean_pitch_preferences, pitch_display_variants
 from ..prosody_cue import cue_layout
+from ..question_presentation import question_presentation, response_instruction, response_operation
+from ..question_readings import instruction_label
 
 
 def to_jsonable(value: Any) -> Any:
@@ -43,6 +45,36 @@ def to_jsonable(value: Any) -> Any:
 
 def json_dumps(value: Any) -> str:
     return json.dumps(to_jsonable(value), ensure_ascii=False, separators=(",", ":"))
+
+
+def _public_target_spans(prompt, presentation):
+    if not isinstance(prompt, str):
+        return []
+    spans = []
+    for span in presentation["target_spans"]:
+        start, end, quote = span["start"], span["end"], span["quote"]
+        if 0 <= start < end <= len(prompt) and quote == prompt[start:end]:
+            spans.append({"start": start, "end": end, "quote": prompt[start:end]})
+    return spans
+
+
+def web_question_instruction(question, known, prompt):
+    """Project the shared cue and quote explicitly marked, visible prompt text for Web."""
+    presentation = question_presentation(question)
+    spans = _public_target_spans(prompt, presentation)
+    focus = None
+    if presentation["target_spans"] and response_operation(question, presentation) == "word_reading":
+        quotes = []
+        for span in spans:
+            quote = span["quote"]
+            positions = [i for i in range(len(prompt)) if prompt.startswith(quote, i)]
+            position = f"第{positions.index(span['start']) + 1}处" if len(positions) > 1 else ""
+            quotes.append(f"{position}「{quote}」")
+        focus = "、".join(quotes)
+    text, role = response_instruction(question, presentation, reading_focus=focus)
+    if text and known is not None and text == presentation["instruction"]:
+        text = instruction_label(question, text, known) or text
+    return text, role, spans, presentation["folded_hint"], bool(presentation["fold_hint"])
 
 
 def serialize_furigana_segments(segments: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...] | None) -> list[dict[str, Any]]:

@@ -44,12 +44,19 @@ def _clear_memo():
     _MEMO.clear()
 
 
+def invalidate_enrolment(db=None):
+    """Forget cached candidates after a committed enrolment replacement."""
+    if db is None:
+        _clear_memo()
+    else:
+        _MEMO.pop(id(db), None)
+
+
 register(_clear_memo, "read_only_lessons._MEMO")
 
 
 def _enrolment_key(db):
-    """What changes when lessons or units are enrolled or removed (never with an ordinary answer): the unit and
-    content row counts and largest rowids, read in one statement."""
+    """Track enrolment counts and rowids in one statement."""
     return tuple(db.execute("SELECT (SELECT COUNT(*) FROM learning_unit),(SELECT MAX(rowid) FROM learning_unit),"
                             "(SELECT COUNT(*) FROM learning_content),(SELECT MAX(rowid) FROM learning_content)").fetchone())
 
@@ -61,10 +68,14 @@ def _candidates(db):
     enrolment, so it is remembered per connection under _enrolment_key; an answer does not touch it.
     Returns (frozenset of ids, the set of those that have units).
     """
-    key = _enrolment_key(db)
-    memo = _MEMO.get(id(db))
-    if memo is not None and memo[0] == key and memo[2] is db:
-        return memo[1]
+    # A combined add/remove can have equal counts and rowids mid-transaction.
+    # A rollback can also leave the same key as that transient membership.
+    key = None
+    if not db.in_transaction:
+        key = _enrolment_key(db)
+        memo = _MEMO.get(id(db))
+        if memo is not None and memo[0] == key and memo[2] is db:
+            return memo[1]
     abilities, empty = {}, set()
     # One statement: every enrolled lesson with the abilities of its units (none: a lesson without a unit).
     for content_id, ability in db.execute("""SELECT c.content_id,u.ability FROM learning_content c
@@ -75,9 +86,10 @@ def _candidates(db):
             abilities.setdefault(content_id, []).append(ability)
     retired_all = {cid for cid, values in abilities.items() if all(retired_ability(cid, value) for value in values)}
     result = (frozenset(empty | retired_all), frozenset(retired_all))
-    if len(_MEMO) >= 8:
-        _MEMO.clear()   # a few connections at a time; old ones are not kept alive
-    _MEMO[id(db)] = (key, result, db)
+    if key is not None:
+        if len(_MEMO) >= 8:
+            _MEMO.clear()   # a few connections at a time; old ones are not kept alive
+        _MEMO[id(db)] = (key, result, db)
     return result
 
 

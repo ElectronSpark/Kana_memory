@@ -14,7 +14,9 @@ from kanamemory.typography import configure_study_ranges
 
 from ..model import (
     FAMILY_TABS,
+    GRAMMAR_CHECK,
     RECORDS_TABS,
+    WORD_CHECKS,
     QuestionBankDetailModel,
     QuestionBankItemModel,
     QuestionBankLessonsModel,
@@ -29,6 +31,7 @@ class QuestionBankFilterHandles:
     children: tuple[Any, ...]
     query_control: Any
     kind_control: Any
+    status_control: Any = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,10 @@ def _adjacent_nav_rows(
 # ------------------------------------------------------------------ Question Bank Pages
 
 
+def build_question_bank_unavailable_page(message: str, caption: str, on_return: Callable[[], Any]) -> tuple[Any, ...]:
+    return (u.label(message), u.button(caption, lambda _w: on_return(), primary=True))
+
+
 def build_question_bank_lessons_page(
     model: QuestionBankLessonsModel,
     *,
@@ -135,13 +142,14 @@ def build_question_bank_lessons_page(
 
     query_input.on_confirm = trigger
     kind_picker.on_change = trigger
+    count_status = u.label(model.count_line, size=13, color=u.MUTED)
 
     children.extend(
         [
             query_input,
             u.button("搜索题库", trigger, compact=True),
             kind_picker,
-            u.label(model.count_line, size=13, color=u.MUTED),
+            count_status,
         ]
     )
 
@@ -169,7 +177,8 @@ def build_question_bank_lessons_page(
             on_move=on_page_move,
         )
     )
-    return QuestionBankFilterHandles(children=tuple(children), query_control=query_input, kind_control=kind_picker)
+    return QuestionBankFilterHandles(children=tuple(children), query_control=query_input,
+                                     kind_control=kind_picker, status_control=count_status)
 
 
 def build_question_bank_item_page(
@@ -334,6 +343,89 @@ def build_question_bank_detail_page(
 # ------------------------------------------------------------------ Read-Only Learning Records Pages
 
 
+def _recall_on_page(cards, rows, mounted, visible, focus, on_replay, on_listen):
+    """One reversible look at the current page's reviewed cues. No submission or navigation."""
+    panel = u.col()
+    listening = focus == "听词"
+    grammar = focus == "语法含义"
+    start = "先听再想" if listening else f"遮住{focus}回想"
+    cancel = None
+
+    def clear():
+        nonlocal cancel
+        if cancel is not None:
+            cancel()
+            cancel = None
+        panel.clear()
+
+    def current(widget):
+        return mounted() and widget in panel.children
+
+    def restore(widget=None):
+        if widget is not None and not current(widget):
+            return
+        clear()
+        visible(True)
+        unit = "句" if grammar else "词"
+        panel.add(u.button(f"{start} · 本页 {len(cards)} {unit}", lambda w: show(w, 0), compact=True), *rows)
+
+    def show(widget, index, *, reveal=False, playback=""):
+        nonlocal cancel
+        if not current(widget):
+            return
+        visible(False)
+        clear()
+        row, (prompt, answer) = cards[index]
+        heading = "听词回想" if listening else f"回想{focus}"
+        marker = u.label(f"{heading} · {index + 1}/{len(cards)} · 不计分", size=14, color=u.MUTED)
+        panel.add(marker, u.label(prompt, size=20))
+        if reveal:
+            if row.title not in (prompt, answer):
+                contextual = focus == "写法" or (focus == "读音" and "【" in prompt)
+                title = f"本课词条 · {row.title}" if contextual else row.title
+                panel.add(u.label(title, size=20, text_role="study"))
+            panel.add(u.label(answer, size=22, text_role="study" if focus in ("读音", "写法") else "ui", bold=True))
+            if not listening and row.recall_voice and callable(on_replay):
+                def replay(w):
+                    if current(w):
+                        on_replay((row.recall_voice,), (), current=lambda: current(w))
+
+                marked = focus == "写法" or (focus == "读音" and prompt.endswith("想想标记处的读音"))
+                panel.add(u.button("听标记处读音" if marked else "听本课读音", replay, compact=True))
+            panel.add(u.button("遮住再听" if listening else "再遮一次",
+                               lambda w: show(w, index, playback="playing" if listening else ""), compact=True))
+        elif listening:
+            if playback == "playing":
+                panel.add(u.label("正在播放…", size=14, color=u.MUTED),
+                          u.button("停止播放", lambda w: show(w, index), compact=True))
+            else:
+                if playback == "failed":
+                    panel.add(u.label("播放未完成，可以重试或跳过。", size=14))
+                if playback == "heard":
+                    panel.add(u.button("核对听到的词", lambda w: show(w, index, reveal=True), primary=True))
+                caption = {"failed": "重新播放", "heard": "重听"}.get(playback, "播放单词")
+                panel.add(u.button(caption, lambda w: show(w, index, playback="playing"),
+                                   primary=playback != "heard"))
+        else:
+            panel.add(u.button(f"核对{focus}", lambda w: show(w, index, reveal=True), primary=True))
+        if index + 1 < len(cards):
+            panel.add(u.button("下一句" if grammar else "下一个词", lambda w: show(w, index + 1), primary=reveal))
+        panel.add(u.button("返回记录列表", restore, compact=True))
+        if playback == "playing":
+            def completed(heard):
+                nonlocal cancel
+                if current(marker):
+                    cancel = None
+                    show(marker, index, playback="heard" if heard else "failed")
+
+            stop = on_listen(row.recall_voice, lambda: current(marker), completed)
+            if current(marker):
+                cancel = stop
+
+    restore()
+    return panel
+
+
 def build_records_browse_page(
     model: RecordsBrowseModel,
     *,
@@ -342,7 +434,22 @@ def build_records_browse_page(
     on_open_course_detail: Callable[[str], Any],
     on_open_kana_detail: Callable[[str], Any],
     on_page_move: Callable[[int], Any],
+    on_replay: Callable[..., Any] | None = None,
+    on_listen: Callable[..., Any] | None = None,
+    active: Callable[[], bool] = lambda: True,
 ) -> RecordsBrowseHandles:
+    mounted = active
+    list_visible = True
+
+    def set_list_visible(value):
+        nonlocal list_visible
+        list_visible = value
+        if not value:
+            u.dismiss_keyboard(query_input)
+
+    def list_active():
+        return list_visible and mounted()
+
     children: list[Any] = [
         u.label(model.notice, size=12, color=u.MUTED),
         u.label(model.summary_line, size=14, bold=True),
@@ -351,7 +458,7 @@ def build_records_browse_page(
     tab_btns = [
         u.button(
             caption,
-            lambda _w, tab=tab: on_select_tab(tab),
+            lambda _w, tab=tab: on_select_tab(tab) if list_active() else None,
             flex=1,
             compact=True,
             selected=model.active_tab == tab,
@@ -373,9 +480,13 @@ def build_records_browse_page(
     )
 
     def trigger(_w: Any = None) -> None:
+        if not list_active():
+            return
+        if _w is not query_input:
+            u.dismiss_keyboard(query_input)
         on_filter(query_input.value or "", str(filter_picker.value or model.status_filter))
 
-    query_input.on_confirm = trigger
+    u.bind_enter_submit(query_input, trigger, active=list_active)
     filter_picker.on_change = trigger
 
     children.extend(
@@ -387,6 +498,11 @@ def build_records_browse_page(
         ]
     )
 
+    if model.active_tab == "course" and model.status_filter in WORD_CHECKS:
+        children.append(u.label("待评分和现在可练的词排在前面，同类按最近评分排列。复习时间不变。", size=13, color=u.MUTED))
+    if model.active_tab == "course" and model.status_filter == GRAMMAR_CHECK:
+        children.append(u.label("只看每课上次理解题。选义时未答对、用过提示或选择再学的课列在这里。复习时间不变。",
+                                size=13, color=u.MUTED))
     if model.empty_text:
         children.append(u.label(model.empty_text, color=u.MUTED))
     elif model.active_tab == "course":
@@ -394,7 +510,7 @@ def build_records_browse_page(
             children.append(
                 u.button(
                     row.button_text,
-                    lambda _w, cid=row.content_id: on_open_course_detail(cid),
+                    lambda _w, cid=row.content_id: on_open_course_detail(cid) if list_active() else None,
                     multiline=True,
                     start_aligned=True,
                 )
@@ -404,7 +520,7 @@ def build_records_browse_page(
             children.append(
                 u.button(
                     row.button_text,
-                    lambda _w, cid=row.content_id: on_open_kana_detail(cid),
+                    lambda _w, cid=row.content_id: on_open_kana_detail(cid) if list_active() else None,
                     multiline=True,
                     start_aligned=True,
                 )
@@ -427,9 +543,19 @@ def build_records_browse_page(
             has_next=model.has_next,
             previous_offset=model.previous_offset,
             next_offset=model.next_offset,
-            on_move=on_page_move,
+            on_move=lambda offset: on_page_move(offset) if list_active() else None,
         )
     )
+    focus, field = {
+        "选写法待确认": ("写法", "spelling_recall"),
+        "词义待确认": ("词义", "meaning_recall"),
+        "听词待确认": ("听词", "listening_recall"),
+        GRAMMAR_CHECK: ("语法含义", "grammar_recall"),
+    }.get(model.status_filter, ("读音", "kana_recall"))
+    cards = [(row, card) for row in model.course_rows if (card := getattr(row, field))
+             and (focus != "听词" or (row.recall_voice and callable(on_listen)))]
+    if cards and model.active_tab == "course":
+        children = [_recall_on_page(cards, children, mounted, set_list_visible, focus, on_replay, on_listen)]
     return RecordsBrowseHandles(children=tuple(children), query_control=query_input, filter_control=filter_picker)
 
 
@@ -447,6 +573,8 @@ def build_records_browse_item_detail_page(
     ]
     if model.unavailable_note:
         children.append(u.label(model.unavailable_note, size=12, color=u.MUTED))
+    for line in model.progress_lines:
+        children.append(u.label(line, size=14))
     children.append(u.label("各能力学习记录（只读）", size=15, bold=True))
     if not model.abilities:
         children.append(u.label("本课暂无能力记录。", color=u.MUTED))
@@ -455,6 +583,8 @@ def build_records_browse_item_detail_page(
             u.label(ab.title_line, size=15, bold=True),
             u.label(ab.stats_line, size=13, color=u.MUTED),
         ]
+        for line in ab.answer_lines:
+            rows.append(u.label(line, size=13, color=u.MUTED))
         if ab.schedule_line:
             rows.append(u.label(ab.schedule_line, size=13, color=u.MUTED))
         if ab.latest_rating_line:

@@ -101,6 +101,25 @@ def test_c2_single_line_local_and_full_answers_and_cue_placeholder():
     assert grade_learning_answer(q_loose, "会います")["status"] == "incorrect"
 
 
+def test_standard_correction_instruction_follows_local_grading_and_keeps_unknown_restrictions():
+    from copy import deepcopy
+    from kanamemory.question_instruction_ui import instruction_view
+
+    task = "找出句中标出部分的错误并改正，输入改正后的完整日语句子。"
+    q = _aligned_question(task=task)
+    original = deepcopy(q)
+    assert instruction_view(q)[0] == CORRECTION_LOCAL_CUE
+    assert grade_learning_answer(q, "会いました")["correct"]
+    assert grade_learning_answer(q, q["answer"])["correct"]
+    assert q == original
+    unaligned = dict(q, answer="昨日は友人と話しました", accepted_answers=["昨日は友人と話しました"])
+    assert correction_slot(unaligned) is None
+    assert instruction_view(unaligned)[0] == CORRECTION_CUE
+    assert "高亮部分或" not in _input_placeholder(unaligned, native=True)
+    extra = task + "必须保留称呼。"
+    assert instruction_view(dict(q, task=extra))[0] == extra
+
+
 def test_c2_dialogue_line_and_punctuation_differences_align_and_grade():
     q = _aligned_question(
         prompt="A：明日、図書館に行きますか。\nB：いいえ、明日は行きます。",

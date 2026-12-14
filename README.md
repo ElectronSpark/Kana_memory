@@ -58,6 +58,15 @@ python -X utf8 tools/check_python.py
 
 这条命令依次运行 ruff、架构边界检查、构建环境检查和一组有限的 pytest 契约测试，不需要私用语料、API 或模拟器；GitHub Actions 运行的也是它。
 
+编辑期间用 `--tests` 一次运行相关文件或单个用例。完整回归用 `--full`，包括大规模备份和多年调度测试。下例假定集成仓已经组装好公开资源。
+
+```powershell
+python -X utf8 tools/check_python.py --tests tests/test_study_path_selection.py tests/test_architecture.py
+python -X utf8 tools/check_python.py --full --content-root ../kana_memory_build/build/resources
+```
+
+指定 `--content-root` 时会创建隔离副本，保留本地演示资源。Windows 路径过长时，可追加 `--temp-root` 和已有的短目录。检查记录保存在 `.test_runs/`。两种测试模式均只运行 pytest，提交前仍应执行无参数的完整工程检查。详见[测试流程](docs/python-engineering.txt)。
+
 | 目录 | 内容 |
 |---|---|
 | `app/src/kanamemory/` | App 引擎（Toga UI、学习调度、题目、存储、AI 接口） |

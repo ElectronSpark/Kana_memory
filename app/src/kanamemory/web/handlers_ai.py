@@ -1,8 +1,6 @@
 """Web handlers for AI Service Settings, Budget, AI Tutor, and AI Custom Materials (M3).
 
-Directly reuses AISettingsService, TutorAppService, AIAssistantAppService, and
-MaterialAppService. Never triggers live paid API calls unless explicitly invoked
-by the user with a configured endpoint.
+Directly reuses the local tutor, material workflow and share inbox services.
 """
 from __future__ import annotations
 
@@ -16,6 +14,9 @@ from ..tutor.service import TutorAppService
 from .actor import WebRuntime
 from .serialize import to_jsonable
 from .shell import WebShellController
+
+
+TUTOR_CHAT_UNAVAILABLE = "Web 版助教聊天暂不可用。"
 
 
 def register_ai_handlers(shell: WebShellController) -> None:
@@ -72,8 +73,7 @@ def register_ai_handlers(shell: WebShellController) -> None:
     # --- AI Tutor ---
 
     def open_tutor_center(runtime: WebRuntime, _params: dict[str, Any]) -> None:
-        svc = _tutor_svc(runtime)
-        profile = svc.profile_model() if hasattr(svc, "profile_model") else None
+        profile, _ = _tutor_svc(runtime).load_profile({}, {})
         conn = _load_conn(runtime)
         shell.navigate(
             runtime,
@@ -82,13 +82,14 @@ def register_ai_handlers(shell: WebShellController) -> None:
             {
                 "configured": bool((conn or {}).get("endpoint") or (conn or {}).get("base_url")),
                 "profile": to_jsonable(profile),
+                "chat_available": False,
+                "chat_message": TUTOR_CHAT_UNAVAILABLE,
             },
             view_key=("tutor_center", None),
         )
 
     def open_tutor_profile(runtime: WebRuntime, _params: dict[str, Any]) -> None:
-        svc = _tutor_svc(runtime)
-        profile = svc.profile_model() if hasattr(svc, "profile_model") else {}
+        profile, _ = _tutor_svc(runtime).load_profile({}, {})
         shell.navigate(
             runtime,
             "tutor_profile",
@@ -102,36 +103,27 @@ def register_ai_handlers(shell: WebShellController) -> None:
         shell.navigate(
             runtime,
             "tutor_chat",
-            "向 AI 助教提问",
+            TUTOR_CHAT_UNAVAILABLE,
             {
                 "question_id": question_id,
-                "messages": list(params.get("messages") or ()),
-                "configured": bool((_load_conn(runtime) or {}).get("endpoint")),
+                "messages": [],
+                "configured": False,
+                "available": False,
+                "message": TUTOR_CHAT_UNAVAILABLE,
             },
             view_key=("tutor_chat", question_id or "general"),
             replace=bool(params.get("in_place", False)),
         )
 
-    def send_tutor_message(runtime: WebRuntime, params: dict[str, Any]) -> None:
-        text = str(params.get("text") or "").strip()
-        if not text:
-            shell.toast("请输入你想提问的内容。")
-            return
-        conn = _load_conn(runtime) or {}
-        if not (conn.get("endpoint") or conn.get("base_url")):
-            shell.toast("尚未配置 AI 服务连接，请先在设置中配置端点与密钥。")
-            return
-        messages = list(shell.payload.get("messages") or ())
-        messages.append({"role": "user", "text": text})
-        messages.append({"role": "assistant", "text": "已记录提问；请在联网且配置有效 API 密钥后通过已保存连接发送。"})
-        open_tutor_chat(runtime, {"question_id": shell.payload.get("question_id", ""), "messages": messages, "in_place": True})
+    def send_tutor_message(_runtime: WebRuntime, _params: dict[str, Any]) -> None:
+        raise ValueError(TUTOR_CHAT_UNAVAILABLE)
 
     # --- AI Custom Materials Center ---
 
     def open_ai_center(runtime: WebRuntime, _params: dict[str, Any]) -> None:
         svc = _assistant_svc(runtime)
         wf = svc.material_workflow()
-        tasks = list(wf.list_tasks()) if hasattr(wf, "list_tasks") else []
+        tasks = wf.list()
         shell.navigate(
             runtime,
             "ai_center",
@@ -159,7 +151,7 @@ def register_ai_handlers(shell: WebShellController) -> None:
 
     def open_material_tasks(runtime: WebRuntime, _params: dict[str, Any]) -> None:
         wf = _assistant_svc(runtime).material_workflow()
-        tasks = list(wf.list_tasks()) if hasattr(wf, "list_tasks") else []
+        tasks = wf.list()
         shell.navigate(
             runtime,
             "material_tasks",
@@ -172,7 +164,7 @@ def register_ai_handlers(shell: WebShellController) -> None:
         from ..ai_materials import AIMaterialStore
 
         store = AIMaterialStore(runtime.store)
-        proposals = list(store.list_proposals()) if hasattr(store, "list_proposals") else []
+        proposals = store.list_proposals()
         shell.navigate(
             runtime,
             "ai_inbox",
@@ -185,7 +177,7 @@ def register_ai_handlers(shell: WebShellController) -> None:
         from ..material_share import MaterialShareStore
 
         store = MaterialShareStore(runtime.store)
-        items = list(store.list_shared()) if hasattr(store, "list_shared") else []
+        items = store.list()
         shell.navigate(
             runtime,
             "material_share_inbox",

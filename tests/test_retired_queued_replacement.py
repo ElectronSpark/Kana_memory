@@ -13,6 +13,7 @@ from kanamemory.material_review import item_fingerprint
 from support import course_support as _cs
 from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.learning_fixtures import learning_app  # noqa: F401
+from support.learning_store_fixtures import ready, stores  # noqa: F401
 
 NOW = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
 CID = "grammar:synthetic:retired_q"
@@ -139,6 +140,60 @@ def _word_probe_item(revision="1", *, reading_templates=None, meaning_templates=
 def _set_practice(monkeypatch, practice_data):
     monkeypatch.setattr(lq, "_PRACTICE", practice_data)
     content_caches.clear_all()
+
+
+def _queued_withdrawn_audio(learning):
+    # A heard-meaning replacement is derived only from a bare-word meaning task.
+    item = _word_probe_item(meaning_templates=[_choice("読む", "读", "写")])
+    item["abilities"].append("listening")
+    learning.store.set_setting(LEARNING_PREFS, {"enabled": ["vocab_audio_meaning"],
+                                              lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    learning.enroll(item, now=NOW)
+    when = ready(learning, WORD_CID, when=NOW)
+    question = _choice("听后选择。", "よむ", "のむ", audio_text="よむ", requires_audio=True)
+    question.update(id="old-audio-spelling", target_id=WORD_CID, kind="vocab_audio_word", variant=0,
+                    ability="listening", family="word", revision=item["revision"], guided=False)
+    assert lq.withdrawn_task(question)
+    learning.append_questions(question, now=when)
+    return question["id"], when
+
+
+@pytest.mark.parametrize("activity", [{"answer": "よ"}, {"hint_used": True}, {"answer_revealed": True}])
+def test_withdrawn_audio_with_draft_or_help_is_never_automatically_exchanged(stores, activity):
+    store, learning = stores
+    qid, when = _queued_withdrawn_audio(learning)
+    learning.save_draft(qid, {"presented": True, "audio_ok": True, **activity})
+    original = learning.get_question(qid)
+    before = tuple(store._db.iterdump())
+    assert qid not in learning.withdrawn_pending_ids()
+    replacement = learning_replacement.LearningReplacementStore(learning)
+    with pytest.raises(ValueError, match="原草稿和已看的提示"):
+        replacement.prepare_question(qid, withdrawn=True, retired=True, now=when)
+    assert learning.get_question(qid) == original
+    assert learning_replacement.question_receipt(store, qid) is None
+    assert tuple(store._db.iterdump()) == before
+
+
+def test_untouched_withdrawn_audio_keeps_receipt_and_refuses_a_stale_exchange(stores):
+    store, learning = stores
+    qid, when = _queued_withdrawn_audio(learning)
+    assert learning.withdrawn_pending_ids() == [qid]
+    replacement = learning_replacement.LearningReplacementStore(learning)
+    stale = replacement.prepare_question(qid, withdrawn=True, now=when)
+    # A presentation/play mark does not own the answer, but invalidates the earlier read receipt.
+    learning.save_draft(qid, {"presented": True, "audio_ok": True})
+    with pytest.raises(ValueError, match="记录已变化"):
+        replacement.commit(stale)
+    assert learning.withdrawn_pending_ids() == [qid]
+    prepared = replacement.prepare_question(qid, withdrawn=True, now=when)
+    receipt = replacement.commit(prepared)
+    assert json.loads(receipt["before"]["draft_json"]) == {"presented": True, "audio_ok": True}
+    original = learning.get_question(qid)
+    assert original["status"] == "superseded" and original["answer"] == "よむ"
+    successor = learning.get_question(receipt["question"]["id"])
+    assert successor["replacement_of"] == qid and successor["kind"] == "vocab_audio_meaning"
+    assert learning.get_unit(WORD_CID, "listening")["review_count"] == 0
+    validate_backup_rows(store._db)
 
 
 def test_retired_queued_question_matches_history_source_sha_across_fingerprints(monkeypatch):
@@ -273,6 +328,9 @@ def test_retired_queued_question_without_source_sha_matches_across_revision_bump
         },
     )
     assert lq.retired_queued_question(dup_active_item, stale_rev_snapshot) is False
+    same_rev_snapshot = {**stale_rev_snapshot, "revision": dup_active_item["revision"]}
+    assert lq.retired_queued_question(dup_active_item, same_rev_snapshot) is False
+    assert lq.retired_queued_question({**new_item, "personal_revision": "local-edit"}, stale_rev_snapshot) is False
 
 
 def test_retired_queued_question_without_source_sha_matches_history_when_removed_from_current(monkeypatch):

@@ -85,7 +85,7 @@ def build_reorder_controls(
     on_submit: Callable[[str], Any],
 ) -> list[Any]:
     widgets: list[Any] = [
-        u.label(model.composed_text, size=20, text_role="study" if model.has_used else "ui")
+        u.label(model.composed_text, size=20, text_role="study" if model.has_used or model.remaining is not None else "ui")
     ]
     for option in model.options:
         button = u.button(
@@ -96,10 +96,12 @@ def build_reorder_controls(
         )
         button.enabled = option.enabled
         widgets.append(button)
-    widgets.extend([
-        u.button("撤回末项", lambda w: on_delete_part(), compact=True),
-        u.button("提交", lambda w, text=model.submit_text: on_submit(text), primary=True),
-    ])
+    undo = u.button("撤回末项", lambda w: on_delete_part(), compact=True)
+    undo.enabled = model.has_used
+    caption = f"提交（还差 {model.remaining} 块）" if model.remaining else "提交"
+    submit = u.button(caption, lambda w: on_submit(model.submit_text) if not model.remaining else None, primary=True)
+    submit.enabled = not model.remaining
+    widgets.extend([undo, submit])
     return widgets
 
 

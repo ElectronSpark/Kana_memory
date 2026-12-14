@@ -108,6 +108,9 @@ class PracticeSetupService:
         return getattr(self._store, "practice_lane", "main")
 
     def set_practice_lane(self, lane: str) -> None:
+        if self.practice_lane() != lane:
+            from ..practice_round import interrupt_operations
+            interrupt_operations(self._store)
         self._store.practice_lane = lane
 
     def plan_summary(

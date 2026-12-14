@@ -1,7 +1,8 @@
 """Bounded, deterministic selection of the next unsaved course question.
 
 This is a teaching policy, not a mastery score or a second scheduler. It reads
-only the enabled candidate set and at most 24 completed observations. Existing
+the enabled candidate set, at most 24 completed observations and optional
+pass-local sets of previously exposed sentences. Existing
 questions, drafts and due dates are never inputs that this module can mutate.
 """
 from __future__ import annotations
@@ -15,6 +16,9 @@ import unicodedata
 HISTORY_LIMIT = 24
 SCAFFOLDS = ("recognition", "cued", "retrieval")
 _TEXT_MODES = {"text", "typing", "free_text"}
+# Reviewed partial-completion families whose early templates used retrieval
+# for every text response. Keep their signed metadata and interpret the cue.
+_PARTIAL_TEXT_FAMILIES = frozenset({"partial_segment_completion", "initial_mora_completion"})
 
 
 def practice_metadata(question):
@@ -38,15 +42,20 @@ def practice_metadata_view(question):
 def question_scaffold(question):
     """Describe evidence from the actual control, with conservative legacy fallbacks."""
     mode = question.get("input_mode", question.get("response", "choice"))
+    return _question_scaffold(mode, practice_metadata_view(question))
+
+
+def _question_scaffold(mode, meta):
     if not isinstance(mode, str):
         return "cued"
-    meta = practice_metadata_view(question)
     if mode == "choice":
         return "recognition"
     if mode in {"reorder", "multi_cloze"}:
         return "cued"
     if mode in _TEXT_MODES:
         if meta:
+            if meta["task_family"] in _PARTIAL_TEXT_FAMILIES:
+                return "cued"
             return meta["scaffold"]
         # Stored legacy text tasks already own the free-retrieval probe
         # contract. Only new explicit metadata may distinguish cued text;
@@ -97,8 +106,11 @@ def _heard_stimulus_kinds():
 
 def _descriptor(question):
     meta = practice_metadata_view(question)
+    mode = question.get("input_mode", question.get("response", "choice"))
+    scaffold = _question_scaffold(mode, meta)
     fingerprint = _fingerprint(question)
-    return {"fingerprint": fingerprint, "stage": SCAFFOLDS.index(question_scaffold(question)),
+    return {"fingerprint": fingerprint, "stage": SCAFFOLDS.index(scaffold),
+            "cued_text": scaffold == "cued" and isinstance(mode, str) and mode in _TEXT_MODES,
             "family": meta["task_family"] if meta else question.get("kind", ""),
             "context": meta["context_id"] if meta else "legacy:" + fingerprint}
 
@@ -220,6 +232,8 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
         templates = provider(item) if provider else item.get("question_templates")
     retired = questions.retired_practice_variants(item, templates)
     reviews = review_count(state)
+    from .answer_input import available, needs_text
+    non_typing = state.get("non_typing_only") is True
     for kind in enabled:
         variants = templates.get(kind, []) if isinstance(templates, dict) else None
         sound = dict(questions.sound_variants(item, kind, known)) if kind in questions.SOUND_KINDS else None
@@ -241,11 +255,14 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
                 raw = sound[variant] if sound else variants[variant]
                 if not isinstance(raw, dict):
                     continue
+            # Filter before the dependency tiers and retrieval preference. A typed
+            # variant must neither crowd out a choice nor be restored by a fallback.
+            if non_typing and needs_text(raw):
+                continue
             # The dependency entry is keyed by the raw template as stored.
             requires, stem_only = questions.template_facts(item, kind, raw)
             template = raw if variants is not None and not sound else None  # a raw template: its overlay row
             raw = dict(raw, kind=kind)
-            from .answer_input import available
             if not available(dict(raw, family=item.get("family"), domain=item.get("domain"),
                                   target_id=raw.get("target_id", item.get("id"))),
                              system_japanese=state.get("system_japanese_input") is True, template=template):
@@ -362,7 +379,9 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
                  "input_mode": raw.get("input_mode", "choice"),
                  "reviewed_practice": meta is not None, "fallback": not declared}
         if sentence_aware:
-            entry["sentence_source"] = raw  # read by select_practice_plan only when a sentence was met
+            entry["sentence_source"] = raw  # pass-local only, never returned in the selected plan
+        if callable(state.get("word_answers")) and declared:
+            entry["background_words"] = frozenset(cid for cid in requires if cid.startswith("word:"))
         early = gloss = ()
         if unmet and early_allowance:
             from .early_rules import early_rules
@@ -439,7 +458,7 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
 
 
 def practice_candidates(item, kinds, *, known_background_ids=(), system_japanese=False, availability=None,
-                        admit=None):
+                        admit=None, non_typing_only=False):
     """Public read-only descriptors shared by course, tutor and retention paths.
 
     admit: the optional caller rule of _candidate_questions (for example
@@ -454,7 +473,7 @@ def practice_candidates(item, kinds, *, known_background_ids=(), system_japanese
         return
     from .learning_questions import KIND_ABILITIES
     state = {"known_background_ids": known_background_ids,
-             "system_japanese_input": system_japanese}
+             "system_japanese_input": system_japanese, "non_typing_only": non_typing_only}
     for ability in dict.fromkeys(KIND_ABILITIES[k] for k in kinds if k in KIND_ABILITIES):
         yield from _candidate_questions(item, ability, kinds, state, **({} if admit is None else {"admit": admit}))
 
@@ -490,6 +509,215 @@ def _sentence_met(candidate, met):
     return any(met.get(unit, frozenset()) - {own} for unit in question_sentences(candidate["kind"], source))
 
 
+def _repeated_audio(candidates, observations):
+    """Changing the prompt or the distractors doesn't change what the learner hears.
+
+    Only rotate when another recording is available. A word with one reading
+    still gets its usual variation of choices, and old snapshots without audio
+    retain the fingerprint-based ordering.
+    """
+    from .question_sentences import spoken_units
+    if not observations or len(candidates) < 2:
+        return set()
+    previous = spoken_units(observations[-1]["question"].get("audio_text"))[0]
+    if not previous:
+        return set()
+    keys = [spoken_units(c.get("sentence_source", {}).get("audio_text"))[0] for c in candidates]
+    if not any(key and key != previous for key in keys):
+        return set()
+    return {i for i, key in enumerate(keys) if key == previous}
+
+
+def _task_peer(candidate, chosen):
+    """Vary a recording or prompt without switching tasks or adding support."""
+    return all(candidate.get(name) == chosen.get(name) for name in (
+        "kind", "stage", "input_mode", "family", "early_rules", "stem_gloss", "fallback", "top_up", "relaxed"))
+
+
+def _exposed_alternatives(pool, chosen, reader):
+    """Prefer a different whole sentence within the chosen short-listening task.
+
+    An empty history is not evidence of novelty. Keep the usual ordering when
+    nothing or everything matches, and never trade the task for a word drill.
+    """
+    if chosen["kind"] not in {"listening_comprehension", "grammar_audio_meaning"} or not callable(reader):
+        return set()
+    from .question_sentences import spoken_units
+    keys = {i: spoken_units(c.get("sentence_source", {}).get("audio_text"))[0]
+            for i, c in pool if _task_peer(c, chosen)}
+    if "" in keys.values() or len(set(keys.values())) < 2:
+        return set()
+    exposed = reader()
+    return {i for i, key in keys.items() if key in exposed}
+
+
+def marked_word_form(question):
+    """The same written and spoken surface, in the same direction, with an explicit target."""
+    from .question_presentation import has_public_prompt
+    from .question_sentences import spoken_units
+    if (not has_public_prompt(question) or question.get("requires_audio") or question.get("guided")
+            or not all(isinstance(question.get(k), str) and question[k].strip()
+                       for k in ("prompt", "task", "answer", "input_mode"))):
+        return None
+    kind, mode = question.get("kind"), question.get("input_mode")
+    if kind == "vocab_reading" and mode in _TEXT_MODES:
+        family, scaffold = "contextual_reading", "retrieval"
+    elif kind == "vocab_orthography" and mode == "choice":
+        family, scaffold = "contextual_orthography", "recognition"
+    else:
+        return None
+    meta = practice_metadata_view(question)
+    if (not meta or meta.get("reviewed") is not True or meta["task_family"] != family or meta["scaffold"] != scaffold
+            or len(meta["target_spans"]) != 1):
+        return None
+    word = meta["target_spans"][0]["quote"]
+    sentence, _ = spoken_units(question.get("prompt"))
+    if not sentence or sentence == spoken_units(word)[0] or question["answer"] in question["prompt"]:
+        return None
+    return (kind, mode, word, question["answer"], question.get("task")), sentence
+
+
+def _word_sentence_peers(pool, chosen, previous, read):
+    """Try another sentence only among equivalent marked tasks after an unassisted success."""
+    if (not callable(read) or previous.get("retracted") or previous.get("assisted") is not False
+            or type(previous.get("rating")) is not int or previous["rating"] not in (2, 3, 4)
+            or any(chosen.get(k) for k in ("relaxed", "fallback", "top_up", "stem_gloss", "early_rules"))):
+        return {}
+    current = marked_word_form(chosen.get("sentence_source") or {})
+    if not current:
+        return {}
+    prior = marked_word_form(previous["question"])
+    if not prior or current[0] != prior[0]:
+        return {}
+    peers = {}
+    for i, candidate in pool:
+        if _task_peer(candidate, chosen):
+            form = marked_word_form(candidate.get("sentence_source") or {})
+            if form and form[0] == current[0]:
+                peers[i] = form[1]
+    if len(set(peers.values())) < 2:
+        return {}
+    utterances, _ = read()
+    if current[1] not in utterances:
+        return {}
+    return {i: key in utterances or key == prior[1] for i, key in peers.items()}
+
+
+def _unmatched_contexts(item, candidates, indices, reader, templates):
+    """Withdraw only the extra context preference. The usual selection pool stays intact."""
+    if not indices or not callable(reader):
+        return indices
+    from .course_line.sentence_history import transfer_utterance
+    from .learning_questions import practice_templates, template_fingerprint
+    utterances, seen = reader()
+    # sentence_source is decorated with kind. Its hash cannot identify the stored template.
+    if seen and templates is None:
+        templates = practice_templates(item)
+    result = set()
+    for i in indices:
+        candidate = candidates[i]
+        raw = candidate["sentence_source"]
+        key = transfer_utterance(candidate["kind"], raw)
+        if not key or key in utterances:
+            continue
+        if seen:
+            forms = templates.get(candidate["kind"], ())
+            index = candidate["variant"]
+            if index < len(forms) and (item["id"], template_fingerprint(forms[index])) in seen:
+                continue
+        result.add(i)
+    return result
+
+
+def _meaning_form(question):
+    from .question_presentation import kana_meaning_cue
+    if not kana_meaning_cue(question):
+        return None
+    word = question["practice"]["target_spans"][0]["quote"]
+    return ("bare" if word == question["prompt"] else "context"), word
+
+
+def _last_meaning_form(observations):
+    """Other successful meaning choices can intervene. A break in the evidence stops the search."""
+    from .question_presentation import has_public_prompt
+    for row in reversed(observations):
+        question = row["question"]
+        choices = question.get("choices")
+        if (row.get("role") != "primary" or row.get("scheduled") is not True or row.get("retracted")
+                or row.get("assisted") is not False or row.get("correct") is not True
+                or row.get("outcome") != "correct" or type(row.get("rating")) is not int
+                or row["rating"] not in (2, 3, 4)
+                or question.get("guided") or question.get("kind") != "vocab_meaning"
+                or question.get("input_mode") != "choice" or not has_public_prompt(question)
+                or question.get("requires_audio") or not isinstance(question.get("prompt"), str)
+                or not question["prompt"].strip() or not isinstance(choices, (list, tuple)) or len(choices) < 2
+                or not all(isinstance(c, str) and c.strip() for c in choices)
+                or len({c.strip() for c in choices}) != len(choices)
+                or not isinstance(question.get("answer"), str) or question["answer"] not in choices):
+            return None
+        if row["family"] == "kana_form_meaning":
+            return question
+        if "practice" in question and not practice_metadata_view(question):
+            return None
+    return None
+
+
+def _alternate_meaning(pool, chosen, observations, item, templates):
+    """Only compare peers of a kana meaning task already selected for review."""
+    if (chosen["kind"] != "vocab_meaning" or chosen["family"] != "kana_form_meaning"
+            or chosen.get("relaxed") or chosen.get("early_rules") or chosen.get("stem_gloss")):
+        return set()
+    source = _last_meaning_form(observations)
+    form = _meaning_form(source) if source else None
+    if not form:
+        return set()
+    direction, word = form
+    current = None
+
+    def matches(candidate, expected):
+        nonlocal current
+        task = candidate.get("sentence_source", {})
+        target = _meaning_form(task)
+        if not target or target[0] != expected:
+            return False
+        if target[1] == word:
+            return True
+        # Pool members already passed the current lesson's eligibility checks.
+        # Also bind the earlier, possibly inflected, word to its active template.
+        if current is None:
+            from .learning_questions import matches_current_meaning
+            current = matches_current_meaning(item, source, templates)
+        return current and task.get("answer") == source["answer"]
+
+    if not matches(chosen, direction):
+        return set()
+    other = "context" if direction == "bare" else "bare"
+    return {i for i, c in pool if _task_peer(c, chosen) and matches(c, other)}
+
+
+def _background_costs(candidates, reader):
+    """Prefer fewer unsupported word meanings and readings, without changing eligibility.
+
+    No tie-break when no relevant evidence exists. An undeclared template,
+    early rule or gloss is not proof of a smaller vocabulary requirement.
+    """
+    if not callable(reader) or len(candidates) < 2:
+        return {}
+    declared = {i: c["background_words"] for i, c in enumerate(candidates)
+                if "background_words" in c and not (c.get("relaxed") or c.get("stem_gloss") or c.get("early_rules"))}
+    if len(set(declared.values())) < 2:
+        return {}
+    answers = reader()
+    if not any(answers.get(cid) for words in declared.values() for cid in words):
+        return {}
+    costs = {}
+    for i, words in declared.items():
+        meaning = sum("understanding" not in answers.get(cid, ()) for cid in words)
+        reading = sum("reading" not in answers.get(cid, ()) for cid in words)
+        costs[i] = (meaning + reading, reading)
+    return costs
+
+
 def select_practice_plan(item, ability, kinds, state, history, *, templates=None, shared=False, avoid=None):
     """Choose one enabled, background-safe task, or None when none is available.
 
@@ -508,7 +736,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     of the order then ranks a candidate showing a sentence another question already showed after one
     showing none (one sentence per lesson): after the criteria that decide which kind of task is due
     (support, stage and recent stimulus, the coverage slot, the last two contexts, the targeted error
-    family), before those that only spread repetition. The candidates are ordered, never filtered.
+    family and known background on first grammar exposure), before those that only spread repetition.
+    The candidates are ordered, never filtered.
     """
     state = state or {}
     candidates = list(_candidate_questions(item, ability, kinds, state, templates=templates, shared=shared))
@@ -516,14 +745,22 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         return None
     bank_size = len(candidates)
     observations = []
+    transfer_start = 0
     for row in list(history or ())[-HISTORY_LIMIT:]:
         if not isinstance(row, dict) or not isinstance(row.get("question"), dict):
+            transfer_start = len(observations)
             continue
         q = row["question"]
         if (q.get("target_id") != item["id"] or q.get("ability") != ability
                 or str(q.get("revision")) != str(item["revision"])):
+            transfer_start = len(observations)
             continue
-        observations.append({**row, **_descriptor(q)})
+        # An opened translation counts as support for future task selection.
+        # Keep the saved event, grade and review schedule unchanged.
+        observation = {**row, **_descriptor(q)}
+        if row.get("translation_opened") is True:
+            observation["assisted"] = True
+        observations.append(observation)
     assessed = [r for r in observations if r.get("role") == "primary" and r.get("scheduled") is True
                 and r.get("outcome") in {"correct", "incorrect", "revealed"}]
     latest = assessed[-1] if assessed else None
@@ -535,28 +772,80 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         successes += 1
     desired = max(0, latest["stage"] - 1) if support else min(2, successes)
 
-    # Two independent recognition/cued successes do not certify production.
-    # Reserve the next *available* retrieval task; unavailable/disabled modes
-    # never create a penalty, a phantom question, or a changed due date.
-    recent_successes = [r for r in assessed[-4:]
-                        if r["outcome"] == "correct" and r.get("correct") is True and not r.get("assisted")]
+    # A miss, reveal or assisted answer breaks the streak. Give reviewed
+    # cued typing its own step when the selected ability has it. Two clean
+    # successes keep the established free-recall check even without that step.
+    recent_successes = assessed[-min(successes, 4):] if successes else []
+    recalled = any(r["stage"] == 2 for r in recent_successes)
+    cued = [c for c in candidates if c["cued_text"]]
+    recovering = successes == 1 and len(assessed) > 1 and latest["stage"] < 2
+    passed_cue = any(r["cued_text"] for r in recent_successes) and not recovering
     retrieval = [c for c in candidates if c["stage"] == 2 and c["input_mode"] in _TEXT_MODES]
-    require_retrieval = bool(retrieval and not support
-                             and len(recent_successes) >= 2 and not any(r["stage"] == 2 for r in recent_successes))
+    require_retrieval = bool(retrieval and not recalled and
+                             (passed_cue or len(recent_successes) >= 2))
+    awaiting_cue = bool(cued and successes and not recalled and not passed_cue and not require_retrieval)
     if require_retrieval:
         candidates = retrieval
         desired = 2
+    elif awaiting_cue:
+        # After succeeding on the cue, prefer a different supported stimulus
+        # during recovery. If it is the only support, vary the stimulus at the
+        # next check rather than repeatedly using the same cue.
+        if recovering and latest["cued_text"]:
+            alternatives = [c for c in candidates if c["fingerprint"] != latest["fingerprint"]]
+            candidates = [c for c in alternatives if c["stage"] < 2] or alternatives or candidates
+        elif recovering and latest["stage"] == 1:
+            # Two adjacent recovery cycles can otherwise replay the sole typed
+            # cue, even when it was just passed before the next retrieval miss.
+            # Keep the level of support and the number of steps unchanged.
+            passed = set()
+            for row in reversed(assessed[-4:-2]):
+                if (row.get("correct") is not True or row["outcome"] != "correct"
+                        or row.get("assisted") is not False or row["stage"] == 2):
+                    break
+                if row["cued_text"]:
+                    passed.add(row["fingerprint"])
+            if (assessed[-2]["outcome"] == "incorrect" and assessed[-2]["stage"] == 2
+                    and assessed[-2].get("assisted") is False
+                    and all(c["fingerprint"] in passed for c in cued)):
+                seen = {row["fingerprint"] for row in assessed[-5:]}
+                candidates = [c for c in candidates if c["stage"] == 1 and c["reviewed_practice"]
+                              and c["fingerprint"] not in seen
+                              and not any(c.get(k) for k in ("early_rules", "stem_gloss", "relaxed", "top_up",
+                                                            "fallback"))] or cued
+            else:
+                candidates = cued
+        else:
+            candidates = cued
+        desired = 1
+    elif cued and (support or latest is None):
+        # Prefer recognition on the first encounter and after a difficult
+        # cued response. If recognition is off, the local cue remains usable.
+        candidates = [c for c in candidates if c["stage"] < 2]
+        desired = max(desired, min(c["stage"] for c in candidates))
+    support_first = (support or awaiting_cue or (cued and latest is None)
+                     or (recovering and any(c["stage"] == 1 for c in candidates)))
 
     families = Counter(r["family"] for r in observations)
     contexts = Counter(r["context"] for r in observations)
     fingerprints = Counter(r["fingerprint"] for r in observations)
     recent_fingerprints = {r["fingerprint"] for r in observations[-3:]}
+    repeated = _repeated_audio(candidates, observations) if ability == "listening" else set()
+    # A multi-blank or reorder cue is not a typed cue. When there is no
+    # typed step to reserve, vary equally supported practice across both
+    # recovery cycles before using the task-family tie breaker.
+    last_cue = None
+    if (recovering and not cued and latest["stage"] == 1 and len(assessed) >= 4
+            and assessed[-2]["stage"] == 2 and assessed[-2]["outcome"] == "incorrect"
+            and all(r["stage"] == 1 and r.get("correct") is True and r.get("assisted") is False
+                    for r in assessed[-4:-2])):
+        last_cue = assessed[-4]["fingerprint"]
     recent_contexts = {r["context"] for r in observations[-2:]}
     # Once per four completions prefer an underused task family. Error followup
     # is bounded to its own slot and a changed example, not endless redrilling.
     count = state.get("attempt_count", len(observations))
     count = count if type(count) is int and count >= 0 else len(observations)
-    coverage = count % 4 == 3 and not support and not require_retrieval
+    coverage = count % 4 == 3 and not support_first and not require_retrieval
     targeted = count % 4 == 1
     errors = {r["family"] for r in assessed[-4:] if r["outcome"] == "incorrect" and not r.get("assisted")}
 
@@ -585,20 +874,69 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     met = met_reader() if callable(met_reader) and len(candidates) > 1 else None
     sentence_met = ({index for index, candidate in enumerate(candidates) if _sentence_met(candidate, met)}
                     if met else set())
+    # On the first grammar task of this ability, a familiar sentence or
+    # supported rearrangement can avoid an extra word or rule. Never push the
+    # learner into typing for that reason. Rechecks keep their usual priorities.
+    first_grammar = (item.get("family") == "grammar" and not count and not observations
+                     and not review_count(state))
+    def direct_tap(candidate):
+        return (candidate["input_mode"] in {"choice", "reorder", "multi_cloze"}
+                and not any(candidate.get(flag) for flag in ("stem_gloss", "early_rules", "fallback", "relaxed")))
+    prefer_direct = (first_grammar and any(c.get("stem_gloss") or c.get("early_rules") for c in candidates)
+                     and any(direct_tap(candidate) for candidate in candidates))
+    background = _background_costs(candidates, state.get("word_answers")) if first_grammar else {}
+    unknown_cost = max(background.values(), default=(0, 0))
+    # A repeated, confirmed form error may pick a third familiar word.
+    # Respect the existing support level, availability and repetition guards.
+    transfer = set()
+    if (support or require_retrieval) and ability == "application" and state.get("transfer_attempts"):
+        from .grammar_transfer import preferred
+        transfer = preferred(item, candidates, observations[transfer_start:], templates, _known_set(item, state),
+                             state.get("transfer_answers"), state["transfer_attempts"], heard=state.get("transfer_heard"),
+                             exposures=state.get("transfer_exposures"))
+    verify_in_context = bool(cued and (require_retrieval or (recalled and latest["stage"] == 2 and not coverage)))
+    transfer_contexts = set()
+    if verify_in_context:
+        from .question_sentences import question_sentences
+        transfer_contexts = {
+            index for index, c in enumerate(candidates)
+            if c["stage"] == 2 and c["context"] not in contexts and index not in sentence_met
+            and c["family"] != "expression_recall" and question_sentences(None, c.get("sentence_source") or {})
+        }
+        transfer_contexts = _unmatched_contexts(item, candidates, transfer_contexts, state.get("transfer_exposures"),
+                                                templates if shared else None)
 
-    def key(candidate, index):
+    segment = None
+    if (support and ability == "use" and latest["stage"] == 2 and latest is observations[-1]
+            and callable(state.get("segment_attempt"))
+            and any(c["family"] == "partial_segment_completion" for c in candidates)):
+        from .segment_recall import preferred_segment
+        segment = preferred_segment(item, latest, candidates, state["segment_attempt"], templates)
+
+    exposed = set()
+    other_form = set()
+
+    def key(candidate, index, *, compare_words=True, compare_segment=True, compare_context=True):
         stage_gap = abs(candidate["stage"] - desired)
-        recent = candidate["fingerprint"] in recent_fingerprints
+        recent = candidate["fingerprint"] in recent_fingerprints or index in repeated
         family_count = min(4, families[candidate["family"]])
-        # A just-failed unfamiliar task first stays at or below the desired support
-        # level, preferring fresh stimuli before repeating a single recent cued task.
+        # After a miss, keep a suitable level of support during recovery, preferring
+        # fresh stimuli before repeating a recent cued task.
         # Otherwise prefer a fresh task before repeating the same stimulus.
         needs_higher = candidate["stage"] > desired
-        first = (needs_higher, recent, stage_gap) if support else (False, recent, 0 if coverage else stage_gap)
-        return (*first, family_count if coverage else 0,
+        first = (needs_higher, recent, stage_gap) if support_first else (False, recent, 0 if coverage else stage_gap)
+        return (bool(compare_context and transfer_contexts and index not in transfer_contexts),
+                prefer_direct and not direct_tap(candidate), *first, index in repeated,
+                compare_segment and segment is not None and
+                (candidate["kind"], candidate["variant"]) != ("vocab_usage", segment),
+                family_count if coverage else 0,
                 candidate["context"] in recent_contexts,
+                candidate["fingerprint"] == last_cue,
+                bool(compare_words and transfer and index not in transfer),
                 -int(targeted and candidate["family"] in errors),
-                index in sentence_met,
+                background.get(index, unknown_cost),
+                index in sentence_met, index in exposed,
+                bool(other_form and index not in other_form),
                 family_count, min(4, contexts[candidate["context"]]),
                 min(4, fingerprints[candidate["fingerprint"]]),
                 # All else equal, a task without a not yet taught rule (design 11, D8) or a glossed
@@ -606,9 +944,59 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 bool(candidate.get("early_rules") or candidate.get("stem_gloss")),
                 stage_gap, rotating_rank[index])
 
-    pool = _filter_avoid(candidates, avoid)
-    chosen = min(pool or enumerate(candidates), key=lambda pair: key(pair[1], pair[0]))[1]
-    return {name: chosen[name] for name in ("kind", "variant", "input_mode")}
+    pool = _filter_avoid(candidates, avoid) or list(enumerate(candidates))
+    index, chosen = min(pool, key=lambda pair: key(pair[1], pair[0]))
+    kana_recovery = None
+    if (require_retrieval and ability == "use" and successes == 2 and not transfer_contexts
+            and chosen["family"] != "kana_reading_recall" and state.get("word_recovery_attempts")):
+        from .segment_recall import preferred_kana_recovery
+        kana_recovery = preferred_kana_recovery(
+            item, observations[transfer_start:], pool, state["word_recovery_attempts"], templates if shared else None)
+        if kana_recovery is not None:
+            index, chosen = kana_recovery, candidates[kana_recovery]
+    exposed = _exposed_alternatives(pool, chosen, state.get("exposed_audio"))
+    changed_word_sentence = False
+    if index in exposed:
+        peers = (pair for pair in pool if _task_peer(pair[1], chosen))
+        index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+    elif (chosen["kind"] in ("vocab_reading", "vocab_orthography") and successes
+            and latest is observations[-1] and transfer_start < len(observations)):
+        word_peers = _word_sentence_peers(pool, chosen, latest, state.get("word_sentence_exposures"))
+        if word_peers and not all(word_peers.values()):
+            exposed = {i for i, was_seen in word_peers.items() if was_seen}
+            peers = (pair for pair in pool if pair[0] in word_peers)
+            index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+            changed_word_sentence = index not in exposed
+    if (state.get("alternate_meaning") is True and ability == "understanding" and item.get("family") == "word"
+            and successes and latest is observations[-1] and transfer_start < len(observations)):
+        other_form = _alternate_meaning(pool, chosen, observations[transfer_start:], item, templates if shared else None)
+        if other_form:
+            peers = (pair for pair in pool if pair[0] == index or pair[0] in other_form)
+            index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+    plan = {name: chosen[name] for name in ("kind", "variant", "input_mode")}
+    if state.get("explain_selection") is True:
+        def changed_without(**criteria):
+            return min(pool, key=lambda pair: key(pair[1], pair[0], **criteria))[0] != index
+
+        if index == kana_recovery:
+            plan["selection_reason"] = "kana_recovery"
+        elif changed_word_sentence:
+            plan["selection_reason"] = "word_sentence_change"
+        elif index in other_form:
+            plan["selection_reason"] = "meaning_in_context" if _meaning_form(
+                chosen["sentence_source"])[0] == "context" else "meaning_alone"
+        elif index in transfer and changed_without(compare_words=False):
+            plan["selection_reason"] = "grammar_transfer"
+        elif (segment is not None and (chosen["kind"], chosen["variant"]) == ("vocab_usage", segment)
+              and changed_without(compare_segment=False)):
+            plan["selection_reason"] = "segment_followup"
+        elif index in transfer_contexts and changed_without(compare_context=False):
+            plan["selection_reason"] = "context_retrieval"
+        elif awaiting_cue and chosen["cued_text"]:
+            plan["selection_reason"] = "cued_step"
+        elif require_retrieval and passed_cue and chosen["stage"] == 2:
+            plan["selection_reason"] = "after_cue"
+    return plan
 
 
 def _filter_avoid(candidates, avoid):
@@ -712,6 +1100,9 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
     validate_draft(q, draft)
     if not isinstance(draft, dict) or not isinstance(draft.get("answer", ""), str):
         raise ValueError("Invalid practice guide draft")
+    if "kana_script" in draft and (mode not in ("text", "typing", "free_text")
+                                   or draft["kana_script"] not in ("hiragana", "katakana")):
+        raise ValueError("Invalid practice guide kana script")
     if "demonstration_open" in draft and type(draft["demonstration_open"]) is not bool:
         raise ValueError("Invalid practice guide demonstration state")
     if len(draft.get("answer", "")) > 10000:
@@ -747,7 +1138,7 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
                 raise ValueError("Practice guide result disagrees with its answer")
 
 
-def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_japanese=False):
+def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_japanese=False, non_typing_only=False):
     """Two reviewed examples for one introduction, not two scheduled reviews."""
     from .learning_questions import KIND_ABILITIES, LISTENING_KINDS, build_learning_question
     choices = []
@@ -756,6 +1147,7 @@ def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_jap
                    and KIND_ABILITIES.get(kind) == ability and kind not in LISTENING_KINDS]
         for candidate in _candidate_questions(item, ability, allowed,
                                                {"known_background_ids": known_background_ids,
+                                                "non_typing_only": non_typing_only,
                                                 "system_japanese_input": system_japanese is True}):
             # Guided exposure never shows unmet material (relaxed is for
             # formal selection only; design 11 section 5, D4) and keeps its

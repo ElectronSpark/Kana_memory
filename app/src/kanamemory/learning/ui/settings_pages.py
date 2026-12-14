@@ -62,6 +62,10 @@ def build_learning_settings_page(
     on_kana_setup: Callable[[Any], Any],
     on_orientation: Callable[[Any], Any],
     on_change_learning_steps: Callable[[Any], Any] | None = None,
+    on_toggle_operation_groups: Callable[[bool], Any] | None = None,
+    on_change_word_intake: Callable[[str], Any] | None = None,
+    on_toggle_grammar_first: Callable[[bool], Any] | None = None,
+    on_toggle_non_typing: Callable[[bool], Any] | None = None,
 ) -> LearningSettingsHandles:
     group_switches: dict[str, Any] = {}
     controls: list[Any] = []
@@ -72,6 +76,14 @@ def build_learning_settings_page(
         if group.member_summary:
             controls.append(u.label(group.member_summary, size=13, color=u.MUTED))
 
+    input_controls = ()
+    if on_toggle_non_typing is not None:
+        input_controls = (
+            u.switch("课程练习免键入（试用）", value=model.non_typing_only,
+                     on_change=lambda w: on_toggle_non_typing(w.value)),
+            u.label("主线课程保留点选和重排。需要键入的待答题和草稿会暂存，关闭后可以继续。"
+                    "不影响假名专项。", size=12, color=u.MUTED),
+        )
     system_input = u.switch(
         "使用系统日文键盘（可选）",
         value=model.system_japanese,
@@ -104,10 +116,53 @@ def build_learning_settings_page(
                 color=u.MUTED,
             ),
         ]
+    operation_groups = ()
+    if on_toggle_operation_groups is not None:
+        operation_groups = (
+            u.switch("相同操作连续练习（试用）", value=model.group_course_operations,
+                     on_change=lambda w: on_toggle_operation_groups(w.value)),
+            u.label("主线有多道相近的普通到期复习时，会尽量用相同操作练不同内容。", size=12, color=u.MUTED),
+        )
+        if model.operation_comparison:
+            details = u.col()
+
+            def toggle_comparison(widget):
+                if details.children:
+                    details.clear()
+                    widget.text = "本轮操作切换"
+                else:
+                    details.add(*(u.label(line, size=14) for line in model.operation_comparison),
+                                u.label("只看本轮连续完成的普通到期复习。从选择改为打字，算切换一次。"
+                                        "续答不计，中断前后分开算，换轮后清空。题目难度可能不同。", size=12, color=u.MUTED))
+                    widget.text = "收起本轮统计"
+
+            operation_groups += (u.button("本轮操作切换", toggle_comparison, compact=True), details)
+    recommendation_controls = ()
+    if on_toggle_grammar_first is not None:
+        recommendation_controls = (
+            u.switch("新学优先推荐语法（试用）", value=model.grammar_first,
+                     on_change=lambda w: on_toggle_grammar_first(w.value is True)),
+            u.label("优先推荐现在能练的语法。关闭后按原路线推荐，已选课程和复习比例保持不变。",
+                    size=12, color=u.MUTED),
+        )
+    intake_controls = ()
+    if model.word_intake_picker is not None and on_change_word_intake is not None:
+        picker = model.word_intake_picker
+        intake_controls = (
+            u.label(picker.heading, bold=True),
+            u.selection(items=list(picker.items), value=picker.selected,
+                        on_change=lambda w: on_change_word_intake(w.value)),
+            u.label("在继续学习里分次引入新词，到期复习多时少开新词。只想复习可选「加练已学内容」。",
+                    size=12, color=u.MUTED),
+        )
     children = (
         heading_builder("学习题型"),
+        *input_controls,
         *controls,
         system_input,
+        *operation_groups,
+        *recommendation_controls,
+        *intake_controls,
         u.label(model.word_picker.heading, bold=True),
         word_picker,
         u.label(model.grammar_picker.heading, bold=True),

@@ -42,6 +42,23 @@ def test_export_source_identity_detects_changed_files(tmp_path):
     assert source_identity(tmp_path)['changed_files'] == ['source.py']
 
 
+def test_checkout_prefers_git_over_the_historical_clean_export(tmp_path, monkeypatch):
+    (tmp_path / '.git').touch()
+    (tmp_path / 'clean-source-manifest.json').write_text('{}', 'utf8')
+
+    def git(command, **kwargs):
+        if '--show-toplevel' in command:
+            return str(tmp_path).encode()
+        if 'diff' in command:
+            return b'local change'
+        return b'abc123'
+
+    monkeypatch.setattr('tools.run_evidence.subprocess.check_output', git)
+    identity = source_identity(tmp_path)
+    assert identity['kind'] == 'git' and identity['source_commit'] == 'abc123'
+    assert identity['tracked_dirty'] is True
+
+
 def test_manifest_retries_transient_windows_replace_lock_without_losing_commands(tmp_path, monkeypatch):
     original = Path.replace
     count = [0]

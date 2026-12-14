@@ -32,7 +32,10 @@ ROW_FIELDS = ("strict", "accepted", "known_wrong", "fold")
 SCRIPT_FOLD_KINDS = frozenset({"grammar_cloze", "grammar_transform", "targeted_correction",
                                "controlled_sentence_production"})
 RECALL_KIND = "vocab_recall"
-MAX_ANSWERS = 30   # the bound of a template's accepted_answers / known_wrong lists
+MAX_ANSWERS = 30
+# Explicit wrong-form notes can cover several independent errors across the
+# same accepted spellings. This only applies to the overlay, never snapshots.
+MAX_KNOWN_WRONG = 64
 MAX_TEXT = 400
 MAX_FEEDBACK = 2000
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -64,7 +67,7 @@ def validate_row(row):
             raise OverlayError("Invalid answer overlay accepted answers")
     if "known_wrong" in row:
         values = row["known_wrong"]
-        if not isinstance(values, list) or not 0 < len(values) <= MAX_ANSWERS:
+        if not isinstance(values, list) or not 0 < len(values) <= MAX_KNOWN_WRONG:
             raise OverlayError("Invalid answer overlay known-wrong answers")
         for entry in values:
             if (not isinstance(entry, Mapping) or set(entry) != {"answer", "feedback"}

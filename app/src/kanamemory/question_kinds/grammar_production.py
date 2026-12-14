@@ -138,12 +138,14 @@ def correction_task_cue(task: str) -> str | None:
 
 PRESENTATIONS = {
     REORDER_KIND: KindPresentation(plain_tasks=(
-        ("排成一句话。", ORDER), ("依次点击词块，拼出句子。", ORDER), ("按词块排列成完整句子", ORDER)),
+        ("排成一句话。", ORDER), ("按自然语序排成一句话。", ORDER),
+        ("依次点击词块，拼出句子。", ORDER), ("按词块排列成完整句子", ORDER)),
         prompt_is_instruction=True),
     CORRECTION_KIND: KindPresentation(
         plain_tasks=(
             ("只修正标出部分，写完整句子。", CORRECTION_CUE),
             ("只修正标出部分，写出完整句子。", CORRECTION_CUE),
+            ("找出句中标出部分的错误并改正，输入改正后的完整日语句子。", CORRECTION_CUE),
             ("只修正本课接续或助词的错误，写出完整正确表达。", CORRECTION_CUE),
         ),
         task_cue=correction_task_cue,

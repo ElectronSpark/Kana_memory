@@ -128,6 +128,8 @@ def build_ai_form_page(
     on_select_scope: Callable[[Any], Any],
     on_generate: Callable[[Any], Any],
     on_cancel: Callable[[Any], Any],
+    on_read: Callable[[Any], Any] | None = None,
+    on_clips: Callable[[Any], Any] | None = None,
 ) -> AIFormWidgets:
     fields: dict[str, Any] = {}
     children: list[Any] = []
@@ -153,6 +155,10 @@ def build_ai_form_page(
             [
                 source,
                 u.button("导入文本文件", on_import_file, compact=True),
+                *([u.row(u.button("本地逐句读", on_read, flex=1, compact=True),
+                         u.button("摘录复习", on_clips, flex=1, compact=True)) if on_clips
+                   else u.button("本地逐句读", on_read, compact=True),
+                   u.label("阅读和查词不发送给 AI。", size=12, color=u.MUTED)] if on_read else []),
                 u.button("选择发送范围", on_select_scope, compact=True),
                 source_scope_label,
                 u.label("分句后建议相关学习项；已有内容会优先关联。", size=12, color=u.MUTED),

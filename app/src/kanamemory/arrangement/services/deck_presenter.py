@@ -80,7 +80,10 @@ class DeckPresenter:
                                **({} if scored else {"next_caption": ASK_AGAIN}))
 
     @staticmethod
-    def end(served: int, correct: int) -> DeckEndModel:
+    def end(served: int, correct: int, *, skipped_audio: int = 0) -> DeckEndModel:
+        if skipped_audio:
+            return DeckEndModel(header=PRACTICE_HEADER, title=DECK_DONE_TITLE,
+                                summary=f"练习 {served - skipped_audio} 题 · 答对 {correct} 题 · 跳过听力 {skipped_audio} 题")
         return DeckEndModel(header=PRACTICE_HEADER, title=DECK_DONE_TITLE,
                             summary=f"练习 {served} 题 · 答对 {correct} 题" if served else "没有需要练习的题。")
 

@@ -75,7 +75,7 @@ import re
 
 from .content_caches import content_cache, register as register_content_cache
 from .content_pack import QUESTION_READINGS, load_namespace
-from .question_kinds import (REGISTRY, grammar_cloze, grammar_production, vocab_choice, vocab_context,
+from .question_kinds import (REGISTRY, grammar_audio_meaning, grammar_cloze, grammar_production, vocab_choice, vocab_context,
                              vocab_text)
 from . import word_sound_questions as sound
 
@@ -219,6 +219,7 @@ def reading_sensitive(question):
     kind, ability = question.get("kind"), question.get("ability")
     mode = question.get("input_mode", question.get("response", "choice"))
     return bool(isinstance(kind, str) and kind in READING_SENSITIVE_KINDS
+                or grammar_audio_meaning.tests_expression_reading(question)
                 or any(question.get(flag) for flag in _SENSITIVE_FLAGS)
                 or isinstance(ability, str) and ability in _SOUND_ABILITIES
                 or question.get("domain") == "pronunciation"
@@ -369,11 +370,27 @@ def _active():
 def transfer_spans(raw_text, spans, shown_text):
     """Spans of raw_text re-anchored on the text a page shows.
 
-    Identical text keeps them. Otherwise each surface is searched in order from a moving
-    cursor; a surface the shown text lacks is dropped.
+    Short word-bank choices keep the source positions of their visible fragment.
+    An ambiguous crop keeps only spans common to every occurrence, including the
+    lesson reference used to decide whether it is safe to show the reading.
+    Rewritten prompts still match the original surfaces in order.
     """
     if raw_text == shown_text:
         return [tuple(span) for span in spans]
+    if not shown_text:
+        return []
+    offset = raw_text.find(shown_text)
+    if offset >= 0:
+        spans = tuple(spans)
+        visible = None
+        while offset >= 0:
+            fragment = [(start - offset, end - offset, *rest) for start, end, *rest in spans
+                        if offset <= start and end <= offset + len(shown_text)]
+            visible = fragment if visible is None else [span for span in visible if span in fragment]
+            if not visible:
+                return []
+            offset = raw_text.find(shown_text, offset + 1)
+        return visible
     result, cursor = [], 0
     for start, end, *rest in spans:
         surface = raw_text[start:end]

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..next_step.display import DONE_PAGE, HOME, NEW_ROUND, WAIT_PAGE
-from .model import CourseAction, CourseActionKind
+from .model import PAUSED_ALL_KINDS, CourseAction, CourseActionKind
 
 # 所属内容库已停用
 LIBRARY_OFF_TITLE = "所属内容库已停用"
@@ -32,6 +32,10 @@ KINDS_TITLE = "题型已关闭"
 KIND_SETTINGS = "题型设置"
 PAUSED_NO_HEAD_TEXT = "未完成题目已保留，重新开启对应题型后可继续。"
 PAUSED_DISABLED_TEXT = "未完成题目与复习时间已保留，开启对应题型后可继续。"
+PAUSED_NON_TYPING_TEXT = ("已开启课程练习免键入。当前没有可直接练的题，可以先看讲解，"
+                         "或在题型设置中调整选项。待答题和草稿已保留。")
+PAUSED_ALL_KINDS_TEXT = "在题型设置中开启想练的题型，也可以先看讲解。"
+PAUSED_NO_QUESTIONS_TEXT = "待学课程在当前设置和已学内容下没有可用题目。可以先阅读讲解，或选一门别的课。"
 # 课程学习 (the round is done)
 DONE_TITLE = "课程学习"
 DONE_TEXT = "本次学习已保存。"
@@ -119,6 +123,7 @@ class WaitModel:
     settings: CourseButton | None
     home: CourseButton
     short: bool = False
+    open_word: CourseButton | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,24 @@ def paused_model(text: str, *, voice: bool) -> PausedModel:
                        home=_button(HOME, CourseActionKind.HOME))
 
 
+def practice_unavailable_model(reason: str, text: str, reference: tuple[str, str] | None = None) -> PausedModel:
+    """Give an honest recovery path when independent practice is unavailable."""
+    settings = _button(KIND_SETTINGS, CourseActionKind.LEARNING_SETTINGS)
+    browse = _button("浏览课程", CourseActionKind.BROWSE_COURSES)
+    reading = ()
+    if reference is not None:
+        content_id, title = reference
+        reading = (CourseButton(f"阅读「{title}」的讲解",
+                                CourseAction(CourseActionKind.READ_COURSE_REFERENCE, content_id)),)
+    if reason == PAUSED_ALL_KINDS:
+        title = "题型全部关闭"
+        buttons = (settings, *reading, browse)
+    else:
+        title = "暂时没有可用练习"
+        buttons = (*reading, browse, settings)
+    return PausedModel(WAIT_PAGE, title, text, None, buttons, _button(HOME, CourseActionKind.HOME))
+
+
 def done_model(review_line: str | None = None) -> DoneModel:
     """The model of 课程学习 after the round is done."""
     return DoneModel(page=DONE_PAGE, title=DONE_TITLE, text=DONE_TEXT,
@@ -179,8 +202,18 @@ def done_model(review_line: str | None = None) -> DoneModel:
                      home=_button(HOME, CourseActionKind.HOME), review_line=review_line)
 
 
-def wait_model(when: str | None, *, short: bool = False) -> WaitModel:
+def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False,
+               difficult_count: int = 0) -> WaitModel:
     """The model of 稍后继续 (or 马上开始 when ``short``); ``when`` is the due label (None: no due time)."""
+    if adaptive_intake:
+        return WaitModel(
+            page=WAIT_PAGE, title="已有内容快可以练了", when=when or WAIT_NO_DUE,
+            note=(f"有 {difficult_count} 个新词最近评为「再学一次」或「有些困难」。"
+                  if difficult_count else "新词穿插会优先复习已学内容。")
+                 + "留在这里，到点自动继续。也可以先学一个新词。",
+            check=_button(CHECK, CourseActionKind.CHECK_WAIT), settings=None,
+            home=_button(HOME, CourseActionKind.HOME), open_word=_button("先学一个新词", CourseActionKind.OPEN_ONE_WORD),
+        )
     if short:
         return WaitModel(page=WAIT_PAGE, title=SHORT_WAIT_TITLE,
                          when=WAIT_NO_DUE if when is None else when, note=SHORT_WAIT_TEXT,

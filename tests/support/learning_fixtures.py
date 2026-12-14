@@ -224,6 +224,24 @@ def earlier_release_lesson(learning, content_id, *, now=None):
                                      expected_introduction_id=item["introduction_id"], now=now)
 
 
+def use_synthetic_batch_examples(app, monkeypatch):
+    """Only the synthetic batch is relevant to these UI tests. Keep real example
+    resolution, validation and rendering, including other words in the batch.
+    Never install this on the shared learning_app or on catalogue tests.
+    """
+    available = app.example_targets_available
+
+    def targets(**kwargs):
+        rows = [row for row in available(**kwargs)
+                if row["id"].startswith(("word:synthetic:", "grammar:synthetic:"))]
+        enrolled = {row["id"] for row in app.learning_store.list_items()}
+        assert enrolled and enrolled <= {row["id"] for row in rows}, (
+            "This test needs the full example catalogue or has no enrolled batch")
+        return rows
+
+    monkeypatch.setattr(app, "example_targets_available", targets)
+
+
 def earlier_release_batches(app):
     """Let this app open intro batches the way releases before probe first (2026-11-21) did.
 

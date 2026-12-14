@@ -7,7 +7,12 @@ safety when displaying or submitting a frozen entry.
 from copy import deepcopy
 from dataclasses import dataclass, field
 from hashlib import sha256
+from typing import TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .adaptive_word_intake import IntakeHistory
+    from .course_operation_group import CourseOperationGroup, OperationSample
 
 
 @dataclass
@@ -26,6 +31,9 @@ class AppRunPlan:
     # The moment of this round's last 继续学习 dispatch (memory only): a dispatch after a sitting
     # break re-arranges the round first (design 12 B11).
     last_dispatch_at: object = None
+    course_operations: "CourseOperationGroup | None" = None
+    word_intake: "IntakeHistory | None" = None
+    operation_sample: "OperationSample | None" = None
 
 
 def enable(store):
@@ -107,6 +115,53 @@ def active(store):
 def round_id(store):
     """The active round's identity (its run_id), or None; in-memory notes about one round key on it."""
     return store._practice_run_plan.run_id if active(store) else None
+
+
+def operation_group(store, *, create=False):
+    """The native trial's live state, kept separate from the frozen queue and worker snapshots."""
+    if _lane(store) != "main" or not active(store):
+        return None
+    plan = store._practice_run_plan
+    if plan.course_operations is None and create:
+        from .course_operation_group import CourseOperationGroup
+        plan.course_operations = CourseOperationGroup()
+    return plan.course_operations
+
+
+def operation_sample(store, *, create=False):
+    """Temporary comparison, independent of the actual scheduler and worker order."""
+    if _lane(store) != "main" or not getattr(store, "_practice_run_enabled", False):
+        return None
+    plan = _plan(store)
+    if plan is None or (create and plan.finished):
+        return None
+    if create and plan.operation_sample is None:
+        from .course_operation_group import OperationSample
+        plan.operation_sample = OperationSample()
+    return plan.operation_sample
+
+
+def interrupt_operations(store, *, keep_pending=False):
+    sample = operation_sample(store)
+    if sample is not None:
+        sample.interrupt()
+    group = operation_group(store)
+    if group is not None:
+        group.interrupt(keep_pending=keep_pending)
+    intake = word_intake_history(store)
+    if intake is not None:
+        intake.interrupt()
+
+
+def word_intake_history(store, *, create=False):
+    """Native intake hint for the active sitting. Durable progress lives in the learner store."""
+    if _lane(store) != "main" or not active(store):
+        return None
+    plan = store._practice_run_plan
+    if plan.word_intake is None and create:
+        from .adaptive_word_intake import IntakeHistory
+        plan.word_intake = IntakeHistory()
+    return plan.word_intake
 
 
 def frozen_course_ids(store):

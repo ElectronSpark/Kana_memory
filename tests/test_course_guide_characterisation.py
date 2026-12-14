@@ -130,6 +130,47 @@ def record_writes(app, monkeypatch, log=None, fail=None):
 
 # --- the introduction page's buttons ------------------------------------------------------------------------
 
+def test_old_intro_controls_cannot_start_another_lesson_or_replay_after_a_redraw(app, monkeypatch):
+    first, second = word_lesson(), word_lesson("word:synthetic-guide:other")
+    for lesson in (first, second):
+        enrol(app, lesson)
+    show(app, first["id"])
+    start = course_line.control(app, "开始练习")
+    later = course_line.control(app, "稍后再学")
+    show(app, first["id"])
+    replaced = course_line.control(app, "开始练习")
+    log = course_line.record_entries(app, monkeypatch, real=False, names=("continue_added_learning", "leave_learning"))
+    start.on_press(start)
+    assert saved(app, first["id"])["stage"] == "intro"
+    show(app, second["id"])
+    for old in (start, later, replaced):
+        old.on_press(old)
+    assert not log and saved(app, second["id"])["stage"] == "intro"
+    current = course_line.press(app, "开始练习")
+    current.on_press(current)
+    assert len(log) == 1 and saved(app, second["id"])["stage"] == "bridge"
+    assert not app.learning_store.history()
+
+
+def test_intro_busy_keeps_explanation_and_allows_one_retry(app, monkeypatch):
+    import sqlite3
+
+    lesson = word_lesson()
+    enrol(app, lesson)
+    show(app, lesson["id"])
+    alerts = []
+    monkeypatch.setattr(app, "alert", alerts.append)
+    log = course_line.record_entries(app, monkeypatch, real=False, names=("continue_added_learning",))
+    with monkeypatch.context() as busy:
+        def locked(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+        busy.setattr(app.learning_store, "advance_instruction", locked)
+        start = course_line.press(app, "开始练习")
+    assert "数据库正忙" in alerts[-1] and not log and saved(app, lesson["id"])["stage"] == "intro"
+    start.on_press(start)
+    assert len(log) == 1 and saved(app, lesson["id"])["stage"] == "bridge"
+
+
 def test_start_practice_bridges_plain_lesson_directly_without_guide(app, monkeypatch):
     """开始练习 (plain lesson, primary): writes bridge (skip_guide=True) and hands back without learning_guide."""
     course_line.record_controls(monkeypatch)
@@ -143,7 +184,8 @@ def test_start_practice_bridges_plain_lesson_directly_without_guide(app, monkeyp
     course_line.press(app, "开始练习")
     assert course_line.calls(log, "advance_instruction", "continue_added_learning") == [
         ("advance_instruction", (lesson["id"], "bridge"),
-         {"fair_new": False, "instruction_scope": None, "skip_guide": True}),
+         {"fair_new": False, "instruction_scope": None, "skip_guide": True,
+          "expected_introduction_id": saved(app, lesson["id"])["introduction_id"]}),
         ("continue_added_learning", (), {})]
     assert saved(app, lesson["id"])["stage"] == "bridge"
     assert app.page != "learning_guide"

@@ -290,6 +290,63 @@ def test_kanji_profiles_search_filter_and_metadata(fake_kanji_namespace):
     assert [p["character"] for p in hist_hits] == ["駅", "安"] or {p["character"] for p in hist_hits} == {"駅", "安"}
 
 
+def test_kanji_search_folds_notes_reuses_pages_and_reloads_same_revision(fake_kanji_namespace, monkeypatch):
+    query = "规范简体"
+    collapsed = kp.search_kanji_catalog(scope=kp.SCOPE_ALL, query=query)
+    assert collapsed.identities == () and collapsed.note_matches == 2
+    full = kp.search_kanji_catalog(scope=kp.SCOPE_ALL, query=query, include_notes=True)
+    assert full.identities == ("語", "駅")
+    assert full.counts["ja_zh_divergent"] == 1
+    assert [row["character"] for row in full.entries(1, 1)] == ["駅"]
+
+    real_match_rank = kp._match_rank
+    called = []
+
+    def count_rank(*args):
+        called.append(args[1])
+        return real_match_rank(*args)
+
+    monkeypatch.setattr(kp, "_match_rank", count_rank)
+    page_one = views_display.build_kanji_catalog_model(scope=kp.SCOPE_ALL, query=query, include_notes=True, page_size=1)
+    page_two = views_display.build_kanji_catalog_model(scope=kp.SCOPE_ALL, query=query, include_notes=True,
+                                                       page_size=1, offset=1)
+    assert page_one.entries[0].character == "語" and page_two.entries[0].character == "駅"
+    assert not called
+
+    previous_loader = content_pack.load_namespace
+    previous = previous_loader(kp.NAMESPACE, {})
+    replacement = {**previous, "characters": {"花": {"character": "花", "meanings_zh": [query]}}}
+    monkeypatch.setattr(content_pack, "load_namespace",
+                        lambda name, *args: replacement if name == kp.NAMESPACE else previous_loader(name, *args))
+    content_caches.clear_all()
+    switched = kp.search_kanji_catalog(scope=kp.SCOPE_ALL, query=query, include_notes=True)
+    assert switched.identities == ("花",) and switched.note_matches == 0
+    assert called == [query]
+    assert full.identities == ("語", "駅") and full.entries(0, 1)[0]["character"] == "語"
+
+
+def test_historical_character_scope_observes_external_commit_and_repository_switch(tmp_path):
+    import sqlite3
+    from kanamemory.content import ContentRepository
+    from tools.build_demo_content import build_demo
+
+    build_demo(tmp_path / "first")
+    build_demo(tmp_path / "second")
+    first = tmp_path / "first/content.sqlite3"
+    second = tmp_path / "second/content.sqlite3"
+    for path, character in ((first, "安"), (second, "花")):
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO historical VALUES (?, ?, '{}')", ("example", character))
+    with ContentRepository(first) as repo:
+        old = repo.historical_character_ids()
+        assert old == ("安",) and repo.historical_character_ids() is old
+        with sqlite3.connect(first) as db:
+            db.execute("UPDATE historical SET hanzi=?", ("春",))
+        assert repo.historical_character_ids() == ("春",)
+    with ContentRepository(second) as repo:
+        assert repo.historical_character_ids() == ("花",)
+
+
 def test_word_form_variants_precomputed_fallback_and_pure_kana(fake_kanji_namespace):
     # Precomputed entries (including disambiguation and 々 expansion)
     lib = kp.word_form_variants("図書館")
@@ -529,16 +586,15 @@ def test_web_browse_handlers_expose_kanji_catalog_detail_and_word_supplement(fak
     register_browse_handlers(shell)
 
     fake_repo = SimpleNamespace(
-        historical_characters=lambda: ["駅", "安"],
+        historical_character_ids=lambda: ("駅", "安"),
         dialects_for_hanzi=lambda ch: [],
         historical_for_hanzi=lambda ch: [],
         variants_for_hanzi=lambda ch: [],
         get_word=lambda wid: (
-            {"id": wid, "form": "図書館", "reading": "としょかん", "payload_json": "{}"}
+            {"id": wid, "form": "図書館", "reading": "としょかん", "payload_json": "{}", "examples": []}
             if wid == "w1"
-            else {"id": wid, "form": "ありがとう", "reading": "ありがとう", "payload_json": "{}"}
+            else {"id": wid, "form": "ありがとう", "reading": "ありがとう", "payload_json": "{}", "examples": []}
         ),
-        examples_for_word=lambda wid: [],
     )
     fake_store = SimpleNamespace(get_setting=lambda *_a, **_k: None)
     fake_lstore = SimpleNamespace(
@@ -562,6 +618,11 @@ def test_web_browse_handlers_expose_kanji_catalog_detail_and_word_supplement(fak
     assert page == "character_catalog"
     assert title == "汉字详解目录"
     assert [it["character"] for it in data["items"]] == ["駅"]
+
+    actions["browse.character_catalog"](runtime, {"scope": "course", "query": "规范简体"})
+    assert navigated[-1][2]["items"] == [] and navigated[-1][2]["note_matches"] == 2
+    actions["browse.character_catalog"](runtime, {"scope": "course", "query": "规范简体", "include_notes": True})
+    assert [it["character"] for it in navigated[-1][2]["items"]] == ["語", "駅"]
 
     actions["browse.character_readings"](runtime, {"character": "駅"})
     page, title, data, _ = navigated[-1]

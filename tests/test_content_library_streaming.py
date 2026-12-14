@@ -9,6 +9,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 import tracemalloc
 import zipfile
@@ -19,7 +20,7 @@ from kanamemory import content_library_rules as rules
 from kanamemory import content_pack
 from kanamemory import platform_android as bridge
 from kanamemory import platform_desktop
-from kanamemory.content_library_service import ContentLibraryService
+from kanamemory.content_library_service import ContentLibraryService, PendingRegistryMirrorError
 from kanamemory.domain import StudyStore
 from kanamemory.learning_store import LearningStore
 from support.content_library_support import CORE_ITEMS, build_core_resources, extension_namespaces, pack_bytes
@@ -197,6 +198,145 @@ def _untouched(world, entry, registry, tree):
     assert _tree(world.root / entry["path"]) == tree
     assert _incoming(world.root) == [] and sorted(p.name for p in (world.root / "author.n3").iterdir()) == [
         Path(entry["path"]).name]
+
+
+def test_failed_registry_save_releases_only_the_unpublished_version(world, monkeypatch):
+    entry, registry, tree = _installed_v1(world)
+    service = world.service
+    prior_mirror = (world.root / rules.MIRROR_FILE).read_bytes()
+    inspection = service.precheck_staged(_stage(service, _v2()))
+    prepared = service.prepare_install(inspection)
+    with monkeypatch.context() as scope:
+        def disk_full(*args):
+            raise sqlite3.OperationalError("database or disk is full")
+        scope.setattr(world.store, "set_setting", disk_full)
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            service.commit_install(prepared)
+    assert not prepared.target.exists()
+    assert (world.root / rules.MIRROR_FILE).read_bytes() == prior_mirror
+    _untouched(world, entry, registry, tree)
+    assert _install(service, _v2())["library_version"] == "20260201"
+
+
+def test_late_commit_and_cancel_cannot_delete_registered_files(world):
+    service = world.service
+    _installed_v1(world)
+    prepared = service.prepare_install(service.precheck_staged(_stage(service, _v2())))
+    service.commit_install(prepared)
+    tree = _tree(prepared.target)
+    assert tree
+    with pytest.raises(ValueError, match="安装已经结束"):
+        service.commit_install(prepared)
+    service.abandon_install(prepared)
+    assert _tree(prepared.target) == tree
+    assert rules.registry_entry(service.registry(), "author.n3")["path"] == prepared.entry["path"]
+
+
+def test_mirror_failure_after_install_keeps_both_versions_for_restart(world, monkeypatch):
+    entry, _, tree = _installed_v1(world)
+    service = world.service
+    prepared = service.prepare_install(service.precheck_staged(_stage(service, _v2())))
+    with monkeypatch.context() as scope:
+        def denied(*args):
+            raise PermissionError("file locked")
+        scope.setattr(service, "write_mirror", denied)
+        with pytest.raises(PendingRegistryMirrorError, match="安装已保存"):
+            service.commit_install(prepared)
+    assert _tree(world.root / entry["path"]) == tree
+    assert prepared.target.is_dir() and not prepared.inspection.staging.exists()
+    content_pack.clear_cache()
+    service.startup_sync()  # repair the stale mirror, preserving this process's loaded version
+    assert rules.registry_entry(service.registry(), "author.n3")["state"] == "pending_restart"
+    content_pack.clear_cache()
+    service.startup_sync()
+    current = rules.registry_entry(service.registry(), "author.n3")
+    assert current["path"] == prepared.entry["path"] and current["state"] == "ready"
+    assert len(rules.library_versions(current)) == 2
+
+
+def test_locked_staging_folder_preserves_previous_library(world, monkeypatch):
+    entry, registry, tree = _installed_v1(world)
+    service = world.service
+    inspection = service.precheck_staged(_stage(service, _v2()))
+    original = Path.rename
+
+    def deny(source, target):
+        if source == inspection.unpacked:
+            raise PermissionError("file locked")
+        return original(source, target)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(Path, "rename", deny)
+        with pytest.raises(PermissionError, match="locked"):
+            service.install(inspection)
+    _untouched(world, entry, registry, tree)
+    assert _install(service, _v2())["library_version"] == "20260201"
+
+
+@pytest.mark.parametrize("code", [5, 32, 33])
+def test_transient_windows_move_conflict_only_retries_the_move(world, monkeypatch, code):
+    from kanamemory import content_library_service as module
+    entry, _, tree = _installed_v1(world)
+    service = world.service
+    inspection = service.precheck_staged(_stage(service, _v2()))
+    original = Path.rename
+    moves, delays = [], []
+
+    def transient(source, target):
+        if source == inspection.unpacked:
+            moves.append(target)
+            if len(moves) < 3:
+                error = PermissionError("temporary sharing conflict")
+                error.winerror = code
+                raise error
+        return original(source, target)
+
+    monkeypatch.setattr(module, "sleep", delays.append)
+    monkeypatch.setattr(Path, "rename", transient)
+    result = service.install(inspection)
+    assert moves == [world.root / result["path"]] * 3
+    assert len(delays) == 2 and sum(delays) <= 0.1
+    assert _tree(world.root / entry["path"]) == tree
+    assert _incoming(world.root) == []
+
+
+@pytest.mark.parametrize("change", ["staging", "destination", "permanent", "other"])
+def test_failed_move_never_replaces_new_files_or_publishes_changed_members(world, monkeypatch, change):
+    from kanamemory import content_library_service as module
+    entry, registry, tree = _installed_v1(world)
+    service = world.service
+    inspection = service.precheck_staged(_stage(service, _v2()))
+    original = Path.rename
+    moves, delays = [], []
+
+    def conflict(source, target):
+        if source != inspection.unpacked:
+            return original(source, target)
+        moves.append(target)
+        error = PermissionError("occupied")
+        error.winerror = 3 if change == "other" else 5
+        raise error
+
+    def pause(delay):
+        delays.append(delay)
+        if change == "destination":
+            moves[0].mkdir()
+            (moves[0] / "keep").write_bytes(b"other")
+        if change == "staging":
+            (inspection.unpacked / "media/a.bin").write_bytes(b"changed")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(module, "sleep", pause)
+        scope.setattr(Path, "rename", conflict)
+        with pytest.raises(rules.ContentLibraryError if change == "staging" else PermissionError):
+            service.install(inspection)
+    assert len(moves) == (3 if change == "permanent" else 1)
+    assert len(delays) == {"staging": 1, "destination": 1, "permanent": 2, "other": 0}[change]
+    assert service.registry() == registry and _tree(world.root / entry["path"]) == tree
+    assert _incoming(world.root) == []
+    if change == "destination":
+        assert (moves[0] / "keep").read_bytes() == b"other"
+    assert _install(service, _v2())["library_version"] == "20260201"
 
 
 def test_an_import_interrupted_in_the_middle_of_a_member_leaves_the_installed_library_untouched(world, monkeypatch):

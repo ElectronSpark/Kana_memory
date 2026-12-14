@@ -27,6 +27,8 @@ import pytest
 
 from kanamemory import feedback_context
 from kanamemory import intro_batch
+from kanamemory import structured_lesson_ui as card_ui
+from kanamemory import ui_components as u
 from kanamemory.learning_questions import PREFERENCE_VERSION, SOUND_PREFERENCE_VERSION
 from support import course_support as course_line
 from support.app_fixtures import question_app, setup_app  # noqa: F401
@@ -239,7 +241,8 @@ def test_legacy_guide_bridges_directly_when_kinds_are_off_or_guide_cannot_be_bui
                   answers={"guided_question": lambda current, kind, **kwargs: None})
     app.show_learning_instruction(item)
     assert writes(log) == [("advance_instruction", (cid, "bridge"),
-                            {"fair_new": False, "instruction_scope": None, "skip_guide": True})]
+                            {"fair_new": False, "instruction_scope": None, "skip_guide": True,
+                             "expected_introduction_id": item["introduction_id"]})]
     assert untouched(app, cid)["stage"] == "bridge"
     assert ("screen", "learning_guide") not in order(log)
     assert ("screen", "learning_wait") not in order(log)
@@ -262,7 +265,8 @@ def test_a_shared_introduction_skips_directly_to_bridge_without_guide(app, monke
     assert writes(log) == [
         ("mark_instruction_exposed", (cid,), {"expected_introduction_id": item["introduction_id"],
                                               "instruction_scope": None}),
-        ("advance_instruction", (cid, "bridge"), {"fair_new": False, "instruction_scope": None, "skip_guide": True})]
+        ("advance_instruction", (cid, "bridge"), {"fair_new": False, "instruction_scope": None, "skip_guide": True,
+                                                 "expected_introduction_id": item["introduction_id"]})]
     assert course_line.taught_item(app)["stage"] == "bridge"
     assert ("screen", "learning_guide") not in order(log)
     assert own(log, "continue_added_learning") == [("continue_added_learning", (), {})]
@@ -301,6 +305,180 @@ def test_a_compact_familiarity_choice_shows_the_quick_review(app, monkeypatch):
     item = opened(app, cid, level="some")
     app.show_learning_instruction(item)
     assert course_line.page(app) == ("learning_intro", "快速回顾")
+
+
+def test_android_first_grammar_examples_keep_translation_and_audio_source_with_each_sentence(app, monkeypatch):
+    from kanamemory import example_dependencies
+    from kanamemory.example_catalogue import example_identity
+    monkeypatch.setattr(u, "current_platform", "android")
+    audio = []
+    def annotated(text, **style):
+        if style.get("audio"):
+            audio.append(text)
+        return u.label(text)
+    monkeypatch.setattr(app, "annotated_sentence", annotated)
+    monkeypatch.setattr(app, "natural_translation_label", lambda _text, translation, **style: u.label(translation))
+    monkeypatch.setattr(app, "order_translation_rows", lambda *args, **kwargs: ())
+    cid = "grammar:synthetic:examples"
+    examples = [{"text": "契約を変更します。", "translation": "变更合同。"},
+                {"text": "水を飲みます。", "translation": "喝水。"},
+                {"text": "本を読みます。", "translation": "读书。"}]
+    lesson = {"id": cid, "family": "grammar", "title": "ます", "revision": "synthetic-v1",
+              "abilities": ["understanding"], "instruction": {"rule": "礼貌地表达动作。",
+                  "example": examples[0]["text"], "translation": examples[0]["translation"], "examples": examples},
+              "question_templates": {}}
+    defs = {example_identity(x["text"]): {"grammar": [cid]} for x in examples}
+    del defs[example_identity(examples[0]["text"])]
+    defs["example:reviewed"] = {"words": ["word:later"]}
+    from types import SimpleNamespace
+    links = []
+    def references(identity, text):
+        links.append((identity, text))
+        return [cid]
+    def reviewed(text, target):
+        assert text == examples[0]["text"] and target == cid
+        return "example:reviewed"
+    monkeypatch.setattr(app, "example_store", lambda: SimpleNamespace(
+        teaching_reference_targets=references, reviewed_teaching_identity=reviewed))
+    monkeypatch.setattr(example_dependencies, "example_requirements", defs.get)
+    from kanamemory import learning_content
+    get_item = learning_content.get_learning_item
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda key: (
+        {"id": key, "family": "word", "title": "契約", "reading": "けいやく", "meaning": "合同"}
+        if key == "word:later" else get_item(key)))
+    sounds = []
+    monkeypatch.setattr(app, "speak_text", sounds.append)
+    monkeypatch.setattr(u, "speaker_button", lambda callback, label: u.button(label, callback))
+    monkeypatch.setattr(card_ui, "lesson_view", lambda _item: {"authored": True, "focus": "礼貌体", "blocks": []})
+    app.learning_store.enroll(lesson, now=app._test_clock[0])
+    app.show_learning_instruction(app.learning_store.instruction_item(cid))
+    before = tuple(app.store._db.iterdump())
+    shown = course_line.texts(app)
+    assert audio == [examples[1]["text"], examples[0]["text"]]
+    assert (example_identity(examples[1]["text"]), examples[1]["text"]) in links
+    assert shown.index("水を飲みます。") < shown.index("喝水。") < shown.index("这句含未学内容，可以对照译文读。")
+    assert shown.index("这句含未学内容，可以对照译文读。") < shown.index("契約を変更します。") < shown.index("变更合同。")
+    assert examples[2]["text"] not in shown and examples[2]["translation"] not in shown
+    assert "契約（けいやく）" not in shown
+    course_line.press(app, "看例句词义和读音")
+    assert {"契約（けいやく）", "合同"} <= set(course_line.texts(app))
+    speaker = course_line.press(app, "播放「契約」的读音")
+    assert sounds == ["けいやく"]
+    course_line.press(app, "收起例句词义和读音")
+    speaker.on_press(speaker)
+    assert sounds == ["けいやく"] and course_line.texts(app) == shown
+    course_line.press(app, "完整讲解")
+    expanded = course_line.texts(app)
+    for x in examples:
+        assert expanded.count(x["text"]) == expanded.count(x["translation"]) == 1
+    course_line.press(app, "收起讲解")
+    assert course_line.texts(app) == shown
+    course_line.press(app, "看例句词义和读音")
+    current = course_line.press(app, "播放「契約」的读音")
+    speaker.on_press(speaker)
+    monkeypatch.setattr(app, "page", "learning_question")
+    current.on_press(current)
+    assert sounds == ["けいやく"] * 2
+    assert tuple(app.store._db.iterdump()) == before
+
+
+def test_android_grammar_first_contact_exposes_complete_teaching_before_practice(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(app, "annotated_sentence", lambda text, **style: u.label(text))
+    monkeypatch.setattr(app, "natural_translation_label", lambda _text, translation, **style: u.label(translation))
+    monkeypatch.setattr(app, "order_translation_rows", lambda *args, **kwargs: ())
+    monkeypatch.setattr(app, "example_cards", lambda *args, **kwargs: pytest.fail("used an unrelated example source"))
+    cid = "grammar:synthetic:conditional"
+    lesson = {"id": cid, "family": "grammar", "title": "条件表达", "revision": "synthetic-v1",
+              "abilities": ["understanding"], "instruction": {
+                  "summary": "表达前项成立时的安排。", "rule": "用た形加ら。", "example": "着いたら、電話します。",
+                  "translation": "到了就打电话。", "prerequisite": {"form": "先认出过去形。"},
+                  "contrast": "这里的构形不表示过去发生。",
+                  "examples": [{"text": "着いたら、電話します。", "translation": "到了就打电话。"},
+                               {"text": "終わったら、帰ります。", "translation": "结束后就回家。"}],
+              }, "question_templates": {}}
+    monkeypatch.setattr(card_ui, "lesson_view", lambda _item: {
+        "authored": True, "focus": "表达前项成立时的安排。", "blocks": [
+            {"kind": "compare", "label": "两种分支", "rows": [
+                ("假设", "还没发生时使用。"), ("先后", "前项发生后再做。")]}]})
+    app.learning_store.enroll(lesson, now=app._test_clock[0])
+    app.show_learning_instruction(app.learning_store.instruction_item(cid))
+    assert course_line.page(app) == ("learning_intro", "初次学习")
+    before = tuple(app.store._db.iterdump())
+    assert "用た形加ら。" in course_line.texts(app)
+    assert "着いたら、電話します。" in course_line.texts(app)
+    assert "两种分支" not in course_line.texts(app)
+    assert "开始练习" in course_line.captions(app)
+
+    toggle = course_line.press(app, "完整讲解")
+    complete = course_line.texts(app)
+    assert toggle.text == "收起讲解"
+    assert {"两种分支", "先认出过去形。", "这里的构形不表示过去发生。",
+            "終わったら、帰ります。"} <= set(complete)
+    assert complete.count("着いたら、電話します。") == 1
+    course_line.press(app, "收起讲解")
+    assert "两种分支" not in course_line.texts(app) and "着いたら、電話します。" in course_line.texts(app)
+    assert tuple(app.store._db.iterdump()) == before
+
+    # A restored lecture of the same lesson still allows the learner to read all of it without grading.
+    app.show_learning_instruction(app.learning_store.instruction_item(cid))
+    course_line.press(app, "完整讲解")
+    assert "两种分支" in course_line.texts(app)
+    assert tuple(app.store._db.iterdump()) == before
+    assert app.learning_store.get_unit(cid, "understanding")["review_count"] == 0
+
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    backup = app.store.export_backup()
+    with StudyStore(tmp_path / "grammar-restore", time_zone="UTC") as restored:
+        learner = LearningStore(restored)
+        restored.import_backup(backup)
+        original_store, original_learning = app.store, app.learning_store
+        try:
+            app.store, app.learning_store = restored, learner
+            saved = tuple(restored._db.iterdump())
+            app.show_learning_instruction(learner.instruction_item(cid))
+            course_line.press(app, "完整讲解")
+            assert "两种分支" in course_line.texts(app)
+            assert tuple(restored._db.iterdump()) == saved
+            handed_back = course_line.record_presses(app, "continue_added_learning")
+            course_line.press(app, "开始练习")
+            assert own(handed_back) == [("continue_added_learning", (), {})]
+            assert learner.instruction_item(cid)["stage"] == "bridge"
+            assert learner.get_unit(cid, "understanding")["review_count"] == 0
+        finally:
+            app.store, app.learning_store = original_store, original_learning
+
+
+def test_android_old_grammar_without_an_example_shows_existing_explanation(app, monkeypatch):
+    monkeypatch.setattr(u, "current_platform", "android")
+    lesson = {"id": "grammar:synthetic:old", "family": "grammar", "title": "旧课",
+              "instruction": {"summary": "旧课的规则简述。", "steps": ["旧课留存的步骤。"]}}
+    app.show_learning_instruction(lesson)
+    assert "旧课的规则简述。" in course_line.texts(app)
+    assert "旧课留存的步骤。" not in course_line.texts(app)
+    course_line.press(app, "完整讲解")
+    assert "• 旧课留存的步骤。" in course_line.texts(app)
+    assert app.learning_store.get_item(lesson["id"]) is None
+
+
+@pytest.mark.parametrize("domain", ["expression", "pronunciation"])
+def test_android_expression_and_pronunciation_keep_their_existing_first_cards(app, monkeypatch, domain):
+    monkeypatch.setattr(u, "current_platform", "android")
+    examples = []
+
+    def example_cards(item, **kwargs):
+        examples.append((item["id"], kwargs["authored_only"]))
+        return u.label("原有例句卡")
+
+    monkeypatch.setattr(app, "example_cards", example_cards)
+    lesson = {"id": "grammar:synthetic:" + domain, "family": "grammar", "domain": domain, "title": "现有课程",
+              "instruction": {"summary": "现有首屏用途。", "steps": ["原有讲解步骤。"]}}
+    app.show_learning_instruction(lesson)
+    assert examples == [(lesson["id"], True)]
+    assert {"• 原有讲解步骤。", "原有例句卡"} <= set(course_line.texts(app))
+    assert "完整讲解" not in course_line.captions(app)
 
 
 def test_a_lesson_that_is_not_enrolled_is_introduced_without_an_exposure(app, monkeypatch):

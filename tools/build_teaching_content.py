@@ -32,7 +32,7 @@ from kanamemory.loanword_origins import NAMESPACE as LOANWORD_ORIGINS, candidate
 # up by content id and raw template sha256, and the answer overlay keyed like them (design 03); all five
 # use the items key "items".
 SHARDED_NAMESPACES = frozenset({"varied_practice", "context_choice", "question_dependencies", "question_readings",
-                                "answer_overlay"})
+                                "answer_overlay", "listening_replies", "reviewed_audio_segments", "grammar_transfer"})
 ITEMS_KEY = "items"
 _LIMIT = 32 * 1024 * 1024
 _CACHE_DIR = Path(tempfile.gettempdir()) / "kanamemory_teaching_pack_cache"

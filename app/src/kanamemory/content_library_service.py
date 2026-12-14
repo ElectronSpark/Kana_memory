@@ -8,8 +8,8 @@ stage_file unpacks each member once while validating it (design 08 section
 16.10); installing moves the unpacked members into
 ``<root>/<library_id>/<version>.<sha 8>/`` and records state
 pending_restart: content takes effect after the App restarts. Removing or
-replacing a library only changes the registry (pending_delete); its folder is
-deleted by the next startup_sync, never while this process may read it. Progress tables
+replacing a library records pending_delete before reclaiming its files. A folder
+still in use is left for startup_sync. Progress tables
 are never touched; availability is a read-time projection.
 
 Wiring (design 08 section 16.5): packs are validated with the registry's
@@ -41,12 +41,14 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+from time import sleep
 
 from . import content_library_rules as rules
 from . import content_pack
 from .content_caches import register as register_content_cache
 from .app_clock import utc_now
 from .build_info import VERSION as APP_VERSION
+from .diagnostic_events import record_error
 
 LEARNER_TABLES = frozenset({"study_card", "review_event", "session_checkpoint", "learning_unit", "app_setting",
                             "learning_content", "learning_question", "learning_event"})
@@ -258,6 +260,10 @@ def library_titles(store):
             for entry in registry["libraries"]}
 
 
+class PendingRegistryMirrorError(OSError):
+    """The change is saved in the database, with publication to the mirror still pending."""
+
+
 class ContentLibraryService:
     def __init__(self, store, *, root=None, catalogue_ids=None, catalogue_fingerprints=None, learned_ids=None,
                  word_exists=None, catalogue_revisions=None, kana_identities=None, availability=None):
@@ -288,6 +294,17 @@ class ContentLibraryService:
         registry = rules.validate_registry(registry)
         self.store.set_setting(rules.REGISTRY_SETTING, registry)
         self.write_mirror(registry)
+        return registry
+
+    def _publish_removal(self, registry):
+        """Persist the removal and publish it before collecting the old folders."""
+        registry = rules.validate_registry(registry)
+        self.store.set_setting(rules.REGISTRY_SETTING, registry)
+        try:
+            self.write_mirror(registry)
+        except OSError as error:
+            record_error("content_library", "publish_removal", error)
+            raise PendingRegistryMirrorError("已保存删除设置，内容库镜像会在下次启动时重试更新。") from error
         return registry
 
     def write_mirror(self, registry=None):
@@ -372,6 +389,7 @@ class ContentLibraryService:
         loaded = content_pack.active_registry()
         status = content_pack.library_status()
         changed = False
+        cleanup_entries = []
         # The bundled core entry stores the stamp's version (section 5.7; "bundled" without a valid stamp). A
         # registry written before, or by an app with other bundled content, is brought up here; content_pack
         # did the same to the registry it loaded, so this is no change that waits for a restart.
@@ -407,7 +425,7 @@ class ContentLibraryService:
                 # The bundled core after switching back to bundled: settled once this process serves it.
                 if entry["state"] == "pending_restart" and serves_bundled:
                     entry["state"], changed = "ready", True
-                self._remove_superseded(entry)
+                cleanup_entries.append(entry)
                 continue
             seen = status.get(entry["library_id"])
             if seen is not None and seen["state"] == "damaged":
@@ -435,15 +453,15 @@ class ContentLibraryService:
                     entry["state"], changed = "ready", True
                     self._sync_active_version_state(entry, "ready")
             if entry["state"] == "ready":
-                self._remove_superseded(entry)
-        finished = self._delete_pending(registry)
-        if finished:
-            registry, changed = rules.with_pending_delete(registry, drop=finished), True
-        self._cleanup_orphaned_temp_entries()
+                cleanup_entries.append(entry)
         if changed:
             registry = self._write(registry)
         elif loaded != registry:
             self.write_mirror(registry)
+        for entry in cleanup_entries:
+            self._remove_superseded(entry)
+        self._finish_pending_deletions(registry)
+        self._cleanup_orphaned_temp_entries()
         return {"root_mismatch": self.root_mismatch(), "pending_restart": rules.pending_restart(registry)}
 
     def _cleanup_orphaned_temp_entries(self):
@@ -545,6 +563,18 @@ class ContentLibraryService:
                 continue
             done.append(path)
         return done
+
+    def _finish_pending_deletions(self, registry):
+        """Reclaim unused folders after publication. A failed receipt can be retried on startup."""
+        finished = self._delete_pending(registry)
+        if finished:
+            updated = rules.with_pending_delete(registry, drop=finished)
+            try:
+                self._write(updated)
+            except (OSError, sqlite3.Error) as error:
+                # Cleanup is idempotent. The old registry only retains a pending-delete receipt.
+                record_error("content_library", "finish_pending_delete", error)
+        return finished
 
     def _remove_superseded(self, entry):
         """Clean up unregistered crash-orphan folders under <root>/<library_id>/;
@@ -1129,23 +1159,48 @@ class ContentLibraryService:
     def commit_install(self, prepared):
         """Write the registry prepare_install made (store thread). Refused, and the new folder removed, when the
         registry changed since it was prepared. The staging folder goes either way."""
+        if not prepared.inspection.staging.is_dir():
+            raise ValueError("此安装已经结束，请重新选择内容库文件。")
         try:
             if self.registry() != prepared.base:
-                _remove_tree(self.root, prepared.target)
                 raise ValueError("内容库设置在安装期间有了变化，请重新添加这个内容库文件。")
+            if not prepared.target.is_dir() or prepared.target.is_symlink():
+                raise ValueError("待安装的内容库目录已失效，请重新添加这个内容库文件。")
             entry = prepared.entry
             for key in [k for k in self._manifests if k[0] == entry["library_id"]]:
                 self._manifests.pop(key, None)
-            self._write(prepared.registry)
+            registry = rules.validate_registry(prepared.registry)
+            self.store.set_setting(rules.REGISTRY_SETTING, registry)
             self._clear_bundled_notice()
+            try:
+                self.write_mirror(registry)
+            except OSError as error:
+                record_error("content_library", "publish_install", error)
+                raise PendingRegistryMirrorError("安装已保存，内容库镜像会在下次启动时重试更新。") from error
             return entry
+        except BaseException:
+            self._discard_unregistered(prepared)
+            raise
         finally:
             self.discard(prepared.inspection)
 
+    def _discard_unregistered(self, prepared):
+        """Never remove an active or retained version, even on a late callback."""
+        try:
+            registry = self.registry()
+            if any(self.root / version["path"] == prepared.target
+                   for library in registry["libraries"] for version in rules.library_versions(library)):
+                return
+            _remove_tree(self.root, prepared.target)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            # If the registry itself is unreadable, keep the files and original failure.
+            record_error("content_library", "discard_install", error)
+
     def abandon_install(self, prepared):
         """A prepared install that is not committed: its new folder and the staging go."""
-        _remove_tree(self.root, prepared.target)
-        self.discard(prepared.inspection)
+        if prepared.inspection.staging.is_dir():
+            self._discard_unregistered(prepared)
+            self.discard(prepared.inspection)
 
     def prepare_install(self, inspection, *, accept_missing_references=False, accept_overrides=False,
                         confirm_duplicate=False, now=None):
@@ -1174,16 +1229,6 @@ class ContentLibraryService:
             relative = self._fresh_path(manifest)
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            fresh = Path(tempfile.mkdtemp(prefix=".new-", dir=target.parent))
-            try:
-                # The staging folder is in the same library root: its unpacked members move, nothing is copied.
-                fresh.rmdir()
-                Path(inspection.unpacked).replace(fresh)
-                self._write_indexes(fresh, manifest)
-                fresh.replace(target)
-            except BaseException:
-                shutil.rmtree(fresh, ignore_errors=True)
-                raise
             # An update keeps the learner's switch: a library that was turned off stays off (native8).
             enabled = existing is None or bool(existing["enabled"])
             version_record = {
@@ -1205,11 +1250,35 @@ class ContentLibraryService:
             drop_pending = tuple(p for p in (entry["library_id"], relative) if p in registry.get("pending_delete", ()))
             if drop_pending:
                 registry = rules.with_pending_delete(registry, drop=drop_pending)
-            return PreparedInstall(inspection=inspection, base=base, registry=rules.validate_registry(registry),
-                                   entry=entry, target=target)
+            prepared = PreparedInstall(inspection=inspection, base=base, registry=rules.validate_registry(registry),
+                                       entry=entry, target=target)
+            # Finish validation and indexing before a single same-volume move.
+            self._write_indexes(Path(inspection.unpacked), manifest)
+            self._move_prechecked(inspection, target, base)
+            return prepared
         except BaseException:
             self.discard(inspection)
             raise
+
+    def _move_prechecked(self, inspection, target, registry):
+        """Tolerate a short Windows sharing conflict without replacing another installation."""
+        source = Path(inspection.unpacked)
+        delays = iter((0.025, 0.075))
+        while True:
+            try:
+                source.rename(target)
+                return
+            except OSError as error:
+                # Only native Windows access/sharing/lock errors are candidates.
+                # A collision, a missing source or a different error ends this install.
+                delay = next(delays, None)
+                if (getattr(error, "winerror", None) not in (5, 32, 33) or delay is None
+                        or not source.is_dir() or target.exists() or target.is_symlink()):
+                    raise
+                sleep(delay)
+                if _no_links(target, self.root).exists():
+                    raise
+                self._recheck_unpacked(inspection, registry)
 
     @staticmethod
     def _write_indexes(directory, manifest):
@@ -1368,15 +1437,14 @@ class ContentLibraryService:
             stamp=content_pack.bundled_stamp(),
             loaded_registry=content_pack.loaded_registry(),
         )
-        finished = self._delete_pending(updated)
-        if finished:
-            updated = rules.with_pending_delete(updated, drop=finished)
-        self._write(updated)
+        updated = self._publish_removal(updated)
         if info["active_changed"]:
             self._clear_bundled_notice()
         for key in [k for k in self._manifests if k[0] == library_id]:
             self._manifests.pop(key, None)
-        return {**info, "needs_restart": self.pending_restart()}
+        finished = set(self._finish_pending_deletions(updated))
+        pending = [path for path in info["deleted_paths"] if path not in finished]
+        return {**info, "needs_restart": self.pending_restart(), "cleanup_pending_paths": pending}
 
     def removal_notice(self, library_id):
         """Text for the confirmation page: learned items that become orphans."""
@@ -1420,7 +1488,7 @@ class ContentLibraryService:
             registry["libraries"].remove(entry)
             registry["priority"].remove(library_id)
         registry = rules.with_pending_delete(registry, add=(entry["library_id"],))
-        self._write(registry)
+        registry = self._publish_removal(registry)
         self._clear_bundled_notice()
         self._manifests.pop((entry["library_id"], entry["content_sha256"]), None)
         return registry

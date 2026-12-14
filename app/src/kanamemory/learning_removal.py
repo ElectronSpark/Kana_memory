@@ -631,14 +631,31 @@ def _purge_kana_items(db, kana_pairs: set[tuple[str, str]], deleted_locators: se
     return counts
 
 
+def removal_targets(entries):
+    """IDs of the course units and kana cards whose progress a removal clears."""
+    courses, kana = set(), set()
+    for entry in entries:
+        kind, cid = entry["kind"], entry["content_id"]
+        if kind == "learning":
+            courses.add(cid)
+        elif (kind == "kana" or (kind == "reference" and entry.get("practice_retired"))) and entry.get("script"):
+            kana.add((cid, entry["script"]))
+    return courses, kana
+
+
+def count_removal_records(queries, entries):
+    courses, kana = removal_targets(entries)
+    return queries.removal_record_count(courses, kana, WORD_SKILLS)
+
+
 def remove_path_entries(
     db,
     path_service,
     entries: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Atomically remove ``entries`` from the study plan and clear their stored progress.
+    """Remove ``entries`` and their stored progress inside the caller's transaction.
 
-    ``db`` is the StudyStore's SQLite connection (owned by StudyStore.remove_study_path_entries);
+    ``db`` is the StudyStore's SQLite connection with a study-path write in progress;
     ``entries`` are entry dicts from StudyPathService (kind, id, content_id, optional script).
     Returns a summary dict of removed entry IDs and deleted row counts.
     """
@@ -648,12 +665,11 @@ def remove_path_entries(
     if not entry_list:
         return {"removed_entry_ids": [], "removed_learning": [], "removed_kana": [], "removed_references": []}
 
-    if db.in_transaction:
-        raise RuntimeError("Cannot remove study-path items inside an active transaction")
+    if not db.in_transaction:
+        raise RuntimeError("Study-path removal requires an active transaction")
 
     removed_eids: set[str] = set()
-    learning_cids: set[str] = set()
-    kana_pairs: set[tuple[str, str]] = set()
+    learning_cids, kana_pairs = removal_targets(entry_list)
     ref_eids: set[str] = set()
     review_members: set[str] = set()
 
@@ -663,17 +679,11 @@ def remove_path_entries(
         cid = entry["content_id"]
         removed_eids.add(eid)
         if kind == "learning":
-            learning_cids.add(cid)
             review_members.add(cid)
         elif kind == "kana":
-            script = entry.get("script")
-            if script:
-                kana_pairs.add((cid, script))
             review_members.add(eid)
         elif kind == "reference":
             ref_eids.add(eid)
-            if entry.get("practice_retired") and entry.get("script"):
-                kana_pairs.add((cid, entry["script"]))
 
     # Collect section IDs across every available route that contain any removed entry.
     core_touched_sections = {
@@ -694,58 +704,55 @@ def remove_path_entries(
     deleted_locators: set[str] = set()
     deleted_evidence_ids: set[str] = set()
 
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-
-        # 1. Update study_path_v1 (reserved_entries, reference_read, added_sections).
-        raw_path = _get_setting(db, PATH_SETTING)
-        if raw_path is not None:
-            path_state = validate_path_state(raw_path)
-            path_state["reserved_entries"] = [
-                eid for eid in path_state["reserved_entries"] if eid not in removed_eids
+    # 1. Update study_path_v1 (reserved_entries, reference_read, added_sections).
+    raw_path = _get_setting(db, PATH_SETTING)
+    if raw_path is not None:
+        path_state = validate_path_state(raw_path)
+        path_state["reserved_entries"] = [
+            eid for eid in path_state["reserved_entries"] if eid not in removed_eids
+        ]
+        path_state["reference_read"] = [
+            eid for eid in path_state["reference_read"] if eid not in ref_eids
+        ]
+        if core_touched_sections:
+            path_state["added_sections"] = [
+                sid for sid in path_state["added_sections"] if sid not in core_touched_sections
             ]
-            path_state["reference_read"] = [
-                eid for eid in path_state["reference_read"] if eid not in ref_eids
-            ]
-            if core_touched_sections:
-                path_state["added_sections"] = [
-                    sid for sid in path_state["added_sections"] if sid not in core_touched_sections
-                ]
-            _put_setting(db, PATH_SETTING, validate_path_state(path_state))
+        _put_setting(db, PATH_SETTING, validate_path_state(path_state))
 
-        # 2. Prune added_sections on non-core routes in study_routes_v1 (keep specs & enabled).
-        raw_routes = _get_setting(db, ROUTES_SETTING)
-        if isinstance(raw_routes, dict) and isinstance(raw_routes.get("routes"), dict) and route_touched_sections:
-            routes_changed = False
-            for rid, touched in route_touched_sections.items():
-                row = raw_routes["routes"].get(rid)
-                if isinstance(row, dict) and isinstance(row.get("added_sections"), list):
-                    filtered = [sid for sid in row["added_sections"] if sid not in touched]
-                    if len(filtered) != len(row["added_sections"]):
-                        row["added_sections"] = filtered
-                        routes_changed = True
-            if routes_changed:
-                from .study_routes import validate_routes_state
+    # 2. Prune added_sections on non-core routes in study_routes_v1 (keep specs & enabled).
+    raw_routes = _get_setting(db, ROUTES_SETTING)
+    if isinstance(raw_routes, dict) and isinstance(raw_routes.get("routes"), dict) and route_touched_sections:
+        routes_changed = False
+        for rid, touched in route_touched_sections.items():
+            row = raw_routes["routes"].get(rid)
+            if isinstance(row, dict) and isinstance(row.get("added_sections"), list):
+                filtered = [sid for sid in row["added_sections"] if sid not in touched]
+                if len(filtered) != len(row["added_sections"]):
+                    row["added_sections"] = filtered
+                    routes_changed = True
+        if routes_changed:
+            from .study_routes import validate_routes_state
 
-                _put_setting(db, ROUTES_SETTING, validate_routes_state(raw_routes))
+            _put_setting(db, ROUTES_SETTING, validate_routes_state(raw_routes))
 
-        # 3. Prune explicit_learning_start_v1 and study_review_filter_v1.
-        _prune_explicit_start(db, removed_eids, learning_cids, kana_pairs)
-        _prune_review_filter(db, review_members)
+    # 3. Prune explicit_learning_start_v1 and study_review_filter_v1.
+    _prune_explicit_start(db, removed_eids, learning_cids, kana_pairs)
+    _prune_review_filter(db, review_members)
 
-        # 4. Purge course and kana records.
-        learning_counts = _purge_learning_items(db, learning_cids, deleted_locators, deleted_evidence_ids)
-        kana_counts = _purge_kana_items(db, kana_pairs, deleted_locators, deleted_evidence_ids)
+    # 4. Purge course and kana records.
+    learning_counts = _purge_learning_items(db, learning_cids, deleted_locators, deleted_evidence_ids)
+    kana_counts = _purge_kana_items(db, kana_pairs, deleted_locators, deleted_evidence_ids)
 
-        # 5. Rebuild evidence pattern aggregates if any evidence was deleted.
-        if deleted_evidence_ids and _table_exists(db, "learning_evidence"):
-            _rebuild_evidence_patterns(db)
+    # 5. Rebuild evidence pattern aggregates if any evidence was deleted.
+    if deleted_evidence_ids and _table_exists(db, "learning_evidence"):
+        _rebuild_evidence_patterns(db)
 
-        # 6. Prune any content_history decisions pointing to deleted rows.
-        if deleted_locators or deleted_evidence_ids or learning_cids:
-            _prune_content_history(db, deleted_locators, learning_cids, deleted_evidence_ids)
+    # 6. Prune any content_history decisions pointing to deleted rows.
+    if deleted_locators or deleted_evidence_ids or learning_cids:
+        _prune_content_history(db, deleted_locators, learning_cids, deleted_evidence_ids)
 
-        data_version = db.execute("PRAGMA data_version").fetchone()[0]
+    data_version = db.execute("PRAGMA data_version").fetchone()[0]
 
     return {
         "removed_entry_ids": [entry["id"] for entry in entry_list],

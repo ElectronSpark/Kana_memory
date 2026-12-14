@@ -19,6 +19,67 @@ def overview():
             {"id": "four", "entries": [entry("e6"), entry("e7")]}]}]}]}
 
 
+def mixed_route():
+    def lesson(identity, family, state="new"):
+        return dict(id=identity, content_id=identity, kind="learning", family=family, title=identity, state=state)
+
+    return {"stages": [dict(id="s", title="语法", units=[dict(id="u", title="听懂", sections=[
+        dict(id="opt", title="选补", optional=True, entries=[
+            lesson("word:a", "word"), lesson("word:b", "word", "completed")]),
+        dict(id="main", title="讲解", entries=[lesson("grammar:x", "grammar")]),
+    ])])]}
+
+
+@pytest.mark.parametrize("key", [("stage", "s"), ("unit", "u")])
+def test_bulk_enrollment_and_removal_keep_optional_choices_independent(key):
+    route = mixed_route()
+    selection = StudyPathSelection(route)
+    assert selection.counts(key)["separate_count"] == 2
+    assert selection.select_many([key]) == {"grammar:x"}
+    assert selection.node_status(key).state == "all"
+    assert selection.toggle(key) == []
+    assert not selection.removed_entry_ids
+    assert selection.toggle(("entry", "word:a")) == ["word:a"]
+    assert selection.toggle(key) == ["word:a", "grammar:x"]
+    selection.refresh(route)
+    assert selection.toggle(key) == ["word:a"]
+    assert selection.toggle(("entry", "word:b")) == ["word:a"]
+    assert selection.removed_entry_ids == ["word:b"]
+    assert selection.select_many([key]) == {"grammar:x"}
+    assert selection.removed_entry_ids == ["word:b"]
+    assert selection.select_many([("section", "opt")]) == {"word:b"}
+    assert not selection.removed_entry_ids
+    assert selection.node_status(key, line_filter="grammar").separate_count == 0
+    assert selection.has_line(key, "word")
+    assert not selection.node_status(key, line_filter="word").enabled
+    assert selection.toggle(key, line_filter="word") == ["word:a", "grammar:x"]
+
+
+def test_explicitly_optional_whole_group_still_accepts_a_direct_selection():
+    route = mixed_route()
+    route["stages"][0]["units"][0]["sections"].pop()
+    selection = StudyPathSelection(route)
+    assert selection.toggle(("unit", "u")) == ["word:a"]
+    assert selection.node_status(("stage", "s")).separate_count == 0
+
+
+def test_parent_row_scopes_progress_to_bulk_selection_and_keeps_optional_rows_visible():
+    from kanamemory.admission.display import visible_rows
+    selection = StudyPathSelection(mixed_route())
+    parent, unit, section = ("stage", "s"), ("unit", "u"), ("section", "opt")
+    rows = {row.key: row for row in visible_rows(selection, {parent, unit})}
+    assert rows[parent].completed_count == 0 and rows[section].completed_count == 1
+    assert "另有 2 项选修" in rows[unit].accessibility_label()
+    selection.toggle(parent)
+    updated = rows[unit].with_status(selection.node_status(unit))
+    assert "另选2项" in updated.compact_caption() and "待加入 1 项" in updated.readable_status()
+    assert "另有 2 项选修" in updated.description
+    words = {row.key: row for row in visible_rows(selection, {parent, unit}, line_filter="word")}
+    assert not words[parent].enabled and words[section].enabled
+    assert "0/0" not in words[parent].compact_caption()
+    assert "展开后单独勾选" in words[parent].accessibility_label()
+
+
 def test_multilevel_tristate_only_counts_new_descendants_and_stays_in_directory_order():
     model = StudyPathSelection(overview())
     assert model.toggle(("entry", "e3")) == ["e3"]

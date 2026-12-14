@@ -33,6 +33,7 @@ def build_detail_page(
     on_open_diagnostic: Callable[[Any], Any],
     on_open_references: Callable[[Any], Any],
     on_open_question_bank: Callable[[Any], Any] | None = None,
+    on_open_records: Callable[[Any], Any] | None = None,
     on_move_item: Callable[[str], Any] | None = None,
     kanji_supplement_widgets: Sequence[Any] = (),
 ) -> tuple[Any, ...]:
@@ -60,6 +61,8 @@ def build_detail_page(
         children.append(u.button(model.action_label, on_enroll, primary=True))
     if model.enrolled:
         children.append(u.button("检查掌握情况", on_open_diagnostic, compact=True))
+        if on_open_records is not None:
+            children.append(u.button("本课学习记录", on_open_records, compact=True))
     if on_open_question_bank is not None:
         children.append(u.button("查看本课题库（只读）", on_open_question_bank, compact=True))
     children.append(u.button("资料", on_open_references, compact=True))

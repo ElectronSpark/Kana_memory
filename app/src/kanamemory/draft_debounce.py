@@ -16,7 +16,7 @@ DEFAULT_DELAY = 0.25
 
 
 class DraftDebouncer:
-    """Keep one pending (key, value) draft and one armed timer.
+    """Keep pending drafts and one armed timer.
 
     `schedule(delay, callback)` must return a handle with `cancel()`.
     `on_due()` is called by the timer; the owner then calls `flush_now()` and
@@ -27,31 +27,42 @@ class DraftDebouncer:
     trailing=True instead re-arms on every change, so `on_due` runs once
     `delay` seconds after typing pauses (settings fields and searches, whose
     callback re-plans or re-queries rather than only saving a draft).
+    preserve_targets=True queues failed writes per key. Use it when drafts
+    are independent snapshots and the owner drains them on a forced flush.
     """
 
-    def __init__(self, schedule, on_due, *, delay=DEFAULT_DELAY, trailing=False):
+    def __init__(self, schedule, on_due, *, delay=DEFAULT_DELAY, trailing=False, preserve_targets=False):
         if not callable(schedule) or not callable(on_due):
             raise TypeError("schedule and on_due must be callable")
         if not isinstance(delay, (int, float)) or delay < 0:
             raise ValueError("delay must be a non-negative number")
         self._schedule, self._on_due, self.delay = schedule, on_due, delay
         self.trailing = bool(trailing)
-        self._queued = None
+        self._preserve_targets = bool(preserve_targets)
+        self._queued = []
         self._handle = None
         self._saved = None
 
     @property
     def pending(self):
-        return self._queued
+        return self._queued[0] if self._queued else None
 
     def accept(self, key, value=None):
         """Record a changed draft; False when it equals the last saved one."""
-        if self._queued is None and self._saved == (key, value):
+        if not self._queued and self._saved == (key, value):
             return False
-        if self._queued is not None and self._queued[0] != key:
-            # A different draft target: persist the old one first, never drop it.
+        if self._queued and all(queued_key != key for queued_key, _ in self._queued):
+            # Try the previous draft before accepting a different target.
             self._on_due()
-        self._queued = (key, value)
+        if self._preserve_targets:
+            for index, (queued_key, _) in enumerate(self._queued):
+                if queued_key == key:
+                    self._queued[index] = (key, value)
+                    break
+            else:
+                self._queued.append((key, value))
+        else:
+            self._queued[:] = [(key, value)]
         if self._handle is not None and self.trailing:
             handle, self._handle = self._handle, None
             handle.cancel()
@@ -61,16 +72,28 @@ class DraftDebouncer:
 
     def _fire(self):
         self._handle = None
-        if self._queued is not None:
+        if self._queued:
             self._on_due()
 
+    def pending_for(self, key):
+        """Read a queued value without consuming it or changing retry order."""
+        return next((value for target, value in self._queued if target == key), None)
+
+    @property
+    def pending_count(self):
+        return len(self._queued)
+
+    @property
+    def pending_keys(self):
+        """Targets in retry order, without exposing any typed values."""
+        return tuple(key for key, _ in self._queued)
+
     def flush_now(self):
-        """Return the pending (key, value) once and disarm the timer."""
+        """Return the oldest pending (key, value) and disarm the timer."""
         handle, self._handle = self._handle, None
         if handle is not None:
             handle.cancel()
-        pending, self._queued = self._queued, None
-        return pending
+        return self._queued.pop(0) if self._queued else None
 
     def mark_saved(self, key, value=None):
         """The owner persisted this draft (by a flush or any full save)."""
@@ -86,13 +109,15 @@ class DraftDebouncer:
         No timer is armed (a busy database would just fail again on its own);
         the next accepted change re-arms one, and any forced flush (submit,
         leave, background, exit) gets this value back from flush_now. A newer
-        pending draft already queued wins over the failed copy.
+        pending draft for the same key wins over the failed copy.
         """
-        if self._queued is None:
-            self._queued = (key, value)
+        if not self._queued or (self._preserve_targets
+                                and all(queued_key != key for queued_key, _ in self._queued)):
+            self._queued.insert(0, (key, value))
 
     def discard(self):
         """Drop any pending draft without persisting it (its page is gone)."""
+        self._queued.clear()
         self.flush_now()
         self._saved = None
 

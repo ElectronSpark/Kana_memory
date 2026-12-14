@@ -151,7 +151,7 @@ def register_kana_handlers(shell: WebShellController) -> None:
             handwriting_available=runtime.model_state == "ready",
             study_path_available=True,
             has_learning_store=True,
-            should_introduce_fn=lambda q: should_introduce(runtime.store, q),
+            should_introduce_fn=lambda q: should_introduce(runtime, q),
             restoring=restoring,
         )
         state.session = session

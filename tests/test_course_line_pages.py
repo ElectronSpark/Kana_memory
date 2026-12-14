@@ -81,7 +81,7 @@ def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
     assert fields(model.Batch) == [] and fields(model.Done) == []
     assert fields(model.Paused) == [("reason", MISSING), ("text", MISSING)]
     assert fields(model.Diagnostic) == [("episode_id", MISSING)]
-    assert fields(model.Wait) == [("due", None)]
+    assert fields(model.Wait) == [("due", None), ("adaptive_intake", False), ("difficult_count", 0)]
     assert fields(model.Prerequisite) == [("content", MISSING), ("due", None), ("taught", ()), ("readable", ())]
     assert fields(model.Teach) == [("content", MISSING)]
     assert fields(model.Ask) == [("current", MISSING)]
@@ -108,8 +108,9 @@ def test_steps_compare_by_value():
 
 
 def test_the_page_actions():
-    assert [kind.name for kind in Kind] == ["CHECK_WAIT", "NEW_ROUND", "ACKNOWLEDGE_PREREQUISITES",
-                                            "READ_ONLY_LESSON", "CONTENT_LIBRARIES", "LEARNING_SETTINGS",
+    assert [kind.name for kind in Kind] == ["CHECK_WAIT", "OPEN_ONE_WORD", "NEW_ROUND", "ACKNOWLEDGE_PREREQUISITES",
+                                            "READ_ONLY_LESSON", "READ_COURSE_REFERENCE", "BROWSE_COURSES",
+                                            "CONTENT_LIBRARIES", "LEARNING_SETTINGS",
                                             "DEVICE_SETTINGS", "HOME"]
     assert fields(CourseAction) == [("kind", MISSING), ("content_id", None), ("instruction_scope", None)]
     assert CourseAction(Kind.HOME) == CourseAction(Kind.HOME, None, None) != CourseAction(Kind.NEW_ROUND)
@@ -197,6 +198,19 @@ def test_the_paused_model_in_both_variants():
         buttons=(CourseButton("语音与手写", CourseAction(Kind.DEVICE_SETTINGS)), kinds), home=HOME)
     assert paused_model("甲", voice=False) == PausedModel(
         page="learning_wait", title="题型已关闭", text="甲", note=None, buttons=(kinds,), home=HOME)
+
+
+def test_only_an_intake_wait_offers_the_single_new_word_override():
+    assert wait_model(None).open_word is None
+    assert wait_model("soon", short=True).open_word is None
+    intake = wait_model("soon", adaptive_intake=True)
+    assert intake.open_word == CourseButton("先学一个新词", CourseAction(Kind.OPEN_ONE_WORD))
+    assert intake.check.action == CourseAction(Kind.CHECK_WAIT)
+    assert intake.home == HOME
+    narrowed = wait_model("soon", adaptive_intake=True, difficult_count=2)
+    assert "2 个新词" in narrowed.note and "有些困难" in narrowed.note
+    assert narrowed.open_word == intake.open_word and narrowed.home == intake.home
+    assert wait_model("soon", difficult_count=2) == wait_model("soon")
 
 
 def test_the_wait_model_with_without_due_time_and_short_variant():

@@ -171,12 +171,19 @@ def build_progress_page(
     on_open_cards: Callable[..., Any],
     on_open_records_browse: Callable[..., Any] | None = None,
     on_manage_records: Callable[..., Any] | None = None,
+    course_checks: Sequence[tuple[str, int, str]] = (),
+    on_open_check: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
     if model.has_course_store:
         children.extend(progress_rows)
         children.append(heading_builder(model.course_heading))
         children.append(u.button(model.course_button_text, on_open_course_records))
+    if course_checks and on_open_check is not None:
+        for start in range(0, len(course_checks), 2):
+            children.append(u.row(*(u.button(f"{name} · {count} {unit}", lambda _w, key=name: on_open_check(key),
+                                             flex=1, compact=True, multiline=True)
+                                    for name, count, unit in course_checks[start:start + 2])))
     if on_open_records_browse is not None:
         children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
     if on_manage_records is not None:

@@ -232,6 +232,95 @@ def test_kuru_and_eru_conjugated_stems_follow_okurigana_and_suppress_explicit_re
     assert rr.annotate_explanation(eru_q, "「あり得る」") == "「あり得（う）る」"
 
 
+def test_after_answer_stems_are_local_to_each_example_and_never_enter_the_judge(monkeypatch):
+    monkeypatch.setattr(rr, "question_entry", lambda q: None)
+    monkeypatch.setattr(rr, "course_words", lambda: {})
+    question = {"ability": "application", "answer": "入る"}
+    for stem, borrowed, text, expected in (
+        ("入", "い", "部屋に入った。", "部屋に入（はい）った。"),
+        ("入", "はい", "本を入れます。", "本を入（い）れます。"),
+        ("入", "はい", "気に入った。", "気に入（い）った。"),
+        ("入", "はい", "入り口に入ります。", "入（い）り口に入（はい）ります。"),
+        ("入", "い", "入り＋口（いり＋くち）", "入（い）り＋口（いり＋くち）"),
+        ("入", "はい", "入り（いり）", "入り（いり）"),
+        ("入", "はい", "部屋に入れる。", "部屋に入（はい）れる。"),
+        ("出", "で", "手紙を出した。", "手紙を出（だ）した。"),
+        ("出", "だ", "駅を出てすぐ。", "駅を出（で）てすぐ。"),
+        ("行", "い", "試験を行います。", "試験を行（おこな）います。"),
+        ("行", "おこな", "駅へ行った。", "駅へ行（い）った。"),
+        ("行", "い", "会議を行った。", "会議を行（おこな）った。"),
+        ("行", "ゆ", "道を行く。", "道を行（ゆ）く。"),
+        ("父", "ちち", "お父さんと父。", "お父（とう）さんと父（ちち）。"),
+        ("父", "とう", "父の本です。", "父（ちち）の本です。"),
+        ("母", "はは", "お母さんの母。", "お母（かあ）さんの母（はは）。"),
+    ):
+        monkeypatch.setattr(rr, "known_pairs", lambda q, s=stem, k=borrowed: {s: k})
+        assert rr.annotate(question, text) == expected
+        assert rr.annotate_explanation(question, f"例句：「{text}」") == f"例句：「{expected}」"
+        assert rr.annotation_reader(question)(text)[0][2] == borrowed
+        assert rr.annotate_explanation(question, expected) == expected
+    assert question == {"ability": "application", "answer": "入る"}
+
+
+def test_mixed_explanations_separate_transitive_verbs_from_potential_and_compound_forms(monkeypatch):
+    monkeypatch.setattr(rr, "known_pairs", lambda q: {"入": "はい", "出": "で"})
+    monkeypatch.setattr(rr, "question_entry", lambda q: None)
+    monkeypatch.setattr(rr, "course_words", lambda: {})
+    text = "“放进去”是一段动词入れる，礼貌形是入れます。\n他动词出す，词干接出す。\n「入れてください」「中に入れません」「立ち入る」"
+    assert rr.annotate_explanation({}, text) == (
+        "“放进去”是一段动词入（い）れる，礼貌形是入（い）れます。\n他动词出（だ）す，词干接出（だ）す。\n"
+        "「入（い）れてください」「中に入（はい）れません」「立ち入（い）る」")
+    monkeypatch.setattr(rr, "known_pairs", lambda q: {"入": "い"})
+    assert rr.annotate_explanation({}, "自动词入る。") == "自动词入（はい）る。"
+    line = "意見を受け入れる。"
+    entry = {"fields": {"prompt": (line, [(3, 6, "うけい", -1)])}, "options": {}}
+    monkeypatch.setattr(rr, "question_entry", lambda q: entry)
+    assert rr.annotate_explanation({}, line) == "意見を受（う）け入（い）れる。"
+
+
+def test_completed_prompt_keeps_both_occurrences_and_the_options_own_reading(monkeypatch):
+    raw = "行った人が□を行った。"
+    entry = {"fields": {"prompt": (raw, [(0, 1, "い", -1), (7, 8, "おこな", -1)])},
+             "options": {"行事": [(0, 2, "ぎょうじ", -1)]}}
+    monkeypatch.setattr(rr, "question_entry", lambda q: entry)
+    monkeypatch.setattr(rr, "course_words", lambda: {})
+    monkeypatch.setattr(rr, "_lesson", lambda cid: {})
+    q = {"ability": "application", "prompt": raw, "answer": "行事"}
+    sentence = "行った人が行事を行った。"
+    expected = "行（い）った人が行事（ぎょうじ）を行（おこな）った。"
+    assert rr.annotate(q, sentence) == expected
+    assert rr.annotate_explanation(q, sentence) == expected
+    assert rr.annotate_explanation(q, f"原句：「{sentence}」") == f"原句：「{expected}」"
+    assert rr.annotate_explanation(q, "「行事」") == "「行事（ぎょうじ）」"
+    assert rr.annotate_explanation(q, raw) == "行（い）った人が□を行（おこな）った。"
+
+
+def test_shortened_choice_does_not_borrow_the_reading_or_identity_of_a_hidden_word(monkeypatch):
+    from kanamemory import question_readings as qr
+    raw = "父とお父さん"
+    spans = [(0, 1, "ちち", 0), (3, 4, "とう", 1)]
+    assert qr.transfer_spans(raw, spans, "お父さん") == [(1, 2, "とう", 1)]
+    assert qr.transfer_spans(raw, spans, "父") == []
+    assert qr.transfer_spans("父と父", [(0, 1, "ちち", 0), (2, 3, "ちち", 1)], "父") == []
+    assert qr.transfer_spans("父と父", [(0, 1, "ちち", 0), (2, 3, "ちち", 0)], "父") == [(0, 1, "ちち", 0)]
+    assert qr.transfer_spans("学校へ", [(0, 2, "がっこう", 0)], "校へ") == []
+    monkeypatch.setattr(qr, "_active", lambda: True)
+    monkeypatch.setattr(qr, "question_entry", lambda q: {"ids": ("a", "b"), "fields": {}, "options": {raw: spans}})
+    q = {"kind": "grammar_cloze", "ability": "application", "input_mode": "choice"}
+    assert qr.option_labels(q, set(), shown={raw: "お父さん"}) == {raw: "お父（とう）さん"}
+    assert qr.option_labels({**q, "tests_reading": True}, set(), shown={raw: "お父さん"}) == {}
+
+
+def test_chinese_option_quote_survives_a_japanese_explanation_and_sentence_record(monkeypatch):
+    q = {"ability": "understanding", "answer": "学校", "choices": ["学校", "大学"]}
+    monkeypatch.setattr(rr, "known_pairs", lambda question: {"学校": "がっこう"})
+    monkeypatch.setattr(rr, "question_entry", lambda question: None)
+    monkeypatch.setattr(rr, "course_words", lambda: {})
+    line = "「学校」は学校です。"
+    assert rr.annotate_explanation(q, line, line_record=lambda _: [
+        {"start": 1, "end": 3, "surface": "学校", "reading": "がっこう"}]) == "「学校」は学校（がっこう）です。"
+
+
 def test_stimulus_shows_listening_transcript_and_suppresses_targeted_correction(monkeypatch):
     monkeypatch.setattr(rr, "question_entry", lambda q: None)
     monkeypatch.setattr(rr, "_lesson", lambda cid: {"family": "word", "title": "安い", "reading": "やすい"})

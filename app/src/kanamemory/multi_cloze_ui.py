@@ -93,8 +93,9 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         if active():
             save(cloze.edit_slot(question, context["draft"], slot_id=identity))
 
-    def choose_value(identity, value):
-        if active() and context["draft"][cloze.STATE_KEY]["active_slot"] == identity:
+    def choose_value(identity, value, source):
+        if (active() and context["choices"] is source
+                and context["draft"][cloze.STATE_KEY]["active_slot"] == identity):
             save(cloze.edit_slot(question, context["draft"], slot_id=identity, value=value))
 
     def clear(widget=None):
@@ -124,6 +125,7 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
             render()
 
     labels = [chr(0x2460 + index) for index in range(len(spec["slots"]))]
+    numbers = {slot["id"]: label for slot, label in zip(spec["slots"], labels)}
     count = min(3, len(labels))
     buttons = []
     for index, slot in enumerate(spec["slots"]):
@@ -133,17 +135,22 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         buttons.append(button)
     for start in range(0, len(buttons), count):
         slots_box.add(u.row(*buttons[start:start + count]))
-    context["clear"] = u.button("⌫", clear, compact=True, flex=1)
+    context["clear"] = u.button("撤销", clear, compact=True, flex=1, multiline=True)
     context["submit"] = u.button("提交", submit, primary=True, flex=2)
     holder.add(slots_box, choices_box, u.row(context["clear"], context["submit"]), status)
 
     def render():
         draft_state = context["draft"][cloze.STATE_KEY]
         identity, values = draft_state["active_slot"], draft_state["values"]
-        for index, slot in enumerate(spec["slots"]):
+        for slot in spec["slots"]:
             button = context["slots"][slot["id"]]
-            button.text = chr(0x2460 + index) + (' ✓' if slot['id'] in values else '')
             selected = slot["id"] == identity
+            filled = slot["id"] in values
+            number = numbers[slot["id"]]
+            if selected:
+                button.text = ("换 " if filled else "填 ") + number
+            else:
+                button.text = number + (" 已填" if filled else "")
             _style(button, font_weight="bold" if selected else "normal",
                    background_color=u.GREEN if selected else "#E4EEE8",
                    color=u.WHITE if selected else u.GREEN)
@@ -157,7 +164,7 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         kana = option_labels(question, known_ids, {item['value']: item['label'] for item in labels})
         captions = [kana.get(item['value'], item['label']) for item in labels]
         for item, caption in zip(labels, captions):
-            button = u.button(caption, lambda w=None, i=identity, v=item['value']: choose_value(i, v),
+            button = u.button(caption, lambda w=None, i=identity, v=item['value']: choose_value(i, v, choices),
                               flex=1, multiline=True, text_role="study")
             button.enabled = not context["locked"]
             choices.append(button)
@@ -165,7 +172,9 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         count = _columns(app, u, captions)
         for start in range(0, len(choices), count):
             choices_box.add(u.row(*choices[start:start + count]))
-        context["clear"].enabled = bool(values) and not context["locked"]
+        undo = cloze.undo_target(spec["slots"], draft_state)
+        context["clear"].text = f"撤销 {numbers[undo]}" if undo else "撤销"
+        context["clear"].enabled = bool(undo) and not context["locked"]
         context["submit"].enabled = bool(context["draft"].get("answer")) and not context["locked"]
         if prompt is not None:
             prompt._render_cloze_draft(context['draft'])

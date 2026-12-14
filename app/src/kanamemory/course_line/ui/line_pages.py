@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 import kanamemory.ui_components as u
 from ..display import (CourseButton, DoneModel, LibraryOffModel, MaterialBlockedModel, PausedModel,
                        PrerequisiteModel, WaitModel)
-from ..model import CourseAction
+from ..model import CourseAction, CourseActionKind
 
 OnAction = Callable[[CourseAction, object], object]
 
@@ -49,11 +49,16 @@ def material_blocked_page(model: MaterialBlockedModel, *, replacement_rows: Sequ
 def paused_page(model: PausedModel, *, next_content_rows: Sequence, on_action: OnAction) -> list:
     """需要日语语音 / 题型已关闭: the text, the note (if any), the settings buttons (the first is primary), the next
     content's rows, 回到今日."""
+    def pause_button(button, **style):
+        if button.action.kind is CourseActionKind.READ_COURSE_REFERENCE:
+            style["multiline"] = True
+        return _button(button, on_action, **style)
+
     first, *others = model.buttons
     return [u.label(model.text),
             *([u.label(model.note, color=u.MUTED)] if model.note is not None else []),
-            _button(first, on_action, primary=True),
-            *(_button(button, on_action) for button in others),
+            pause_button(first, primary=True),
+            *(pause_button(button) for button in others),
             *next_content_rows,
             _button(model.home, on_action)]
 
@@ -70,6 +75,13 @@ def done_page(model: DoneModel, *, next_content_rows: Sequence, on_action: OnAct
 def wait_page(model: WaitModel, *, next_content_rows: Sequence, extra_rows: Sequence, on_action: OnAction) -> list:
     """稍后继续 (or 马上开始 when model.short): the due time, the note, and either 回到今日 alone (short)
     or 检查并继续, the next content's rows, extra practice's rows, 题型设置, 回到今日."""
+    if model.open_word is not None:
+        return [u.label(model.when, size=20),
+                u.label(model.note, color=u.MUTED),
+                _button(model.check, on_action),
+                _button(model.open_word, on_action, primary=True),
+                *extra_rows,
+                _button(model.home, on_action)]
     if model.short:
         return [u.label(model.when, size=20),
                 u.label(model.note, color=u.MUTED),

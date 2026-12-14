@@ -283,6 +283,7 @@ def test_records_browse_course_and_kana_detail_swipe(learning_app, monkeypatch):
 
         app.show_records_browse_item_detail(course_ids[0])
         assert app.page == "records_browse_item_detail"
+        old_next = next(w for w in descendants(app.content_slot) if w.text == "下一项")
         assert enabled_log[-1] is True
         depth = len(app.back_stack.pages)
         assert "第 1 /" in text_of(app.content_slot)
@@ -298,6 +299,9 @@ def test_records_browse_course_and_kana_detail_swipe(learning_app, monkeypatch):
         clock[0] += 0.35
         assert _swipe_rt.handle_swipe(app, SWIPE_PREVIOUS) is True
         assert app._view_key == ("show_records_browse_item_detail", course_ids[0])
+        token = app._page_token
+        old_next.on_press(old_next)
+        assert app._page_token == token
 
         app.go_back()
         assert app.page == "records_browse"
@@ -310,12 +314,14 @@ def test_records_browse_course_and_kana_detail_swipe(learning_app, monkeypatch):
 
         app.show_records_browse_kana_detail(kana_ids[0])
         assert app.page == "records_browse_kana_detail"
+        old_next = next(w for w in descendants(app.content_slot) if w.text == "下一项")
         assert enabled_log[-1] is True
         clock[0] += 0.50
         assert _swipe_rt.handle_swipe(app, SWIPE_NEXT) is True
         assert app._view_key == ("show_records_browse_kana_detail", kana_ids[1])
 
         app.go_back()
+        old_next.on_press(old_next)
         assert app.page == "records_browse"
         assert enabled_log[-1] is False
 

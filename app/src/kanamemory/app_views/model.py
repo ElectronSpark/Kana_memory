@@ -200,6 +200,8 @@ class KanjiCatalogPageModel:
     previous_offset: int
     next_offset: int
     matched_characters: tuple[str, ...]
+    include_notes: bool = False
+    note_matches: int = 0
 
 
 @dataclass(frozen=True)

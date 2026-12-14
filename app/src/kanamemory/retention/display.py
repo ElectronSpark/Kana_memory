@@ -131,6 +131,8 @@ def classify_diagnostic_target(rows: list[dict]) -> str:
     if result.get("correct") is None:
         return "暂不确定"
     if not first["result"]["assisted"] and result.get("correct") is True:
+        if (first["result"].get("presentation") or {}).get("translation_opened") is True:
+            return "看中文提示后完成"
         return "认识，产出待确认" if first["question"].get("input_mode", "choice") == "choice" else "能独立应用"
     if any(result_view(r["result"]).get("correct") is True for r in rows):
         return "帮助后完成"
@@ -271,6 +273,8 @@ def build_diagnostic_result_model(
         if formal
         else "检查已保存，复习间隔不变。"
     )
+    if (result.get("presentation") or {}).get("translation_opened") is True:
+        footer = "已展开中文提示。" + footer
     return DiagnosticResultModel(
         viewed_result=viewed,
         audio_text=audio_text,

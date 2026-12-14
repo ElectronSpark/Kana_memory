@@ -127,7 +127,11 @@ def validate_episode(value):
                 or row['id'] in seen or row['proof'] != _proof(q)
                 or row['phase'] not in {'baseline', 'transfer', 'recovery'} or row['purpose'] not in PURPOSES
                 or any(type(row[k]) is not bool for k in ('presented', 'exposed', 'completed', 'credit_revoked'))
-                or not isinstance(row['draft'], dict) or set(row['draft']) - {'answer', 'audio_ok', 'hint_used', 'pitch_state', 'used', 'cloze_state'}
+                or not isinstance(row['draft'], dict) or set(row['draft']) - {
+                    'answer', 'audio_ok', 'hint_used', 'pitch_state', 'used', 'cloze_state', 'kana_script', 'translation_opened'}
+                or 'kana_script' in row['draft'] and (q.get('input_mode') not in ('text', 'typing', 'free_text')
+                    or row['draft']['kana_script'] not in ('hiragana', 'katakana'))
+                or 'translation_opened' in row['draft'] and row['draft']['translation_opened'] is not True
                 or not isinstance(row['draft'].get('answer', ''), str) or len(row['draft'].get('answer', '')) > 10000
                 or any(type(row['draft'][k]) is not bool for k in ('audio_ok', 'hint_used') if k in row['draft'])
                 or row['anchor_event_id'] is not None and not _text(row['anchor_event_id'])):
@@ -538,6 +542,15 @@ class DiagnosticStore:
                          'draft': {}, 'result': None, 'completed': False, 'credit_revoked': False,
                          'course_question_id': pending['question_id'] if pending else None,
                          'anchor_event_id': latest_anchor(self.db, unit_id(q)), 'settlement': None}
+                # A course may already have shown a translation or selected
+                # a script without entering text. Preserve both across handoff.
+                if pending:
+                    prior = json.loads(pending['draft_json'])
+                    if prior.get('translation_opened') is True:
+                        entry['draft']['translation_opened'] = True
+                    if (q.get('input_mode') in ('text', 'typing', 'free_text')
+                            and prior.get('kana_script') in ('hiragana', 'katakana')):
+                        entry['draft']['kana_script'] = prior['kana_script']
                 episode['entries'].append(entry); self._reserve(episode, entry)
             if not episode['entries']: episode['status'] = 'completed'
             self._write(episode)
@@ -603,23 +616,29 @@ class DiagnosticStore:
             return row
         return self._mutate(identity, write)
 
-    def save_draft(self, identity, entry_id, state):
+    def save_draft(self, identity, entry_id, state, *, translation_opened=False):
         def write(value):
             row = self._entry(value, entry_id)
+            if translation_opened and (not row['presented'] or value['status'] != 'active'
+                                       or row['result'] is not None or row.get('content_retirement')):
+                raise ValueError('请返回后继续当前题。')
             if row['result'] is not None: return row
             # Terminal navigation callbacks may still hold the former field.
             # The last live draft was flushed before releasing ownership.
             if value['status'] not in LIVE or row.get('content_retirement'): return row
             previous_help = row['draft'].get('hint_used', False)
             played = row['draft'].get('audio_ok', False)
-            row['draft'].update(state)
+            row['draft'].update({k: v for k, v in state.items() if k != 'translation_opened'})
+            if translation_opened is True:
+                row['draft']['translation_opened'] = True
             if previous_help: row['draft']['hint_used'] = True
             if played: row['draft']['audio_ok'] = True
             row['exposed'] |= row['draft'].get('hint_used') is True
             self._write(value)  # Ownership checks below read the same transaction.
             if row['course_question_id']:
                 draft = {**row['draft'], **({'assisted': True} if row['exposed'] else {})}
-                self.learning._save_draft_in_transaction(row['course_question_id'], draft, diagnostic_context=(identity, entry_id))
+                self.learning._save_draft_in_transaction(row['course_question_id'], draft,
+                    diagnostic_context=(identity, entry_id), translation_opened=translation_opened)
             return row
         return self._mutate(identity, write)
 
@@ -714,6 +733,8 @@ class DiagnosticStore:
                           'assessment': decision, 'observed_judgement': {'outcome': judge['status'], 'correct': judge['correct']},
                           **{key: judge[key] for key in ('slot_results', 'primary_correct', 'primary_scorable',
                               'overall_correct', 'background_errors') if key in judge}}
+                if row['draft'].get('translation_opened') is True:
+                    result['presentation'] = {'translation_opened': True}
                 result['assessment_contract'] = for_question(q)
                 result['observations'] = observations(q, result); result['unit_observations'] = aggregate(result['observations'])
                 LearningEvidenceStore(self.store).record_attempt('diagnostic:' + row['id'], q, result,

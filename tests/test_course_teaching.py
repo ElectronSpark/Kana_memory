@@ -163,7 +163,8 @@ def test_the_guide_asks_the_lessons_guide_question_and_holds_it_before_its_kind_
     assert isinstance(step, GuideSkipped) and step.item["stage"] == "bridge"
     assert kept.names() == ["item", "item"]
     assert writes == [("advance_instruction", (CID, "bridge"), {"fair_new": False, "instruction_scope": None,
-                                                                "skip_guide": True})]
+                                                                "skip_guide": True,
+                                                                "expected_introduction_id": guided["introduction_id"]})]
 
 
 def test_a_guide_without_an_open_kind_is_paused_before_any_question_is_chosen(stores):

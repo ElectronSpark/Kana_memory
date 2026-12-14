@@ -143,8 +143,9 @@ class HomeOverviewService:
         behind = None if arrangement is None else arrangement.dispatcher.line_behind(_utc(None), breadth=True)
         # Sections that share a title are named apart wherever the home offers one (study_lines.section_name).
         names = SectionNames(path)
-        lines = self._lines(service, path, behind, names=names)
-        self.drawn_lines = (path, behind, self.line_view(lines))
+        device_kinds = tuple(enabled)
+        lines = self._lines(service, path, behind, names=names, kinds=device_kinds)
+        self.drawn_lines = (path, behind, self.line_view(lines), device_kinds)
         listed_lines = [(item.line_title, item.section_id, item.title) for item in lines.lines
                         if serve is None or arrangement.review_filter.offers_section(serve, current, item.section_id)]
         suggestion = lines.suggestion if lines.suggestion is not None and lines.suggestion.line is not None else None
@@ -152,8 +153,12 @@ class HomeOverviewService:
         facts = RouteFacts.from_overview(path, suggestion, suggestion_mark(suggestion), name=names)
         nothing_new = no_new_content(has_work=has_work, teaching_ready=summary.instruction, overview=path,
                                      others_in_progress=others_in_progress)
+        recommend = getattr(service, "recommend_new", None)
+        recommendation = (recommend(path, route_id=current, kinds=lambda: device_kinds,
+                                    paused_members=None if arrangement is None else arrangement.review_filter.paused_members)
+                          if not scope_done and callable(recommend) else None)
         from ..domain import _utc
-        rows = presenter.home_model(_utc(None), facts, no_new_content=nothing_new)
+        rows = presenter.home_model(_utc(None), facts, no_new_content=nothing_new and recommendation is None)
         # The line button the add page's suggestion names carries 建议先加 while both are drawn: under the
         # orientation home_model read (rows.breadth, no read of its own), as the add page suggests.
         marked = lines.suggestion if rows.breadth else lines.route_next
@@ -167,6 +172,7 @@ class HomeOverviewService:
             core=not route, has_work=has_work, ready=ready, waiting=waiting, instruction=counts["instruction"],
             blocked_content=counts["blocked_content"], blocked_material=counts.get('blocked_material'),
             blocked_input=counts.get('blocked_input'), blocked_kana=availability.blocked_count,
+            paused_text=counts.get("paused_text", 0),
             next_section=(next_section["id"], names(next_section)) if next_section else None, others=listed,
             orphans=orphans, libraries_page=inputs.libraries_page, word_count=word_count,
             completed=path['required_completed_sections'], total=path['required_total_sections'],
@@ -174,7 +180,8 @@ class HomeOverviewService:
             next_change_at=next_change_at, scope_done=scope_done,
             paused_line=presenter.paused_line(apart) if apart is not None else None,
             extra_entry=self._extra_entry(arrangement), line_sections=listed_lines,
-            suggested_section=(marked.section_id, SUGGEST_MARK) if marked is not None else None)
+            suggested_section=(marked.section_id, SUGGEST_MARK) if marked is not None and recommendation is None else None,
+            recommendation=recommendation)
 
     @staticmethod
     def line_view(lines: RouteLines) -> tuple:
@@ -188,20 +195,20 @@ class HomeOverviewService:
     def lines_changed(service, drawn) -> bool:
         """Whether the home drawn with drawn (an overview's drawn_lines) would now draw its lines or the
         suggestion differently with the readiness service holds: the same computation, nothing read."""
-        path, behind, view = drawn
+        path, behind, view, kinds = drawn
         # the same names the drawing used (SectionNames of the drawn path), so like is compared with like
-        lines = HomeOverviewService._lines(service, path, behind, names=SectionNames(path))
+        lines = HomeOverviewService._lines(service, path, behind, names=SectionNames(path), kinds=kinds)
         return HomeOverviewService.line_view(lines) != view
 
     @staticmethod
-    def _lines(service, path, behind: str | None = None, *, names=None) -> RouteLines:
+    def _lines(service, path, behind: str | None = None, *, names=None, kinds) -> RouteLines:
         """study_lines.route_lines of the current route under breadth (B10's note, breadth only, and the mark on a
         line button under breadth; RouteLines.route_next is the mark under 深度优先), with the readiness the path
         service holds in memory (never computed for this); ``behind``: the line behind its share of the
         new-content time (ShareDispatcher.line_behind, None unless the orientation is breadth first), design 12
         LS8; ``names``: the refresh's SectionNames of ``path``."""
         known = getattr(service, "line_readiness", None)
-        readiness = known(readiness_ids(path)) if callable(known) else None
+        readiness = known(readiness_ids(path), kinds=lambda: kinds) if callable(known) else None
         return route_lines(path, readiness=readiness, breadth=True, behind=behind, names=names)
 
     def next_review_at(self, inputs: HomeInputs) -> datetime | None:

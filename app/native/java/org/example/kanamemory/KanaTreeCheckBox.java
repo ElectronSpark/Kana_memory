@@ -37,8 +37,15 @@ public final class KanaTreeCheckBox extends CheckBox {
             mixed = value;
             setButtonDrawable(value ? mixedIndicator : normalIndicator);
         }
+    }
+
+    /** Keep the purpose and state distinct on newer Android versions. */
+    public void setTreeAccessibility(String label, String state) {
         if (Build.VERSION.SDK_INT >= 30) {
-            setStateDescription(value ? "部分已选" : null);
+            setContentDescription(label);
+            setStateDescription(state);
+        } else {
+            setContentDescription(label + "，" + state);
         }
     }
 

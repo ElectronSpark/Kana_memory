@@ -112,6 +112,12 @@ def service(app) -> CourseTeaching:
 
 # --- what a teaching head becomes ---------------------------------------------------------------------------------
 
+def teaching_page_active(app, page):
+    """Bind to this drawing's teaching session, including when returning from a detail page."""
+    session, store = teaching_session(app), app.store
+    return lambda: app.page == page and app.store is store and teaching_session(app) is session
+
+
 def decide_teaching(app, lesson):
     """What the teaching head ``lesson`` becomes (a value of course_line.teaching_model); the session holds the
     lesson and the guide question from the moments the decision reaches them. A guide question comes with a

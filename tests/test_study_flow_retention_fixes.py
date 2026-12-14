@@ -160,6 +160,567 @@ def _teach_through_intro(app):
     _press(app, "开始练习")
 
 
+def _early_words(app, count, *, first_at, prefix, graduation=3):
+    started = first_at - timedelta(minutes=20)
+    words = []
+    for i in range(count):
+        item = _word(f"word:fix:{prefix}:{i}", f"复習語{i}", "ふくしゅうご", f"复习词{i}",
+                     abilities=("understanding",))
+        cid = item["id"]
+        app.learning_store.enroll(item, now=started)
+        app.learning_store.advance_instruction(cid, "intro_done", now=started)
+        app.learning_store.advance_instruction(cid, "guide_correct", now=started, skip_guide=True)
+        snapshot = build_learning_question(item, "vocab_meaning", variant=0)
+        snapshot["id"] = f"{cid}:first"
+        app.learning_store.append_questions(snapshot, now=started)
+        app.learning_store.submit(snapshot["id"], snapshot["answer"], True, now=first_at)
+        result = app.learning_store.finalize(snapshot["id"], graduation, now=first_at)
+        assert result["scheduled"]
+        words.append(item)
+    return words
+
+
+@pytest.mark.parametrize("mode, paused, manual, next_wait", [
+    ("short", False, False, True),
+    ("normal", False, False, False),
+    ("off", False, False, False),
+    ("short", True, False, False),
+    ("short", False, True, False),
+])
+def test_continue_learning_small_intake_yields_only_to_eligible_nearby_work(
+        path_app, monkeypatch, mode, paused, manual, next_wait):
+    from kanamemory.adaptive_word_intake import SETTING
+    from kanamemory.explicit_learning_start import active
+
+    app = _setup_path_app(path_app, monkeypatch)
+    words = _early_words(app, 2, first_at=NOW - timedelta(minutes=9), prefix="small-intake")
+    cids = {word["id"] for word in words}
+    assert all(app.store.queries.first_pending_question_id(
+        app.learning_store.get_unit(cid, "understanding")["unit_id"]) is None for cid in cids)
+    assert set(app.store.teaching_queries.active_intake_words(
+        NOW - timedelta(days=1), NOW, WORD_KINDS, enabled_abilities=("understanding",),
+    )) == cids
+    fresh = _enroll_words(app, 1, prefix="unopened")[0]
+    app.store.set_setting(SETTING, mode)
+    if paused:
+        app.study_arrangement().review_filter.set_members_paused([words[0]["id"]], True)
+    if manual:
+        from kanamemory.explicit_learning_start import arm, candidates
+        service = app.study_path_service()
+        entries = [service.learning_entries[fresh["id"]]]
+        with app.store._db:
+            app.store._transaction()
+            arm(app.store._db, candidates(service, entries), now=NOW, service=service)
+        assert active(app.store) is not None
+    app.continue_study_path()
+    if next_wait:
+        assert app.page == "learning_wait"
+        assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
+        app._test_clock[0] += timedelta(minutes=1, seconds=1)
+        app.continue_study_path()
+        assert app.page == "learning_question"
+        assert _cs.course_question(app)["target_id"] in cids
+    else:
+        assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+    assert app.store._db.execute("SELECT COUNT(*) FROM learning_event WHERE role='primary'").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("mode", ["off", "normal"])
+def test_native_intake_interleaves_old_review_before_one_protected_introduction(path_app, monkeypatch, mode):
+    from kanamemory.adaptive_word_intake import SETTING
+    from kanamemory.arrangement.model import Orientation, Usage
+    from kanamemory.teaching_queries import TeachingQueries
+
+    app = _setup_path_app(path_app, monkeypatch)
+    old = _early_words(app, 2, first_at=NOW - timedelta(days=40), prefix="old-review", graduation=4)
+    recent = _early_words(app, 1, first_at=NOW - timedelta(minutes=2), prefix="recent")
+    fresh = _enroll_words(app, 1, prefix="first-open")[0]
+    arrangement = app.study_arrangement()
+    arrangement.choose_orientation(Orientation.BREADTH)
+    # The candidate choice is a real breadth dispatch. Give both lanes an empty
+    # usage window to make the usual new-content tie breaker deterministic.
+    monkeypatch.setattr(arrangement.dispatcher, "usage", lambda _now: Usage())
+    app.store.set_setting(SETTING, mode)
+    if mode == "off":
+        def must_not_query(*_args, **_kwargs):
+            pytest.fail("disabled trial queried active word intake")
+        monkeypatch.setattr(TeachingQueries, "active_intake_words", must_not_query)
+
+    app.continue_study_path()
+    if mode == "normal":
+        assert app.page == "learning_question"
+        question = _cs.course_question(app)
+        assert question["target_id"] in {item["id"] for item in old}
+        app.submit_learning_answer(question["answer"], question_id=question["id"])
+        _press(app, "很轻松")
+    # The protected introduction may open now even with another old review due.
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+    assert app.learning_store.get_unit(recent[0]["id"], "understanding")["review_count"] == 1
+
+
+def test_intake_falls_back_to_fresh_lesson_if_formal_steps_wait_too_long(path_app, monkeypatch):
+    from kanamemory.adaptive_word_intake import SETTING
+
+    app = _setup_path_app(path_app, monkeypatch)
+    _early_words(app, 3, first_at=NOW - timedelta(minutes=1), prefix="wait-too-long")
+    fresh = _enroll_words(app, 1, prefix="fallback-unopened")[0]
+    app.store.set_setting(SETTING, "short")
+    app.continue_study_path()
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+
+
+@pytest.mark.parametrize("new_review_due", [False, True])
+def test_intake_wait_button_rechecks_work_and_only_bypasses_one_introduction(path_app, monkeypatch, new_review_due):
+    from kanamemory.adaptive_word_intake import SETTING
+
+    app = _setup_path_app(path_app, monkeypatch)
+    early = _early_words(app, 2, first_at=NOW - timedelta(minutes=9), prefix="wait-button")
+    fresh = _enroll_words(app, 2, prefix="after-wait")
+    app.store.set_setting(SETTING, "short")
+    app.continue_study_path()
+    assert app.page == "learning_wait" and "已有内容快可以练了" == app.title
+    assert "先学一个新词" in _captions(app)
+    if new_review_due:
+        app._test_clock[0] += timedelta(minutes=1, seconds=1)
+    button = _press(app, "先学一个新词")
+    if new_review_due:
+        assert app.page == "learning_question"
+        assert _cs.course_question(app)["target_id"] in {word["id"] for word in early}
+    else:
+        assert app.page == "learning_intro" and fresh[0]["title"] in text_of(app.body)
+        button.on_press(button)     # the old page's callback cannot dispatch another lesson
+        assert app.page == "learning_intro" and fresh[0]["title"] in text_of(app.body)
+        assert not app.learning_store.get_item(fresh[1]["id"])["checkpoint"].get("instruction_exposed_at_utc")
+    assert app.store.get_setting(SETTING) == "short"
+
+
+@pytest.mark.parametrize("kana_seconds", [0, 17, 100])
+def test_intake_wait_respects_ready_and_earlier_kana(path_app, monkeypatch, kana_seconds):
+    from kanamemory.adaptive_word_intake import SETTING
+    from support.study_path_runtime_support import source_question
+
+    app = _setup_path_app(path_app, monkeypatch)
+    _early_words(app, 2, first_at=NOW - timedelta(minutes=9), prefix="wait-mixed")
+    fresh = _enroll_words(app, 1, prefix="mixed-fresh")[0]
+    app.store.set_setting(SETTING, "short")
+    question = source_question(app, "あ", "kana_choice")
+    if kana_seconds:
+        question.metadata["not_before_utc"] = (NOW + timedelta(seconds=kana_seconds)).isoformat()
+    sid = app.store.start_session([question], now=NOW)
+    app.store.save_session_progress(sid, 0, state={})
+    app.continue_study_path()
+    if kana_seconds:
+        assert app.page == "learning_wait" and "到点自动继续" in text_of(app.body)
+        due = NOW + timedelta(seconds=min(kana_seconds, 60))
+        assert datetime.fromisoformat(app._learning_wait_due) == due
+        app._test_clock[0] = due + timedelta(seconds=1)
+        app.check_learning_wait()
+    if kana_seconds < 60:
+        assert app.page in {"question", "kana_intro"}
+    else:
+        assert app.page == "learning_question"
+    assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
+
+
+@pytest.mark.parametrize("due", [False, True])
+def test_intake_wait_can_choose_learned_only_without_changing_intake(path_app, monkeypatch, due):
+    from kanamemory.adaptive_word_intake import SETTING, setting
+    from kanamemory.app import KanaMemory
+    from kanamemory.arrangement.display import EXTRA_ENTRY
+    from kanamemory.extra_practice_runtime import end_extra_practice
+    from kanamemory.study_path_runtime import StudyPathRuntimeMixin
+
+    app = _setup_path_app(path_app, monkeypatch)
+    early = _early_words(app, 2, first_at=NOW - timedelta(minutes=9), prefix="extra-wait")
+    app.show_practice_deck = KanaMemory.show_practice_deck.__get__(app)
+    fresh = _enroll_words(app, 1, prefix="extra-unopened")[0]
+    app.store.set_setting(SETTING, "short")
+    app.continue_study_path()
+    assert app.page == "learning_wait" and EXTRA_ENTRY in _captions(app)
+    monkeypatch.setattr(app.study_path_service(), "next_reference_entry", lambda: {"id": "ref:extra-ignored"})
+    if due:
+        app._test_clock[0] += timedelta(minutes=2)
+    wait = _press(app, EXTRA_ENTRY)
+    assert app.page == "extra_intro" and "这轮不学新内容" in text_of(app.body)
+    assert ("照常评分" in text_of(app.body)) is due
+    assert "24 小时" in text_of(app.body)
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    old = list(_buttons(app.body))
+    start = next(w for w in old if w.text.startswith("全部"))
+    token = app._page_token
+    app._leave_confirmation_active = True
+    for btn in [*old, wait]:
+        btn.on_press(btn)
+    assert app._page_token == token and not arrangement.extra.active
+    app._leave_confirmation_active = False
+    start.on_press(start)
+    assert arrangement.extra.active
+    serve = arrangement.review_filter.current(app._test_clock[0])
+    assert serve.learned_only and serve.allows(early[0]["id"]) and not serve.allows(fresh["id"])
+    assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
+    assert app.page == ("learning_question" if due else "practice_deck")
+    token = app._page_token
+    for btn in [*old, wait]:
+        btn.on_press(btn)
+    assert app._page_token == token and arrangement.extra.active
+    end_extra_practice(app)
+    assert not arrangement.review_filter.in_extra and setting(app.store) == "short"
+
+
+def test_missing_focus_cannot_expand_extra_to_everything(path_app, monkeypatch):
+    from kanamemory.extra_practice_runtime import ExtraPracticeFlow, Part
+    from kanamemory.study_path_runtime import StudyPathRuntimeMixin
+
+    app = _setup_path_app(path_app, monkeypatch)
+    _early_words(app, 1, first_at=NOW - timedelta(days=1), prefix="stale-focus")
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    assert arrangement.extra_parts.members(Part.SCOPE, NOW) is None
+    alerts = []
+    monkeypatch.setattr(app, "alert", alerts.append)
+    ExtraPracticeFlow(app).start(Part.SCOPE)
+    assert app.page == "extra_intro" and "范围" in alerts[-1]
+    assert not arrangement.extra.active and not arrangement.review_filter.in_extra
+
+
+def test_native_focus_tilts_are_preferences_and_keep_persisted_weights(path_app, monkeypatch):
+    from kanamemory.arrangement.model import Orientation, Tilt, Unit, Usage
+    from kanamemory.arrangement.rules.shares import choose_unit, weights_for
+    from kanamemory.arrangement.ui.focus_part import FocusPart
+    from kanamemory.study_path_runtime import StudyPathRuntimeMixin
+
+    app = _setup_path_app(path_app, monkeypatch)
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    part = FocusPart(arrangement.presenter.focus_model(), Orientation.BREADTH)
+    box = part.box()
+    assert "加练已学内容" in text_of(box)
+    for label, tilt, first, other in (("复习优先 0:100", Tilt.ONLY_REVIEW, Unit.COURSE, Unit.NEW),
+                                      ("新内容优先 100:0", Tilt.ONLY_NEW, Unit.NEW, Unit.COURSE)):
+        part.tilt.value = label
+        arrangement.focus.change(part.picked())
+        stored = arrangement.presenter.focus_model()
+        assert stored.focus.tilt is tilt
+        assert FocusPart(stored, Orientation.BREADTH).tilt.value == label
+        weights = weights_for(stored.focus)
+        assert choose_unit(Usage(), weights, [first, other]) is first
+        assert choose_unit(Usage(), weights, [other]) is other
+    part.follow(Orientation.THOROUGH)
+    assert "加练已学内容" not in text_of(box)
+    assert part.picked().tilt is Tilt.ONLY_NEW
+
+
+def test_intake_and_extra_page_controls_survive_only_the_original_body_and_store():
+    from types import SimpleNamespace
+    from kanamemory.extra_practice_runtime import practice_page_guard
+
+    body = object()
+    slot = SimpleNamespace(children=[SimpleNamespace(content=body)])
+    app = SimpleNamespace(store=object(), page="extra_intro", _page_token=1, content_slot=slot)
+    current = practice_page_guard(app, app.page, body)
+    app._page_token += 1
+    assert current()
+    slot.children.clear()
+    assert not current()
+    slot.children.append(body)
+    assert current()
+    app.store = object()
+    assert not current()
+
+
+def test_intake_wait_ignores_callbacks_during_exit_and_after_replacement(path_app, monkeypatch):
+    from kanamemory.adaptive_word_intake import SETTING
+
+    app = _setup_path_app(path_app, monkeypatch)
+    _early_words(app, 2, first_at=NOW - timedelta(minutes=9), prefix="stale-wait")
+    _enroll_words(app, 1, prefix="stale-next")
+    app.store.set_setting(SETTING, "short")
+    app.continue_study_path()
+    assert "先学一个新词" in _captions(app)
+    buttons = list(_buttons(app.body))
+    token = app._page_token
+    app._leave_confirmation_active = True
+    for button in buttons:
+        button.on_press(button)
+    assert app._page_token == token
+    app._leave_confirmation_active = False
+    _press(app, "检查并继续")
+    assert app.page == "learning_wait" and app._page_token != token
+    token = app._page_token
+    for button in buttons:
+        button.on_press(button)
+    assert app._page_token == token
+
+
+def test_non_typing_preference_is_independent_reversible_and_ignores_replaced_controls(learning_app, tmp_path):
+    from kanamemory import answer_input
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    app = learning_app
+    app.store.set_setting(answer_input.SETTING, {"system_japanese": True})
+    prefs = app._saved_learning_kinds()
+    def switch():
+        app.show_learning_settings()
+        return next(w for w in descendants(app.body) if w.text == "课程练习免键入（试用）")
+    old = switch()
+    assert not old.value and not app.learning_store.non_typing_only()
+    old.value = True
+    old.on_change(old)
+    current = switch()
+    assert current.value and app.learning_store.non_typing_only()
+    old.value = False
+    old.on_change(old)
+    assert app.learning_store.non_typing_only() and answer_input.system_japanese_enabled(app.store)
+    assert app._saved_learning_kinds() == prefs
+    payload = progress_backup.export_backup(app.store)
+    with StudyStore(tmp_path / "course-mode", time_zone="UTC") as restored:
+        learning = LearningStore(restored)
+        progress_backup.import_backup(restored, payload)
+        assert learning.non_typing_only() and answer_input.system_japanese_enabled(restored)
+    current.value = False
+    current.on_change(current)
+    assert not app.learning_store.non_typing_only()
+    assert app._saved_learning_kinds() == prefs
+
+
+def test_changing_one_kind_group_preserves_other_partial_groups_and_ignores_old_pages(learning_app):
+    from kanamemory import learning_runtime
+    from kanamemory.learning_ui import KIND_GROUPS, KIND_LABELS
+
+    app = learning_app
+    all_kinds = [k for group in KIND_GROUPS.values() for k in group]
+    assert len(all_kinds) == len(set(all_kinds)) and set(all_kinds) == set(KIND_LABELS)
+    initial = {"grammar_meaning", "vocab_reading_choice", "grammar_audio_meaning"}
+    learning_runtime.service(app).set_learning_kinds(sorted(initial))
+    app.show_learning_settings()
+    switches = learning_runtime.group_switches(app)
+    assert switches["点选读音与写法"].value and not switches["输入读音与单词"].value
+    assert not switches["语法填空（部分需键入）"].value and not switches["语法改写与造句"].value
+    order = switches["句子重组"]
+    order.value = True
+    order.on_change(order)
+    assert set(app._saved_learning_kinds()) == initial | {"grammar_reorder"}
+    app.show_learning_settings()
+    order.value = False
+    order.on_change(order)
+    assert set(app._saved_learning_kinds()) == initial | {"grammar_reorder"}
+    current = learning_runtime.group_switches(app)["句子重组"]
+    current.value = False
+    current.on_change(current)
+    assert set(app._saved_learning_kinds()) == initial
+    app.show_settings_hub()
+    current.value = True
+    current.on_change(current)
+    assert set(app._saved_learning_kinds()) == initial
+
+
+def test_grammar_recommendation_switch_roundtrips_without_changing_review_settings(learning_app, tmp_path):
+    from kanamemory.arrangement.model import Focus, LineTilt, Tilt
+    from kanamemory.arrangement.services.preferences import ArrangementPreferences
+    from kanamemory.arrangement.settings import GRAMMAR_FIRST_KEY
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    app = learning_app
+    prefs = ArrangementPreferences(app.store)
+    focus = Focus(Tilt.REVIEW, lines=LineTilt.WORDS)
+    prefs.set_focus(focus)
+    app.show_learning_settings()
+    switch = next(w for w in descendants(app.body) if w.text == "新学优先推荐语法（试用）")
+    assert switch.value is False and app.store.get_setting(GRAMMAR_FIRST_KEY) is None
+    switch.value = True
+    switch.on_change(switch)
+    assert prefs.grammar_first() and prefs.focus() == focus
+    payload = progress_backup.export_backup(app.store)
+    with StudyStore(tmp_path / "grammar-first", time_zone="UTC") as target:
+        LearningStore(target)
+        progress_backup.import_backup(target, payload)
+        restored = ArrangementPreferences(target)
+        assert restored.grammar_first() and restored.focus() == focus
+    switch.value = False
+    switch.on_change(switch)
+    assert not prefs.grammar_first() and prefs.focus() == focus
+
+
+def test_word_intake_picker_is_explicit_and_recognizes_a_short_study_budget(learning_app, tmp_path):
+    from kanamemory.adaptive_word_intake import SETTING, setting
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    app = learning_app
+    labels = learning_display.WORD_INTAKE_CHOICES
+    app.show_learning_settings()
+    selector = next(w for w in descendants(app.body) if w.items == list(labels.values()))
+    assert selector.value == labels["off"]
+    selector.value = labels["short"]
+    selector.on_change(selector)
+    assert setting(app.store) == "short"
+    payload = progress_backup.export_backup(app.store)
+    with StudyStore(tmp_path / "intake-settings-backup", time_zone="UTC") as target:
+        LearningStore(target)
+        progress_backup.import_backup(target, payload)
+        assert setting(target) == "short"
+    selector.value = labels["off"]
+    selector.on_change(selector)
+    assert app.store.get_setting(SETTING) == "off"
+
+
+def test_intake_slot_counts_existing_learning_without_holding_graduated_words(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    learning = _early_words(app, 1, first_at=NOW - timedelta(minutes=5), prefix="in-learning")[0]
+    _early_words(app, 1, first_at=NOW - timedelta(minutes=5), prefix="already-graduated", graduation=4)
+    _early_words(app, 1, first_at=NOW - timedelta(days=2), prefix="old-in-learning")
+    reader = app.store.teaching_queries.active_intake_words
+    since = NOW - timedelta(days=1)
+    assert list(reader(since, NOW, ["vocab_meaning"], enabled_abilities=("understanding",))) == [learning["id"]]
+    assert list(reader(since, NOW, ["vocab_reading"], enabled_abilities=("reading",))) == []
+
+
+@pytest.mark.parametrize("only_in_scope", [False, True])
+def test_native_intake_does_not_charge_words_outside_focus(path_app, monkeypatch, only_in_scope):
+    from kanamemory.adaptive_word_intake import SETTING
+    from kanamemory.arrangement.model import Focus, FocusScope
+
+    app = _setup_path_app(path_app, monkeypatch)
+    outside = _early_words(app, 3, first_at=NOW - timedelta(minutes=9), prefix="outside")
+    fresh = _enroll_words(app, 1, prefix="inside")[0]
+    route_id = app.study_path_service().create_personal_route("重点范围", [fresh["id"]])
+    arrangement = app.study_arrangement()
+    arrangement.preferences.set_focus(Focus(scope=FocusScope("route", route_id)))
+    arrangement.review_filter.set_only(only_in_scope)
+    assert fresh["id"] in arrangement.scope_contents()
+    assert not {word["id"] for word in outside} & arrangement.scope_contents()
+    app.store.set_setting(SETTING, "short")
+    app.continue_study_path()
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+
+
+def test_a_recent_hard_word_can_hold_a_short_intake_until_review_or_manual_override(path_app, monkeypatch):
+    from kanamemory.adaptive_word_intake import SETTING
+
+    app = _setup_path_app(path_app, monkeypatch)
+    hard = _early_words(app, 1, first_at=NOW - timedelta(minutes=5), prefix="active-hard", graduation=2)[0]
+    fresh = _enroll_words(app, 1, prefix="new-after-hard")[0]
+    app.store.set_setting(SETTING, "short")
+    unit = app.learning_store.get_unit(hard["id"], "understanding")
+    app.continue_study_path()
+    assert app.page == "learning_wait"
+    assert "1 个新词" in text_of(app.body) and "有些困难" in text_of(app.body)
+    assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
+    _press(app, "先学一个新词")
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+    assert app.learning_store.get_unit(hard["id"], "understanding") == unit
+    assert app.store.get_setting(SETTING) == "short"
+
+
+def test_intake_pressure_uses_latest_finalized_rating_of_active_ability_only(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    first = NOW - timedelta(minutes=20)
+    word = _early_words(app, 1, first_at=first, prefix="intake-hard", graduation=2)[0]
+    cid = word["id"]
+    read = app.store.teaching_queries.difficult_intake_words
+    since = NOW - timedelta(days=1)
+
+    def difficult(*, enabled=("understanding",), members=(cid,), start=since, end=NOW):
+        return list(read(members, start, end, enabled_abilities=enabled))
+
+    assert difficult() == [cid]
+    assert not difficult(enabled=("reading",)) and not difficult(members=())
+    assert not difficult(start=NOW - timedelta(minutes=5)) and not difficult(end=first - timedelta(minutes=1))
+    learning = app.learning_store
+    learning.set_suspended(cid, "understanding", True)
+    assert not difficult()
+    learning.set_suspended(cid, "understanding", False)
+    assert difficult() == [cid]
+    second = build_learning_question(word, "vocab_meaning", variant=0)
+    second["id"] = cid + ":later"
+    learning.append_questions(second, now=NOW)
+    learning.submit(second["id"], second["answer"], True, now=NOW)
+    assert difficult() == [cid]
+    learning.finalize(second["id"], 3, now=NOW)
+    assert not difficult()
+    assert difficult(end=NOW - timedelta(minutes=1)) == [cid]
+    from kanamemory.learning_evidence import LearningEvidenceStore
+    evidence = LearningEvidenceStore(app.store)
+    for qid, expected in ((second["id"], [cid]), (cid + ":first", [])):
+        event_id = app.store._db.execute("SELECT event_id FROM learning_event WHERE question_id=?",
+                                         (qid,)).fetchone()[0]
+        assert evidence.retract("course:" + event_id, "withdrawn test evidence", now=NOW)
+        assert difficult() == expected
+
+
+def test_intake_does_not_charge_an_unavailable_difficult_direction(path_app, monkeypatch):
+    app = _setup_path_app(path_app, monkeypatch)
+    word, = _early_words(app, 1, first_at=NOW - timedelta(minutes=20), prefix="blocked-hard", graduation=2)
+    cid = word["id"]
+    def pressure(kind):
+        return list(app.store.teaching_queries.difficult_intake_words(
+            (cid,), NOW - timedelta(days=1), NOW, enabled_abilities=("understanding",), enabled_kinds=(kind,)))
+    assert pressure("vocab_meaning") == [cid]
+    pending = build_learning_question(word, "vocab_meaning", variant=0)
+    pending["id"] = cid + ":pending"
+    app.learning_store.append_questions(pending, now=NOW)
+    assert not pressure("reading_comprehension")
+    assert pressure("vocab_meaning") == [cid]
+    unit = app.learning_store.get_unit(cid, "understanding")
+    app.store.set_setting("retention_reservation_v1:" + unit["unit_id"], {"synthetic": True}, _allow_reserved=True)
+    assert not pressure("vocab_meaning")
+
+
+def test_intake_counts_difficult_words_once_within_scope_and_honors_explicit_starts():
+    from kanamemory.adaptive_word_intake import Intake, IntakeHistory, NORMAL
+
+    calls = []
+    manual = set()
+    active = ["a", "b", "outside"]
+    scope = frozenset({"a", "b", "fresh"})
+    head = {"type": "instruction", "content": {"id": "fresh", "family": "word", "stage": "intro"}}
+
+    def intake(hard):
+        def read(words):
+            calls.append(set(words))
+            return hard
+        return Intake(NORMAL, NOW, scope, lambda: active, lambda: manual, IntakeHistory(), (), 0,
+                      difficult_words=read)
+
+    assert not intake(["a", "a", "outside"]).prefers_existing(head)
+    assert calls == [{"a", "b"}]
+    both = intake(["a", "b"])
+    assert both.prefers_existing(head) and both.difficult_count == 2
+    assert both.prefers_existing(head) and len(calls) == 2
+    manual.add("fresh")
+    assert not intake(["a", "b"]).prefers_existing(head)
+    manual.clear()
+    active.remove("b")
+    assert not intake(["a"]).prefers_existing(head)
+    assert len(calls) == 2
+
+
+def test_intake_protects_due_reviews_for_one_turn_without_starving_new_words():
+    from kanamemory.adaptive_word_intake import Intake, IntakeHistory, NORMAL, SHORT
+
+    active = ["active"]                       # scoped active work is counted by word
+    head = {"type": "instruction", "content": {"id": "word", "family": "word", "stage": "intro"}}
+    history = IntakeHistory()
+    pressure = (("old", (3, (NOW - timedelta(days=2)).timestamp())),)
+    intake = Intake(NORMAL, NOW, None, lambda: active, frozenset, history, pressure, 0)
+    assert intake.hold_protected_word(head)
+    assert intake.hold_protected_word(head)    # repeat reads of the same turn agree
+    next_turn = Intake(NORMAL, NOW, None, lambda: active, frozenset, history, pressure, 0)
+    assert not next_turn.hold_protected_word(head)
+    recent = (("old", (3, NOW.timestamp())),)
+    assert not Intake(NORMAL, NOW, None, lambda: active, frozenset, IntakeHistory(), recent, 0).prefers_existing(head)
+    isolated = Intake(SHORT, NOW, frozenset({"word"}), lambda: [*active, "old"], frozenset,
+                      IntakeHistory(), recent, 0)
+    assert not isolated.prefers_existing(head)
+    history.answered("other")
+    history.taught(head["content"])
+    assert history.last_word == "word"
+    mixed = {"type": "instruction", "content": {"id": "different", "family": "word", "stage": "intro"}}
+    assert Intake(NORMAL, NOW, None, frozenset, frozenset, history, recent, 0).prefers_existing(mixed)
+    history.answered("old")
+    assert not Intake(NORMAL, NOW, None, frozenset, frozenset, history, recent, 0).prefers_existing(mixed)
+
+
 # --- Item 1: Sealed-round timely re-entry ------------------------------------------------------------
 
 def test_sealed_round_admits_due_short_learning_step_ahead_of_untouched_lessons(path_app, monkeypatch):

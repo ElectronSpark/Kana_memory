@@ -48,6 +48,15 @@ def _text(value, maximum=4000, *, blank=False):
     return value
 
 
+def valid_answer_text(value):
+    """Check the same text contract before queuing a draft or submitting a conversion."""
+    try:
+        _text(value, 4000, blank=True)
+    except ValueError:
+        return False
+    return True
+
+
 def _date(value):
     _text(value, 80)
     parsed = datetime.fromisoformat(value)
@@ -179,8 +188,12 @@ def _question(question, source):
 
 
 def _draft(value, question=None):
-    if not isinstance(value, dict) or set(value) - {"answer", "parts", "assisted", "hint_used", "audio_ok", "presented", "pitch_state", "cloze_state"}:
+    if not isinstance(value, dict) or set(value) - {
+            "answer", "parts", "assisted", "hint_used", "audio_ok", "presented", "pitch_state", "cloze_state", "kana_script"}:
         raise ValueError("辅导草稿字段不正确。")
+    if "kana_script" in value and (value["kana_script"] not in ("hiragana", "katakana")
+            or question is not None and question.get("input_mode") not in ("text", "typing", "free_text")):
+        raise ValueError("辅导草稿假名类型不正确。")
     if "answer" in value:
         _text(value["answer"], 4000, blank=True)
     for key in ("assisted", "hint_used", "audio_ok", "presented"):
@@ -542,7 +555,7 @@ class AITutorStore:
             _draft(draft, row["question"])
             if row["status"] == "pending" and row["result"] is None:
                 old = row["draft"]
-                draft.update({key: True for key in ("assisted", "hint_used", "presented") if old.get(key)})
+                draft.update({key: True for key in ("assisted", "hint_used", "presented", "audio_ok") if old.get(key)})
                 old.update(draft)
             return row["draft"]
         return self._mutate(operation)

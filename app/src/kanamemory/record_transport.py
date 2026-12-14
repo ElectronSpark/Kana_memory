@@ -377,8 +377,8 @@ def _decode_zip(data, store, *, outer_limit, cancel_check=None):
     check = cancel_check or (lambda: None)
     check()
     tables = DiskTables(store.data_dir)
-    tables.db.execute('CREATE TABLE row_data(name TEXT,seq INTEGER,value TEXT,PRIMARY KEY(name,seq))')
     try:
+        tables.db.execute('CREATE TABLE row_data(name TEXT,seq INTEGER,value TEXT,PRIMARY KEY(name,seq))')
         try:
             archive_cm = zipfile.ZipFile(BytesIO(data), 'r')
         except zipfile.BadZipFile as exc:
@@ -571,8 +571,8 @@ def _decode_stream(data, store, *, outer_limit, cancel_check=None):
     check = cancel_check or (lambda: None)
     check()
     tables = DiskTables(store.data_dir)
-    tables.db.execute('CREATE TABLE row_data(name TEXT,seq INTEGER,value TEXT,PRIMARY KEY(name,seq))')
     try:
+        tables.db.execute('CREATE TABLE row_data(name TEXT,seq INTEGER,value TEXT,PRIMARY KEY(name,seq))')
         source = BytesIO(data)
         header_line = source.readline(1024 * 1024 + 1)
         if len(header_line) > 1024 * 1024:

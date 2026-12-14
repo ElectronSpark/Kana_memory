@@ -2,6 +2,8 @@
 import hashlib
 import io
 import json
+import os
+import sqlite3
 import zipfile
 
 import pytest
@@ -219,6 +221,76 @@ def test_damaged_library_is_excluded_and_marked_without_touching_progress(world)
     assert (root / entry["path"]).is_dir() and (root / fresh["path"]).is_dir()
     service.delete_versions("author.n3", [entry["path"]])
     assert not (root / entry["path"]).exists() and (root / fresh["path"]).is_dir()
+
+
+def _retained_extension_versions(service):
+    versions = []
+    for version in ("20260102", "20260103"):
+        pack = pack_bytes("author.n3", extension_namespaces(), version=version)
+        versions.append(service.install(service.inspect_bytes(pack, "n3.zip"))["path"])
+    return versions
+
+
+def test_rejected_removal_keeps_registered_version_files_and_mirror(world):
+    service, store, root = world["service"], world["store"], world["root"]
+    old, current = _retained_extension_versions(service)
+    before = service.registry()
+    mirror = root / rules.MIRROR_FILE
+    store._db.execute(
+        "CREATE TEMP TRIGGER reject_library_change BEFORE UPDATE ON app_setting "
+        "WHEN NEW.key='content_libraries_v1' BEGIN SELECT RAISE(ABORT,'test registry failure'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="test registry failure"):
+        service.delete_versions("author.n3", [old])
+    assert service.registry() == before
+    assert json.loads(mirror.read_text("utf-8")) == before
+    assert (root / old / "manifest.json").is_file() and (root / current / "manifest.json").is_file()
+
+
+def test_removal_with_unpublished_mirror_keeps_files_until_startup_retries(world, monkeypatch):
+    service, root = world["service"], world["root"]
+    old, current = _retained_extension_versions(service)
+    mirror = root / rules.MIRROR_FILE
+    before = json.loads(mirror.read_text("utf-8"))
+
+    def locked_mirror(_registry):
+        raise PermissionError("test mirror lock")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "write_mirror", locked_mirror)
+        with pytest.raises(service_module.PendingRegistryMirrorError):
+            service.delete_versions("author.n3", [old])
+    assert service.registry()["pending_delete"] == [old]
+    assert json.loads(mirror.read_text("utf-8")) == before
+    assert (root / old).is_dir()
+
+    content_pack.clear_cache()
+    service.startup_sync()
+    assert not (root / old).exists() and (root / current).is_dir()
+    assert "pending_delete" not in service.registry()
+    assert json.loads(mirror.read_text("utf-8")) == service.registry()
+
+
+def test_removal_retries_after_failure_to_record_finished_cleanup(world, monkeypatch):
+    service, store, root = world["service"], world["store"], world["root"]
+    old, current = _retained_extension_versions(service)
+    write = store.set_setting
+
+    def fail_receipt(key, value):
+        if key == rules.REGISTRY_SETTING and "pending_delete" not in value:
+            raise sqlite3.OperationalError("test cleanup receipt failure")
+        return write(key, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "set_setting", fail_receipt)
+        result = service.delete_versions("author.n3", [old])
+    assert result["deleted_paths"] == (old,) and not result["cleanup_pending_paths"]
+    assert not (root / old).exists() and (root / current).is_dir()
+    assert service.registry()["pending_delete"] == [old]
+
+    content_pack.clear_cache()
+    service.startup_sync()
+    assert "pending_delete" not in service.registry()
 
 
 def test_core_pack_replaces_bundled_teaching_and_lexicon_paths(world, tmp_path, monkeypatch):
@@ -655,6 +727,67 @@ def test_a_start_keeps_a_newer_or_not_comparable_core_pack(world, tmp_path, monk
     assert without_marker(service.registry()) == without_marker(before) and (root / entry["path"]).is_dir()
     assert content_pack.pack_path() == root / entry["path"] / "teaching/teaching_content.sqlite3"
     assert service.bundled_notice() is None and not service.pending_restart()
+
+
+def test_core_inspection_releases_every_staged_sqlite_connection_before_move(world, tmp_path, monkeypatch):
+    service = world["service"]
+    _stamp(world, monkeypatch, "20261121")
+    pack = _core_pack(world, tmp_path, "20261122")
+    connect = sqlite3.connect
+    connections = []
+
+    def track(path, *args, **kwargs):
+        db = connect(path, *args, **kwargs)
+        if ".incoming-" in str(path):
+            connections.append(db)
+        return db
+
+    with monkeypatch.context() as scope:
+        scope.setattr(sqlite3, "connect", track)
+        inspection = service.inspect_bytes(pack, "core.zip")
+    assert connections
+    for db in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+    assert service.install(inspection)["library_version"] == "20261122"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory sharing semantics")
+@pytest.mark.parametrize("release", [True, False])
+def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, monkeypatch, release):
+    service, store = world["service"], world["store"]
+    _stamp(world, monkeypatch, "20261121")
+    pack = _core_pack(world, tmp_path, "20261122")
+    before = service.registry()
+    inspection = service.inspect_bytes(pack, "core.zip")
+    connection = store._db
+    waits = []
+    with (inspection.unpacked / "teaching/teaching_content.sqlite3").open("rb") as reader:
+        assert reader.read(6) == b"SQLite"
+
+        def wait(seconds):
+            waits.append(seconds)
+            if release:
+                reader.close()
+
+        with monkeypatch.context() as scope:
+            scope.setattr(service_module, "sleep", wait)
+            if release:
+                assert service.install(inspection)["library_version"] == "20261122"
+                assert reader.closed and len(waits) == 1
+            else:
+                with pytest.raises(PermissionError) as error:
+                    service.install(inspection)
+                assert error.value.winerror in (5, 32, 33)
+                assert len(waits) == 2 and service.registry() == before
+                assert reader.read(1)
+    if not release:
+        content_pack.clear_cache()
+        service.startup_sync()
+        assert not inspection.staging.exists()
+        assert service.install(service.inspect_bytes(pack, "core.zip"))["library_version"] == "20261122"
+    assert store._db is connection and not connection.in_transaction
+    assert connection.execute("SELECT 1").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("pack, mode", [("20261119.3", "older"), ("20261121", "same"), ("20261122", "newer")])

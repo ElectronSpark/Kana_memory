@@ -64,12 +64,14 @@ from ..course_line.context_support import build_context_support_data
 from ..question_support import option_labels, prompt_support
 from ..read_only_lessons import ReadOnlyLessonService
 from ..study_path_display import active_route, route_kwargs
+from ..word_blocks import reorder_cue_index
 from .actor import WebRuntime
 from .serialize import (
     serialize_furigana_segments,
     serialize_lesson_diagram,
     serialize_prosody_cue,
     to_jsonable,
+    web_question_instruction,
 )
 from .shell import WebShellController
 
@@ -87,6 +89,31 @@ class _CourseState:
     feedback_model: Any = None
     probe_again_item: dict[str, Any] | None = None
     day0_active: bool = False
+
+
+def _cloze_values(question, draft):
+    slots = multi_cloze.specification(question)["slots"]
+    values = draft.get(multi_cloze.STATE_KEY, {}).get("values", {})
+    return [values.get(slot["id"], "") for slot in slots]
+
+
+def _cloze_draft(question, draft, values):
+    """Translate the legacy Web list into the same checked edit format as the native controls."""
+    slots = multi_cloze.specification(question)["slots"]
+    if not isinstance(values, list) or len(values) != len(slots):
+        raise ValueError("填空数目不符，请刷新后重试。")
+    proposal = draft if multi_cloze.STATE_KEY in draft else {**draft, **multi_cloze.initial_draft(question)}
+    for slot, value, previous in zip(slots, values, _cloze_values(question, proposal), strict=True):
+        if not isinstance(value, str):
+            raise ValueError("填空内容无效，请重新选择。")
+        if value != previous:
+            proposal = multi_cloze.edit_slot(question, proposal, slot["id"], value or None, clear=not value)
+    multi_cloze.validate_draft(question, proposal)
+    return proposal
+
+
+def _is_reorder(question):
+    return question.get("input_mode") in {"reorder", "word_blocks"}
 
 
 def _record_error(area: str, action: str, exc: Exception) -> None:
@@ -236,17 +263,29 @@ def register_course_handlers(shell: WebShellController) -> None:
             return
         assert isinstance(opened, OpenAsk)
         question = opened.session.question
+        audio_text = str(question.get("audio_text") or "")
+        show_prompt = (question.get("prompt_visible") is not False
+                       and not (audio_text or question.get("audio_only") or question.get("has_hidden_transcript")))
         known = answering.known_ids()
-        session = replace(opened.session, prompt_known=(question, known))
+        session = replace(opened.session, prompt_known=(question, known if show_prompt else None))
         state.session = session
         state.day0_active = day0_practice.is_day0_question(question)
         state.chinese_hint_open = False
         state.open_rule_ids.clear()
 
         prefs = answering.prompt_preferences()
-        plan = prompt_support(question, prefs, known)
+        plan = prompt_support(question, prefs, known) if show_prompt else {}
+        prompt = question.get("prompt") or ""
         is_probe = False
         input_mode = str(question.get("input_mode") or ("choice" if question.get("choices") else "text"))
+        cue_index = reorder_cue_index(question)
+        instruction, instruction_role, target_spans, hint, folded = web_question_instruction(
+            question, known if show_prompt else None, prompt if show_prompt else None)
+        instruction = instruction or question.get("instruction") or ""
+        if not show_prompt:
+            hint = ""
+        if hint and not folded:
+            instruction = "\n".join(part for part in (instruction, hint) if part)
 
         raw_choices = list(question.get("choices") or [])
         opt_labels = option_labels(question, known) if raw_choices else {}
@@ -258,8 +297,8 @@ def register_course_handlers(shell: WebShellController) -> None:
             for c in raw_choices
         ]
 
-        ctx_support = build_context_support_data(runtime.store, runtime.learning_store, question, known=known, probe=is_probe)
-        rule_hints = list(ctx_support.rule_hints or ())
+        ctx_support = (build_context_support_data(
+            runtime.store, runtime.learning_store, question, known=known, probe=is_probe) if show_prompt else None)
 
         pitch_view = None
         if pitch_practice.is_pitch_question(question):
@@ -279,8 +318,7 @@ def register_course_handlers(shell: WebShellController) -> None:
                         for s in spec["slots"]
                     ]
                 }
-                saved_cloze = session.state.get(multi_cloze.STATE_KEY) or {}
-                cloze_values = [str(saved_cloze.get(s["id"], "")) for s in spec["slots"]]
+                cloze_values = _cloze_values(question, session.state)
             except Exception:  # noqa: BLE001
                 cloze_spec = None
 
@@ -289,13 +327,12 @@ def register_course_handlers(shell: WebShellController) -> None:
             str(question.get("prompt") or ""),
             width=min(540, runtime.platform.capabilities.viewport_width - 32),
             scale=runtime.platform.capabilities.font_scale,
-        )
+        ) if show_prompt else None
 
         target_item = answering.item(question["target_id"]) or {}
-        title_base = target_item.get("title") or question.get("title") or "课程练习"
+        title_base = (target_item.get("title") or question.get("title") or "课程练习") if show_prompt else "课程练习"
         header_title = day0_practice.HEADER_TEMPLATE.format(title=title_base) if state.day0_active else "课程练习"
         can_input = input_available(question, system_japanese=answering.system_japanese())
-        audio_text = str(question.get("audio_text") or "")
 
         answering.presented(session)
 
@@ -304,25 +341,28 @@ def register_course_handlers(shell: WebShellController) -> None:
             "kind": question.get("kind", ""),
             "target_id": question.get("target_id", ""),
             "target_title": title_base,
-            "instruction": question.get("instruction") or "",
-            "prompt": question.get("prompt") or "",
-            "prompt_segments": serialize_furigana_segments(plan.get("segments")),
+            "instruction": instruction,
+            "instruction_role": instruction_role,
+            "prompt": prompt if show_prompt else "",
+            "prompt_segments": serialize_furigana_segments(plan.get("segments")) if show_prompt else [],
+            "target_spans": target_spans,
             "input_mode": input_mode,
             "choices": choices,
             "answer": session.answer,
             "parts": list(session.parts),
-            "selected_indices": list(session.state.get("selected_indices") or []),
+            "selected_indices": list(session.state.get("used") or []),
+            "reorder_cue_index": cue_index,
             "pitch_view": to_jsonable(pitch_view),
             "cloze_spec": cloze_spec,
             "cloze_values": cloze_values,
             "prosody_cue": prosody,
             "audio_text": audio_text,
             "audio_ok": bool(session.audio_ok or not audio_text),
-            "context_hint": ctx_support.context_hint or "",
-            "gloss_text": ctx_support.gloss_text or "",
-            "rule_hints": to_jsonable(rule_hints),
+            "context_hint": (ctx_support.context_hint or "") if ctx_support else "",
+            "gloss_text": (ctx_support.gloss_text or "") if ctx_support else "",
+            "rule_hints": to_jsonable(list(ctx_support.rule_hints or ())) if ctx_support else [],
             "open_rule_ids": sorted(state.open_rule_ids),
-            "chinese_hint": question.get("chinese_hint") or "",
+            "chinese_hint": "" if not show_prompt else hint if folded else question.get("chinese_hint") or "",
             "chinese_hint_open": state.chinese_hint_open,
             "is_probe": is_probe,
             "is_day0": state.day0_active,
@@ -584,9 +624,10 @@ def register_course_handlers(shell: WebShellController) -> None:
                 qsvc = CourseQueueService(runtime.store, runtime.learning_store)
                 qsvc.queue_missing_questions(
                     replace_withdrawn_fn=qsvc.replace_withdrawn_questions,
-                    queue_item_fn=lambda item, **kw: qsvc.queue_questions(
+                    queue_item_fn=lambda item, exposure_tables=None, **kw: qsvc.queue_questions(
                         item,
                         plans_fn=lambda it, facts=None: qsvc.question_plans(it, enabled_kinds=enabled_course, facts=facts),
+                        exposure_tables=exposure_tables,
                         **kw,
                     ),
                 )
@@ -706,12 +747,12 @@ def register_course_handlers(shell: WebShellController) -> None:
             answer = str(session.state.get("answer") or "")
         elif multi_cloze.is_cloze_question(question):
             values = params.get("cloze_values")
-            if isinstance(values, list):
-                answer = multi_cloze.encode_answer([str(v) for v in values])
+            if values is not None and not revealed:
+                answer = _cloze_draft(question, session.state, values)["answer"]
             else:
-                answer = str(params.get("answer") or "")
-        elif question.get("input_mode") == "word_blocks":
-            answer = "".join(session.parts)
+                answer = str(params.get("answer", session.answer) or "")
+        elif _is_reorder(question):
+            answer = "".join(session.parts or ())
         else:
             answer = str(params.get("answer") or "")
 
@@ -743,15 +784,22 @@ def register_course_handlers(shell: WebShellController) -> None:
 
     def edit_word_block(runtime: WebRuntime, params: dict[str, Any]) -> None:
         session = state.session
-        if session.question is None:
+        if session.question is None or not _is_reorder(session.question):
             return
         index = params.get("index")
+        if index is not None and type(index) is not int:
+            shell.toast("词块位置无效，请重试。")
+            return
+        if index is not None and index == reorder_cue_index(session.question):
+            return
         answering = _course_answering(runtime)
-        res = answering.edit_parts(session, None if index is None else int(index))
+        res = answering.edit_parts(session, index)
         if isinstance(res, Edited):
-            state.session = replace(session, state=res.draft, parts=list(res.draft.get("parts") or []))
+            state.session = replace(session, state=res.draft, answer=res.draft.get("answer", ""),
+                                    parts=list(res.draft.get("parts") or []), used=list(res.draft.get("used") or []))
             shell.payload["parts"] = list(state.session.parts)
-            shell.payload["selected_indices"] = list(state.session.state.get("selected_indices") or [])
+            shell.payload["selected_indices"] = list(state.session.used)
+            shell.payload["answer"] = state.session.answer
         elif isinstance(res, EditFailed):
             shell.toast("草稿保存失败，请重试。")
         elif isinstance(res, EditLeft):
@@ -838,16 +886,25 @@ def register_course_handlers(shell: WebShellController) -> None:
     def _check_draft_flush(runtime: WebRuntime, kind: str, data: dict[str, Any]) -> bool:
         if kind == "course_answer" and state.session.question is not None:
             q = state.session.question
-            new_state = {**state.session.state, "answer": str(data.get("answer") or "")}
-            if "cloze_values" in data and multi_cloze.is_cloze_question(q):
-                spec = multi_cloze.specification(q)
-                vals = data["cloze_values"]
-                if isinstance(vals, list) and len(vals) == len(spec["slots"]):
-                    new_state[multi_cloze.STATE_KEY] = {
-                        slot["id"]: str(val) for slot, val in zip(spec["slots"], vals)
-                    }
-            _course_answering(runtime).save_draft(q["id"], new_state)
+            # A navigation may retry an autosave after opening another course question.
+            if any(value not in (None, q["id"])
+                   for value in (data.get("question_id"), shell.payload.get("question_id"))):
+                return True
+            if _is_reorder(q):
+                return True  # Reorder edits already save the exact selected indices.
+            if multi_cloze.is_cloze_question(q):
+                if "cloze_values" not in data:
+                    return True  # Older generic autosaves carry no editable gap state.
+                new_state = _cloze_draft(q, state.session.state, data["cloze_values"])
+            else:
+                new_state = {**state.session.state, "answer": str(data.get("answer") or "")}
+            saved = _course_answering(runtime).save_draft(q["id"], new_state)
+            if saved is not None and saved.get("status") not in (None, "pending"):
+                return True
             state.session = replace(state.session, state=new_state, answer=new_state["answer"])
+            if multi_cloze.is_cloze_question(q) and "cloze_values" in shell.payload:
+                shell.payload["cloze_values"] = _cloze_values(q, new_state)
+                shell.payload["answer"] = new_state["answer"]
             return True
         return True
 

@@ -44,6 +44,33 @@ class MemorySettings:
 
 # --- the setting -----------------------------------------------------------------------------------------------
 
+def test_grammar_first_changes_only_new_lesson_recommendations():
+    from kanamemory.arrangement.settings import GRAMMAR_FIRST_KEY
+
+    settings = MemorySettings()
+    preferences = ArrangementPreferences(settings)
+    assert not preferences.grammar_first()
+    preferences.set_grammar_first(False)
+    assert not settings.writes
+    preferences.set_focus(Focus(Tilt.REVIEW, lines=LineTilt.WORDS))
+    before = settings.values.copy()
+    preferences.set_grammar_first(True)
+    preferences.set_grammar_first(True)
+    assert settings.writes.count(GRAMMAR_FIRST_KEY) == 1
+    assert settings.values == {**before, GRAMMAR_FIRST_KEY: True}
+    assert preferences.grammar_first()
+    assert preferences.focus() == Focus(Tilt.REVIEW, lines=LineTilt.WORDS)
+    assert preference_keys.validate_stored(GRAMMAR_FIRST_KEY, True) is True
+    for bad in (None, 0, 1, "false", {}, []):
+        with pytest.raises(ValueError):
+            preference_keys.validate_stored(GRAMMAR_FIRST_KEY, bad)
+        with pytest.raises(ValueError):
+            preferences.set_grammar_first(bad)
+    assert preferences.grammar_first()
+    preferences.set_grammar_first(False)
+    assert settings.values == {**before, GRAMMAR_FIRST_KEY: False}
+
+
 def test_a_missing_key_means_normal_and_nothing_is_written_on_read():
     settings = MemorySettings()
     preferences = ArrangementPreferences(settings)

@@ -17,18 +17,89 @@ from support.example_ui_support import examples_app  # noqa: F401
 from support.fake_ui import descendants, text_of
 from support.learning_fixtures import click, learning_app, legacy_dump  # noqa: F401
 from support.learning_store_fixtures import START, stores  # noqa: F401
+from tools import derive_example_dependencies as tool
+
+
+def test_example_help_uses_exact_nonoverlapping_words_and_omits_guesses(monkeypatch):
+    from kanamemory import learning_content
+    from kanamemory.question_support import grammar_example_words
+    entries = {
+        "a": ("学校", "がっこう", "学校"), "b": ("校", "こう", "校"),
+        "c": ("雨", "あめ", "雨"), "d": ("彼", "かれ", "他"), "e": ("彼", "か", "那"),
+        "f": ("来る", "くる", "来"), "g": ("水", "みず／すい", "水"), "h": ("を", "を", "宾语标记"),
+    }
+    monkeypatch.setattr(ed, "example_requirements", lambda _: {"words": list(entries)})
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda key: dict(
+        id=key, family="word", title=entries[key][0], reading=entries[key][1], meaning=entries[key][2]))
+    text = "雨の中、彼は水を持って学校に来た。"
+    assert grammar_example_words(text, set()) == (("雨", "あめ", "雨"), ("学校", "がっこう", "学校"))
+    assert grammar_example_words(text, {"c"}) == (("学校", "がっこう", "学校"),)
+    assert grammar_example_words(text, set(), limit=1) == (("雨", "あめ", "雨"),)
+    assert not grammar_example_words(text, {"a", "c"})
+    assert not grammar_example_words(text, None)
+
+
+def test_grammar_intro_limits_short_examples_and_preserves_unmapped_or_personal_lessons(monkeypatch):
+    from copy import deepcopy
+    from kanamemory.example_catalogue import example_identity
+    from kanamemory.structured_lessons import grammar_intro_selection
+    first, late, short = "電車で行きます。", "駅前で友達と会います。" * 4, "本を読みます。"
+    item = {"id": "grammar:example", "instruction": {"example": first, "translation": "坐电车去。",
+            "examples": [{"text": late}, {"text": short}, {"text": first}]}}
+    before = deepcopy(item)
+    deps = {example_identity(first): {"words": ["word:train"], "grammar": [item["id"]]},
+            example_identity(late): {}, example_identity(short): {"oov": ["本"]}}
+    monkeypatch.setattr(ed, "example_requirements", deps.get)
+    def selection(known=(), lesson=item, authored=True):
+        shown, rest, notice = grammar_intro_selection(lesson, authored=authored, known_ids=known)
+        return [x["example"] for x in shown], [x["example"] for x in rest], notice
+    original = ([first], [late, short], "")
+    assert selection() == ([first], [late, short], "这句含未学内容，可以对照译文读。")
+    assert selection(["word:train"]) == original
+    assert selection(None) == selection(authored=False) == selection(lesson=dict(item, personal_revision=2)) == original
+    deps[example_identity(late)] = {"kana": ["kana:a:hiragana"], "words": ["word:station"]}
+    assert selection() == ([first], [late, short], "这句含未学内容，可以对照译文读。")
+    deps[example_identity(first)]["oov"] = ["電車"]
+    assert selection() == ([first], [late, short], "这句含未学内容，可以对照译文读。")
+    deps[example_identity(short)] = {}
+    assert selection() == ([short, first], [late], "这句含未学内容，可以对照译文读。")
+    calls = []
+    def references(identity, text):
+        calls.append((identity, text))
+        return [item["id"], "grammar:other"]
+    for known, expected in (((), [first]), (["grammar:other"], [short, first])):
+        shown, _, note = grammar_intro_selection(item, authored=True, known_ids=known, reference_targets=references)
+        assert [x["example"] for x in shown] == expected and note
+    assert calls == [(example_identity(short), short)] * 2
+    del deps[example_identity(first)]
+    assert selection() == original
+    assert item == before
+
+
+def test_teaching_links_must_still_match_the_displayed_text():
+    from types import SimpleNamespace
+    from kanamemory.example_store import ExampleStore
+    rows = {"same": {"text": "本。"}, "changed": {"text": "木。"},
+            "lost": {"text": "本。", "personal_content_unavailable": True}}
+    store = SimpleNamespace(get=rows.get, reference_targets=lambda key: [key])
+    for key in ("changed", "lost", "deleted"):
+        assert not ExampleStore.teaching_reference_targets(store, key, "本。")
+    assert ExampleStore.teaching_reference_targets(store, "same", "本。") == ["same"]
+
+
+def test_replacement_identity_requires_exact_text_and_lesson_link():
+    from types import SimpleNamespace
+    from kanamemory.example_store import ExampleStore
+    row = {"id": "new", "text": "本。"}
+    store = SimpleNamespace(bundled_for_text=lambda text: row, reference_targets=lambda key: ["grammar:a"])
+    resolve = ExampleStore.reviewed_teaching_identity
+    assert resolve(store, "本。", "grammar:a") == "new"
+    assert resolve(store, "本。", "grammar:b") is None
+    assert resolve(store, "木。", "grammar:a") is None
+    row["personal_content_unavailable"] = True
+    assert resolve(store, "本。", "grammar:a") is None
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_tool():
-    path = ROOT / "tools" / "derive_example_dependencies.py"
-    if not path.is_file():
-        pytest.skip("private content tool derive_example_dependencies.py is absent")
-    spec = importlib.util.spec_from_file_location("derive_example_dependencies_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_validate_example_dependencies_schema_and_pack_roundtrip(tmp_path):
@@ -302,8 +373,6 @@ def test_show_item_examples_auto_shows_when_zero_ready_examples_exist(examples_a
 
 
 def test_derive_example_dependencies_tool_derives_and_checks_cleanly(tmp_path):
-    tool = _load_tool()
-
     class StubDeriver:
         def __init__(self):
             self.items = {"word:a": {"id": "word:a", "family": "word", "title": "切符"}}
@@ -358,3 +427,20 @@ def test_derive_example_dependencies_tool_derives_and_checks_cleanly(tmp_path):
     broken["payload"]["examples"]["example:2"] = {"words": ["word:other"]}
     doc_path.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
     assert any("differing entries: 1" in msg for msg in tool.check_document(doc_path, payload))
+
+    broken["name"] = "question_dependencies"
+    doc_path.write_text(json.dumps(broken), encoding="utf-8")
+    assert tool.check_document(doc_path, payload)
+    doc_path.write_text("{", encoding="utf-8")
+    assert tool.check_document(doc_path, payload)
+
+    pack["examples"].append({"id": "example:3", "text": pack["examples"][0]["text"]})
+    duplicate, stats = tool.derive_examples(stub_ctx, pack)
+    assert stats["unique_texts"] == 2 and stats["examples"] == 3
+    assert duplicate["examples"]["example:3"] == payload["examples"]["example:1"]
+    stub_ctx.deriver.requirements = lambda *args: {"words": [f"word:{i}" for i in range(41)]}
+    with pytest.raises(ed.ExampleDependencyError):
+        tool.derive_examples(stub_ctx, pack)
+    pack["examples"].append(pack["examples"][0])
+    with pytest.raises(ed.ExampleDependencyError, match="Duplicate"):
+        tool.derive_examples(stub_ctx, pack)

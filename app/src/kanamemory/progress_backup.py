@@ -480,6 +480,17 @@ def _validated_payload(store, payload, *, cancel_check=None):
                 if row["key"] != MATERIAL_INPUT_SETTING:
                     _fail("材料输入版本无效。")
                 validate_origin(setting)
+            if row["key"] == "material_reader_local_v1":
+                from .material_input import validate_local_source
+                validate_local_source(setting)
+            elif row["key"] == "material_reader_clips_v1":
+                from .materials.clips import validate as validate_clips
+                validate_clips(setting)
+            elif row["key"].startswith("material_reader_"):
+                from .material_input import READER_SETTING, validate_reader_mark
+                if row["key"] != READER_SETTING:
+                    _fail("原文书签版本无效。")
+                validate_reader_mark(setting)
             if row["key"].startswith("material_selection_"):
                 from .material_input import SELECTION_SETTING, validate_selection
                 if row["key"] != SELECTION_SETTING and re.fullmatch(re.escape(SELECTION_SETTING) + r":[a-f0-9]{64}", row["key"]) is None:
@@ -999,6 +1010,7 @@ def import_backup(store, data, *, cancel_check=None, on_committed=None):
 def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_committed=None):
     from .domain import utc_now
     from .learning_store import TABLES as LEARNING_TABLES
+    from .read_only_lessons import invalidate_enrolment
     check = cancel_check or (lambda: None)
     check()
     # Keep the original records recoverable, including when the user chooses
@@ -1038,6 +1050,8 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
         from .semantic_errors import rebuild
         rebuild(store._db)
         check()
+    # Other connections in this process may also have cached the replaced enrolment.
+    invalidate_enrolment()
     if on_committed is not None:
         on_committed({**summary, "rollback_path": str(rollback)})
     store.scheduler = Scheduler.from_dict(store.get_setting("scheduler"))

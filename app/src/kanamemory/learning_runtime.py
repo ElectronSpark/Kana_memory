@@ -100,6 +100,17 @@ def tick_learning_wait(app: Any, token: int, due: Any) -> None:
 # --- Learning settings & prompt settings widget handles ---
 
 
+def settings_guard(app: Any):
+    """An old switch must not write into a restored store or another drawing."""
+    store = app.store
+
+    def active(handles):
+        return (handles is not None and app.page == "learning_settings" and app.store is store
+                and system_input(app) is handles.system_input)
+
+    return active
+
+
 def bind_settings_controls(
     app: Any,
     *,
@@ -260,6 +271,8 @@ def context_support_data(app: Any, question: Any, *, known: Any = None, probe: b
 
 
 def leave_learning(app: Any) -> None:
+    from .practice_round import interrupt_operations
+    interrupt_operations(app.store, keep_pending=True)
     app.platform.stop()
     app.back_stack.pages.clear()
     app._practice_context = False

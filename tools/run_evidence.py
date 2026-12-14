@@ -20,7 +20,9 @@ def timestamp() -> str:
 
 def source_identity(root: Path) -> dict:
     manifest = root / 'clean-source-manifest.json'
-    if manifest.is_file():
+    # A public Git checkout also ships the original export manifest. That file
+    # does not identify later commits. Worktrees use a .git file, not a directory.
+    if manifest.is_file() and not (root / '.git').exists():
         changed = []
         for relative, expected in json.loads(manifest.read_text('utf8'))['files'].items():
             path = (root / relative).resolve()
@@ -29,6 +31,8 @@ def source_identity(root: Path) -> dict:
             if not path.is_file() or digest(path) != expected:
                 changed.append(relative)
         return {'kind': 'clean_export', 'manifest_sha256': digest(manifest), 'changed_files': changed}
+    if not (root / '.git').exists():
+        return {'kind': 'unknown', 'source_commit': None}
     try:
         top = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], cwd=root, stderr=subprocess.DEVNULL).decode().strip()
         if Path(top).resolve() != root.resolve():

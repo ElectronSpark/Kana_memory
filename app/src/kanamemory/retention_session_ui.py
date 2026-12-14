@@ -40,6 +40,19 @@ __all__ = [
 ]
 
 
+def _current_question(app, context):
+    return (app.page == "diagnostic_question" and _ret_rt.diagnostic_context(app) is context
+            and not _ret_rt.diagnostic_background(app))
+
+
+def _typed_draft(context):
+    field = context["field"]
+    draft = {"answer": field.value or ""}
+    if context.get("script_changed") or "kana_script" in context["row"]["draft"]:
+        draft["kana_script"] = field.kana_script
+    return draft
+
+
 class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
     def diagnostics(self):
         return _ret_rt.make_diagnostics(self)
@@ -283,11 +296,17 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
 
     def diagnostic_visibility(self, foreground, at=None):
         _ret_rt.set_diagnostic_background(self, not foreground)
+        _ret_rt.cancel_visit_retry(self)
         if foreground:
-            _ret_rt.service(self).record_visit()
+            _ret_rt.record_foreground_visit(self)
         if self.page not in RUNNING_PAGES:
             return
         if not foreground:
+            context = _ret_rt.diagnostic_context(self)
+            if context:
+                # Playback can resolve after the pause, even when saving the
+                # pause failed and the same question is still mounted.
+                context["play_attempt"] = context.get("play_attempt", 0) + 1
             pause_at = monotonic() if at is None else at
             _ret_rt.set_diagnostic_pause_at(self, pause_at)
             self._stop_diagnostic_timer()
@@ -323,7 +342,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             return
         context = _ret_rt.diagnostic_context(self)
         if self.page in RUNNING_PAGES and context and context.get("field") is not None and context["row"]["result"] is None:
-            self.diagnostics().save_draft(context["episode"], context["row"]["id"], {"answer": context["field"].value or ""})
+            self.diagnostics().save_draft(context["episode"], context["row"]["id"], _typed_draft(context))
 
     def diagnostic_leaving(self, next_page=None):
         if self.page == "diagnostic_scope":
@@ -457,7 +476,12 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         # One read per question: words the learner has not learned keep their kana (display only).
         known, raw_prefs, sys_ja = _ret_rt.service(self).prompt_context()
         prefs = clean_prompt_preferences(raw_prefs)
-        if q.get("input_mode") == "multi_cloze":
+        if q.get("audio_text"):
+            # Old audio snapshots can carry the transcript as the prompt.
+            # Retain only the reporting hook, never draw a text fallback.
+            prompt = u.col()
+            prompt._feedback_fragment = {}
+        elif q.get("input_mode") == "multi_cloze":
             from .multi_cloze_ui import prompt_view
 
             prompt = prompt_view(self, u, q, row["draft"], prefs, known_ids=known)
@@ -466,42 +490,72 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         prompt._feedback_fragment.update(
             {"kind": "diagnostic", "episode_id": identity, "entry": deepcopy(row), "purpose": row["purpose"]}
         )
+        heard = bool(row["draft"].get("audio_ok"))
+        reveal = u.button("显示答案", lambda w: self.submit_diagnostic(context, "", revealed=True), compact=True)
+        reveal.enabled = not q.get("audio_text") or heard
         children = [
             context["budget"],
             self.diagnostic_permission_control(context),
             u.row(
-                u.button("显示答案", lambda w: self.submit_diagnostic(context, "", revealed=True), compact=True),
+                reveal,
                 self.diagnostic_help_controls(context),
             ),
             prompt,
         ]
-        children.extend(instruction_widgets(u, q, known))
+        def active():
+            return _current_question(self, context)
+
+        def open_translation():
+            busy = "中文提示尚未展开，请重试。"
+            try:
+                service.save_draft(identity, row["id"], {}, translation_opened=True)
+            except Exception:
+                context["status"].text = busy
+                return False
+            if context["status"].text == busy:
+                context["status"].text = ""
+            return True
+
+        children.extend(instruction_widgets(u, q, known, active=active, on_hint=open_translation))
+        audio_panel = None
+        options = []
         if q.get("audio_text"):
+            failed = "播放未完成，可重试。"
+            unsaved = "播放记录未保存，请重试。"
+
             async def play(widget=None, automatic=False):
-                # automatic: the start when shown; a failure then stays off the status line.
-                if self.page != "diagnostic_question" or _ret_rt.diagnostic_context(self) is not context:
+                if not active() or (automatic and context.get("play_attempt")):
                     return
+                attempt = context["play_attempt"] = context.get("play_attempt", 0) + 1
                 from .diagnostic_events import record_error
 
                 try:
                     await self.platform.play(q["audio_text"])
                     success = True
                 except Exception as exc:
+                    if not active() or attempt != context["play_attempt"] or getattr(exc, "app_stopped", False):
+                        return
                     record_error("diagnostic_audio", "play", exc)
                     success = False
-                if self.page == "diagnostic_question" and _ret_rt.diagnostic_context(self) is context:
+                if active() and attempt == context["play_attempt"]:
                     if success:
                         try:
                             service.save_draft(identity, row["id"], {"audio_ok": True})
                         except Exception as exc:
                             record_error("diagnostic_audio", "save", exc)
-                            context["status"].text = "播放记录未保存，请重试。"
+                            context["status"].text = unsaved
                         else:
                             context["audio_ok"] = True
-                    elif not automatic:
-                        context["status"].text = "播放未完成，可重试。"
+                            reveal.enabled = True
+                            if context["status"].text in (failed, unsaved, "请先播放题目。"):
+                                context["status"].text = ""
+                            if audio_panel is not None and list(audio_panel.children) != options:
+                                audio_panel.clear()
+                                audio_panel.add(*options)
+                    else:
+                        context["status"].text = failed
 
-            children.append(u.speaker_button(play))
+            children.append(u.speaker_button(play, "播放题目"))
         if q.get("input_mode") in {"pitch_fill", "pitch_identify"}:
             children.append(
                 self.learning_pitch_controls(
@@ -509,7 +563,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                     row["draft"],
                     on_change=lambda draft: service.save_draft(identity, row["id"], draft),
                     on_submit=lambda answer: self.submit_diagnostic(context, answer),
-                    is_active=lambda: self.page == "diagnostic_question" and _ret_rt.diagnostic_context(self) is context,
+                    is_active=active,
                 )
             )
         elif q.get("input_mode") == "multi_cloze":
@@ -527,41 +581,62 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                     row["draft"],
                     lambda draft: service.save_draft(identity, row["id"], draft),
                     submit_cloze,
-                    lambda: self.page == "diagnostic_question" and _ret_rt.diagnostic_context(self) is context,
+                    active,
                     prompt=prompt,
                     known_ids=known,
                 )
             )
         elif q.get("input_mode") == "reorder":
-            children.append(self.diagnostic_word_blocks(context, option_labels(q, known)))
+            from .word_blocks import reorder_cue_index
+            if reorder_cue_index(q) is not None:
+                # Reuse the original prompt's diagnostic metadata on the live composition.
+                children.remove(prompt)
+                children.append(self.diagnostic_word_blocks(context, option_labels(q, known),
+                                                            fragment=prompt._feedback_fragment))
+            else:
+                children.append(self.diagnostic_word_blocks(context, option_labels(q, known)))
         elif q.get("input_mode", "choice") == "choice":
             labels = option_labels(q, known)
-            children.extend(
+            options = [
                 u.button(
                     labels.get(answer, answer),
                     lambda w, a=answer: self.submit_diagnostic(context, a),
-                    multiline=True,
+                    multiline=True, text_role=learning_text_role(q, "choice"),
                 )
                 for answer in q.get("choices", [])
-            )
+            ]
+            if q.get("audio_text") and not heard:
+                # Keep the answers out of both the visual and accessibility trees.
+                audio_panel = u.col(u.label("先听题目，播放完成后显示选项。", size=13, color=u.MUTED))
+                children.append(audio_panel)
+            else:
+                children.extend(options)
         else:
             from .answer_input_ui import answer_controls
 
             def save(widget=None, **kw):
-                if self.page != "diagnostic_question" or _ret_rt.diagnostic_context(self) is not context:
+                if not active():
                     return
                 try:
-                    service.save_draft(identity, row["id"], {"answer": field.value or ""})
+                    service.save_draft(identity, row["id"], _typed_draft(context))
+                    if context["status"].text.startswith("输入未保存："):
+                        context["status"].text = ""
                 except Exception as exc:
                     context["status"].text = "输入未保存：" + str(exc)
+
+            def save_script(widget):
+                context["script_changed"] = True
+                save()
 
             field, controls = answer_controls(
                 u,
                 q,
                 row["draft"].get("answer", ""),
                 save,
-                lambda: self.page == "diagnostic_question" and _ret_rt.diagnostic_context(self) is context,
+                active,
                 system_japanese=sys_ja,
+                saved_script=row["draft"].get("kana_script"),
+                on_script_change=save_script,
                 on_submit=lambda w: self.submit_diagnostic(context, w.value or ""),
             )
             context["field"] = field
@@ -569,7 +644,8 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             children.append(
                 u.button("提交", lambda w: self.submit_diagnostic(context, field.value or ""), primary=True)
             )
-        children.extend([context["status"], u.button("暂停检查", self.diagnostic_back, compact=True)])
+        children.extend([context["status"], u.button("暂停检查", lambda w: self.diagnostic_back() if active() else None,
+                                                    compact=True)])
         self.screen("diagnostic_question", "检查掌握", *children)
         self._arm_diagnostic_timer(context)
         if q.get("audio_text"):
@@ -584,21 +660,33 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                 or _ret_rt.diagnostic_context(self) is not context,
             )
 
-    def diagnostic_word_blocks(self, context, labels=None):
+    def diagnostic_word_blocks(self, context, labels=None, *, fragment=None):
         """labels: raw block -> caption with kana (option_labels); drafts and answers keep the raw blocks."""
+        from .word_blocks import proposed_blocks, reorder_blanks_left, reorder_cue_index, reorder_filled_prompt, reorder_labels
         row = context["row"]
         q = row["question"]
         used = list(row["draft"].get("used", []))
-        labels = labels or {}
-        shown = lambda: "".join(labels.get(q["choices"][i], q["choices"][i]) for i in used)
-        composed = u.label(shown() or "点击词块组成句子", size=20)
-        buttons = []
+        labels = reorder_labels(q["choices"], labels)
+        fixed = reorder_cue_index(q)
+        indices = [i for i in range(len(q["choices"])) if i != fixed]
+        composed = u.label("", size=20, text_role="study")
+        if fragment is not None:
+            composed._feedback_fragment = fragment
+
+        def render():
+            parts = [q["choices"][i] for i in used]
+            if fixed is not None:
+                composed.text = reorder_filled_prompt(q, parts, labels=labels, used=used)
+                self._show_reorder_remaining(submit, reorder_blanks_left(q, used))
+            else:
+                composed.text = "".join(labels.get(part, part) for part in parts) or "点击词块组成句子"
+            for i, button in zip(indices, chip_buttons):
+                button.enabled = i not in used
+            undo.enabled = bool(used)
 
         def edit(index=None):
             if self.page != "diagnostic_question" or _ret_rt.diagnostic_context(self) is not context:
                 return
-            from .word_blocks import proposed_blocks
-
             proposed = proposed_blocks(q["choices"], {"used": used}, index)
             if proposed is None:
                 return
@@ -609,23 +697,28 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                 context["status"].text = "输入未保存：" + str(exc)
                 return
             used[:] = proposed["used"]
-            composed.text = shown() or "点击词块组成句子"
-            for i, button in enumerate(buttons):
-                button.enabled = i not in used
+            context["status"].text = ""
+            render()
 
-        specs = [(labels.get(token, token), lambda w, i=index: edit(i), index not in used)
-                 for index, token in enumerate(q.get("choices", []))]
+        def send(widget):
+            if fixed is None or submit.enabled:
+                self.submit_diagnostic(context, "".join(q["choices"][i] for i in used))
+
+        specs = [(labels.get(q["choices"][i], q["choices"][i]), lambda w, index=i: edit(index), i not in used)
+                 for i in indices]
         chip_buttons, chip_rows = self._reorder_chip_rows(specs)
-        buttons.extend(chip_buttons)
-        return u.col(
-            composed,
-            *chip_rows,
-            u.button("撤回末项", lambda w: edit(), compact=True),
-            u.button("提交", lambda w: self.submit_diagnostic(context, "".join(q["choices"][i] for i in used)), primary=True),
-        )
+        undo = u.button("撤回末项", lambda w: edit(), compact=True)
+        submit = u.button("提交", send, primary=True)
+        render()
+        return u.col(composed, *chip_rows, undo, submit)
 
     def submit_diagnostic(self, context, answer, *, revealed=False):
-        if self.page != "diagnostic_question" or _ret_rt.diagnostic_context(self) is not context:
+        if not _current_question(self, context):
+            return
+        row = context["row"]
+        if (row["question"].get("audio_text")
+                and not (row["draft"].get("audio_ok") or context.get("audio_ok"))):
+            context["status"].text = "请先播放题目。"
             return
         from .answer_input_ui import prepare_submission
 

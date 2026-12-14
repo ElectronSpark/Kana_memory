@@ -226,6 +226,7 @@ def test_existing_review_due_and_pending_snapshot_survive_new_catalogue_and_reen
     learning.submit(first, "correct", True, now=when)
     learning.finalize(first, 3, now=when)
     followup = queued(learning, old, "old:due")
+    learning.save_draft(followup, {"answer": "正在读", "presented": True})
     unit = learning.get_unit("old", "understanding")
     snapshot = learning.get_question(followup)
     newer = lesson("old", ["new_base"], revision="v2")
@@ -238,6 +239,7 @@ def test_existing_review_due_and_pending_snapshot_survive_new_catalogue_and_reen
     from datetime import datetime
     due = datetime.fromisoformat(unit["due_at_utc"])
     assert reopened.current({"grammar_meaning"}, now=due)["question"] == snapshot
+    assert snapshot["draft"] == {"answer": "正在读", "presented": True}
     assert reopened.get_unit("old", "understanding") == unit
 
 

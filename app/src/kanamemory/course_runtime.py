@@ -22,9 +22,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from .answer_input import needs_text
 from .course_line import display
-from .course_line.model import (PAUSED_DISABLED, PAUSED_NO_HEAD, Ask, Batch, CourseActionKind, Diagnostic, Done,
-                                LibraryOff, MaterialBlocked, Paused, Prerequisite, Teach, Wait)
+from .course_line.model import (PAUSED_ALL_KINDS, PAUSED_DISABLED, PAUSED_NO_HEAD, PAUSED_NO_QUESTIONS, Ask, Batch,
+                                CourseActionKind, Diagnostic, Done, LibraryOff, MaterialBlocked, Paused, Prerequisite,
+                                Teach, Wait)
 from .study_path_runtime import skipped_teaching_ids
 
 
@@ -36,6 +38,43 @@ def short_wait(due) -> bool:
     from .learning_store import RETRIEVAL_DELAY_SECONDS
     instant = datetime.fromisoformat(due) if isinstance(due, str) else due
     return 0 < (instant - utc_now()).total_seconds() < RETRIEVAL_DELAY_SECONDS
+
+
+def _unavailable_course(app, enabled, counts, *, missing_head=False):
+    if not enabled and not app._saved_learning_kinds():
+        return Paused(PAUSED_ALL_KINDS, display.PAUSED_ALL_KINDS_TEXT)
+    if enabled and app.learning_store.non_typing_only():
+        return Paused(PAUSED_NO_QUESTIONS, display.PAUSED_NON_TYPING_TEXT)
+    if enabled and counts.get("unavailable_content") and not counts.get("disabled"):
+        return Paused(PAUSED_NO_QUESTIONS, display.PAUSED_NO_QUESTIONS_TEXT)
+    if missing_head:
+        return Paused(PAUSED_NO_HEAD, display.PAUSED_NO_HEAD_TEXT)
+    return Paused(PAUSED_DISABLED, display.PAUSED_DISABLED_TEXT)
+
+
+def _operation_head_still_eligible(app, selected, question, enabled_kinds):
+    """Recheck the selected trial question before it becomes the live page."""
+    from .course_operation_group import device_inputs, enabled, review
+    from .practice_round import operation_group
+    group = operation_group(app.store)
+    if (group is None or question.get("status") != "pending"
+            or question.get("kind") not in enabled_kinds
+            or selected.get("operation_group_token") != group.preview_token(app.store)):
+        return False
+    content = selected["content"]
+    cid = content["id"]
+    if cid in app.learning_store.availability().unavailable_ids:
+        return False
+    unit = app.learning_store.get_unit(cid, question.get("ability"))
+    audio_ready, system_japanese = device_inputs(app)
+    resume = group.pending if selected.get("operation_group_resume") else None
+    if not enabled(app.store) and (resume is None or resume.question_id != question["id"]):
+        return False
+    return review(
+        {**selected, "question": question, "draft": question.get("draft"), "result": question.get("result"),
+         "content": {**content, "units": [unit]}},
+        resume=resume, audio_ready=audio_ready, system_japanese=system_japanese,
+    ) is not None
 
 
 def decide_course(app, *, restart_finished, selected_current=None, projection=None):
@@ -61,11 +100,21 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         app._queue_missing_learning_questions()
     from .new_dispatch import enabled as fair_enabled
     selected = selected_current
+    grouped_scope = (selected or {}).get("operation_group_scope")
+    scope = {} if grouped_scope is None else {"scope_content_ids": grouped_scope}
+    grouped = bool(selected and selected.get("operation_group_anchor_id"))
     day0_selected = bool(selected and selected.get("day0_practice"))
     if selected and selected.get('question') and not day0_selected:
         fresh = app.learning_store.get_question(selected['question']['id'])
         if not fresh or fresh.get('status') == 'superseded':
             selected = None
+        elif fresh.get("result") is None and needs_text(fresh) and app.learning_store.non_typing_only():
+            selected = None
+        elif grouped:
+            if _operation_head_still_eligible(app, selected, fresh, enabled):
+                selected = {**selected, "question": fresh, "draft": fresh.get("draft"), "result": fresh.get("result")}
+            else:
+                selected = None
     selected_id = (selected or {}).get("content", {}).get("id")
     if (selected_id and selected.get('question') and not selected['question'].get('result') and not day0_selected
             and app.learning_store.content_question_blocked(selected['content'], selected['question'])):
@@ -81,12 +130,17 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
             selected = None
     # projection: continue_study_path's read context for this same action
     # (reused only while nothing was written); standalone calls read live.
+    if grouped and selected is None:
+        # A stale preview cannot carry its old focus or cached head into a different round.
+        projection = None
+        scope = {}
     shared = {} if projection is None else {"projection": projection}
     skipped = skipped_teaching_ids(app)
     if skipped and selected and selected.get("type") == "instruction" and selected_id in skipped:
         selected = None
     current = selected or app.learning_store.current(enabled, fair_new=fair_enabled(app),
-                                                     **({"skip_teaching_ids": skipped} if skipped else {}), **shared)
+                                                     **({"skip_teaching_ids": skipped} if skipped else {}),
+                                                     **shared, **scope)
     # A withdrawn task form or an unstarted, unassisted retired variant is never shown while a current
     # task can take its place: one the queue pass has not reached (its time budget, a round sealed earlier)
     # is exchanged here. One that already has a started draft, help/reveal, or cannot be exchanged stays.
@@ -96,15 +150,14 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         q = current.get("question") if current and current.get("type") == "question" else None
         needs_exchange = bool(
             q is not None and not current.get("result")
-            and (withdrawn_task(q)
-                 or (untouched_queued_draft(current.get("draft"))
-                     and retired_queued_question(current.get("content"), q)))
+            and untouched_queued_draft(current.get("draft", {}))
+            and (withdrawn_task(q) or retired_queued_question(current.get("content"), q))
         )
         if not (needs_exchange and app._replace_withdrawn_questions(q["id"])):
             break
         projection, shared = None, {}  # the exchange wrote: the shared read context is no longer current
         current = app.learning_store.current(enabled, fair_new=fair_enabled(app),
-                                             **({"skip_teaching_ids": skipped} if skipped else {}))
+                                             **({"skip_teaching_ids": skipped} if skipped else {}), **scope)
     seal(app.store)
     from . import course_teaching_runtime as teaching
     teaching.set_head(app, current)
@@ -122,17 +175,20 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
             and left_out(current, projection)):
         current = None
         teaching.set_head(app, None)
-    elif not current and app.learning_store.counts(enabled, **shared)["disabled"]:
-        return Paused(PAUSED_NO_HEAD, display.PAUSED_NO_HEAD_TEXT)
+    elif not current:
+        counts = app.learning_store.counts(enabled, **shared)
+        if counts.get("disabled") or counts.get("unavailable_content"):
+            return _unavailable_course(app, enabled, counts, missing_head=True)
     if not current or current.get("type") in {"empty", "done"}:
         mark_finished(app.store)
         return Done()
     if current["type"] == "disabled":
-        return Paused(PAUSED_DISABLED, display.PAUSED_DISABLED_TEXT)
+        return _unavailable_course(app, enabled, current.get("counts", {}))
     if current['type'] == 'diagnostic':
         return Diagnostic(current['episode_id'])
     if current["type"] == "waiting":
-        return Wait(current.get("due_at_utc"))
+        return Wait(current.get("due_at_utc"), adaptive_intake=bool(current.get("adaptive_intake_wait")),
+                    difficult_count=current.get("intake_difficult_count", 0))
     if current["type"] == "prerequisite":
         # Design 12 Q3 (breadth first): a prerequisite already taught is met, not waiting.
         from .learning_dependencies import TAUGHT
@@ -157,6 +213,8 @@ def run_course_action(app, action, widget=None):
     kind = action.kind
     if kind is CourseActionKind.CHECK_WAIT:
         return app.check_learning_wait(widget)
+    if kind is CourseActionKind.OPEN_ONE_WORD:
+        return app.continue_study_path(widget, _allow_intake=True)
     if kind is CourseActionKind.NEW_ROUND:
         return app.continue_learning(widget)
     if kind is CourseActionKind.ACKNOWLEDGE_PREREQUISITES:
@@ -165,6 +223,10 @@ def run_course_action(app, action, widget=None):
         return None
     if kind is CourseActionKind.READ_ONLY_LESSON:
         return app.show_read_only_lesson(action.content_id)
+    if kind is CourseActionKind.READ_COURSE_REFERENCE:
+        return app.show_course_recovery_reference(action.content_id)
+    if kind is CourseActionKind.BROWSE_COURSES:
+        return app.show_study_path(widget)
     if kind is CourseActionKind.CONTENT_LIBRARIES:
         return app.show_content_libraries(widget)
     if kind is CourseActionKind.LEARNING_SETTINGS:
@@ -178,6 +240,22 @@ def run_course_action(app, action, widget=None):
 
 def perform_course(app, step):
     """Make the one call ``step`` stands for. None, except for the diagnostic line: its own return value."""
+    from .course_operation_group import device_inputs, enabled, review
+    from .practice_round import operation_group, operation_sample, word_intake_history
+    grouping = operation_group(app.store)
+    sample = operation_sample(app.store, create=isinstance(step, Ask))
+    if sample is not None and not isinstance(step, Ask):
+        sample.interrupt()
+    if grouping is not None and not (isinstance(step, Ask) and step.current.get("operation_group_anchor_id")):
+        grouping.interrupt()
+    intake = word_intake_history(app.store)
+    if intake is not None:
+        if isinstance(step, Teach):
+            intake.taught(step.content)
+        elif isinstance(step, Ask):
+            intake.answered(step.current["question"].get("target_id"))
+        elif not isinstance(step, Wait):
+            intake.interrupt()
     if isinstance(step, Batch):
         app.show_intro_batch()
         return None
@@ -187,7 +265,23 @@ def perform_course(app, step):
         app.show_learning_instruction(step.content)
         return None
     if isinstance(step, Ask):
+        if sample is not None:
+            head = step.current
+            trial = bool(head.get("operation_group_anchor_id"))
+            # Compare only fresh, mature reviews. A resumed or bypassed
+            # question breaks adjacency, even when the setting is enabled.
+            shown = None
+            if (head.get("content") and not head.get("operation_group_resume")
+                    and not head.get("draft") and trial == enabled(app.store)):
+                audio, system = device_inputs(app)
+                shown = review(head, audio_ready=audio, system_japanese=system)
+            sample.show(shown, trial)
         app.show_learning_question(step.current)
+        if grouping is not None and (anchor := step.current.get("operation_group_anchor_id")):
+            resume = grouping.pending if step.current.get("operation_group_resume") else None
+            candidate = review(step.current, resume=resume)
+            if candidate is not None:
+                grouping.show(candidate, anchor)
         return None
     from .course_line.ui import line_pages
 
@@ -209,6 +303,12 @@ def perform_course(app, step):
                                                      next_content_rows=next_content, on_action=on_action))
         return None
     if isinstance(step, Paused):
+        if step.reason in {PAUSED_ALL_KINDS, PAUSED_NO_QUESTIONS}:
+            from . import course_teaching_runtime as teaching
+            reference = teaching.service(app).recovery_reference(teaching.item(app))
+            model = display.practice_unavailable_model(step.reason, step.text, reference)
+            app.screen(model.page, model.title, *line_pages.paused_page(model, next_content_rows=(), on_action=on_action))
+            return None
         # Name the missing voice when the learner kept the heard-word kind on;
         # telling them to switch on a kind that is already on leaves them stuck.
         next_content = app.learning_next_content_controls()
@@ -227,6 +327,21 @@ def perform_course(app, step):
                    *line_pages.done_page(model, next_content_rows=next_content, on_action=on_action))
         return None
     if isinstance(step, Wait):
+        if step.adaptive_intake:
+            from .extra_practice_runtime import extra_button_rows, practice_page_guard
+            model = display.wait_model(app._learning_due_label(step.due), adaptive_intake=True,
+                                       difficult_count=step.difficult_count)
+
+            def wait_action(action, widget=None):
+                if not wait_current():
+                    return None
+                return on_action(action, widget)
+            extra = extra_button_rows(app, wait_current=lambda: wait_current())
+            rows = line_pages.wait_page(model, next_content_rows=(), extra_rows=extra, on_action=wait_action)
+            body = app.screen(model.page, model.title, *rows)
+            wait_current = practice_page_guard(app, model.page, body)
+            app.arm_learning_wait(step.due)
+            return None
         if short_wait(step.due):
             # Design 12 N11: a wait shorter than the exposure guard shows the question when it is ready.
             model = display.wait_model(app._learning_due_label(step.due), short=True)

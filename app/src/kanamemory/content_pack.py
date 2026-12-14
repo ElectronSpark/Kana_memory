@@ -63,6 +63,7 @@ from . import content_library_rules as library_rules
 from . import example_dependencies
 from . import loanword_origins
 from .answer_policy import overlay as answer_overlay
+from . import grammar_transfer, listening_replies, reviewed_audio
 
 FORMAT = "kanamemory-teaching-content"
 VERSION = 1
@@ -363,8 +364,23 @@ def _example_dependency_check(check):
     return checked
 
 
+def _reviewed_check(check, label="reviewed audio or replies"):
+    def checked(*args):
+        try:
+            check(*args)
+        except ValueError as error:
+            raise ContentPackError("Invalid " + label) from error
+    return checked
+
+
 # namespace -> (whole-value check, per-item check, name used in errors).
 _SHARD_CHECKS = {
+    grammar_transfer.NAMESPACE: (_reviewed_check(grammar_transfer.validate_namespace, "grammar transfer"),
+                                 _reviewed_check(grammar_transfer.validate_item, "grammar transfer"), "grammar transfer"),
+    listening_replies.NAMESPACE: (_reviewed_check(listening_replies.validate_namespace),
+                                  _reviewed_check(listening_replies.validate_item), "listening replies"),
+    reviewed_audio.NAMESPACE: (_reviewed_check(reviewed_audio.validate_namespace),
+                               _reviewed_check(reviewed_audio.validate_item), "reviewed audio"),
     QUESTION_DEPENDENCIES: (validate_question_dependencies, validate_question_dependency_entry,
                             "question dependencies"),
     QUESTION_READINGS: (validate_question_readings, validate_question_reading_item, "question readings"),
@@ -403,8 +419,29 @@ def _validate_shard_structure(name, layout, structure):
         raise ContentPackError("Unsupported " + _SHARD_CHECKS[name][2] + " namespace")
 
 
+_bundled_directory = None
+
+
+@contextmanager
+def bundled_resources(directory):
+    """Supply a host's bundled fallback, preserving installed core precedence.
+
+    Like the library root, the bundle belongs to the single runtime in this
+    process. Serving threads and the store actor must see the same paths.
+    """
+    global _bundled_directory
+    previous = _bundled_directory
+    _bundled_directory = Path(directory) if directory is not None else None
+    try:
+        clear_cache()
+        yield
+    finally:
+        _bundled_directory = previous
+        clear_cache()
+
+
 def _resources():
-    return Path(__file__).with_name("resources")
+    return _bundled_directory or Path(__file__).with_name("resources")
 
 
 def default_library_root():
@@ -1060,16 +1097,8 @@ def shard_reads():
 
 
 def _read_shard(path, name, key, sha, size):
-    shared = getattr(_SHARD_READS, "connections", None)
     try:
-        if shared is None:
-            with closing(_connect(path)) as connection:
-                row = connection.execute("SELECT payload FROM shard WHERE namespace=? AND shard_key=?",
-                                         (name, key)).fetchone()
-        else:
-            connection = shared.get(path)
-            if connection is None:
-                connection = shared[path] = _connect(path)
+        with _shard_connection(path) as connection:
             row = connection.execute("SELECT payload FROM shard WHERE namespace=? AND shard_key=?",
                                      (name, key)).fetchone()
     except sqlite3.Error as error:
@@ -1077,6 +1106,19 @@ def _read_shard(path, name, key, sha, size):
     if row is None:
         raise ContentPackError("Teaching content shard is missing")
     return _decode_payload(row[0], sha, size)
+
+
+@contextmanager
+def _shard_connection(path):
+    shared = getattr(_SHARD_READS, "connections", None)
+    if shared is None:
+        with closing(_connect(path)) as connection:
+            yield connection
+    else:
+        connection = shared.get(path)
+        if connection is None:
+            connection = shared[path] = _connect(path)
+        yield connection
 
 
 def _read_legacy(path, name):
@@ -1109,6 +1151,7 @@ class _LazyMapping(Mapping):
         self._keys = tuple(keys)
         self._known = frozenset(self._keys)
         self._values = {}
+        self._projections = {}
         self._lock = threading.Lock()
 
     def _load(self, key):
@@ -1143,6 +1186,44 @@ class _LazyMapping(Mapping):
         """Keys decoded so far (diagnostics and tests)."""
         return frozenset(self._values)
 
+    def projection(self, key, project):
+        if key in self._values:
+            return None
+        return self._projections.get(project, {}).get(key)
+
+    def prefetch(self, keys, *, include=None, project=None):
+        """Read and verify selected rows in batches, optionally retaining only a projection."""
+        cached = self._values if project is None else self._projections.setdefault(project, {})
+        remaining = [key for key in dict.fromkeys(keys) if key in self._known and key not in self._values
+                     and key not in cached and (include is None or include(key))]
+        if not remaining:
+            return
+        try:
+            with _shard_connection(self._source) as connection:
+                for offset in range(0, len(remaining), 128):
+                    batch = {self._prefix + key: key for key in remaining[offset:offset + 128]
+                             if key not in self._values and key not in cached}
+                    if not batch:
+                        continue
+                    places = ",".join("?" for _ in batch)
+                    for shard, payload in connection.execute(
+                        f"SELECT shard_key, payload FROM shard WHERE namespace=? AND shard_key IN ({places})",
+                        (self._name, *batch),
+                    ):
+                        sha, size = self._table[shard]
+                        value = _decode_payload(payload, sha, size)
+                        key = batch.pop(shard)
+                        result = value if project is None else project(value)
+                        # Only publication needs the lock. A foreground lookup may
+                        # load a question while the worker reads the catalogue.
+                        with self._lock:
+                            if key not in self._values:
+                                cached.setdefault(key, result)
+                    if batch:
+                        raise ContentPackError("Teaching content shard is missing")
+        except sqlite3.Error as error:
+            raise ContentPackError("Cannot read teaching content pack") from error
+
     def __deepcopy__(self, memo):
         return {key: deepcopy(self[key], memo) for key in self._keys}
 
@@ -1170,6 +1251,12 @@ class ShardedNamespace(_LazyMapping):
 
     def loaded_keys(self):
         return super().loaded_keys() | {self._items_key + "/" + key for key in self._items.loaded_keys()}
+
+    def prefetch_items(self, ids, *, include=None, project=None):
+        self._items.prefetch(ids, include=include, project=project)
+
+    def item_projection(self, identity, project):
+        return self._items.projection(identity, project)
 
 
 def _installed_manifest():
@@ -1548,6 +1635,24 @@ def _core_namespace(name, default):
         sha, size = table[WHOLE_KEY]
         return True, _read_shard(source, name, WHOLE_KEY, sha, size)
     return True, ShardedNamespace(source, name, structure, table, ids)
+
+
+def load_core_namespace(name, default=None):
+    """Read a namespace from the selected core, without any extension layers.
+
+    The explicit teaching-pack override remains authoritative. With an installed core,
+    its teaching database comes first and a verified standalone document can supply a
+    namespace absent there. A document takes precedence over the bundled database when
+    the installed core has no database of its own.
+    """
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ContentPackError("Invalid namespace name")
+    core = None if os.environ.get("KANAMEMORY_TEACHING_PACK") else _core_layer()
+    has_document = core is not None and name in core.teaching
+    if has_document and core.teaching_pack is None:
+        return core.read_namespace(name)
+    found, value = _core_namespace(name, default)
+    return core.read_namespace(name) if not found and has_document else value
 
 
 def load_namespace(name, default=None):

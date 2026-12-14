@@ -115,9 +115,17 @@ def test_back_retains_filter_and_complete_kana_widgets(builder):
     assert more_button(app.kana_grid) is None
 
 
+@pytest.fixture
+def historical_catalog(monkeypatch, builder):
+    """Exercise the fallback page even with a full kanji profile pack installed."""
+    from kanamemory import kanji_profiles
+    monkeypatch.setattr(kanji_profiles, "has_kanji_profiles", lambda: False)
+    return builder
+
+
 @pytest.mark.parametrize("count", [0, 20, 21, 74])
-def test_catalog_constructs_at_most_twenty_per_batch_and_all_preview_targets_remain(builder, count):
-    app, trace, buttons = builder
+def test_catalog_constructs_at_most_twenty_per_batch_and_all_preview_targets_remain(historical_catalog, count):
+    app, trace, buttons = historical_catalog
     characters = [chr(0x4E00 + index) for index in range(count)]
     app.repo = SimpleNamespace(historical_characters=lambda: characters)
     KanaMemory.show_character_catalog.__wrapped__(app)
@@ -140,8 +148,8 @@ def test_catalog_constructs_at_most_twenty_per_batch_and_all_preview_targets_rem
         assert app.open_character_readings.call_args.args == (node.text,)
 
 
-def test_catalog_back_keeps_expanded_buttons_and_can_continue(builder):
-    app, trace, buttons = builder
+def test_catalog_back_keeps_expanded_buttons_and_can_continue(historical_catalog):
+    app, trace, buttons = historical_catalog
     app.repo = SimpleNamespace(historical_characters=lambda: [chr(0x4E00+i) for i in range(74)])
     KanaMemory.show_character_catalog.__wrapped__(app)
     root = View(*app.screen.call_args.args[2:])

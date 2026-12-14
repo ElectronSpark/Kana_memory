@@ -49,6 +49,34 @@ def pack(tmp_path, monkeypatch):
     clear_cache()
 
 
+@pytest.mark.parametrize("layout", ["legacy", "sharded"])
+def test_optional_audio_namespaces_round_trip_and_remain_per_lesson(tmp_path, monkeypatch, layout):
+    from kanamemory import listening_replies, reviewed_audio
+
+    source, path = tmp_path / "source", tmp_path / "speech.sqlite3"
+    data = {
+        reviewed_audio.NAMESPACE: {"vocab_meaning": {"0" * 64: {
+            "target": "日本語", "reading": "にほんご", "parts": ["にほん", "ご"], "pause_ms": [120]}}},
+        listening_replies.NAMESPACE: {"listening_comprehension": {"1" * 64: {
+            "question": "在哪里？", "accepted": ["学校"], "partial": [], "indeterminate": [], "wrong": ["车站"]}}},
+    }
+    for name, row in data.items():
+        _write(source, name, {"schema_version": 1, "items": {"word:a": row, "word:b": row}})
+    _BUILDER.build(source, path, profile="demo", layout=layout)
+    validate_pack(path, deep=True)
+    monkeypatch.setenv("KANAMEMORY_TEACHING_PACK", str(path))
+    clear_cache()
+    try:
+        for name, row in data.items():
+            value = load_namespace(name)
+            assert value["schema_version"] == 1 and value["items"]["word:b"] == row
+            if layout == "sharded":
+                assert isinstance(value, ShardedNamespace)
+                assert value.loaded_keys() == {"schema_version", "items/word:b"}
+    finally:
+        clear_cache()
+
+
 def _tamper(path, sql, *args):
     with closing(sqlite3.connect(path)) as connection:
         connection.execute(sql, args)
@@ -131,6 +159,73 @@ def test_shard_already_loaded_before_tampering_is_not_reread(pack):
     record = value["items"]["word:b"]
     _same_size_tamper(pack)
     assert value["items"]["word:b"] is record
+
+
+def test_batch_reads_only_requested_items_and_reuse_their_decoded_values(pack, monkeypatch):
+    value = load_namespace("varied_practice")
+    decoded = []
+    decode = content_pack._decode_payload
+
+    def counted(payload, sha, size):
+        decoded.append(sha)
+        return decode(payload, sha, size)
+
+    monkeypatch.setattr(content_pack, "_decode_payload", counted)
+    value.prefetch_items(["missing", "word:b", "word:a", "word:b"], include=lambda key: key == "word:b")
+    assert value.loaded_keys() == {"items/word:b"}
+    assert value["items"]["word:b"] == PRACTICE["items"]["word:b"]
+    value.prefetch_items(["word:b"], include=lambda _: pytest.fail("Already cached"))
+    assert len(decoded) == 1
+
+
+def test_batch_read_still_rejects_same_size_shard_corruption(pack):
+    _same_size_tamper(pack)
+    value = load_namespace("varied_practice")
+    with pytest.raises(ContentPackError, match="checksum"):
+        value.prefetch_items(["word:b"])
+    assert "items/word:b" not in value.loaded_keys()
+    with pytest.raises(ContentPackError, match="checksum"):
+        value.prefetch_items(["word:b"], project=bool)
+    assert value.item_projection("word:b", bool) is None
+
+
+def test_batch_projection_keeps_only_the_needed_result_and_leaves_rebuild_available(pack):
+    value = load_namespace("varied_practice")
+
+    def has_recall(record):
+        return "vocab_recall" in record["templates"]
+
+    value.prefetch_items(["word:a", "word:b"], project=has_recall)
+    assert value.loaded_keys() == set()
+    assert value.item_projection("word:a", has_recall) is True
+    assert value.item_projection("word:b", has_recall) is False
+    assert value.item_projection("missing", has_recall) is None
+    assert value["items"]["word:b"] == PRACTICE["items"]["word:b"]
+    assert value.loaded_keys() == {"items/word:b"}
+    assert value.item_projection("word:b", has_recall) is None
+
+
+def test_foreground_item_lookup_can_finish_while_worker_projects_a_distinct_shard(pack):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    value = load_namespace("varied_practice")
+    started, release = Event(), Event()
+
+    def check(record):
+        started.set()
+        assert release.wait(5)
+        return bool(record)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        background = executor.submit(value.prefetch_items, ["word:b"], project=check)
+        try:
+            assert started.wait(5)
+            foreground = executor.submit(lambda: value["items"]["word:a"])
+            assert foreground.result(timeout=2) == PRACTICE["items"]["word:a"]
+        finally:
+            release.set()
+        background.result(timeout=5)
 
 
 @pytest.mark.parametrize("tampering", [

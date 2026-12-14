@@ -20,7 +20,7 @@ from .shell import WebShellController
 
 
 def _serialize_action(action: HomeAction) -> dict[str, Any]:
-    return {
+    result = {
         "kind": action.kind.value,
         "route_id": action.route_id,
         "section_id": action.section_id,
@@ -29,6 +29,9 @@ def _serialize_action(action: HomeAction) -> dict[str, Any]:
         "backlog": action.backlog,
         "then": _serialize_action(action.then) if action.then is not None else None,
     }
+    if action.recommendation_id is not None:
+        result["recommendation_id"] = action.recommendation_id
+    return result
 
 
 def _serialize_button(btn: HomeButton | None) -> dict[str, Any] | None:
@@ -144,6 +147,10 @@ def register_home_handlers(shell: WebShellController) -> None:
             return
         if kind == HomeActionKind.CONTINUE.value:
             shell._action_handlers["continue.run"](runtime, {})
+            return
+        if kind == HomeActionKind.PREVIEW_RECOMMENDATION.value:
+            shell._action_handlers["path.open"](runtime, {"route_id": data.get("route_id"),
+                                                        "recommendation_id": data.get("recommendation_id")})
             return
         if kind == HomeActionKind.ADD_SECTIONS.value:
             section_id = data.get("section_id")

@@ -211,6 +211,10 @@ def run_action(app, action: HomeAction, widget=None, *, open_word_drill: Callabl
         return app.continue_study_path(widget)
     if kind is HomeActionKind.ADD_SECTIONS:
         return app._add_study_sections([action.section_id], **route_kwargs(action.route_id))
+    if kind is HomeActionKind.PREVIEW_RECOMMENDATION:
+        expected = {"expected_recommendation": action.recommendation} if action.recommendation is not None else {}
+        return app.show_study_path_add(widget, recommendation_id=action.recommendation_id,
+                                       **route_kwargs(action.route_id), **expected)
     if kind is HomeActionKind.ROUTE_PAGE:
         return app.show_study_path(widget)
     if kind is HomeActionKind.OTHER_ROUTE:

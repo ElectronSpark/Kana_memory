@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from . import app_clock
-from . import backup_runtime as _backup_rt
+from . import backup_activity
 from . import home_counts
 from . import ink_runtime as _ink_rt
 from . import kana_practice_runtime as _kana_rt
@@ -349,14 +349,14 @@ async def delete_learning_data(
     cancel_practice_start_fn: Any,
 ) -> None:
     origin = app.page
-    if origin not in {"settings", "learning_data"} or is_deleting_learning_data(app) or _backup_rt.is_busy(app):
+    if origin not in {"settings", "learning_data"} or is_deleting_learning_data(app) or backup_activity.is_busy(app):
         return
     rt = state(app)
     rt.deleting_learning_data = True
     token = app._page_token
     try:
         confirmed = await app.main_window.dialog(dialog_builder())
-        if not confirmed or app.page != origin or app._page_token != token or _backup_rt.is_busy(app):
+        if not confirmed or app.page != origin or app._page_token != token or backup_activity.is_busy(app):
             return
         ProgressResetService(app.store, getattr(app, "repo", None)).clear_learning_data()
     except Exception as exc:
@@ -634,7 +634,7 @@ def change_card_status(app: Any, content_id: str, action: str, *, card_manager_c
     render_detail_fn(content_id)
 
 
-def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder: Any) -> tuple[Any, ...]:
+def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder: Any, current) -> tuple[Any, ...]:
     svc = ProgressResetService(app.store, app.repo)
     stats = svc.stats()
     events = svc.recent_kana_events(limit=20)
@@ -651,6 +651,16 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
     )
     from .app_views.ui import cards_pages
 
+    browse = getattr(app, "show_records_browse", None)
+    shortcuts = ()
+    if model.has_course_store and callable(browse):
+        from .browse_bank_runtime import records_browse_service
+        shortcuts = records_browse_service(app).check_shortcuts()
+
+    def open_check(name):
+        if current():
+            browse(active_tab="course", query="", status_filter=name, offset=0)
+
     return cards_pages.build_progress_page(
         model,
         progress_rows=progress_rows,
@@ -659,7 +669,9 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         event_row_builder=event_row_builder,
         on_open_course_records=app.show_learning_records,
         on_open_cards=app.show_cards,
-        on_open_records_browse=getattr(app, "show_records_browse", None),
+        on_open_records_browse=browse,
+        course_checks=shortcuts,
+        on_open_check=open_check,
         on_manage_records=getattr(app, "show_record_manager", None),
     )
 
@@ -694,12 +706,14 @@ def kanji_catalog_state(app: Any) -> dict[str, Any]:
     return dict(rt.kanji_catalog_state) if rt is not None else {}
 
 
-def set_kanji_catalog_state(app: Any, *, scope: str, category: str, query: str, offset: int) -> None:
+def set_kanji_catalog_state(app: Any, *, scope: str, category: str, query: str, offset: int,
+                            include_notes: bool = False) -> None:
     state(app).kanji_catalog_state = {
         "scope": scope,
         "category": category,
         "query": query,
         "offset": offset,
+        "include_notes": include_notes,
     }
 
 
@@ -724,6 +738,7 @@ def build_kanji_catalog_page(
     category: str | None = None,
     query: str | None = None,
     offset: int = 0,
+    include_notes: bool | None = None,
 ) -> tuple[Any, Any]:
     """Build the unified Kanji catalog page and return ``(model, handles)``."""
     from .app_views.ui import kanji_pages
@@ -732,10 +747,12 @@ def build_kanji_catalog_page(
     active_scope = scope if scope is not None else str(saved.get("scope") or _kp.SCOPE_COURSE)
     active_category = category if category is not None else str(saved.get("category") or _kp.CATEGORY_ALL)
     active_query = query if query is not None else str(saved.get("query") or "")
-    active_offset = int(offset) if scope is not None or category is not None or query is not None or offset else int(saved.get("offset") or 0)
+    has_filter = scope is not None or category is not None or query is not None or include_notes is not None
+    active_offset = int(offset) if has_filter or offset else int(saved.get("offset") or 0)
+    active_notes = saved.get("include_notes") is True if include_notes is None else include_notes
 
     repo = getattr(app, "repo", None)
-    hist_fn = getattr(repo, "historical_characters", None)
+    hist_fn = getattr(repo, "historical_character_ids", None) or getattr(repo, "historical_characters", None)
     historical_chars = tuple(hist_fn()) if callable(hist_fn) else ()
 
     model = _display.build_kanji_catalog_model(
@@ -744,6 +761,7 @@ def build_kanji_catalog_page(
         query=active_query,
         offset=active_offset,
         historical_chars=historical_chars,
+        include_notes=active_notes,
     )
     set_kanji_catalog_state(
         app,
@@ -751,6 +769,7 @@ def build_kanji_catalog_page(
         category=model.category,
         query=model.query,
         offset=model.offset,
+        include_notes=model.include_notes,
     )
     set_kanji_browse_characters(app, model.matched_characters)
 
@@ -758,7 +777,8 @@ def build_kanji_catalog_page(
         app.show_character_catalog(scope=new_scope, category=_kp.CATEGORY_ALL, query=model.query, offset=0)
 
     def apply_filter(new_query: str, new_category: str) -> None:
-        app.show_character_catalog(scope=model.scope, category=new_category, query=new_query, offset=0)
+        app.show_character_catalog(scope=model.scope, category=new_category, query=new_query, offset=0,
+                                   include_notes=model.include_notes and new_query.strip() == model.query)
 
     def open_kanji(character: str) -> None:
         set_kanji_browse_characters(app, model.matched_characters)
@@ -767,12 +787,17 @@ def build_kanji_catalog_page(
     def move_page(new_offset: int) -> None:
         app.show_character_catalog(scope=model.scope, category=model.category, query=model.query, offset=new_offset)
 
+    def toggle_notes(show_notes: bool) -> None:
+        app.show_character_catalog(scope=model.scope, category=model.category, query=model.query,
+                                   offset=0, include_notes=show_notes)
+
     handles = kanji_pages.build_kanji_catalog_page(
         model,
         on_select_scope=select_scope,
         on_filter=apply_filter,
         on_open_kanji=open_kanji,
         on_page_move=move_page,
+        on_toggle_notes=toggle_notes,
     )
     return model, handles
 

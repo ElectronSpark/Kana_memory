@@ -62,6 +62,7 @@ class ContentRepository:
             self._db.execute("PRAGMA " + setting)
         self._practice_word_candidates_cache = {}
         self._kana_records_cache = None
+        self._historical_character_ids_cache = None
         self._kana_context_symbols_cache = {}
         from .content_pack import lexicon_side_file
         from .lexical_review import LexicalReview, RESOURCE
@@ -73,6 +74,7 @@ class ContentRepository:
     def close(self):
         self._practice_word_candidates_cache.clear()
         self._kana_records_cache = None
+        self._historical_character_ids_cache = None
         self._kana_context_symbols_cache.clear()
         if self.lexical_review:
             self.lexical_review.close()
@@ -187,8 +189,19 @@ class ContentRepository:
         return [self._record(r) for r in self._db.execute(
             "SELECT * FROM character_synthesis WHERE hanzi=? ORDER BY id", (character,))]
 
-    def historical_characters(self) -> list[str]:
-        return [r[0] for r in self._db.execute("SELECT DISTINCT hanzi FROM historical WHERE hanzi IS NOT NULL AND hanzi<>'' ORDER BY hanzi")]
+    def historical_characters(self, *, shared=False) -> list[str] | tuple[str, ...]:
+        """Reuse the history scope for paging while this repository has the same content."""
+        db = self._db
+        version = db.execute("PRAGMA data_version").fetchone()[0]
+        cached = self._historical_character_ids_cache
+        if cached is None or cached[0] != version:
+            ids = tuple(row[0] for row in db.execute(
+                "SELECT DISTINCT hanzi FROM historical WHERE hanzi IS NOT NULL AND hanzi<>'' ORDER BY hanzi"))
+            cached = self._historical_character_ids_cache = (version, ids)
+        return cached[1] if shared else list(cached[1])
+
+    def historical_character_ids(self) -> tuple[str, ...]:
+        return self.historical_characters(shared=True)
 
     def variants_for_hanzi(self, hanzi: str) -> list[dict]:
         return [self._record(r) for r in self._db.execute("SELECT * FROM orthographic_relation WHERE character=? OR related_character=?", (hanzi,hanzi))]

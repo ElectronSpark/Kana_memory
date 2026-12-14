@@ -24,6 +24,7 @@ from kanamemory.course_line.answer_model import (AnswerAction, AnswerActionKind,
                                                  OpenCancelled, Rated, Recorded, Refused)
 from kanamemory.question_support import clean_prompt_preferences
 from support.learning_store_fixtures import START, item, question, ready, stores  # noqa: F401
+from support.multi_cloze_integration_support import cloze_case, enqueue, scheduling_state  # noqa: F401
 
 CID = "grammar:synthetic-answering:one"
 KINDS = ["grammar_meaning"]
@@ -429,7 +430,7 @@ def test_opening_an_answered_question_shows_its_result_and_a_fresh_one_is_left_t
     assert log == [("show_learning_feedback", "correct")]
 
 
-def test_an_aid_assigns_then_saves_and_the_pitch_editors_draft_is_saved_then_kept(stores):
+def test_an_aid_saves_then_assigns_and_the_pitch_editors_draft_is_saved_then_kept(stores):
     current, _ = head(stores)
     log = []
     app = app_holder[0] = line_app(stores, log)
@@ -667,6 +668,811 @@ def test_the_result_of_an_answer_that_does_not_count_offers_only_save(stores):
     assert (page.unresolved is not None) == (result["outcome"] in {"unresolved", "device_failure", "invalid"})
 
 
+@pytest.mark.parametrize("values, assisted, expected", [
+    (["は", "へ"], False, None),
+    (["を", "へ"], False, "第 1 空是本题要练的空。先对照示范核对这里的用法。"),
+    (["は", "で"], False, "目标空已填对。对照示范，看看第 2 空在句中的用法。"),
+    (["を", "で"], False, "第 1 空（目标）和第 2 空（背景）需核对。先看目标空。"),
+    (["は", "で"], True, None),
+])
+def test_course_multi_gap_feedback_uses_frozen_slots(cloze_case, values, assisted, expected):
+    from kanamemory.multi_cloze import encode_answer
+    case = cloze_case
+    frozen = enqueue(case)
+    service, _ = answering((case.store, case.learning))
+    session = AnswerSession(question=frozen, state={})
+    answer = encode_answer(values)
+    before = scheduling_state(case.learning)
+    result = case.learning.submit(frozen["id"], answer, False, assisted=assisted, now=case.when)
+    writes = record(case.learning, *WRITES)
+
+    _, page = service.feedback(session, result)
+    assert page.practice_hint == expected
+    assert case.learning.get_question(frozen["id"])["result"] == result
+    assert scheduling_state(case.learning) == before and writes == []
+
+    legacy = {key: value for key, value in result.items() if key != "slot_results"}
+    _, legacy_page = service.feedback(session, legacy)
+    assert legacy_page.practice_hint is None
+
+
+@pytest.mark.parametrize(("entered", "expected"), [
+    ("かったです", "空后已有「です」"), ("大きかった", "空前的词干"),
+    ("おおきかったです", "空前的词干和空后的句尾"), ("昨日は大きかったです。", "你写了整句"),
+    ("おかったです", None), ("かったら", None), ("小さかった", None), ("かった", None),
+])
+def test_scope_feedback_requires_both_exact_answer_and_supplied_material(monkeypatch, entered, expected):
+    from kanamemory import question_readings
+    from kanamemory.course_line.gap_feedback import scope_feedback
+
+    q = dict(kind="grammar_cloze", input_mode="text", prompt="昨日は大き（　）です。",
+             task="用假名补全句子。", answer="かった")
+    monkeypatch.setattr(question_readings, "prompt_readings", lambda q, ids: [(3, 4, "おお")])
+    result = dict(answered_text=entered, outcome="incorrect", correct=False)
+    hint = scope_feedback(q, result)
+    if expected is None:
+        assert hint is None
+    else:
+        assert hint.startswith(expected)
+    assert scope_feedback(q, dict(result, correct=True)) is None
+    assert scope_feedback(dict(q, audio_text="こえ"), result) is None
+    assert scope_feedback(dict(q, prompt="昨日は（　）（　）です。"), result) is None
+
+
+@pytest.mark.parametrize(("entered", "answer", "other", "hint"), [
+    ("買て", "買って", "かって", "小「っ」"),
+    ("かて", "買って", "かって", "て → って"),
+    ("買うて", "買って", "かって", "うて → って"),
+    ("待つて", "待って", "まって", "小「っ」"),
+    ("聞って", "聞いて", "きいて", "って → いて"),
+    ("よんて", "読んで", "よんで", "浊音「で」"),
+    ("飲みて", "飲んで", "のんで", "みて → んで"),
+    ("買って", "買って", "かって", None),
+    ("かて", "買って", None, None),
+    ("買て", "買って", "買て", None),
+    ("買ってください", "買って", "かって", None),
+    ("本を買て", "買って", "かって", None),
+    ("売て", "買って", "かって", None),
+    ("かって", "かいて", "かって", None),
+    ("いって", "いって", "いて", None),
+])
+def test_te_form_contrast_is_only_an_exact_local_edit(entered, answer, other, hint):
+    from kanamemory.course_line.gap_feedback import scope_feedback
+
+    original = {"買って": "買う", "待って": "待つ", "聞いて": "聞く", "読んで": "読む",
+                "飲んで": "飲む", "かいて": "かく", "いって": "いく"}[answer]
+    question = dict(kind="grammar_transform", input_mode="text", prompt=f"ここで{original}。",
+                    task=f"把「{original}」改成て形，只写动词。", answer=answer, accepted_answers=[other] if other else [])
+    result = dict(answered_text=entered, outcome="incorrect", correct=False)
+    gap = dict(question, kind="grammar_cloze", prompt="駅で（　）ください。", task="用假名补全句子。",
+               target_id="grammar:te_form:demo")
+    gap_transform = dict(question, prompt="駅で（　）、家に帰りました。", task=f"补全句子：动词（{original}→て形）")
+    for q in (question, gap, gap_transform):
+        actual = scope_feedback(q, result)
+        if hint is None:
+            assert actual is None
+        else:
+            assert actual and hint in actual, (q, actual)
+        assert scope_feedback(q, dict(result, outcome="unresolved")) is None
+        assert scope_feedback(q, dict(result, correct=True)) is None
+        assert scope_feedback(dict(q, input_mode="choice"), result) is None
+        assert scope_feedback(dict(q, requires_audio=True), result) is None
+        assert scope_feedback(dict(q, task="改成过去形，只写动词。", target_id="grammar:verb:past"), result) is None
+    assert scope_feedback(dict(gap, target_id="grammar:verb:past"), result) is None
+    assert scope_feedback(dict(question, task="用て形改写整句。"), result) is None
+    assert scope_feedback(dict(gap, prompt="（　）と（　）"), result) is None
+
+
+def test_marked_te_form_keeps_the_source_verb_through_retry_without_the_answer():
+    from kanamemory.course_line.gap_feedback import recall_prompt, scope_feedback
+    from kanamemory.question_instruction_ui import instruction_view
+    from kanamemory.question_presentation import local_transform_cue
+
+    span = dict(start=3, end=5, quote="見る")
+    practice = dict(schema_version=1, task_family="grammar_transform", context_id="context:test",
+                    reviewed=True, background_ids=[], scaffold="retrieval", target_spans=[span])
+    q = dict(kind="grammar_transform", target_id="grammar:te_form:ichidan_irregular", input_mode="text",
+             prompt="地図を見る道を探します。", task="て形；只写标出的动词。", practice=practice,
+             answer="見て", accepted_answers=["見て", "みて"])
+    public = "只写动词 · 「見る」的て形"
+    assert instruction_view(q)[0] == public
+    assert recall_prompt(q) == (public, q["prompt"])
+    assert recall_prompt(dict(q, answer="別", accepted_answers=[])) == recall_prompt(q)
+    for text, contrast in (("見って", "って → て"), ("見るて", "るて → て"), ("みって", "って → て"),
+                           ("見いて", None), ("見て", None), ("食べって", None)):
+        result = dict(outcome="incorrect", correct=False, answered_text=text)
+        actual = scope_feedback(q, result)
+        if contrast:
+            assert actual and contrast in actual
+        else:
+            assert actual is None
+    for changed in (dict(prompt="地図を見る道を見る。"), dict(prompt="地図を読む道を探します。"),
+                    dict(practice=None), dict(practice=dict(practice, reviewed=False)),
+                    dict(practice=dict(practice, task_family="vocab_reading")),
+                    dict(practice=dict(practice, target_spans=[span, dict(start=5, end=6, quote="道")])),
+                    dict(input_mode="choice"), dict(requires_audio=True), dict(prompt_visible=False)):
+        altered = dict(q, **changed)
+        assert local_transform_cue(altered) is None
+        assert recall_prompt(altered) is None
+
+
+@pytest.mark.parametrize(("entered", "hint"), [
+    ("買う", "原来的形式"), ("かうます", "直接加了"), ("買うます", "直接加了"),
+    ("かう", "原来的形式"), ("かいます", None), ("かえます", None), ("買いました", None),
+    ("店でパンを買います。", "整句"), ("店でパンを買うます。", None),
+])
+def test_transform_ending_contrast_needs_a_literal_edit(monkeypatch, entered, hint):
+    from kanamemory import question_readings
+    from kanamemory.course_line.gap_feedback import scope_feedback
+
+    q = dict(kind="grammar_transform", input_mode="text", prompt="店でパンを買う。", answer="買います",
+             task="把「買う」改成礼貌非过去形，只写动词。", accepted_answers=["買います", "かいます"])
+    result = dict(answered_text=entered, outcome="incorrect", correct=False)
+    monkeypatch.setattr(question_readings, "prompt_readings", lambda q, ids: [(5, 6, "か")])
+    for task in (q["task"], "礼貌非过去，只写动词。"):
+        actual = scope_feedback(dict(q, task=task), result)
+        if hint:
+            assert hint in actual
+            if hint != "整句":
+                assert "う → います" in actual
+        else:
+            assert actual is None
+    assert scope_feedback(dict(q, task="请改写整句。"), result) is None
+    assert scope_feedback(dict(q, prompt="買うか買う。"), result) is None
+    if entered.startswith("か"):
+        assert scope_feedback(dict(q, accepted_answers=[]), result) is None
+        monkeypatch.setattr(question_readings, "prompt_readings", lambda q, ids: [(0, 1, "か")])
+        assert scope_feedback(q, result) is None
+
+
+def test_ending_contrast_can_use_an_exact_hidden_reading_after_grading(monkeypatch):
+    from kanamemory import question_readings
+    from kanamemory.course_line.gap_feedback import scope_feedback
+
+    q = dict(kind="grammar_transform", input_mode="text", prompt="店でパンを買う。", answer="買います",
+             task="把「買う」改成礼貌非过去形，只写动词。", accepted_answers=["買います", "かいます"])
+    result = dict(answered_text="かうます", outcome="incorrect", correct=False)
+    fields = {"prompt": (q["prompt"], ((5, 6, "か", 1),))}
+    monkeypatch.setattr(question_readings, "question_entry", lambda q: {"fields": fields})
+    monkeypatch.setattr(question_readings, "prompt_readings", lambda q, ids: [])
+    assert "直接加" in scope_feedback(q, result)
+    assert scope_feedback(dict(q, prompt="駅でパンを買う。"), result) is None
+    assert scope_feedback(dict(q, accepted_answers=[]), result) is None
+    fields["prompt"] = (q["prompt"], ((0, 1, "か", 0),))
+    assert scope_feedback(q, result) is None
+
+
+@pytest.mark.parametrize("report", ["typo", "forgot", "confused", None])
+def test_kana_recall_optional_reading_check_keeps_its_report_bound_to_the_miss(stores, monkeypatch, report):
+    from datetime import timedelta
+    from kanamemory import learning_evidence
+    from kanamemory.browse_bank.service import ReadOnlyRecordsService
+    from kanamemory.course_line import reading_recheck
+    from kanamemory.reading_reflection import REPORTS
+
+    store, learning = stores
+    cid = "word:station:recall"
+    lesson = item(cid, family="word", abilities=["reading", "use"], title="駅", reading="えき", meaning="车站")
+    learning.enroll(lesson, now=START)
+    when = ready(learning, cid)
+    monkeypatch.setattr(learning_evidence, "reviewed_question", lambda _: True)
+    meta = dict(schema_version=1, task_family="kana_reading_recall", context_id="station",
+                scaffold="retrieval", target_spans=[dict(start=0, end=2, quote="车站")],
+                background_ids=[], reviewed=True)
+    q = question(cid, "source", family="word", kind="vocab_recall", ability="use", input_mode="text",
+                 task="写出该词的平假名读音（只写平假名）。", prompt="车站", answer="えき", strict=True,
+                 choices=[], accepted_answers=["えき"], practice=meta)
+    learning.append_questions(q, now=when)
+    result = learning.submit("source", "えぎ", False, now=when)
+    assert reading_recheck.reason_for(q, result)
+    for patch in (dict(assisted=True), dict(error_category="spelling"), dict(reading_correct=True),
+                  dict(presentation={"translation_opened": True}), dict(initial_diagnostic=True)):
+        assert not reading_recheck.reason_for(q, dict(result, **patch))
+    for patch in (dict(guided=True), dict(day0_practice=True), dict(practice={}), dict(prompt_visible=False)):
+        assert not reading_recheck.reason_for(dict(q, **patch), result)
+    saved = learning.get_question("source")
+    session = AnswerSession(question=saved)
+    service, _ = answering(stores)
+    learning.set_suspended(cid, "reading", True)
+    assert not service.feedback(session, result)[1].reading_recheck
+    assert not reading_recheck.start(store, learning, "source")
+    learning.set_suspended(cid, "reading", False)
+    unit = learning.get_unit(cid, "reading")
+    assert service.feedback(session, result)[1].reading_recheck
+    choice = reading_recheck.start(store, learning, "source", writing=False)
+    assert choice and choice.question["input_mode"] == "choice"
+    typed = reading_recheck.start(store, learning, "source", writing=True)
+    assert typed.question["input_mode"] == "text" and typed.question["prompt"] == "駅"
+    assert dict(typed.report_options).keys() == {"typo", "forgot", "confused"}
+    checked = reading_recheck.submit(store, learning, typed, "えき", self_report=report, now=when)
+    assert checked.correct and checked.self_report == report
+    if report == "typo":
+        assert checked.original_contrast is None
+    else:
+        contrast = checked.original_contrast
+        assert contrast.prompt == "え（　）" and contrast.answer == "き"
+        assert set(contrast.options) == {"き", "ぎ"} and not contrast.segment
+        for patch in (dict(guided=True), dict(day0_practice=True), dict(practice={}), dict(prompt_visible=False),
+                      dict(result=dict(saved["result"], presentation={"translation_opened": True}))):
+            assert reading_recheck._original_contrast(dict(saved, **patch), checked) is None
+    assert reading_recheck.start(store, learning, "source") == checked
+    from kanamemory.answer_input import COURSE_NON_TYPING
+    store.set_setting(COURSE_NON_TYPING, True)
+    assert not service.writing_enabled()
+    restored_page = service.feedback(session, result)[1]
+    assert restored_page.reading_recheck.caption == "查看读音短练"
+    assert bool(restored_page.substitution_checks) is (report != "typo")
+    assert reading_recheck.start(store, learning, "source", writing=False) == checked
+    store.set_setting(COURSE_NON_TYPING, False)
+    assert learning.get_question("source") == saved and not learning.history()
+    assert learning.get_unit(cid, "reading") == unit
+    key = ("source", cid, "v1")
+    keys = [key, ("another", cid, "v1"), ("source", cid, "stale"), ("source", "word:other", "v1")]
+    assert store.queries.reading_reports(keys, when) == ({key: report} if report else {})
+    assert not store.queries.reading_reports(keys, when - timedelta(seconds=1))
+    learning.finalize("source", 1, now=when)
+    records = ReadOnlyRecordsService(store, learning, None)
+    label = "假名回忆待确认"
+    expected = () if report == "typo" else ((label, 1),)
+    assert records.word_check_counts(now=when) == expected
+    if report in ("forgot", "confused"):
+        detail = records.course_item_detail(cid, now=when, status_filter=label, browse_ids=(cid,))
+        assert REPORTS[report] in detail.progress_lines[0]
+    for n in (1, 2):
+        when += timedelta(days=90)
+        task = question(cid, f"support-{n}", family="word", ability="use", kind="vocab_orthography",
+                        prompt="えき", answer="駅", choices=["駅", "川"])
+        learning.append_questions(task, now=when)
+        learning.submit(task["id"], "駅", True, now=when)
+        learning.finalize(task["id"], 3, now=when)
+        assert records.word_check_counts(now=when) == expected
+    ids = [row["event_id"] for row in learning.practice_history(cid, "use")]
+    assert len(ids) == 3 and learning.get_unit(cid, "reading") == unit
+    assert bool(store.queries.word_recovery_attempts(cid, "v1", ids)) is (report != "typo")
+    assert not reading_recheck.start(store, learning, "source")
+
+
+def test_recovered_reading_compares_only_the_confirmed_original_miss():
+    from kanamemory.course_line.reading_recheck import ReadingRecheck, _original_contrast
+
+    source = dict(kind="vocab_reading_choice", choices=["いもと", "いもうと"], answer="いもうと",
+                  result=dict(answered_text="いもと", correct=False, outcome="incorrect"))
+    checked = ReadingRecheck("s", "e", "", source, answered="いもうと", correct=True)
+    contrast = _original_contrast(source, checked)
+    assert contrast.segment and contrast.answer == "もう" and set(contrast.options) == {"も", "もう"}
+    assert contrast == replace(checked, answered="いもと", correct=False).contrast
+    assert _original_contrast(dict(source, choices=[]), checked) is None
+    assert _original_contrast(source, replace(checked, self_report="typo")) is None
+    assert _original_contrast(source, replace(checked, correct=False)) is None
+    for fields in (dict(outcome="unresolved"), dict(assisted=True), dict(revealed=True),
+                   dict(reading_correct=True), dict(error_category="spelling"), dict(correct=True)):
+        assert _original_contrast(dict(source, result={**source["result"], **fields}), checked) is None
+
+
+def test_meaning_recheck_keeps_only_the_actual_confusion_without_recording_a_second_attempt(stores):
+    service, _, session, _, _ = answered(stores, WRONG)
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
+                target_spans=[dict(start=3, end=5, quote="くる")])
+    q = dict(session.question, kind="vocab_meaning", task="句中「くる」在本课中的意思是？",
+             prompt="先生がくる。", practice=meta, choices=["来", "去", "回家", "跑"], answer="来", strict=True)
+    wrong = dict(correct=False, outcome="incorrect", answered_text="去")
+    reads = record(stores[1], "get_item", *WRITES)
+
+    def show(question=q, **fields):
+        return service.feedback(replace(session, question=question), {**wrong, **fields})[1]
+
+    page = show()
+    assert reads == [("get_item", (CID,), {})]
+    assert page.save and not page.ratings
+    check = page.meaning_recheck
+    assert check.sentence == "先生がくる。" and check.answer == "来" and set(check.options) == {"来", "去"}
+    correct = show(correct=True, outcome="correct", answered_text="来")
+    assert set(correct.meaning_recheck.options) == set(q["choices"]) and len(correct.ratings) == 4
+    for fields in (dict(initial_diagnostic=True), dict(assisted=True), dict(revealed=True),
+                   dict(day0_practice=True), dict(answered_text="来"), dict(answered_text="别的答案"),
+                   dict(correct=None, outcome="unresolved")):
+        assert show(**fields).meaning_recheck is None
+    for change in (dict(strict=False), dict(retired_ambiguous_answers=["回家"]),
+                   dict(choices=["来", "来", "去"]), dict(guided=True), dict(practice=dict(meta, reviewed=False)),
+                   dict(prompt_visible=False), dict(task=q["task"] + "请注意用法。"), dict(requires_audio=True)):
+        assert show({**q, **change}).meaning_recheck is None
+
+
+def test_reading_after_reorder_requires_an_enabled_independent_success(stores, monkeypatch):
+    from kanamemory.course_line import expression_reading
+    from kanamemory.course_line.answer_display import LocalChoice
+
+    enabled = ["grammar_meaning", "grammar_reorder"]
+    service, _, session, result, _ = answered(stores, enabled_kinds=lambda: enabled)
+    check = LocalChoice("选读音", "違います", "ちがいます", ("ちかいます", "ちがいます"), "違います（ちがいます）")
+    monkeypatch.setattr(expression_reading, "after_reorder", lambda store, question: check)
+    attempt = replace(session, question=dict(session.question, kind="grammar_reorder", input_mode="reorder"))
+    # The original choice contract cannot authorise a different question shape.
+    assert not service.feedback(attempt, result)[1].expression_reading
+    result = dict(answered_text=RIGHT, correct=True, outcome="correct")
+    _, page = service.feedback(attempt, result)
+    assert page.expression_reading == check and len(page.ratings) == 4
+    for fields in (dict(assisted=True), dict(revealed=True), dict(day0_practice=True),
+                   dict(initial_diagnostic=True), dict(correct=False, outcome="incorrect")):
+        assert not service.feedback(attempt, {**result, **fields})[1].expression_reading
+    enabled.remove("grammar_meaning")
+    assert not service.feedback(attempt, result)[1].expression_reading
+
+
+def test_substitution_checks_only_split_reviewed_contrasts(stores, monkeypatch):
+    from kanamemory.answer_policy import source
+    from kanamemory.course_line.gap_feedback import substitution_checks
+
+    service, _, session, _, _ = answered(stores, WRONG)
+    q = dict(session.question, kind="grammar_transform", input_mode="text", choices=[],
+             task="把句中的「朝に」换成昨天「昨日」，保持原有的礼貌过去时态，写出改后的完整日语句子（注意助词去留）。",
+             prompt="朝ににほんごを読みました。", answer="昨日にほんごを読みました。",
+             accepted_answers=["昨日にほんごを読みました。"])
+    tense, time, both = "昨日にほんごを読みます。", "昨日ににほんごを読みました。", "昨日ににほんごを読みます。"
+    table = dict(known_wrong=[dict(answer=a, feedback="重看原句。") for a in (tense, time, both)])
+    monkeypatch.setattr(source, "question_row", lambda question: table)
+    result = dict(answered_text=both, outcome="incorrect", correct=False)
+    for changes in ({}, dict(assisted=True), dict(revealed=True), dict(outcome="unresolved", correct=None),
+                    dict(day0_practice=True), dict(diagnostic_needs_teaching=True)):
+        _, page = service.feedback(replace(session, question=q), {**result, **changes})
+        if changes:
+            assert not page.substitution_checks
+            continue
+        first, second = page.substitution_checks
+        assert first.sentence == "（　）にほんごを読み…" and first.answer == "昨日"
+        assert second.sentence == "昨日にほんごを読み（　）。" and second.answer == "ました"
+        assert set(first.options) == {"昨日", "昨日に"} and set(second.options) == {"ます", "ました"}
+        assert page.substitution_checks == substitution_checks(q, both)
+        assert page.known_wrong == "重看原句。"
+    assert [c.answer for c in substitution_checks(q, tense)] == ["ました"]
+    assert [c.answer for c in substitution_checks(q, time)] == ["昨日"]
+    for invalid in (q["answer"], "昨日に", None, "昨日" + both, "昨日\nにほんごを読みます"):
+        assert not substitution_checks(q, invalid)
+    for changes in (dict(accepted_answers=[q["answer"], time]), dict(known_wrong=[q["answer"]]),
+                    dict(prompt_visible=False), dict(requires_audio=True),
+                    dict(task="将「朝」替换为「昨日」，改写并输入完整日语句子。")):
+        assert not substitution_checks(dict(q, **changes), both)
+    table["known_wrong"].pop(0)
+    _, page = service.feedback(replace(session, question=q), result)
+    assert page.recall_prompt and not page.substitution_checks
+
+
+def test_sentence_substitution_recall_keeps_the_full_task_and_only_the_reviewed_note(stores, monkeypatch):
+    from kanamemory.answer_policy import source
+    from kanamemory.question_instruction_ui import instruction_view
+    from kanamemory.question_presentation import response_operation, sentence_substitution_cue
+
+    note = "这里的时间表达正确，再看句尾时态。"
+    monkeypatch.setattr(source, "known_wrong_feedback", lambda q, entered: note if entered == "昨日読みます" else "")
+    service, _, session, _, _ = answered(stores, WRONG)
+    q = dict(session.question, kind="grammar_transform", input_mode="text", choices=[],
+             task="将「朝」替换为「昨日」，改写并输入完整日语句子。", prompt="朝に読みました。",
+             answer="昨日読みました。", accepted_answers=["昨日読みました。"])
+    cue = "整句 · 把「朝」换成「昨日」"
+    assert instruction_view(q)[0] == cue and response_operation(q) == "write_sentence"
+    assert sentence_substitution_cue(q, annotated=q["task"].replace("朝", "朝（あさ）")) == cue.replace("朝", "朝（あさ）")
+    assert sentence_substitution_cue(q, annotated=q["task"].replace("朝", "毎朝")) == cue
+    assert sentence_substitution_cue(dict(q, answer="ほか")) == cue
+    specific = dict(q, task="把句中的「朝に」换成昨天「昨日」，保持原有的礼貌过去时态，写出改后的完整日语句子（注意助词去留）。")
+    assert instruction_view(specific)[0] == "整句 · 把「朝に」换成昨天「昨日」\n保留礼貌过去式，注意助词去留。"
+    assert response_operation(specific) == "write_sentence"
+    assert sentence_substitution_cue(dict(specific, task=specific["task"].replace("过去", "非过去"))) is None
+    for changes in (dict(prompt="朝と朝"), dict(prompt="ここ"), dict(prompt="朝（　）"), dict(prompt_visible=False),
+                    dict(prompt="昨日と朝"), dict(choices=["朝", "昼"]), dict(input_mode="choice"),
+                    dict(task=q["task"].replace("完整日语句子", "改动处")), dict(requires_audio=True)):
+        assert sentence_substitution_cue(dict(q, **changes)) is None
+    result = dict(answered_text="昨日読みます", outcome="incorrect", correct=False)
+    for changes in ({}, dict(assisted=True), dict(revealed=True), dict(answered_text="昨日")):
+        _, page = service.feedback(replace(session, question=q), {**result, **changes})
+        assert page.practice_hint is None
+        if not changes:
+            assert page.known_wrong == note and page.recall_prompt == (cue, q["prompt"])
+            assert q["answer"] not in "".join(page.recall_prompt)
+        else:
+            assert page.recall_prompt is None
+
+
+def test_local_transform_feedback_does_not_regrade_or_attribute_other_errors(stores):
+    service, _, session, _, _ = answered(stores, WRONG)
+    q = dict(session.question, kind="grammar_transform", input_mode="text", choices=[],
+             task="用て形把两句连成一句。只写「買う」改成的形式。", prompt="店で地図を買う。駅へ行きます。",
+             answer="買って", accepted_answers=["買って", "かって"])
+    result = dict(answered_text="店で地図をかって、駅へ行きます。", outcome="incorrect", correct=False)
+    for changes, show in [({}, True), (dict(assisted=True), False), (dict(revealed=True), False),
+                          (dict(answered_text="店で地図を買いて、駅へ行きます。"), False)]:
+        _, page = service.feedback(replace(session, question=q), {**result, **changes})
+        assert bool(page.practice_hint) == show
+        assert bool(page.recall_prompt) == show
+        if show:
+            assert "整句" in page.practice_hint
+            task, prompt = page.recall_prompt
+            assert "只写动词" in task and prompt == q["prompt"]
+            assert q["answer"] not in task + prompt
+        assert page.result["correct"] is False
+
+
+def test_course_multi_gap_feedback_leaves_unattributed_combinations_unknown(stores):
+    from kanamemory.multi_cloze import encode_answer, grade_answer
+    from support.multi_cloze_support import question as cloze_question
+
+    service, _, session, _, _ = answered(stores, WRONG)
+    q = cloze_question()
+    q["multi_cloze"]["accepted_combinations"].append(["も", "で"])
+    attempted = encode_answer(["は", "で"])
+    judgement = grade_answer(q, attempted)
+    assert {row["correct"] for row in judgement["slot_results"]} == {None}
+    q = {**q, "id": session.question["id"], "target_id": CID, "revision": session.question["revision"]}
+    for slot in q["multi_cloze"]["slots"]:
+        if slot["role"] == "primary":
+            slot["target_id"] = CID
+    _, page = service.feedback(replace(session, question=q),
+                               {**judgement, "answered_text": attempted, "outcome": "unresolved"})
+    assert page.practice_hint == "这次无法定位到某一空。把整句和示范对照。"
+
+
+def test_course_pitch_feedback_uses_frozen_component_without_rejudging_legacy_answers(stores, monkeypatch):
+    from support.pitch_practice_support import item as pitch_item, perform, question as pitch_question
+
+    service, _ = answering(stores)
+    _, learning = stores
+    lesson, q = pitch_item(), pitch_question()
+    learning.enroll(lesson, now=START)
+    learning.append_questions(q, now=START)
+    when = ready(learning, lesson["id"])
+    draft = perform(q, ["H", "H", "H"])
+    result = learning.submit(q["id"], draft["answer"], True, now=when)
+    assert result["pitch_errors"] == ["levels"]
+    session = AnswerSession(question=q, state=draft)
+    writes = record(learning, *WRITES)
+
+    _, page = service.feedback(session, result)
+    assert page.practice_hint == "听一遍示范，逐拍对照音高的高低。"
+    assert page.diagnosis
+
+    def fail_on_rejudging(*args, **kwargs):
+        pytest.fail("A result without saved component evidence should not be rejudged")
+
+    monkeypatch.setattr(answer_module, "grade_learning_answer", fail_on_rejudging)
+    legacy = {key: value for key, value in result.items() if key != "pitch_errors"}
+    _, legacy_page = service.feedback(session, legacy)
+    assert legacy_page.practice_hint is None and legacy_page.diagnosis is None and writes == []
+
+
+@pytest.mark.parametrize("entered, expected, outcome", [
+    ("はなじ", "对照示范核对这个词的假名写法。", "unresolved"),
+    ("はなち", "对照示范核对这个词在本题里的读音。", "incorrect"),
+    ("はなぢ", None, "correct"),
+])
+def test_course_reading_feedback_distinguishes_spelling_from_reading(stores, entered, expected, outcome):
+    _, learning = stores
+    cid = "word:orthography:nosebleed"
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="鼻血",
+                         reading="はなぢ", meaning="鼻血"), now=START)
+    q = question(cid, "reading-1", ability="reading", kind="vocab_reading",
+                 prompt="鼻血", answer="はなぢ", input_mode="text", strict=True, family="word")
+    when = ready(learning, cid)
+    learning.append_questions(q, now=START)
+    result = learning.submit(q["id"], entered, True, now=when)
+    assert result["outcome"] == outcome
+
+    service, _ = answering(stores)
+    _, page = service.feedback(AnswerSession(question=q, state={}), result)
+    assert page.practice_hint == expected
+    assert bool(page.reading_recheck) is (outcome == "incorrect")
+
+
+def test_reading_feedback_only_offers_a_short_check_when_the_current_mode_has_one(stores, monkeypatch):
+    from kanamemory.answer_input import COURSE_NON_TYPING
+    from kanamemory.course_line import reading_recheck
+
+    store, learning = stores
+    cid = "word:reading:text-only"
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="手紙",
+                         reading="てがみ", meaning="信"), now=START)
+    q = question(cid, "reading-written", ability="reading", kind="vocab_reading", family="word",
+                 prompt="手紙", answer="てがみ", input_mode="text", strict=True)
+    when = ready(learning, cid)
+    learning.append_questions(q, now=START)
+    result = learning.submit(q["id"], "てかみ", False, now=when)
+    service, _ = answering(stores)
+    session = AnswerSession(question=q, state={})
+    original = reading_recheck._question
+
+    def text_only(store, item, source, kind, templates, retired):
+        if kind == "vocab_reading":
+            return original(store, item, source, kind, templates, retired)
+
+    monkeypatch.setattr(reading_recheck, "_question", text_only)
+    assert service.feedback(session, result)[1].reading_recheck
+    store.set_setting(COURSE_NON_TYPING, True)
+    assert not service.feedback(session, result)[1].reading_recheck
+    assert not learning.history()
+
+
+@pytest.mark.parametrize(("answer", "given", "prompt", "part"), [
+    ("りょこう", "りょごう", "りょ（　）う", "こ"),
+    ("きょう", "きゅう", "（　）う", "きょ"),
+    ("きって", "きんて", "き（　）て", "っ"),
+    ("コーヒー", "コーヒイ", "コーヒ（　）", "ー"),
+])
+def test_short_reading_contrast_uses_exactly_one_whole_mora(answer, given, prompt, part):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading", "answer": answer},
+                           answered=given, correct=False, self_report="confused")
+    assert check.contrast.prompt == prompt and check.contrast.answer == part
+    assert len(set(check.contrast.options)) == 2 and part in check.contrast.options
+
+
+@pytest.mark.parametrize(("answer", "given", "prompt", "part", "other"), [
+    ("きって", "きて", "（　）て", "きっ", "き"),
+    ("きて", "きって", "（　）て", "き", "きっ"),
+    ("りょこう", "りょこ", "りょ（　）", "こう", "こ"),
+    ("きょうと", "きょと", "（　）と", "きょう", "きょ"),
+    ("コーヒー", "コヒー", "（　）ヒー", "コー", "コ"),
+    ("てんき", "てき", "（　）き", "てん", "て"),
+])
+def test_typed_reading_length_contrast_preserves_mora_boundaries(answer, given, prompt, part, other):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading", "answer": answer},
+                           answered=given, correct=False, error_category="reading")
+    result = check.contrast
+    assert result.segment and result.prompt == prompt and result.answer == part
+    assert set(result.options) == {part, other}
+    assert prompt.replace("（　）", part) == answer and prompt.replace("（　）", other) == given
+
+
+@pytest.mark.parametrize(("answer", "given", "prompt", "part", "other"), [
+    ("としょかん", "としゃきん", "と（　）ん", "しょか", "しゃき"),
+    ("きょうと", "きゅあと", "（　）と", "きょう", "きゅあ"),
+    ("ともだち", "ともかし", "とも（　）", "だち", "かし"),
+    ("カメラ", "カラス", "カ（　）", "メラ", "ラス"),
+])
+@pytest.mark.parametrize("kind", ["vocab_reading", "vocab_reading_choice"])
+def test_adjacent_misses_use_only_the_given_and_expected_segments(answer, given, prompt, part, other, kind):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": kind, "answer": answer, "choices": [answer, given]},
+                           answered=given, correct=False, error_category="reading")
+    result = check.contrast
+    assert result.segment and result.prompt == prompt and result.answer == part
+    assert set(result.options) == {part, other}
+    assert {prompt.replace("（　）", x) for x in result.options} == {answer, given}
+
+
+@pytest.mark.parametrize(("answer", "given"), [
+    ("とも", "かし"), ("てがみ", "でがき"), ("はなみ", "はカシ"), ("てんき", "てかみ"),
+    ("カメラ", "カーキ"), ("かがみ", "はなび"), ("てがみ", "手紙"),
+])
+def test_segment_comparison_needs_a_readable_contiguous_pair_with_context(answer, given):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading", "answer": answer},
+                           answered=given, correct=False, error_category="reading")
+    assert check.contrast is None
+
+
+def test_two_mora_comparison_requires_an_actual_miss_and_respects_typo_report():
+    from dataclasses import replace
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    q = {"kind": "vocab_reading", "answer": "ともだち"}
+    check = ReadingRecheck("s", "e", "", q, answered="ともかし", correct=False)
+    assert check.contrast is None
+    assert replace(check, question=dict(q, kind="vocab_reading_choice", choices=["ともだち"])).contrast is None
+    assert replace(check, error_category="reading", self_report="typo").contrast is None
+
+
+@pytest.mark.parametrize(("answer", "given"), [
+    ("おおきい", "おきい"), ("きって", "きッて"), ("きて", "きッて"), ("きて", "あきて"),
+    ("おちゃ", "ちゃ"), ("りょこう", "りご"), ("コーヒー", "コヒ"), ("てんき", "てんっき"),
+])
+def test_reading_length_contrast_skips_unclear_or_unusable_options(answer, given):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading", "answer": answer},
+                           answered=given, correct=False, error_category="reading")
+    assert check.contrast is None
+
+
+@pytest.mark.parametrize(("given", "correct", "error", "report"), [
+    ("てかみ", None, None, None), ("てかみ", False, "spelling", None), ("てかみ", True, None, None),
+    ("てかみ", False, "reading", "typo"), ("てか", False, None, None), ("テカミ", False, None, None),
+    ("てかめ", False, None, None), ("手紙", False, None, None), ("てがみ", False, None, None),
+])
+def test_short_reading_contrast_skips_ambiguous_and_ungraded_inputs(given, correct, error, report):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading", "answer": "てがみ"},
+                           answered=given, correct=correct, error_category=error, self_report=report)
+    assert check.contrast is None
+
+
+@pytest.mark.parametrize("report", [None, "guessed", "unsure"])
+def test_correct_reading_choice_can_be_voluntarily_rechecked_without_assigning_a_guess(
+        stores, report, tmp_path, monkeypatch):
+    from kanamemory.course_line import reading_recheck as checks
+    from kanamemory.learning_evidence import LearningEvidenceStore
+    from kanamemory.browse_bank.progress import lesson_progress
+    from kanamemory.reading_reflection import REPORTS
+
+    store, learning = stores
+    cid = "word:reading-choice-check"
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="鼻血",
+                         reading="はなぢ", meaning="鼻血", instruction={"rule": "读音", "example": "鼻血"}),
+                    now=START)
+    q = question(cid, "reading-choice-1", ability="reading", kind="vocab_reading_choice",
+                 prompt="鼻血", answer="はなぢ", input_mode="choice", choices=["はなぢ", "はなち"], family="word")
+    when = ready(learning, cid)
+    learning.append_questions(q, now=START)
+    outcome = learning.submit(q["id"], "はなぢ", True, now=when)
+    before = learning.get_question(q["id"])
+    assert checks.reason_for(q, outcome)
+    assert not checks.reason_for(q, dict(outcome, assisted=True))
+    assert not checks.reason_for(dict(q, guided=True), outcome)
+    assert not checks.reason_for(dict(q, kind="vocab_reading", input_mode="text"), outcome)
+    check = checks.start(store, learning, q["id"], writing=True)
+    assert check.selected_correctly and check.self_report is None
+    assert set(dict(check.report_options)) == {"guessed", "unsure"}
+    with pytest.raises(ValueError):
+        checks.submit(store, learning, check, "はなぢ", now=when, self_report="typo")
+    assert LearningEvidenceStore(store).practice_exposure(check.event_id) is None
+    result = checks.submit(store, learning, check, "はなち", now=when, self_report=report)
+    assert result.self_report == report and result.correct is False
+    assert checks.start(store, learning, q["id"]) == result
+    assert before == learning.get_question(q["id"]) and not learning.history()
+    assert not store.queries.word_background_answers([cid])
+    monkeypatch.setattr("kanamemory.learning_evidence.reviewed_question", lambda _q: True)
+    exposure = LearningEvidenceStore(store).practice_exposure(check.event_id)
+    lines = lesson_progress(learning.get_item(cid), [exposure], when)
+    if report:
+        assert lines[-1] == f"原题自评 · {REPORTS[report]} 1 次"
+    else:
+        assert not any("自评" in line for line in lines)
+    if report:
+        from kanamemory.domain import StudyStore
+        from kanamemory.learning_store import LearningStore
+        from kanamemory.progress_backup import export_backup, import_backup
+        with StudyStore(tmp_path / "restored-choice", time_zone="UTC") as restored:
+            import_backup(restored, export_backup(store))
+            opened = LearningStore(restored)
+            assert checks.start(restored, opened, q["id"]) == result
+            assert opened.get_question(q["id"]) == before
+            event = opened.finalize(q["id"], 3, now=when)
+            assert event["scheduled"] and len(opened.history()) == 1
+            from kanamemory.browse_bank.display import _answer_lines
+            from kanamemory.browse_bank.service import _formal_answer_progress
+            progress = _formal_answer_progress(
+                restored.queries.course_answer_history(cid), restored.study_day, when,
+                rechecks=restored.queries.course_reading_rechecks(cid))
+            stats, = progress.values()
+            assert stats["correct"] == stats["independent"] == stats["uncertain"] == 1
+            assert f"自评「{REPORTS[report]}」" in _answer_lines(stats)[-1]
+            from kanamemory.browse_bank.service import ReadOnlyRecordsService
+            records = ReadOnlyRecordsService(restored, opened, None)
+            before_read = restored.read_revision()
+            filtered = records.load_page(status_filter="读音待确认", query="鼻", now=when)
+            assert filtered.matched_course_ids == (cid,)
+            assert f"上次读音 · 自评{REPORTS[report]}" in filtered.course_rows[0].button_text
+            detail = records.course_item_detail(
+                cid, now=when, browse_ids=filtered.matched_course_ids, status_filter="读音待确认")
+            assert detail.progress_lines[0] == f"上次读音 · 自评{REPORTS[report]}"
+            assert "先在心里读" in detail.progress_lines[1]
+            assert not records.load_page(status_filter="词义待确认", now=when).course_rows
+            assert not records.load_page(status_filter="读音待确认", query="手紙", now=when).course_rows
+            assert restored.read_revision() == before_read
+            assert len(opened.history()) == 1
+            assert checks.start(restored, opened, q["id"]) is None
+            assert not restored.queries.word_background_answers([cid])
+    learning.finalize(q["id"], 3, now=when)
+    assert store.queries.word_background_answers([cid]) == ({} if report else {cid: {"reading"}})
+
+
+@pytest.mark.parametrize("writing,entered,correct,outcome,error_category,report", [
+    (False, "はなぢ", True, "correct", None, None),
+    (True, "はなぢ", True, "correct", None, None),
+    (True, "はなじ", None, "unresolved", "spelling", None),
+    (True, "はなち", False, "incorrect", "reading", None),
+    (False, "はなぢ", True, "correct", None, "forgot"),
+    (True, "はなぢ", True, "correct", None, "typo"),
+    (True, "はなじ", None, "unresolved", "spelling", "confused"),
+    (True, "はなち", False, "incorrect", "reading", "typo"),
+])
+def test_reading_short_check_preserves_pending_formal_result_and_restores_its_receipt(
+        stores, tmp_path, writing, entered, correct, outcome, error_category, report):
+    import json
+    from kanamemory.browse_bank.progress import lesson_progress
+    from kanamemory.reading_reflection import REPORTS
+    from kanamemory.course_line import reading_recheck
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_evidence import LearningEvidenceStore
+    from kanamemory.learning_store import LearningStore
+    from kanamemory.progress_backup import export_backup, import_backup
+
+    store, learning = stores
+    cid = "word:orthography:nosebleed"
+    reading = "はなぢ"
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="鼻血",
+                         reading=reading, meaning="鼻血", instruction={"rule": "读音", "example": "鼻血"}),
+                    now=START)
+    q = question(cid, "reading-1", ability="reading", kind="vocab_reading",
+                 prompt="鼻血", answer=reading, input_mode="text", strict=True, family="word")
+    when = ready(learning, cid)
+    learning.append_questions(q, now=START)
+    result = learning.submit(q["id"], "はなち", False, now=when)
+    formal = learning.get_question(q["id"])
+    unit_before = learning.get_unit(cid, "reading")
+    lesson_before = learning.get_item(cid)
+
+    short = reading_recheck.start(store, learning, q["id"], writing=writing)
+    assert short and short.question["target_id"] == cid
+    assert short.question["prompt"] == "鼻血" and short.question["answer"] == reading
+    assert short.question["kind"] == ("vocab_reading" if writing else "vocab_reading_choice")
+    assert short.answered is None
+    assert reading_recheck.start(store, learning, q["id"], writing=writing) == short
+    if writing:
+        for incomplete in ("hana", "はなqxx", ""):
+            with pytest.raises(ValueError, match="假名"):
+                reading_recheck.submit(store, learning, short, incomplete, now=when)
+        assert reading_recheck.switch_to_recognition(short).question["kind"] == "vocab_reading_choice"
+    else:
+        assert reading_recheck.submit(store, learning, short, "x", now=when) is None
+    assert LearningEvidenceStore(store).practice_exposure(short.event_id) is None
+
+    with pytest.raises(ValueError, match="自评"):
+        reading_recheck.submit(store, learning, short, entered, now=when, self_report="unsupported")
+    assert LearningEvidenceStore(store).practice_exposure(short.event_id) is None
+    checked = reading_recheck.submit(store, learning, short, entered, now=when, self_report=report)
+    assert checked.self_report == report
+    assert checked.correct is correct and checked.answered == entered and checked.error_category == error_category
+    assert not short.standard_audio and not short.entered_audio
+    assert checked.standard_audio == reading
+    assert checked.entered_audio == (entered if writing and error_category == "reading" else "")
+    assert reading_recheck.start(store, learning, q["id"]) == checked    # Open the saved check.
+    retry = (reading_recheck.switch_to_recognition(short) if writing else short)
+    other_choice = next(choice for choice in retry.question["choices"] if choice != reading)
+    assert reading_recheck.submit(store, learning, retry, other_choice, now=when, self_report="confused") == checked
+    exposure = LearningEvidenceStore(store).practice_exposure(short.event_id)
+    snapshot = json.loads(exposure["snapshot_json"])
+    assert snapshot.get("reading_self_report") == report
+    assert "reading_self_report" not in snapshot["assessment_question"]
+    lines = lesson_progress(lesson_before, [exposure], when)
+    if report:
+        assert lines[-1] == f"原题自评 · {REPORTS[report]} 1 次"
+    else:
+        assert "reading_self_report" not in snapshot and len(lines) == 1
+    assert (exposure["role"], exposure["eligible"], exposure["outcome"]) == ("exposure", 0, outcome)
+    assert learning.history() == [] and learning.get_question(q["id"]) == formal
+    assert learning.get_item(cid) == lesson_before and learning.get_unit(cid, "reading") == unit_before
+
+    backup = export_backup(store)
+    with StudyStore(tmp_path / "restored-check", time_zone="UTC") as restored:
+        import_backup(restored, backup)
+        restored_learning = LearningStore(restored)
+        assert restored_learning.get_question(q["id"]) == formal and formal["result"] == result
+        assert reading_recheck.start(restored, restored_learning, q["id"]) == checked
+        assert restored_learning.get_unit(cid, "reading") == unit_before
+        event = restored_learning.finalize(q["id"], 1, now=when)
+        assert restored_learning.finalize(q["id"], 4, now=when) == event
+        assert len(restored_learning.history()) == 1 and event["scheduled"] is True
+        assert reading_recheck.start(restored, restored_learning, q["id"]) is None
+
+
+@pytest.mark.parametrize("change", [
+    {"source": "word"}, {"role": "primary"}, {"event_id": "formal:1"}, {"ability": "understanding"},
+    {"kind": "vocab_usage"}, {"selection_reason": "normal"}, {"value": "unknown"}, {"value": []},
+])
+def test_reading_self_report_requires_a_voluntary_reading_exposure(change):
+    from kanamemory.reading_reflection import check_report
+
+    valid = dict(value="forgot", source="course", role="exposure", event_id="reading-recheck:abc",
+                 ability="reading", kind="vocab_reading", selection_reason="post_answer_reading_recheck")
+    check_report(**valid)
+    with pytest.raises(ValueError, match="reading self-report"):
+        check_report(**{**valid, **change})
+
+
 def test_an_old_result_that_no_longer_settles_formally_is_shown_as_unresolved_and_stays_as_stored(stores, monkeypatch):
     from kanamemory import assessment_policy
     service, _, session, result, _ = answered(stores)
@@ -763,14 +1569,15 @@ def test_a_pressed_button_of_the_result_pages_makes_its_call():
         finish_learning_question=lambda rating, *, question_id=None: log.append(("finish", rating, question_id)),
         open_tutor_question=lambda **kwargs: log.append(("tutor", kwargs)),
         learning_feedback_detail=lambda: log.append("detail"),
+        show_learning_reading_recheck=lambda qid: log.append(("recheck", qid)),
         go_back=lambda widget: log.append(("back", widget)))
     for action in (AnswerAction(AnswerActionKind.RATE, rating="hard", question_id="q1"),
                    AnswerAction(AnswerActionKind.TUTOR, question_id="q1"), AnswerAction(AnswerActionKind.DETAIL),
-                   AnswerAction(AnswerActionKind.BACK)):
+                   AnswerAction(AnswerActionKind.BACK), AnswerAction(AnswerActionKind.RECHECK_READING, question_id="q1")):
         course_answer_runtime.run_answer_action(app, action, "the button")
     assert log == [("finish", "hard", "q1"),
                    ("tutor", {"source": "learning", "question_id": "q1", "after_answer": True}),
-                   "detail", ("back", "the button")]
+                   "detail", ("back", "the button"), ("recheck", "q1")]
 
 
 # --- the imports -----------------------------------------------------------------------------------------------

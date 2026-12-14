@@ -130,6 +130,49 @@ def test_bind_enter_submit_desktop_and_guards(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("failure", ["manager", "window", "dismiss", "action", "listener"])
+def test_ime_failure_keeps_normal_submit_once(monkeypatch, failure):
+    control, impl, native, manager = _android_field(monkeypatch, value="answer")
+    if failure == "manager":
+        native.getContext().getSystemService.return_value = None
+    elif failure == "window":
+        native.getWindowToken.return_value = None
+    elif failure == "dismiss":
+        manager.hideSoftInputFromWindow.side_effect = RuntimeError()
+    elif failure == "action":
+        native.setImeOptions.side_effect = RuntimeError()
+    else:
+        native.setOnEditorActionListener.side_effect = RuntimeError()
+    monkeypatch.setattr(text_layout.time, "monotonic", lambda: 2.0)
+    submit = Mock()
+    ui_components.bind_enter_submit(control, submit)
+    if native.listener is not None:
+        assert native.listener.onEditorAction(native, 6, None)
+    impl._on_confirm()
+    impl._on_confirm()
+    submit.assert_called_once_with(control)
+    if failure == "window":
+        manager.hideSoftInputFromWindow.assert_not_called()
+    control.value = "changed"
+    submit.side_effect = ValueError("grading failed")
+    with pytest.raises(ValueError, match="grading failed"):
+        impl._on_confirm()
+
+
+def test_keyboard_bridge_failure_does_not_break_the_other_companions(monkeypatch):
+    field, _, native, _ = _android_field(monkeypatch)
+    bridge = Mock()
+    bridge.registerCompanion.side_effect = [RuntimeError(), None]
+    bridge.ensureVisible.side_effect = RuntimeError()
+    monkeypatch.setattr(text_layout, "_keyboard_insets_bridge", lambda: bridge)
+    note, buttons = [SimpleNamespace(_impl=SimpleNamespace(native=object())) for _ in range(2)]
+    ui_components.bind_keyboard_companion(field, note, buttons)
+    ui_components.keep_above_keyboard(field)
+    assert bridge.registerCompanion.call_count == 2
+    bridge.registerCompanion.assert_called_with(native, buttons._impl.native)
+    bridge.ensureVisible.assert_called_once_with(native)
+
+
 def test_bind_enter_submit_android_ime_actions_dedup_and_dismiss(monkeypatch):
     control, impl, native, manager = _android_field(monkeypatch, value="omoimasu")
     clock = [10.0]
@@ -286,6 +329,32 @@ def test_learning_question_does_not_bind_enter_when_input_unavailable(learning_a
     assert app.page == "learning_question"
     field = course_answer_runtime.input_control(app)
     assert getattr(field, "on_confirm", None) is None
+
+
+def test_practice_deck_fixed_chip_allows_one_more_copy_and_needs_all_public_slots(setup_app):
+    from kanamemory.word_blocks import reorder_filled_prompt
+    q = dict(input_mode="reorder", choices=["はい、", "どうぞ。", "はい、"], prompt="はい、 ＿＿ ＿＿")
+    model = DeckQuestionModel(header="练习", progress="1 / 1", prompt=q["prompt"], mode=DeckAnswerMode.REORDER,
+                              options=tuple(q["choices"]), reorder_cue_index=0,
+                              reorder_prompt=lambda parts: reorder_filled_prompt(q, parts))
+    answers = []
+    widgets = practice_deck_page.deck_question_page(
+        model, on_answer=answers.append, on_reveal=lambda: None, on_self_check=lambda _: None, on_leave=lambda: None)
+    assert sum(w.text == "はい、" for w in widgets) == 1
+    first = next(w for w in widgets if w.text == "はい、")
+    end = next(w for w in widgets if w.text == "どうぞ。")
+    submit = next(w for w in widgets if w.text == model.submit_caption + "（还差 2 块）")
+    first.on_press(first)
+    submit.on_press(submit)
+    assert not submit.enabled and not answers
+    end.on_press(end)
+    assert submit.enabled and submit.text == model.submit_caption
+    undo = next(w for w in widgets if w.text == model.undo_caption)
+    undo.on_press(undo)
+    assert not submit.enabled and end.enabled and not first.enabled
+    end.on_press(end)
+    submit.on_press(submit)
+    assert answers == ["はい、どうぞ。"]
 
 
 def test_practice_deck_text_question_enter_submits(setup_app):

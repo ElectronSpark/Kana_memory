@@ -36,6 +36,8 @@ def build_learning_library_page(
     on_open_question_bank: Callable[[Any], Any] | None = None,
     on_open_records_browse: Callable[[Any], Any] | None = None,
     on_open_kanji_catalog: Callable[[Any], Any] | None = None,
+    on_open_reader: Callable[[Any], Any] | None = None,
+    on_listen_saved: Callable[[Any], Any] | None = None,
 ) -> LearningLibraryHandles:
     def tab_btn(caption: str, tab_family: str) -> Any:
         return u.button(
@@ -88,6 +90,12 @@ def build_learning_library_page(
     if on_open_kanji_catalog is not None:
         children.append(u.button("汉字详解", on_open_kanji_catalog, compact=True))
     children.append(u.button("例句库", on_open_examples, compact=True))
+    if on_open_reader is not None:
+        if on_listen_saved is not None:
+            children.append(u.row(u.button("本地阅读与摘录", on_open_reader, compact=True, flex=1),
+                                  u.button("先听上次原稿", on_listen_saved, compact=True, flex=1)))
+        else:
+            children.append(u.button("本地阅读与摘录", on_open_reader, compact=True))
     if on_open_question_bank is not None:
         children.append(u.button("学习题库（只读）", on_open_question_bank, compact=True))
     if on_open_records_browse is not None:

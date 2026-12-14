@@ -504,6 +504,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_change=self.save_ai_form,
             on_import_file=self.read_material_file,
             on_select_scope=self.show_material_selection,
+            on_read=lambda _w, ctx=context: self.show_material_reader(ctx),
+            on_clips=lambda _w, ctx=context: self.show_material_reader(ctx, review=True),
             on_generate=lambda _w, ctx=context: self.start_ai_generation(form_context=ctx),
             on_cancel=lambda _w, ctx=context: self.cancel_ai_generation(form_context=ctx),
         )

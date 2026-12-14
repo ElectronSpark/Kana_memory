@@ -83,6 +83,43 @@ def guided(learning_app):
     return app, item
 
 
+@pytest.mark.parametrize("locked", [False, True])
+def test_guide_reorder_uses_only_movable_positions_and_waits_for_checkpoint(guided, monkeypatch, locked):
+    import sqlite3
+    from kanamemory import course_teaching_runtime as teaching
+    app, _ = guided
+    q = dict(_cs.guide_question(app), kind="grammar_reorder", input_mode="reorder",
+             prompt="はい、 ＿＿ ＿＿", choices=["わかりました。", "はい、", "はい、"])
+    _cs.set_guide_question(app, q)
+    writer = Mock()
+    monkeypatch.setattr(teaching.CourseTeaching, "checkpoint_guide", writer)
+    def mount(draft):
+        app._learning_guide_controls(q, draft)
+        return app._learning_guide_context
+    old = mount({})
+    assert old["composition"].text == "はい、 ＿＿ ＿＿" and not old["submit"].enabled
+    end, same = old["choices"]
+    writer.side_effect = sqlite3.OperationalError("database is locked") if locked else ValueError("busy")
+    same.on_press(same)
+    writer.assert_called_once()
+    assert ("这一步尚未保存" if locked else "暂未保存") in old["status"].text
+    assert not old["draft"] and same.enabled
+    writer.side_effect = None
+    same.on_press(same)
+    assert old["draft"]["used"] == [2] and not same.enabled and end.enabled
+    saved = writer.call_args.args[1]["guide_draft"]
+    current = mount(saved)
+    end.on_press(end)
+    assert writer.call_count == 2
+    assert current["composition"].text == "はい、 はい、 ＿＿" and not current["submit"].enabled
+    last = current["choices"][0]
+    last.on_press(last)
+    assert current["draft"]["used"] == [2, 0] and current["submit"].enabled
+    undo = current["undo"]
+    undo.on_press(undo)
+    assert current["draft"]["used"] == [2] and not current["submit"].enabled
+
+
 def enter(app, value):
     context = app._learning_guide_context
     click(app, "罗马音")
@@ -127,6 +164,40 @@ def test_complete_answer_saves_one_consistent_submission_without_formal_scoring(
     assert context["locked"] is correct
     assert context["input"].enabled is not correct
     assert_exposure_only(app, item, before_units)
+
+
+@pytest.mark.parametrize("first", ["", "inu"])
+def test_guide_retries_current_input_after_lock_instead_of_grading_previous_text(guided, monkeypatch, first):
+    import sqlite3
+    from kanamemory import course_teaching_runtime as teaching
+    app, item = guided
+    if first:
+        enter(app, first)
+    before = deepcopy(checkpoint(app, item))
+    with monkeypatch.context() as patch:
+        patch.setattr(teaching.CourseTeaching, "checkpoint_guide",
+                      Mock(side_effect=sqlite3.OperationalError("database is locked")))
+        context = enter(app, "neko")
+        assert context["submit"].enabled
+        click(app, "提交")
+        assert "这一步尚未保存" in context["status"].text
+        assert checkpoint(app, item) == before and context["input"].value == "neko"
+    click(app, "提交")
+    assert checkpoint(app, item)["guide_answer"] == "ねこ"
+    assert "pending_input" not in context
+
+
+def test_guide_restores_script_and_raw_text_together(guided):
+    app, item = guided
+    enter(app, "neko")
+    click(app, "あいう")
+    saved = checkpoint(app, item)["guide_draft"]
+    assert saved["kana_script"] == "katakana" and saved["answer"] == "neko"
+    validate_backup_rows(app.store._db)
+    context = mount_saved_guide(app, item["id"])
+    assert context["input"].kana_script == "katakana"
+    click(app, "提交")
+    assert checkpoint(app, item)["guide_answer"] == "ネコ"
 
 
 def test_wrong_romaji_can_be_edited_and_resubmitted_after_reopening(guided):

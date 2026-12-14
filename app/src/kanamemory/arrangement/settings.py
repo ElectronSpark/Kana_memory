@@ -1,4 +1,4 @@
-"""Shapes of the four arrangement settings: strict validation, defaults, conversion.
+"""Shapes of the arrangement settings: strict validation, defaults, conversion.
 
 Pure: no storage access. A missing orientation means THOROUGH (the rule the
 app had before), so existing data and test stores keep their behaviour; a
@@ -16,6 +16,8 @@ REVIEW_FILTER_KEY = "study_review_filter_v1"
 # The line tilt between words and grammar (design 12 LS4): its own key, so that study_focus_v1 keeps the
 # shape an older app validates; a missing key means 正常 (LineTilt.EVEN).
 LINES_KEY = "study_lines_v1"
+# New recommendations only. The learner's review share remains a separate setting.
+GRAMMAR_FIRST_KEY = "grammar_first_new_v1"
 # Member snapshots of saved node focus/pause scopes so future route reorderings remap or preserve members
 # automatically while study_focus_v1 keeps its v1 shape.
 SCOPE_SNAPSHOTS_KEY = "study_scope_snapshots_v1"
@@ -87,6 +89,12 @@ def focus_value(focus: Focus) -> dict:
     scope = focus.scope
     return {"version": VERSION, "tilt": Tilt(focus.tilt).value, "kana": KanaTilt(focus.kana).value,
             "scope": {"kind": scope.kind, "id": scope.id} if scope else None}
+
+
+def validate_grammar_first(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("Invalid grammar-first preference")
+    return value
 
 
 def validate_lines(value) -> dict:

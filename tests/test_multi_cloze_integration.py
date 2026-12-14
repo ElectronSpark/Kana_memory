@@ -168,6 +168,47 @@ def test_tutor_uses_auxiliary_policy_and_preserves_component_diagnostics(cloze_c
     validate_tutor_value(tutor.snapshot())
 
 
+def test_diagnostic_translation_commits_with_course_and_survives_backup(cloze_case, tmp_path, monkeypatch):
+    from kanamemory.retention.display import classify_diagnostic_target
+    case = cloze_case
+    score_primary(case)
+    case.when += timedelta(days=30)
+    q = enqueue(case, "diagnostic-translation")
+    service = DiagnosticStore(case.store, case.learning)
+    episode = service.start([CID], [KIND], "check-translation", now=case.when)
+    identity = episode["id"]
+    entry = episode["entries"][0]["id"]
+    with pytest.raises(ValueError):
+        service.save_draft(identity, entry, {}, translation_opened=True)
+    service.present(identity, entry, now=case.when)
+    with pytest.raises(ValueError):
+        service.save_draft(identity, entry, {"kana_script": "katakana"})
+    service.save_draft(identity, entry, {"translation_opened": True})
+    assert not service.current(identity, [KIND])["draft"].get("translation_opened")
+
+    def fail(*args, **kwargs):
+        raise ValueError("could not save")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case.learning, "_save_draft_in_transaction", fail)
+        with pytest.raises(ValueError, match="could not save"):
+            service.save_draft(identity, entry, {}, translation_opened=True)
+    assert not service.current(identity, [KIND])["draft"].get("translation_opened")
+    service.save_draft(identity, entry, {}, translation_opened=True)
+    service.save_draft(identity, entry, {"translation_opened": False})
+    assert case.learning.get_question(q["id"])["draft"]["translation_opened"] is True
+    with StudyStore(tmp_path / "translation-restored", time_zone="UTC") as restored:
+        import_backup(restored, export_backup(case.store))
+        resumed = DiagnosticStore(restored, LearningStore(restored))
+        assert resumed.current(identity, [KIND])["draft"]["translation_opened"] is True
+        result = resumed.submit(identity, entry, q["answer"], [KIND], now=case.when)
+        assert result["presentation"]["translation_opened"] is True and not result["assisted"]
+        assert classify_diagnostic_target(resumed.get(identity)["entries"]) == "看中文提示后完成"
+        with pytest.raises(ValueError):
+            resumed.save_draft(identity, entry, {}, translation_opened=True)
+        validate_database(restored._db)
+
+
 @pytest.mark.parametrize("purpose", ["check_only", "check_and_adjust"])
 def test_diagnostic_multi_gap_draft_restore_and_scope_owned_settlement(cloze_case, tmp_path, purpose):
     case = cloze_case

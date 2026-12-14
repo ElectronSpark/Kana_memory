@@ -127,7 +127,8 @@ def disabled_course(app, *, voice=False):
                                       lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
         app.platform.tts_ready = False
     else:
-        app.store.set_setting(PREFS, {"enabled": []})
+        app.store.set_setting(PREFS, {"enabled": ["vocab_reading"],
+                                      lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
 
 
 def orphaned_course(app, tmp_path):
@@ -325,13 +326,87 @@ def test_d4_the_counts_are_asked_with_the_enabled_kinds_only_when_there_is_no_he
     with monkeypatch.context() as patch:
         reads = course_line.replace_course_heads(app, patch, None)
         app.continue_learning()
-        assert course_line.calls(reads, "counts") == [("counts", ([],), {})]
+        assert course_line.calls(reads, "counts") == [("counts", (["vocab_reading"],), {})]
     course(app, "head")
     reads = course_line.record_head_reads(app, monkeypatch)
     app.continue_learning()
     # Decision reads only current(); the trailing counts(..., projection=...) is from the practice header subtitle.
     decision_reads = [call for call in course_line.own_calls(reads) if not (call.name == "counts" and "projection" in call.kwargs)]
     assert [call.name for call in decision_reads] == ["current"]
+
+
+def test_an_enrolled_lesson_with_no_questions_offers_reading_without_advancing_it(app):
+    cid = "grammar:s5-synthetic:zero-questions"
+    app.store.set_setting(PREFS, {"enabled": ["grammar_meaning"],
+                                  lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    app.learning_store.enroll(item(cid, title="无题语法", abilities=["understanding"], question_templates={}),
+                              now=app._test_clock[0])
+    before = app.learning_store.get_item(cid)
+
+    app.continue_study_path()
+
+    assert course_line.page(app) == ("learning_wait", "暂时没有可用练习")
+    assert {"阅读「无题语法」的讲解", "浏览课程", "题型设置", HOME} <= set(course_line.captions(app))
+    assert AGAIN not in course_line.captions(app)
+    course_line.press(app, "阅读「无题语法」的讲解")
+    assert course_line.page(app) == ("course_recovery_reference", "无题语法")
+    assert any("て形＋います" in text for text in course_line.texts(app))
+    assert app.learning_store.get_item(cid) == before
+    assert app.learning_store.queued_questions(cid) == []
+    assert app.learning_store.history(cid) == []
+
+
+def test_non_typing_only_lesson_offers_settings_and_keeps_the_current_draft(app):
+    from kanamemory.answer_input import COURSE_NON_TYPING
+    from support.learning_practice_policy_support import lesson
+
+    source = lesson()
+    app.store.set_setting(PREFS, {"enabled": ["grammar_transform"],
+                                  lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    start = app._test_clock[0] - timedelta(days=1)
+    learning = app.learning_store
+    learning.enroll(source, now=start)
+    ready(learning, source["id"], when=start)
+    q = lq.build_learning_question(source, "grammar_transform", variant=0)
+    learning.append_questions(q, now=start)
+    learning.save_draft(q["id"], {"answer": "い", "presented": True})
+    before = learning.get_question(q["id"])
+    app.store.set_setting(COURSE_NON_TYPING, True)
+    from support.study_path_runtime_support import home
+    from support.study_home_support import home_page
+    from support.fake_ui import text_of
+    home(app)
+    assert "免键入已暂存 1 题" in text_of(home_page(app).action_slot)
+    app.continue_study_path()
+    assert course_line.page(app) == ("learning_wait", "暂时没有可用练习")
+    assert any("免键入" in text for text in course_line.texts(app))
+    assert {"题型设置", "浏览课程", HOME} <= set(course_line.captions(app))
+    assert learning.get_question(q["id"]) == before
+    assert not learning.history(source["id"])
+    app.store.set_setting(COURSE_NON_TYPING, False)
+    app.continue_study_path()
+    assert app.page == "learning_question"
+    assert learning.get_question(q["id"])["draft"]["answer"] == "い"
+
+
+def test_all_course_kinds_off_offers_settings_browse_and_home_without_touching_the_draft(app, monkeypatch):
+    cid, qid = course(app, "all-off")
+    app.learning_store.save_draft(qid, {"answer": "正在读书", "presented": True})
+    prefs = {"enabled": [], lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION}
+    app.store.set_setting(PREFS, prefs)
+    before = app.learning_store.get_question(qid)
+    targets = Targets(app, monkeypatch, "show_learning_settings", "show_study_path", "leave_learning")
+
+    app.continue_study_path()
+
+    assert course_line.page(app) == ("learning_wait", "题型全部关闭")
+    assert set(course_line.captions(app)) >= {"题型设置", "浏览课程", HOME}
+    targets.drawn()
+    targets.presses(("题型设置", "show_learning_settings"), ("浏览课程", "show_study_path"),
+                    (HOME, "leave_learning"))
+    assert app.store.get_setting(PREFS, None) == prefs
+    assert app.learning_store.get_question(qid) == before
+    assert app.learning_store.history(cid) == []
 
 
 @pytest.mark.parametrize("voice", [False, True], ids=["kinds-off", "no-voice"])
@@ -636,6 +711,17 @@ def test_p9_a_withdrawn_head_that_cannot_be_exchanged_is_read_once_and_shown(app
     assert [call.args for call in exchanges if call.args] == [("s5-withdrawn",)]
     assert [call.name for call in reads] == ["current"]
     assert course_line.calls(log) == [("show_learning_question", (withdrawn_head(),), {})]
+
+
+@pytest.mark.parametrize("draft", [{"answer": "あ"}, {"hint_used": True}, {"answer_revealed": True}])
+def test_withdrawn_head_with_work_resumes_without_trying_a_replacement(app, monkeypatch, draft):
+    head = dict(withdrawn_head(), draft=draft)
+    course_line.replace_course_heads(app, monkeypatch, head)
+    exchanges = course_line.record_withdrawn_exchange(app, monkeypatch, answer=lambda question_id: 1)
+    log = course_line.watch(app, monkeypatch, names=course_line.DECISION_CALLS)
+    app.continue_learning()
+    assert not any(call.args for call in exchanges)
+    assert course_line.calls(log) == [("show_learning_question", (head,), {})]
 
 
 def test_p9_an_exchanged_head_is_followed_by_the_new_head(app, monkeypatch):
@@ -1112,7 +1198,8 @@ def test_after_an_exchange_the_counts_get_no_read_context(app, monkeypatch):
             with app.learning_store.read_operation() as read:
                 app.continue_learning(_projection=read)
             (counts,) = [call for call in reads if call.name == "counts"]
-            assert counts.args == ([],) and counts.kwargs == ({} if exchanged else {"projection": read})
+            assert counts.args == (["vocab_reading"],)
+            assert counts.kwargs == ({} if exchanged else {"projection": read})
             assert course_line.page(app) == ("learning_wait", "题型已关闭")
 
 

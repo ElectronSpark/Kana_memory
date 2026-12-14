@@ -19,6 +19,7 @@ from .text_layout import (
     configure_enter_submit,
     configure_keyboard_companion,
     configure_text,
+    keyboard_effect,
     font_scale,
     request_keyboard_visible,
     text_style,
@@ -108,9 +109,13 @@ def dismiss_keyboard(control: toga.Widget) -> None:
     """Hide the soft keyboard once a text entry is confirmed; Android only."""
     if current_platform != "android":
         return
-    native = control._impl.native
-    # "input_method" is android.content.Context.INPUT_METHOD_SERVICE.
-    native.getContext().getSystemService("input_method").hideSoftInputFromWindow(native.getWindowToken(), 0)
+    with keyboard_effect():
+        native = control._impl.native
+        token = native.getWindowToken()
+        if token is not None:
+            manager = native.getContext().getSystemService("input_method")
+            if manager is not None:
+                manager.hideSoftInputFromWindow(token, 0)
 
 
 def use_done_key(control: toga.Widget) -> None:
@@ -122,7 +127,8 @@ def use_done_key(control: toga.Widget) -> None:
     if current_platform != "android":
         return
     # 6 is android.view.inputmethod.EditorInfo.IME_ACTION_DONE.
-    control._impl.native.setImeOptions(6)
+    with keyboard_effect():
+        control._impl.native.setImeOptions(6)
 
 
 def bind_enter_submit(

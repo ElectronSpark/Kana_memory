@@ -83,7 +83,7 @@ class FocusService:
         """Keep study_scope_snapshots_v1 in sync with any active node focus (never writes when unused)."""
         existing = self._preferences.scope_snapshots()
         updated = dict(existing)
-        if scope is not None and scope.kind == "node":
+        if scope is not None and scope.kind == "node" and scope.id not in updated:
             reader = getattr(self._catalog, "node_snapshot", None)
             if callable(reader):
                 snap = reader(scope)

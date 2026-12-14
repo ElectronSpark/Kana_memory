@@ -79,3 +79,40 @@ def test_ungraded_vocabulary_reading_can_explain_spelling_without_failure_signal
     assert "写法有误 · 读音相同" in text_of(feedback)
     assert feedback._feedback_fragment["state"] == "ungraded"
     assert "×" not in [node.text for node in descendants(feedback)]
+
+
+@pytest.mark.parametrize(("result", "expected", "state"), [
+    ({"correct": True}, "已展开中文提示", "correct"),
+    ({"correct": False, "error_category": "reading"}, "读音不符 · 已展开中文提示", "incorrect"),
+    ({"correct": True, "assisted": True}, "已用提示", "assisted"),
+    ({"outcome": "revealed"}, "已显示答案", "assisted"),
+    ({"outcome": "unresolved"}, "未评分", "ungraded"),
+])
+def test_translation_feedback_preserves_grade_and_stronger_help(setup_app, result, expected, state):
+    original = dict(result, presentation={"translation_opened": True})
+    feedback = build_answer_feedback(original, distinguish_reveal=True)
+    assert feedback._feedback_fragment["state"] == state
+    assert expected in text_of(feedback)
+    if state in {"assisted", "ungraded"}:
+        assert "已展开中文提示" not in text_of(feedback)
+    legacy = build_answer_feedback(dict(result, presentation={"translation_opened": 1}), distinguish_reveal=True)
+    assert "已展开中文提示" not in text_of(legacy)
+
+
+@pytest.mark.parametrize(("result", "expected"), [
+    ({"correct": True, "presentation": {"translation_opened": True}}, "回答正确，已展开中文提示"),
+    ({"correct": False, "assisted": True}, "已用提示"),
+    ({"outcome": "revealed"}, "已显示答案"),
+    ({"correct": True}, "回答正确"),
+])
+def test_native_course_signal_announces_only_the_observed_help(setup_app, monkeypatch, result, expected):
+    from unittest.mock import Mock
+    from kanamemory import ui_components as u
+
+    icon = Mock()
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(u, "label", Mock(side_effect=[icon, Mock()]))
+    monkeypatch.setattr(u, "row", Mock())
+    build_answer_feedback(result, distinguish_reveal=True)
+    icon._impl.native.setContentDescription.assert_called_once_with(expected)
+    icon._impl.native.setAccessibilityLiveRegion.assert_called_once_with(1)

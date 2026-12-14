@@ -658,6 +658,9 @@ def sanitize_feedback_fragment(value):
     return result
 
 
+PRIVATE_READER_PAGES = frozenset({"material_reader", "material_local"})
+
+
 def capture_feedback_context(app, *, overlay=None):
     """Capture the current page without changing navigation, drafts or schedules.
 
@@ -714,10 +717,18 @@ def capture_feedback_context(app, *, overlay=None):
         root = c.attr(app, name, "widget_tree")
         if root is not None:
             break
-    result["widget_tree"] = c.widget(root)
+    private_reader = page in PRIVATE_READER_PAGES
+    if private_reader:
+        # A selection can contain all the sentences, even when only one is visible.
+        result["widget_tree"] = {"path": "root", "capture_omitted": "personal_material"}
+        result["page"]["view_key"] = None
+        c.redact("widget_tree")
+        c.warn("widget_tree", "personal_material_omitted")
+    else:
+        result["widget_tree"] = c.widget(root)
     result["fragments"] = c.fragments
-    result["content"] = _capture_content(c, app, page, key)
-    result["practice"] = _capture_practice(c, app, page)
+    result["content"] = {} if private_reader else _capture_content(c, app, page, key)
+    result["practice"] = {} if private_reader else _capture_practice(c, app, page)
     if page == "report_list":
         from . import feedback_runtime as _feedback_rt
 
@@ -777,14 +788,14 @@ def capture_feedback_context(app, *, overlay=None):
             result["settings"][name] = c.copy(c.read(store, "get_setting", "settings/" + name, name, None), "settings/" + name)
     result["settings"]["active_practice_preferences"] = c.copy(c.attr(app, "_practice_preferences", "settings/active_practice_preferences", {}), "settings/active_practice_preferences")
     events = c.attr(app, "_feedback_events", "recent_events", ())
-    if isinstance(events, (list, tuple)):
+    if not private_reader and isinstance(events, (list, tuple)):
         result["recent_events"] = c.copy(events[-12:], "recent_events")
     from .diagnostic_events import error_events
     result["diagnostic_events"] = error_events()
     # Code locations of errors that escaped a handler (this and earlier runs).
     from .crash_events import unhandled_errors
     result["unhandled_errors"] = unhandled_errors()
-    if overlay is not None:
+    if overlay is not None and not private_reader:
         result["overlay"] = c.copy(overlay, "overlay")
     result["completeness"] = {"complete": c.warning_count == 0, "warnings": c.warnings,
         "warning_count": c.warning_count, "redactions": c.redactions, "redaction_count": c.redaction_count, "widget_count": c.widget_count,

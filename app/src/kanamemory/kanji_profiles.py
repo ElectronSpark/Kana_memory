@@ -58,14 +58,16 @@ _CACHE = {}
 
 
 def _clear_cache() -> None:
-    _CACHE.clear()
+    global _CACHE
+    _CACHE = {}
 
 
 register_content_cache(_clear_cache, "kanji_profiles._CACHE")
 
 
 def _load_raw() -> dict[str, Any]:
-    cached = _CACHE.get("data")
+    cache = _CACHE
+    cached = cache.get("data")
     if cached is not None:
         return cached
     try:
@@ -82,8 +84,7 @@ def _load_raw() -> dict[str, Any]:
         "characters": chars if isinstance(chars, Mapping) else {},
         "word_forms": forms if isinstance(forms, Mapping) else {},
     }
-    _CACHE["data"] = normalized
-    return normalized
+    return cache.setdefault("data", normalized)
 
 
 def has_kanji_profiles() -> bool:
@@ -94,7 +95,10 @@ def has_kanji_profiles() -> bool:
 def kanji_profiles_metadata() -> dict[str, Any]:
     raw = _load_raw()
     chars = raw["characters"]
-    course_count = sum(1 for p in chars.values() if isinstance(p, Mapping) and p.get("in_course_pack"))
+    course_count = raw.get("course_count")
+    if course_count is None:
+        course_count = raw["course_count"] = sum(
+            1 for p in chars.values() if isinstance(p, Mapping) and p.get("in_course_pack"))
     return {
         "revision": raw["revision"],
         "source_ids": raw["source_ids"],
@@ -277,49 +281,38 @@ def _synthetic_historical_profile(character: str) -> dict[str, Any]:
 
 
 def _match_rank(profile: Mapping[str, Any], raw_query: str, kana_query: str, ascii_query: str) -> int | None:
-    """Return sort priority (lower is better) if ``profile`` matches the query, else None."""
-    char = str(profile.get("character") or "")
-    pre = [str(x) for x in (profile.get("ja_pre_simplified") or ()) if x]
-    zh_cn = [str(x) for x in (profile.get("zh_cn_simplified") or ()) if x]
-    zh_trad = [str(x) for x in (profile.get("zh_traditional") or ()) if x]
-
-    if raw_query == char:
+    """Return sort priority (lower is better) if the profile matches the query."""
+    character = str(profile.get("character") or "")
+    if raw_query == character:
         return 0
-    if raw_query in pre or raw_query in zh_cn or raw_query in zh_trad:
+    variants = tuple(str(value) for key in ("ja_pre_simplified", "zh_cn_simplified", "zh_traditional")
+                     for value in (profile.get(key) or ()) if value)
+    if raw_query in variants:
         return 1
-    if raw_query in char or any(raw_query in x for x in (*pre, *zh_cn, *zh_trad)):
+    if raw_query in character or any(raw_query in value for value in variants):
         return 2
-
-    readings_hira = [
-        _to_hiragana(str(r)).replace(".", "").replace("-", "")
-        for r in (*(profile.get("on_readings") or ()), *(profile.get("kun_readings") or ()))
-        if r
-    ]
     if kana_query:
-        if any(r == kana_query for r in readings_hira):
+        kana = tuple(_to_hiragana(str(value)).replace(".", "").replace("-", "")
+                     for key in ("on_readings", "kun_readings") for value in (profile.get(key) or ()) if value)
+        if kana_query in kana:
             return 3
-        if any(kana_query in r for r in readings_hira):
+        if any(kana_query in value for value in kana):
             return 4
-
-    pinyins = [str(p) for p in (profile.get("mandarin_pinyin") or ()) if p]
+    pinyin = profile.get("mandarin_pinyin") or ()
     if ascii_query:
-        stripped = [_strip_accents(p) for p in pinyins]
-        if any(p == ascii_query for p in stripped):
+        plain = tuple(_strip_accents(str(value)) for value in pinyin if value)
+        if ascii_query in plain:
             return 5
-        if any(ascii_query in p for p in stripped):
+        if any(ascii_query in value for value in plain):
             return 6
-
     q_lower = raw_query.lower()
-    if any(q_lower in str(p).lower() for p in pinyins):
+    if any(q_lower in str(value).lower() for value in pinyin if value):
         return 5
-    meanings_zh = [str(m) for m in (profile.get("meanings_zh") or ()) if m]
-    if any(raw_query in m for m in meanings_zh):
+    if any(raw_query in str(value) for value in (profile.get("meanings_zh") or ()) if value):
         return 7
-    meanings_en = [str(m).lower() for m in (profile.get("meanings_en") or ()) if m]
-    if any(q_lower in m for m in meanings_en):
+    if any(q_lower in str(value).lower() for value in (profile.get("meanings_en") or ()) if value):
         return 8
-    note = str(profile.get("orthography_note_zh") or "")
-    if raw_query in note:
+    if raw_query in str(profile.get("orthography_note_zh") or ""):
         return 9
     return None
 
@@ -333,71 +326,107 @@ def _default_sort_key(profile: Mapping[str, Any]) -> tuple[Any, ...]:
     return (in_course, grade_key, strokes_key, str(profile.get("character") or ""))
 
 
-def list_kanji_profiles(
+def _query_readings(query: str) -> tuple[str, str]:
+    if query.isascii() and query.replace(" ", "").isalpha():
+        conv = convert_romaji(query.lower(), script="hiragana", convention="keyboard", final=True)
+        kana = (conv.get("text") or "").strip() if not conv.get("pending") else ""
+        return kana, _strip_accents(query)
+    return (_to_hiragana(query) if re.search(r"[ぁ-ゖァ-ヺー]", query) else ""), ""
+
+
+class _CatalogueSearch:
+    """Per-content snapshot ordering and a bounded query cache."""
+
+    def __init__(self, characters):
+        self.characters = characters
+        identities = (key for key, entry in characters.items() if isinstance(entry, Mapping))
+        self.all = tuple(sorted(identities, key=lambda key: _default_sort_key(characters[key])))
+        self.course = tuple(key for key in self.all if characters[key].get("in_course_pack"))
+        self.matches = {}
+
+    def profile(self, identity):
+        entry = self.characters.get(identity)
+        return entry if isinstance(entry, Mapping) else _synthetic_historical_profile(identity)
+
+    def grouped_matches(self, scope, query, historical):
+        key = scope, query, historical
+        cached = self.matches.get(key)
+        if cached is not None:
+            return cached
+        # The ordered scope is shared across searches. Only historical scope needs
+        # synthetic entries, and its identities also participate in the cache key.
+        if scope == SCOPE_HISTORICAL:
+            pool = sorted(dict.fromkeys(ch for ch in historical if isinstance(ch, str) and len(ch) == 1),
+                          key=lambda ch: _default_sort_key(self.profile(ch)))
+        else:
+            pool = self.course if scope == SCOPE_COURSE else self.all
+        kana, pinyin = _query_readings(query) if query else ("", "")
+        ranked = [[] for _ in range(10)]
+        for identity in pool:
+            rank = _match_rank(self.profile(identity), query, kana, pinyin) if query else 0
+            if rank is not None:
+                ranked[rank].append(identity)
+
+        def by_category(identities):
+            groups = {name: [] for name, _ in COMPARISON_CATEGORIES}
+            for identity in identities:
+                groups[CATEGORY_ALL].append(identity)
+                category = self.profile(identity).get("comparison_category")
+                if category in groups and category != CATEGORY_ALL:
+                    groups[category].append(identity)
+            return {category: tuple(identities) for category, identities in groups.items()}
+
+        result = by_category(identity for group in ranked[:-1] for identity in group), by_category(ranked[-1])
+        # Publish a complete snapshot. Concurrent misses may compute the same
+        # result, but neither mutates a table another reader is using.
+        updated = {**self.matches, key: result}
+        if len(updated) > 12:
+            updated.pop(next(iter(updated)))
+        self.matches = updated
+        return result
+
+
+@dataclass(frozen=True)
+class KanjiSearchResult:
+    identities: tuple[str, ...]
+    counts: dict[str, int]
+    note_matches: int
+    _catalogue: _CatalogueSearch
+
+    def entries(self, offset=0, limit=None):
+        return [dict(self._catalogue.profile(identity))
+                for identity in self.identities[offset:None if limit is None else offset + limit]]
+
+
+def search_kanji_catalog(
     *,
     scope: str = SCOPE_COURSE,
     category: str = CATEGORY_ALL,
     query: str = "",
     historical_chars: Sequence[str] = (),
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Filter and sort kanji profiles and compute per-category counts for the active scope/query."""
+    include_notes: bool = False,
+) -> KanjiSearchResult:
+    """Match ranked identities once per content snapshot, materializing a page on demand."""
     raw = _load_raw()
-    chars = raw["characters"]
+    catalogue = raw.get("search")
+    if catalogue is None:
+        catalogue = raw.setdefault("search", _CatalogueSearch(raw["characters"]))
+    historical = tuple(historical_chars) if scope == SCOPE_HISTORICAL else ()
+    primary, notes = catalogue.grouped_matches(scope, (query or "").strip(), historical)
+    additional = notes.get(category or CATEGORY_ALL, ())
+    matches = primary.get(category or CATEGORY_ALL, ())
+    counts = {name: len(items) + (len(notes[name]) if include_notes else 0) for name, items in primary.items()}
+    return KanjiSearchResult(matches + additional if include_notes else matches, counts, len(additional), catalogue)
 
-    pool: list[dict[str, Any]] = []
-    if scope == SCOPE_HISTORICAL:
-        seen: set[str] = set()
-        for ch in historical_chars:
-            if not isinstance(ch, str) or not ch or ch in seen:
-                continue
-            seen.add(ch)
-            entry = chars.get(ch)
-            pool.append(dict(entry) if isinstance(entry, Mapping) else _synthetic_historical_profile(ch))
-    else:
-        for entry in chars.values():
-            if not isinstance(entry, Mapping):
-                continue
-            if scope == SCOPE_COURSE and not entry.get("in_course_pack"):
-                continue
-            pool.append(dict(entry))
 
-    q = (query or "").strip()
-    if q:
-        kana_q = _to_hiragana(q)
-        ascii_q = ""
-        if q.isascii() and q.replace(" ", "").isalpha():
-            ascii_q = _strip_accents(q)
-            conv = convert_romaji(q.lower(), script="hiragana", convention="keyboard", final=True)
-            converted = (conv.get("text") or "").strip()
-            if converted and not conv.get("pending"):
-                kana_q = converted
-            else:
-                kana_q = ""
-        elif not re.search(r"[ぁ-ゖァ-ヺー]", q):
-            kana_q = ""
-        scored: list[tuple[int, tuple[Any, ...], dict[str, Any]]] = []
-        for entry in pool:
-            rank = _match_rank(entry, q, kana_q, ascii_q)
-            if rank is not None:
-                scored.append((rank, _default_sort_key(entry), entry))
-        scored.sort(key=lambda row: (row[0], row[1]))
-        matched_pool = [row[2] for row in scored]
-    else:
-        pool.sort(key=_default_sort_key)
-        matched_pool = pool
-
-    counts: dict[str, int] = {key: 0 for key, _ in COMPARISON_CATEGORIES}
-    counts[CATEGORY_ALL] = len(matched_pool)
-    for entry in matched_pool:
-        cat = str(entry.get("comparison_category") or "")
-        if cat in counts:
-            counts[cat] += 1
-
-    if category and category != CATEGORY_ALL:
-        filtered = [entry for entry in matched_pool if entry.get("comparison_category") == category]
-    else:
-        filtered = matched_pool
-    return filtered, counts
+def list_kanji_profiles(
+    *, scope: str = SCOPE_COURSE, category: str = CATEGORY_ALL, query: str = "",
+    historical_chars: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Full-text listing for callers that need every matched profile."""
+    results = search_kanji_catalog(scope=scope, category=category, query=query, historical_chars=historical_chars,
+                                   include_notes=True)
+    return results.entries(), results.counts
 
 
 @dataclass(frozen=True)

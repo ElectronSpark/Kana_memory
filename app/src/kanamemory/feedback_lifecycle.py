@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from . import feedback_runtime as _feedback_rt
-from .feedback_context import capture_feedback_context, context_sha256
+from .feedback_context import PRIVATE_READER_PAGES, capture_feedback_context, context_sha256
 from .feedback_store import FeedbackStore
 
 
@@ -48,7 +48,9 @@ class FeedbackLifecycleMixin:
         try:
             context = capture_feedback_context(self, overlay=overlay)
             image_error = None
-            if screenshot is None and overlay is None:
+            if self.page in PRIVATE_READER_PAGES:
+                screenshot = None
+            elif screenshot is None and overlay is None:
                 capture = getattr(self.platform, "capture_feedback_screenshot", None)
                 try:
                     screenshot = capture() if capture else None
@@ -59,7 +61,8 @@ class FeedbackLifecycleMixin:
                 "sha256": hashlib.sha256(screenshot).hexdigest() if screenshot else None,
             }
             if not screenshot:
-                context["completeness"]["warnings"].append({"path": "screenshot", "reason": "unavailable", "error_type": image_error})
+                reason = "personal_material_omitted" if self.page in PRIVATE_READER_PAGES else "unavailable"
+                context["completeness"]["warnings"].append({"path": "screenshot", "reason": reason, "error_type": image_error})
                 context["completeness"]["warning_count"] = context["completeness"].get("warning_count", 0) + 1
                 context["completeness"]["complete"] = False
             context["sha256"] = context_sha256(context)

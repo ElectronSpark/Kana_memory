@@ -6,6 +6,7 @@ are unresolved, not confidently marked wrong by a string mismatch.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
 import hashlib
@@ -18,10 +19,10 @@ from typing import NamedTuple
 import unicodedata
 
 from .content_caches import content_cache, register as register_content_cache
-from .content_pack import (load_namespace, QUESTION_DEPENDENCIES, DEPENDENCY_ID_FIELDS,
+from .content_pack import (load_namespace, QUESTION_DEPENDENCIES, DEPENDENCY_ID_FIELDS, ShardedNamespace,
                            validate_question_dependency_requirements)
 from .learning_content import get_learning_item
-from . import cjk_forms
+from . import cjk_forms, kana_orthography
 from . import pitch_practice
 from . import multi_cloze
 from . import reading_form_answers
@@ -122,8 +123,8 @@ def stored_enabled_kinds(raw):
 
 
 def audio_ready_kinds(kinds, audio_ready):
-    """Without a Japanese voice the heard-word task cannot be presented."""
-    return [kind for kind in kinds if audio_ready or kind != AUDIO_WORD_KIND]
+    """Filter out kinds that require a Japanese voice when none is ready."""
+    return [kind for kind in kinds if audio_ready or not isinstance(kind, str) or kind not in LISTENING_KINDS]
 
 
 def learning_order_translation_source(question):
@@ -479,6 +480,11 @@ def question_background_ids(item, question, *, apply_review=True):
     return frozenset()
 
 
+def _valid_retired_fingerprints(values):
+    return isinstance(values, list) and all(
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None for value in values)
+
+
 def retired_practice_variants(item, templates):
     """Future selection exclusions, bound to exact lesson and raw template.
 
@@ -496,8 +502,7 @@ def retired_practice_variants(item, templates):
     if not isinstance(retired, dict):
         raise ValueError('Invalid exact template retirement')
     for kind, hashes in retired.items():
-        if (not isinstance(hashes, list) or any(not isinstance(value, str)
-                or re.fullmatch(r'[0-9a-f]{64}', value) is None for value in hashes)):
+        if not _valid_retired_fingerprints(hashes):
             raise ValueError('Invalid retired template fingerprints')
         fingerprints = set(hashes)
         for variant, raw in enumerate(templates.get(kind, [])):
@@ -612,8 +617,9 @@ def _cognate_mapping_variants(item, templates):
     inside a sentence), so the meaning must come from the reading, not the
     shared characters (design 11 section 4, S2); when an S word has one, its
     kanji-prompt bare task is retired as a copy task, and a P word keeps one
-    sentence task beside them. Selection only: saved questions, drafts and
-    history still rebuild as before.
+    sentence task beside them. Explicit reviewed kana reading recall stays
+    when the learner must supply the reading and cannot copy it. Selection
+    only: saved questions, drafts and history still rebuild as before.
     """
     group = cognate_class(item)
     if group in (None, "D", "E"):
@@ -622,7 +628,8 @@ def _cognate_mapping_variants(item, templates):
     kana_form = {index for index, raw in enumerate(meaning) if _kana_form_meaning(raw)}
     recall = [("vocab_recall", i) for i, raw in enumerate(templates.get("vocab_recall", []))
               if not (isinstance(raw, dict) and "基本形是" in str(raw.get("task", "")))
-              and (group != "S" or _recall_shows_form(item, raw))]
+              and (group != "S" or _recall_shows_form(item, raw))
+              and not _explicit_kana_reading_recall(item, raw)]
     def keep_order(pair):
         raw = pair[1]
         practice = raw.get("practice") if isinstance(raw, dict) else None
@@ -678,6 +685,35 @@ def _recall_shows_form(item, raw):
     no Chinese spelling counts as shown, so its tasks stay withheld."""
     shown = cjk_forms.shows_form(str(item.get("title", "")), shown_text(raw))
     return True if shown is None else shown
+
+
+def _explicit_kana_reading_recall(item, raw):
+    """A reviewed recall template that scores only a kana reading, with none shown before input."""
+    if not isinstance(raw, dict) or raw.get("input_mode") != "text":
+        return False
+    practice = raw.get("practice")
+    if (not isinstance(practice, dict) or practice.get("task_family") != "kana_reading_recall"
+            or practice.get("scaffold") != "retrieval"):
+        return False
+    try:
+        checked_practice(raw, target_id=item.get("id"))
+    except (ValueError, TypeError, KeyError):
+        return False
+    if any(raw.get(key) for key in ("audio_text", "optional_audio_text", "choices", "audio_only", "requires_audio")):
+        return False
+    reading = item.get("reading")
+    if kana_orthography.kana_sound_key(reading) is None:
+        return False
+    forms = {sound_questions.normal_reading(form) for form in kana_orthography.allowed_word_spellings(reading)}
+    row = answer_source.template_row(item.get("id"), "vocab_recall", raw)
+    policy = answer_overlay.effective(raw, row)
+    if not policy.strict or any(
+            kana_orthography.kana_sound_key(value) is None or sound_questions.normal_reading(value) not in forms
+            for value in (raw.get("answer"), *policy.accepted)):
+        return False
+    displayed = "\n".join((shown_text(raw), str(raw.get("hint") or ""), str(raw.get("context_hint") or "")))
+    kana_shown = re.sub(r"[^ぁ-ゖァ-ヺー]", "", sound_questions.normal_reading(displayed))
+    return not any(form in kana_shown for form in forms)
 
 
 # Practice family of a meaning task that writes the target in kana inside a
@@ -1303,7 +1339,7 @@ def retired_queued_question(item, question):
     assisted questions, completed history, and user-edited or AI-authored lessons remain untouched.
     """
     if (not isinstance(item, dict) or not isinstance(question, dict)
-            or item.get("ai_generated") or question.get("personal_rubric")):
+            or item.get("ai_generated") or item.get("personal_revision") or question.get("personal_rubric")):
         return False
     cid = item.get("id")
     if question.get("target_id") != cid:
@@ -1368,13 +1404,8 @@ def retired_queued_question(item, question):
         return False
 
     if isinstance(variants, list) and variants:
-        if str(question.get("revision")) == str(item.get("revision")):
-            index = variant % len(variants)
-            if _matches_raw(variants[index]):
-                return _is_retired_raw(variants[index], index)
-        # Revision bumps (e.g. content landing) or history tail-appends may shift len(variants)
-        # after an early snapshot without practice_source was queued: match by prompt, answer,
-        # and choices, and retire only when every matching current slot is retired.
+        # Template slots can change across content releases while keeping the lesson revision.
+        # A legacy snapshot without a source hash is retired only when every matching slot is retired.
         matched = [i for i, raw in enumerate(variants) if _matches_raw(raw)]
         if matched:
             return all(_is_retired_raw(variants[i], i) for i in matched)
@@ -1505,16 +1536,29 @@ def _table_key(item):
 
 
 def _built_templates(item):
-    result = _reviewed_templates(item)
+    return _template_view(item)
+
+
+def _template_view(item, *, kinds=None, copy_templates=True):
+    """Build only the requested kinds (and their source kinds) for a read-only inventory."""
+    requested = kinds
+    if kinds is not None:
+        kinds = kinds | {source for kind, source in DERIVED_KINDS.items() if kind in kinds}
+        if _vocab_choice.AUDIO_MEANING_KIND in kinds:
+            kinds = kinds | {_vocab_choice.MEANING_KIND}
+    result = _reviewed_templates(item, kinds=kinds, copy_templates=copy_templates)
     if result is None:
         return None
-    if (not result.get(_vocab_choice.AUDIO_MEANING_KIND)
+    if ((requested is None or _vocab_choice.AUDIO_MEANING_KIND in requested)
+            and not result.get(_vocab_choice.AUDIO_MEANING_KIND)
             and result.get(_vocab_choice.MEANING_KIND)):
         derived = _vocab_choice.derived_audio_meaning_templates(
             item, result[_vocab_choice.MEANING_KIND])
         if derived:
             result[_vocab_choice.AUDIO_MEANING_KIND] = derived
     for spec in KIND_REGISTRY.with_template_provider():
+        if requested is not None and spec.kind not in requested:
+            continue
         variants = _provided_templates(item, spec)
         if variants:
             result[spec.kind] = variants
@@ -1528,7 +1572,7 @@ def _listed_kinds(item, templates):
     does not know stay as they are. Stored questions and snapshots of a dropped kind are history.
     """
     abilities = item.get("abilities") if isinstance(item, dict) else None
-    if not isinstance(templates, dict) or not isinstance(abilities, (list, tuple)):
+    if not isinstance(templates, Mapping) or not isinstance(abilities, (list, tuple)):
         return templates
     return {kind: value for kind, value in templates.items()
             if kind not in KIND_ABILITIES or KIND_ABILITIES[kind] in abilities}
@@ -1562,7 +1606,7 @@ def _copy_json_tree(value):
     return deepcopy(value)
 
 
-def _reviewed_templates(item):
+def _reviewed_templates(item, *, kinds=None, copy_templates=True):
     """Reviewed append-only tasks for an exact lesson, without changing it.
 
     Existing template positions, revision, examples and saved queue snapshots
@@ -1570,26 +1614,33 @@ def _reviewed_templates(item):
     """
     base = item.get("question_templates")
     extension = _practice_binding(item)
-    if extension is None:
-        return _copy_json_tree(_listed_kinds(item, base))
-    if base is None:
+    if extension is not None and base is None:
         base = _CONTENT.get("GRAMMAR_QUESTIONS", {}).get(item.get("id"))
-    if (base is None and item.get("family") == "word"
+    if (extension is not None and base is None and item.get("family") == "word"
             and item.get("id") in _CONTENT.get("LEGACY_WORD_IDS", ())
             and not item.get("dictionary_only")):
-        # The original four authored lessons used a function rather than a
-        # template array. Reserve all four positions used by the selector;
-        # exact-bound additions follow them. Already-issued questions remain
-        # frozen in their queues, including historical larger variant values.
+        # Keep the original variant slots ahead of the reviewed additions.
         base = {}
         for kind in AUTHORED_WORD_KINDS:
-            if KIND_ABILITIES[kind] in item.get("abilities", []):
+            if KIND_ABILITIES[kind] in item.get("abilities", []) and (kinds is None or kind in kinds):
                 raw = _word_question(item, kind, 0)  # Legacy raw ignores variant.
                 base[kind] = [_copy_json_tree(raw) for _ in range(4)]
     if base is None:
         return None  # No guessed template replacement for dictionary fallback.
-    result = _copy_json_tree(_listed_kinds(item, base))
+    listed = _listed_kinds(item, base)
+    if kinds is None and copy_templates:
+        result = _copy_json_tree(listed)
+    else:
+        result = {
+            kind: _copy_json_tree(rows) if copy_templates else rows
+            for kind, rows in listed.items()
+            if kinds is None or kind in kinds
+        }
+    if extension is None:
+        return result
     for kind, additions in extension.get("templates", {}).items():
+        if kinds is not None and kind not in kinds:
+            continue
         if not practice_kind_allowed(item, kind):
             # J6 R12: a kind of an ability the lesson does not list (one a content update took away, or none at
             # all for a lesson that is only read) is skipped as if it did not exist. It never creates a memory
@@ -1600,8 +1651,95 @@ def _reviewed_templates(item):
         for raw in additions:
             if checked_practice(raw, target_id=item["id"]) is None:
                 raise ValueError("Practice extension lacks reviewed metadata")
-        result.setdefault(kind, []).extend(_copy_json_tree(additions))
+        if copy_templates:
+            result.setdefault(kind, []).extend(_copy_json_tree(additions))
+        else:
+            result[kind] = [*result.get(kind, ()), *additions]
     return result
+
+
+def _plain_audio_word_base(item):
+    """A base table whose audio inventory may come from the generated bank."""
+    base = item.get("question_templates")
+    if (not isinstance(base, Mapping) or AUDIO_WORD_KIND in base or item.get("personal_revision")
+            or _PRACTICE.get("schema_version", 1) != 1):
+        return False
+    content_id = item.get("id")
+    retirements = _PRACTICE.get("template_retirements", {})
+    if not isinstance(retirements, Mapping):
+        return False
+    versions = retirements.get(content_id, {})
+    if (not isinstance(versions, Mapping) or any(
+            not isinstance(version, Mapping) or AUDIO_WORD_KIND in version or any(
+                not _valid_retired_fingerprints(values) for values in version.values())
+            for version in versions.values())):
+        return False
+    return True
+
+
+def prefetch_audio_word_inventory(items):
+    """Batch the ordinary word lookups on sharded packs without changing their checks."""
+    if isinstance(_PRACTICE, ShardedNamespace):
+        words = {item["id"]: item for item in items
+                 if item.get("family") == "word" and item.get("domain") != "pronunciation"
+                 and isinstance(item.get("id"), str)}
+        _PRACTICE.prefetch_items(words, include=lambda identity: _plain_audio_word_base(words[identity]),
+                                 project=_plain_audio_word_record)
+
+
+def _plain_audio_word_bank(item):
+    """A present base table with no authored or retired audio-word variants in any version."""
+    if not _plain_audio_word_base(item):
+        return False
+    items = _PRACTICE.get("items", {})
+    if not isinstance(items, Mapping):
+        return False
+    identity = item.get("id")
+    if isinstance(_PRACTICE, ShardedNamespace):
+        ready = _PRACTICE.item_projection(identity, _plain_audio_word_record)
+        if ready is not None:
+            return ready
+    return _plain_audio_word_record(items.get(identity, {}))
+
+
+def _plain_audio_word_record(current):
+    if not isinstance(current, Mapping):
+        return False
+    history = current.get("history", {})
+    if not isinstance(history, Mapping):
+        return False
+    for version in (current, *history.values()):
+        if not isinstance(version, Mapping):
+            return False
+        authored = version.get("templates", {})
+        if not isinstance(authored, Mapping) or AUDIO_WORD_KIND in authored:
+            return False
+    return True
+
+
+def active_practice_counts(item, *, kind=None):
+    """Count the bank's non-retired templates without caching complete tables or copying their contents.
+
+    None identifies a lesson with no template table. A present table with no
+    active entries yields an empty dict and must not use the legacy builders.
+    """
+    if kind == AUDIO_WORD_KIND and _plain_audio_word_bank(item):
+        if not _vocab_sound.eligible(item, KIND_ABILITIES[kind]):
+            return {}
+        count = sound_questions.audio_word_template_count(item, _word_pool())
+        return {kind: count} if count else {}
+    templates = _template_view(item, kinds=None if kind is None else {kind}, copy_templates=False)
+    if templates is None:
+        return None
+    retired = retired_practice_variants(item, templates)
+    counts = {}
+    for name, rows in templates.items():
+        if (kind is not None and name != kind) or not isinstance(rows, (list, tuple)):
+            continue
+        count = sum(isinstance(raw, Mapping) and (name, i) not in retired for i, raw in enumerate(rows))
+        if count:
+            counts[name] = count
+    return counts
 
 
 NO_TEMPLATES = object()  # "not given": None is a real answer (a lesson without reviewed templates)
@@ -2196,6 +2334,42 @@ def _incomplete_reorder(question, value, normal, cue):
     total_len = sum(len(normal(c)) for c in choices)
     min_len = total_len - (len(normal(cue)) if cue else 0)
     return min_len > 0 and len(value) < min_len
+
+
+def matches_current_meaning(item, question, templates=None):
+    """A marked sentence may use a different surface from the headword. Never infer a conjugation."""
+    return (question.get("kind") == "vocab_meaning" and bool(_kana_form_meaning(question))
+            and matches_current_word_template(item, question, templates))
+
+
+def matches_current_word_template(item, question, templates=None):
+    """Require the same active exercise and marked occurrence, even across same-revision edits."""
+    kind = question.get("kind")
+    variant = question.get("variant")
+    if (type(variant) is not int or variant < 0 or not item.get("reading")
+            or kind not in ("vocab_meaning", "vocab_orthography", "vocab_reading")
+            or item.get("id") != question.get("target_id") or item.get("revision") != question.get("revision")):
+        return False
+    try:
+        table = templates if templates is not None else practice_templates(item)
+        rows = table.get(kind, ()) if isinstance(table, dict) else ()
+        if variant >= len(rows) or (kind, variant) in retired_practice_variants(item, table):
+            return False
+        current = rows[variant]
+        return all(current.get(k) == question.get(k) for k in ("prompt", "task", "practice", "answer"))
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def has_single_choice_answer(question):
+    """A contrast or self-check may show a single answer only if effective grading agrees."""
+    choices = question.get("choices")
+    answer = question.get("answer")
+    if (not isinstance(choices, (list, tuple)) or not 2 <= len(choices) <= 6
+            or not all(isinstance(c, str) and c.strip() == c and c for c in choices)
+            or len(set(choices)) != len(choices) or answer not in choices):
+        return False
+    return all(grade_learning_answer(question, choice).get("correct") is (choice == answer) for choice in choices)
 
 
 def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True, policy=None) -> dict:

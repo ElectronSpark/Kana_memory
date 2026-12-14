@@ -210,6 +210,29 @@ def test_backup_and_restore_keep_read(learning_app, tmp_path):
         other.close()
 
 
+def test_restore_rechecks_candidates_when_rowids_and_counts_are_unchanged(learning_app, tmp_path):
+    from kanamemory.domain import StudyStore
+    from kanamemory.progress_backup import export_backup, import_backup
+    from kanamemory.read_only_lessons import _enrolment_key
+
+    app = learning_app
+    enroll(app, read_only(AID))
+    db = app.learning_store._db
+    before = _enrolment_key(db)
+    assert set(app.learning_store.read_only_state()) == {AID}
+    other = StudyStore(tmp_path / "different-read-only", time_zone="UTC")
+    try:
+        LearningStore(other).enroll(read_only(BID))
+        data = export_backup(other)
+    finally:
+        other.close()
+
+    import_backup(app.store, data)
+    assert _enrolment_key(db) == before
+    assert set(app.learning_store.read_only_state()) == {BID}
+    assert app.learning_store.current(KINDS)["content"]["id"] == BID
+
+
 # R4: abilities a content update removed
 
 @pytest.fixture

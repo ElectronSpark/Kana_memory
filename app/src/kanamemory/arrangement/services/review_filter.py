@@ -148,7 +148,7 @@ class ReviewFilterService:
         reader = getattr(self._focus.catalog, "node_snapshot", None)
         if callable(reader):
             for item in setting.excluded:
-                if item.kind == "node":
+                if item.kind == "node" and item.id not in updated:
                     snap = reader(item)
                     if snap is not None:
                         updated[item.id] = snap
@@ -292,7 +292,19 @@ class ReviewFilterService:
         filter nothing is read. ``route_id``: the section's route (the caller names the core route too)."""
         if serve is None:
             return True
-        members = self._focus.catalog.members(FocusScope.node(route_id, section_id))
+        scope = FocusScope.node(route_id, section_id)
+        reader = getattr(self._focus.catalog, "node_snapshot", None)
+        if callable(reader):
+            snapshot = reader(scope)
+            members = None if snapshot is None else frozenset(snapshot["members"])
+        else:
+            members = self._focus.catalog.members(scope)
+        if serve.limits_to_scope:
+            focus = self._focus.focus().scope
+            preserved = getattr(self._focus.catalog, "preserves_node_members", None)
+            if focus is not None and callable(preserved) and preserved(focus):
+                if not members or not members <= serve.only:
+                    return False
         return section_offered(serve, members)
 
     def next_offer(self, serve: ServeFilter | None, route_id: str, overview, others=()):

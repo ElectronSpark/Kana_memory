@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import sqlite3
 from types import MethodType, SimpleNamespace
@@ -14,31 +13,29 @@ from kanamemory import app as app_module
 from kanamemory import ui_components as component_ui
 from kanamemory.admission import display as add_display
 from kanamemory.admission.assembly import StoreAdmission
+from kanamemory.admission.model import AddInputs
 from kanamemory.app import KanaMemory
 from kanamemory.content import ContentRepository
 from kanamemory.content_pack import lexicon_path
 from kanamemory.domain import Question, StudyStore
-from kanamemory.learning_content import learning_items
 from kanamemory.learning_store import LearningStore
 from kanamemory.navigation import PageState
 from kanamemory.study_path import StudyPathService
 from kanamemory.study_path_selection import StudyPathSelection
 from kanamemory.tree_checkbox import update_tree_checkbox
 from support.app_fixtures import question_app, setup_app  # noqa: F401
+from support.demo_runtime import demo_if_unbundled  # noqa: F401
 from support.fake_ui import View, descendants
 from support.learning_fixtures import learning_app  # noqa: F401
+from support.study_path_service_support import lesson as synthetic_lesson
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
 
 def _make_lesson(cid: str, title: str, *, depends_on: list[str] | None = None, family: str = "grammar") -> dict:
-    lesson = deepcopy(learning_items()[0])
-    lesson.pop("depends_on", None)
-    lesson["id"] = cid
-    lesson["content_id"] = cid
+    lesson = synthetic_lesson(cid, depends_on or ())
     lesson["family"] = family
     lesson["title"] = title
-    lesson["depends_on"] = list(depends_on or [])
     lesson["abilities"] = ["understanding"]
     kind = "grammar_choice" if family == "grammar" else "vocab_choice"
     lesson["question_templates"] = {
@@ -213,6 +210,7 @@ def test_remove_single_kana_and_reference_from_shared_session_preserves_other_ka
         })
 
         # Remove ONLY k1 and ref1; k2 must keep its review and completed status.
+        assert service.removal_record_count([k1["id"], ref1["id"]]) == 1
         result = service.remove_entries([k1["id"], ref1["id"]])
         assert set(result["removed_entry_ids"]) == {k1["id"], ref1["id"]}
 
@@ -280,11 +278,11 @@ def test_selection_unchecking_enrolled_items_and_tree_checkbox_rendering():
     cb = SimpleNamespace(value=True, enabled=True, on_change=lambda w: None, _impl=SimpleNamespace(native=Mock()))
     update_tree_checkbox(cb, platform, sel.state(("entry", "e1")), sel.counts(("entry", "e1")), "A")
     assert cb._study_selection_state == "none" and cb.value is False and cb.enabled is True
-    cb._impl.native.setContentDescription.assert_called_with("待移出，A")
+    cb._impl.native.setTreeAccessibility.assert_called_with("选课，A", "待移出")
 
     update_tree_checkbox(cb, platform, sel.state(("section", "s1")), sel.counts(("section", "s1")), "节1")
     assert cb._study_selection_state == "partial" and cb.value is False and cb.enabled is True
-    cb._impl.native.setContentDescription.assert_called_with("部分待移出，节1")
+    cb._impl.native.setTreeAccessibility.assert_called_with("选课，节1", "部分待移出")
 
     # Toggling partial section s1 restores all enrolled items under s1.
     sel.toggle(("section", "s1"))
@@ -336,14 +334,14 @@ def test_admission_service_cascade_toggle_and_removal_details(tmp_path):
         assert delta.plan.removal.dependent_count == 2
         assert delta.plan.removal.total_count == 1
         assert delta.plan.removal.cascade_dependents is False
-        assert delta.plan.action_caption == "确认移出（1 项）"
+        assert delta.plan.action_caption == "查看并确认移出（1 项）"
         assert "另有 2 项下游依赖" in delta.plan.summary
 
         # Turn cascade ON: total becomes 3 without modifying manual unchecked list.
         delta_on = adm.set_cascade_dependents(session, True)
         assert delta_on.plan.removal.total_count == 3
         assert delta_on.plan.removal.cascade_dependents is True
-        assert delta_on.plan.action_caption == "确认移出（3 项）"
+        assert delta_on.plan.action_caption == "查看并确认移出（3 项）"
         assert "连带移出下游 2 项" in delta_on.plan.summary
 
         details = adm.removal_details(session, open=True)
@@ -358,6 +356,12 @@ def test_admission_service_cascade_toggle_and_removal_details(tmp_path):
         # Confirm message reflects destination and cascade state.
         msg_home = adm.removal_confirm_message(session, destination="home")
         assert "返回主界面" in msg_home and "另有 2 个下游已加入项" in msg_home
+        assert "将清除「基础A」的学习进度" in msg_home
+        assert "使用「暂不复习」保留进度" in msg_home
+        assert "「进阶B」" not in msg_home
+        adm.set_cascade_dependents(session, True)
+        msg_cascade = adm.removal_confirm_message(session, destination="apply")
+        assert "将清除「基础A」、「进阶B」、「高阶C」的学习进度" in msg_cascade
     finally:
         store.close()
         repo.close()
@@ -456,7 +460,7 @@ def test_returning_to_home_via_back_or_home_tab_prompts_and_honors_cancel_then_c
         assert len(switches) == 1
         switches[0].value = True
         switches[0].on_change(switches[0])
-        assert page.action.text == "确认移出（2 项）"
+        assert page.action.text == "查看并确认移出（2 项）"
 
         # 1. Press Back -> asks ConfirmDialog; Cancel keeps user on study_path and preserves DB.
         app.go_back()
@@ -501,7 +505,7 @@ def test_top_submit_button_confirms_removal_and_refreshes_in_place(learning_app,
         page.expand(("unit", unit_id))
         page.expand(("section", sec_id))
         page.tick(("entry", e_solo))
-        assert page.action.text == "确认移出（1 项）"
+        assert page.action.text == "查看并确认移出（1 项）"
 
         # Click top confirm button -> prompts dialog; Cancel does nothing; Confirm purges & refreshes in place.
         page.action.on_press(page.action)
@@ -536,6 +540,247 @@ def test_remove_entries_rolls_back_atomically_on_db_error(tmp_path):
         assert not store._db.in_transaction
         assert tuple(store._db.iterdump()) == before_dump
         assert learning.get_item("grammar:chain:a") is not None
+    finally:
+        store.close()
+        repo.close()
+
+
+def _change_session(repo, store, learning, service, remove_cid, add_cid, *, route_id=None):
+    admission = StoreAdmission.for_store(
+        store, learning, paths=lambda: service, repository=lambda: repo,
+        inputs=lambda _pending: AddInputs(course_kinds=(), kana_kinds=(), speech_ready=False,
+                                         handwriting_ready=False),
+    ).service
+    session, _ = admission.open(route_id=route_id)
+    admission.toggle(session, ("entry", service.learning_entries[remove_cid]))
+    if add_cid is not None:
+        admission.toggle(session, ("entry", service.learning_entries[add_cid]))
+    return admission, session
+
+@pytest.mark.usefixtures("demo_if_unbundled")
+@pytest.mark.parametrize("failure", ["removal", "insertion", "setting", "commit"])
+def test_mixed_path_failure_preserves_all_progress(tmp_path, failure):
+    repo, store, learning, service = _build_chain_service(tmp_path)
+    try:
+        e_a = service.learning_entries["grammar:chain:a"]
+        service.add_entries([e_a], start_learning=True)
+        _complete_lesson_review(learning, "grammar:chain:a", NOW)
+        admission, session = _change_session(repo, store, learning, service, "grammar:chain:a", "word:chain:d")
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation and confirmation.record_count == 1
+
+        db = store._db
+        if failure == "removal":
+            db.execute("""CREATE TEMP TRIGGER refuse_change BEFORE DELETE ON learning_content
+                          BEGIN SELECT RAISE(ABORT, 'injected removal failure'); END""")
+        elif failure == "insertion":
+            db.execute("""CREATE TEMP TRIGGER refuse_change BEFORE INSERT ON learning_content
+                          BEGIN SELECT RAISE(ABORT, 'injected insertion failure'); END""")
+        elif failure == "setting":
+            db.execute("""CREATE TEMP TRIGGER refuse_change BEFORE UPDATE ON app_setting
+                          WHEN NEW.key = 'study_path_v1' AND NEW.value_json LIKE '%word:chain:d%'
+                          BEGIN SELECT RAISE(ABORT, 'injected reservation failure'); END""")
+        else:
+            assert db.execute("PRAGMA foreign_keys").fetchone()[0]
+            db.execute("CREATE TABLE absent_parent (id INTEGER PRIMARY KEY)")
+            db.execute("""CREATE TABLE commit_check (ref INTEGER REFERENCES absent_parent(id)
+                          DEFERRABLE INITIALLY DEFERRED)""")
+            db.execute("""CREATE TRIGGER refuse_change AFTER INSERT ON learning_content
+                          BEGIN INSERT INTO commit_check VALUES (1); END""")
+        before = tuple(db.iterdump())
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.outcome == "failed"
+        assert not result.added and not result.removed
+        assert not db.in_transaction
+        assert tuple(db.iterdump()) == before
+    finally:
+        store.close()
+        repo.close()
+
+
+@pytest.mark.usefixtures("demo_if_unbundled")
+@pytest.mark.parametrize("added, cascade, personal", [
+    ("grammar:chain:b", False, False),
+    ("grammar:chain:c", False, False),
+    ("grammar:chain:c", True, True),
+])
+def test_mixed_path_refuses_removing_needed_prerequisite(tmp_path, added, cascade, personal):
+    repo, store, learning, service = _build_chain_service(tmp_path)
+    try:
+        e_a = service.learning_entries["grammar:chain:a"]
+        e_b = service.learning_entries["grammar:chain:b"]
+        service.add_entries([e_b if cascade else e_a], start_learning=True)
+        _complete_lesson_review(learning, "grammar:chain:a", NOW)
+        route_id = service.create_personal_route("含有前置的路线", [added]) if personal else None
+        admission, session = _change_session(repo, store, learning, service, "grammar:chain:a", added,
+                                             route_id=route_id)
+        delta = admission.set_cascade_dependents(session, cascade)
+        assert not delta.plan.can_submit
+        assert "请保留该学习项" in delta.plan.summary
+        assert admission.removal_confirm_message(session, destination="apply") is None
+        before = tuple(store._db.iterdump())
+        result = admission.submit(session, expanded=())
+        assert result.outcome == "rejected"
+        assert tuple(store._db.iterdump()) == before
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_mixed_path_confirmation_does_not_expand_on_a_changed_cascade(tmp_path):
+    repo, store, learning, service = _build_chain_service(tmp_path)
+    try:
+        e_a = service.learning_entries["grammar:chain:a"]
+        e_b = service.learning_entries["grammar:chain:b"]
+        service.add_entries([e_a], start_learning=True)
+        _complete_lesson_review(learning, "grammar:chain:a", NOW)
+        admission, session = _change_session(repo, store, learning, service, "grammar:chain:a", "word:chain:d")
+        admission.set_cascade_dependents(session, True)
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation is not None
+        service.add_entries([e_b])
+        before = tuple(store._db.iterdump())
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.outcome == "rejected"
+        assert "重新确认" in result.message
+        assert tuple(store._db.iterdump()) == before
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert "依赖它们的下游" in confirmation.message
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.ok and result.added and result.removed
+        assert learning.get_item("word:chain:d") is not None
+        assert learning.get_item("grammar:chain:a") is None
+        assert learning.get_item("grammar:chain:b") is None
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_mixed_path_persists_personal_route_and_reports_refresh_failure(tmp_path, monkeypatch):
+    repo, store, learning, service = _build_chain_service(tmp_path)
+    try:
+        e_a = service.learning_entries["grammar:chain:a"]
+        e_d = service.learning_entries["word:chain:d"]
+        route_id = service.create_personal_route("两课自选", ["grammar:chain:a", "word:chain:d"])
+        service.add_entries([e_a], route_id=route_id)
+        _complete_lesson_review(learning, "grammar:chain:a", NOW)
+        admission, session = _change_session(repo, store, learning, service, "grammar:chain:a", "word:chain:d",
+                                             route_id=route_id)
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation and confirmation.record_count == 1
+        monkeypatch.setattr(admission, "_restart", Mock(side_effect=OSError("injected refresh failure")))
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.ok and result.added and result.removed
+        assert "已保存" in result.message
+        state = service._states_for(route_id)
+        assert state[e_a] == "new" and state[e_d] == "added"
+        assert learning.get_item("grammar:chain:a") is None
+        assert learning.get_item("word:chain:d") is not None
+        assert not session.has_pending_removals
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_cancelling_removal_confirmation_leaves_pure_enrollment_available(tmp_path):
+    repo, store, learning, service = _build_chain_service(tmp_path)
+    try:
+        a = "grammar:chain:a"
+        e_a = service.learning_entries[a]
+        service.add_entries([e_a])
+        _complete_lesson_review(learning, a, NOW)
+        admission, session = _change_session(repo, store, learning, service, a, "word:chain:d")
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation is not None
+        admission.toggle(session, ("entry", e_a))
+        before = tuple(store._db.iterdump())
+        assert admission.submit(session, expanded=(), confirmation=confirmation).outcome == "rejected"
+        assert tuple(store._db.iterdump()) == before
+        result = admission.submit(session, expanded=())
+        assert result.ok and result.added and not result.removed
+        assert learning.get_item(a) is not None
+        assert learning.get_item("word:chain:d") is not None
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_changed_review_count_and_missing_confirmation_leave_old_progress_intact(tmp_path):
+    repo, store, learning, paths = _build_chain_service(tmp_path)
+    try:
+        old, new = "grammar:chain:a", "word:chain:d"
+        paths.add_entries([paths.learning_entries[old]])
+        admission, session = _change_session(repo, store, learning, paths, old, new)
+        before = tuple(store._db.iterdump())
+        assert admission.submit(session, expanded=()).outcome == "rejected"
+        assert tuple(store._db.iterdump()) == before
+
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation and confirmation.record_count == 0
+        _complete_lesson_review(learning, old, NOW)
+        reviewed = tuple(store._db.iterdump())
+        rejected = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert rejected.outcome == "rejected" and "重新确认" in rejected.message
+        assert tuple(store._db.iterdump()) == reviewed
+
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation and confirmation.record_count == 1
+        assert "1 条作答与复习记录" in confirmation.message
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.ok and result.removed and result.added
+        assert learning.get_item(old) is None and learning.get_item(new) is not None
+        _assert_backup_roundtrip(store, tmp_path, "reconfirmed")
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_pause_repaints_committed_state_when_the_round_refresh_fails(tmp_path, monkeypatch):
+    from kanamemory.arrangement.assembly import StoreArrangement
+
+    repo, store, learning, paths = _build_chain_service(tmp_path)
+    try:
+        content_id = "grammar:chain:a"
+        entry = paths.learning_entries[content_id]
+        paths.add_entries([entry])
+        _complete_lesson_review(learning, content_id, NOW)
+        before = learning.get_unit(content_id, "understanding")
+        arrangement = StoreArrangement.for_store(store, routes=lambda: paths)
+        admission = StoreAdmission.for_store(store, learning, paths=lambda: paths, repository=lambda: repo,
+                                             inputs=lambda _: AddInputs(("grammar_choice",), (), False, False),
+                                             arrangement=lambda: arrangement).service
+        session, _ = admission.open()
+        monkeypatch.setattr(arrangement.review_filter, "_restart", Mock(side_effect=OSError("round refresh failed")))
+        result = admission.toggle_review(session, ("entry", entry))
+        assert not result.rejection and result.notice == add_display.REVIEW_REFRESH_FAILED
+        assert content_id in arrangement.review_filter.paused_members()
+        assert session.review.node_status(("entry", entry)).paused_count == 1
+        assert not session.has_pending_removals and learning.get_unit(content_id, "understanding") == before
+
+        monkeypatch.setattr(arrangement.preferences, "set_review_filter", Mock(side_effect=OSError("write failed")))
+        failure = admission.toggle_review(session, ("entry", entry))
+        assert failure.rejection == add_display.REVIEW_SAVE_FAILED and not failure.notice
+        assert session.review.node_status(("entry", entry)).paused_count == 1
+    finally:
+        store.close()
+        repo.close()
+
+
+def test_mixed_replacement_invalidates_same_connection_read_only_candidates(tmp_path):
+    repo, store, learning, _ = _build_chain_service(tmp_path)
+    try:
+        a, b = (_make_lesson(f"grammar:readonly:{key}", key) for key in ("A", "B"))
+        for item in a, b:
+            item["abilities"] = []
+        service = StudyPathService(repo, store, learning, catalogue=[a, b])
+        service.add_entries([service.learning_entries[a["id"]]])
+        assert set(store.queries.read_only_lessons()) == {a["id"]}
+        admission, session = _change_session(repo, store, learning, service, a["id"], b["id"])
+        confirmation = admission.removal_confirmation(session, destination="apply")
+        assert confirmation and confirmation.record_count == 0
+        result = admission.submit(session, expanded=(), confirmation=confirmation)
+        assert result.ok and result.added and result.removed
+        assert set(store.queries.read_only_lessons()) == {b["id"]}
     finally:
         store.close()
         repo.close()
@@ -582,5 +827,69 @@ def test_web_path_removal_cascade_and_leave_guard(tmp_path):
         shell.dispatch_action("shell.dialog", {"id": shell.dialog["id"], "choice": "confirm"})
         assert shell.page == "home" and shell.dialog is None
         assert shell.actor.call(lambda rt: rt.study_path_service()._entry_states()[first_eid]) == "new"
+    finally:
+        actor.close()
+
+
+def test_web_mixed_pause_undo_hidden_removal_and_confirm(tmp_path):
+    from kanamemory.web.actor import StoreActor
+    from kanamemory.web.handlers import register_all_handlers
+    from kanamemory.web.shell import WebShellController
+
+    actor = StoreActor(data_dir=tmp_path / "web_mixed")
+    shell = WebShellController(actor)
+    register_all_handlers(shell)
+    try:
+        def prepare(rt):
+            item = _make_lesson("local:web:one", "Web 词汇", family="word")
+            paths = StudyPathService(rt.repo, rt.store, rt.learning_store, catalogue=[item])
+            rt._study_path_service = paths
+            first = paths.overview()["next_section"]
+            paths.add_sections([first["id"]], start_learning=True)
+            old = next(entry for entry in first["entries"] if entry["kind"] == "kana")
+            word = paths.learning_entries[item["id"]]
+            q = Question(old["content_id"], "kana_choice", old["script"], old["title"], "a", ["a", "i", "u", "e"])
+            sid = rt.store.start_session([q], now=NOW)
+            rt.store.record_review(old["content_id"], "kana_choice", old["script"], 3,
+                                   session_id=sid, question_index=0, outcome="correct", now=NOW)
+            return old["id"], word
+
+        old, word = actor.call(prepare)
+        opened = shell.dispatch_action("path.open", {})
+        assert opened["ok"], opened.get("error")
+        shell.dispatch_action("path.toggle_review", {"key": ["entry", old]})
+        assert actor.call(lambda rt: old in rt.study_arrangement().review_filter.paused_members())
+        assert actor.call(lambda rt: rt.study_path_service().removal_record_count([old])) == 1
+
+        shell.dispatch_action("path.toggle_add", {"key": ["entry", old]})
+        switched = shell.dispatch_action("path.set_line_filter", {"line_filter": "word"})
+        assert switched["ok"], switched.get("error")
+        added_choice = shell.dispatch_action("path.toggle_add", {"key": ["entry", word]})
+        assert added_choice["ok"], added_choice.get("error")
+        pending = shell.payload["pending_changes"]
+        item_state = actor.call(lambda rt: (rt.study_path_service().entries[word].get("family"),
+                                            rt.study_path_service()._entry_states()[word]))
+        assert (pending["added"], pending["removed_outside_filter"], item_state) == (1, 1, ("word", "new"))
+        assert "当前筛选之外还有待移出 1 项" in pending["outside_filter_text"]
+        shell.dispatch_action("path.toggle_removal_details", {})
+        assert shell.payload["removal_details"]["record_count"] == 1
+        shell.dispatch_action("path.undo_removals", {})
+        assert shell.payload["pending_changes"]["added"] == 1
+        assert not shell.payload["pending_changes"]["removed"]
+        assert actor.call(lambda rt: old in rt.study_arrangement().review_filter.paused_members())
+
+        shell.dispatch_action("path.set_line_filter", {"line_filter": "all"})
+        shell.dispatch_action("path.toggle_add", {"key": ["entry", old]})
+        shell.dispatch_action("path.submit", {})
+        assert shell.dialog["confirm_label"] == "确认加入和移出"
+        assert "1 条作答与复习记录" in shell.dialog["message"]
+        shell.dispatch_action("shell.dialog", {"id": shell.dialog["id"], "choice": "cancel"})
+        assert actor.call(lambda rt: rt.study_path_service().removal_record_count([old])) == 1
+        shell.dispatch_action("path.submit", {})
+        confirmed = shell.dispatch_action("shell.dialog", {"id": shell.dialog["id"], "choice": "confirm"})
+        assert confirmed["ok"], confirmed.get("error")
+        assert shell.page != "study_path"
+        states = actor.call(lambda rt: rt.study_path_service()._entry_states())
+        assert states[old] == "new" and states[word] != "new", shell.payload.get("rejection")
     finally:
         actor.close()

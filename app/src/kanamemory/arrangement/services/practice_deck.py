@@ -45,6 +45,7 @@ class PracticeDeck:
         self._current: tuple[DeckCard, int] | None = None
         self._answered = True
         self.served = 0          # cards served (a card asked again after an unscored answer counts once)
+        self.skipped_audio = 0
         self.correct = 0         # scored answers that were right
         self.left_out = 0        # items left out because their state had become formal work
 
@@ -76,6 +77,13 @@ class PracticeDeck:
             self._current, self._answered = (card, retries), False
             return card
         return None
+
+    def skip_unheard(self, card: DeckCard) -> None:
+        """Leave an unavailable audio stimulus without recording a practice attempt."""
+        if self._open_card() is not card or not card.requires_listening:
+            raise ValueError("Not the current listening question")
+        self._answered = True
+        self.skipped_audio += 1
 
     def answer(self, answer: str, now: datetime, *, revealed: bool = False) -> DeckOutcome:
         """Judge a typed or chosen answer (``revealed``: the learner asked for the answer; a miss, assisted)."""

@@ -14,11 +14,13 @@ from dataclasses import dataclass, replace
 
 from ..grammar_taxonomy import build_grammar_taxonomy_tree, grammar_taxonomy_nodes
 from ..study_lines import (
+    ABILITY_SHORT,
     GRAMMAR,
     PROGRESS_LINE_TITLES,
     SUGGEST_MARK,
     WORD,
     LineProgress,
+    Recommendation,
     RouteLines,
     counts_text,
     iter_node_entries,
@@ -33,13 +35,14 @@ from ..study_path_selection import NodeKey, NodeReviewStatus, NodeSelectionStatu
 # Fixed wording of the page.
 PAGE_TITLE = "学习路线"
 NODE_DETAIL = "详情"
-ADD_COLUMN_LABEL = "加入"
+ADD_COLUMN_LABEL = "选课"
 REVIEW_COLUMN_LABEL = "复习"
-REVIEW_COLUMN_HINT = "右侧勾选参与复习，取消即暂不复习（立即生效）"
+REVIEW_COLUMN_HINT = "选课要保存。取消复习勾选会立即暂停，保留进度。"
 REVIEW_SAVE_FAILED = "未能保存复习设置，请重试。"
+REVIEW_REFRESH_FAILED = "复习设置已保存。练习安排未能刷新，请重新打开学习页。"
 SUBMIT = "加入并继续"
-SUBMIT_REMOVE = "确认移出（{count} 项）"
-SUBMIT_BOTH = "保存变更并继续"
+SUBMIT_REMOVE = "查看并确认移出（{count} 项）"
+SUBMIT_BOTH = "查看并确认加入和移出"
 CLEAR = "清空选择"
 SHORTCUT = "按顺序选多节"
 ADD_PREVIEWED = "加入勾选"
@@ -51,10 +54,12 @@ CREATE_ROUTE = "创建路线"
 CANCEL = "取消"
 COUNT_INVALID = "请输入大于 0 的小节数量。"
 SELECTION_SAVE_FAILED = "未能保存本次选择，请重试。"
+SELECTION_REFRESH_FAILED = "学习计划已保存。练习页面未能刷新，请重新打开后继续。"
 REMOVAL_SAVE_FAILED = "未能移出所选学习项，请重试。"
 REMOVAL_CASCADE_LABEL = "同时移出依赖它们的下游已加入项（{count} 项）"
-REMOVAL_HINT = "移出将彻底清除所选项的学习进度与复习记录，返回主界面或点上方按钮确认后生效。"
+REMOVAL_HINT = "取消选课勾选会标记为待移出。确认移出后才会清除进度、作答与复习记录。"
 REMOVAL_CONFIRM_TITLE = "确认移出学习项？"
+REMOVAL_UNDO = "撤销待移出"
 ROUTE_SAVE_FAILED = "未能保存路线，请重试。"
 ROUTE_EMPTY = "请先选择要放进路线的学习项。"
 UNTITLED = "学习内容"
@@ -157,18 +162,19 @@ class NodeModel:
         line_filter: str | None = None,
     ) -> NodeModel:
         title = value.get("title") or value.get("label") or UNTITLED
+        progress_node = _regular_sections(value) if status.separate_count else value
         detail, study_text = None, False
         if key[0] == "entry":
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
             study_text = value.get("kind") in {"kana", "reference"} or value.get("family") == "word"
             completed_count = 1 if value.get("state") == "completed" else 0
         elif line_filter is not None:
-            progress = line_progress_for(value, line_filter)
+            progress = line_progress_for(progress_node, line_filter)
             completed_count = progress.completed if progress is not None else 0
         else:
-            completed_count = sum(1 for item in iter_node_entries(value) if item.get("state") == "completed")
+            completed_count = sum(1 for item in iter_node_entries(progress_node) if item.get("state") == "completed")
         base = node_description(key, value, status.counts())
-        breakdown = node_line_breakdown(key, value, line_filter=line_filter)
+        breakdown = node_line_breakdown(key, progress_node, line_filter=line_filter)
         description = _compose_node_description(key, base, status.removed_count, review_status, breakdown)
         # Not copied here: feedback() deep-copies it at every draw, so each fragment is still its own copy (as
         # before the move). The values stay the selection's overview copy's, unchanged after its refresh().
@@ -209,11 +215,39 @@ class NodeModel:
             parts.append("暂不复习")
         return "·".join(parts)
 
-    def compact_caption(self, expanded: bool = False) -> str:
+    def readable_status(self) -> str:
+        if self.key[0] == "entry":
+            return self._entry_compact_status().replace("·", "，")
+        parts = [f"共 {self.status.total_count} 项，已加入 {self.status.added_count} 项"]
+        if self.status.separate_count:
+            note = f"另有 {self.status.separate_count} 项选修，展开后单独勾选"
+            if not self.status.total_count:
+                parts.clear()
+                note = f"{self.status.separate_count} 项选修，展开后单独勾选"
+            parts.append(note)
+        if self.completed_count:
+            parts.append(f"初学完成 {self.completed_count} 项")
+        if self.status.selected_count:
+            parts.append(f"待加入 {self.status.selected_count} 项")
+        if self.status.removed_count:
+            parts.append(f"待移出 {self.status.removed_count} 项")
+        if self.review_status is not None and self.review_status.paused_count:
+            parts.append(f"暂不复习 {self.review_status.paused_count} 项")
+        return "，".join(parts)
+
+    def accessibility_label(self, expanded: bool = False) -> str:
+        if self.key[0] == "entry":
+            return f"查看{self.title}，{self.readable_status()}"
+        action = "已展开，点按收起" if expanded else "已收起，点按展开"
+        return f"{self.title}，{action}，{self.readable_status()}"
+
+    def compact_caption(self, expanded: bool = False, *, readable: bool = False) -> str:
         """Single-box compact row caption combining title and live progress/selection status."""
         if self.key[0] == "entry":
             return f"{self.title} · {self._entry_compact_status()}"
         arrow = "▾ " if expanded else "▸ "
+        if readable:
+            return f"{arrow}{self.title}\n{self.readable_status()}"
         added = self.status.added_count
         total = self.status.total_count
         if self.completed_count > 0:
@@ -224,6 +258,10 @@ class NodeModel:
         else:
             progress = f"{added}/{total}"
         parts = [f"{arrow}{self.title}  {progress}"]
+        if self.status.separate_count:
+            if not total:
+                parts = [f"{arrow}{self.title}"]
+            parts.append(f"另选{self.status.separate_count}项" if total else "展开单独勾选")
         if self.status.selected_count:
             parts.append(f"+选{self.status.selected_count}")
         if self.status.removed_count:
@@ -265,6 +303,13 @@ def _compose_node_description(
 ) -> str:
     text = with_review_description(key, _with_entry_removal_mark(key, base, removed_count), review_status)
     return f"{text}\n{line_breakdown}" if line_breakdown else text
+
+
+def _regular_sections(node: Mapping) -> Mapping:
+    """Use the same scope as a mixed parent's enrollment checkbox. Keep its full snapshot."""
+    if "units" in node:
+        return {"units": [_regular_sections(unit) for unit in node["units"]]}
+    return {"sections": [section for section in node["sections"] if not section.get("optional")]}
 
 
 def node_line_breakdown(key: NodeKey, value: Mapping, *, line_filter: str | None = None) -> str:
@@ -310,7 +355,11 @@ def node_description(key: NodeKey, value: Mapping, counts: Mapping[str, int]) ->
 
 
 def group_description(counts: Mapping[str, int]) -> str:
+    if counts.get("separate_count") and not counts["total_count"]:
+        return f"{counts['separate_count']} 项选修，展开后单独勾选"
     result = f"已加入 {counts['added_count']}/{counts['total_count']} 项"
+    if counts.get("separate_count"):
+        result += f" · 另有 {counts['separate_count']} 项选修，展开后单独勾选"
     if counts["new_count"]:
         result += f" · 可选 {counts['new_count']} 项"
     if counts["selected_count"]:
@@ -320,14 +369,23 @@ def group_description(counts: Mapping[str, int]) -> str:
     return result
 
 
-def tree_nodes(overview: Mapping) -> Iterator[tuple[NodeKey, Mapping, int]]:
-    """(key, node, depth) of every stage, unit, section and entry, in tree order."""
+def tree_nodes(overview: Mapping, *, expanded=None) -> Iterator[tuple[NodeKey, Mapping, int]]:
+    """Rows in tree order; with expanded keys, skip the children of closed branches."""
     for stage in overview["stages"]:
-        yield ("stage", stage["id"]), stage, 0
+        stage_key = ("stage", stage["id"])
+        yield stage_key, stage, 0
+        if expanded is not None and stage_key not in expanded:
+            continue
         for unit in stage["units"]:
-            yield ("unit", unit["id"]), unit, 1
+            unit_key = ("unit", unit["id"])
+            yield unit_key, unit, 1
+            if expanded is not None and unit_key not in expanded:
+                continue
             for section in unit["sections"]:
-                yield ("section", section["id"]), section, 2
+                section_key = ("section", section["id"])
+                yield section_key, section, 2
+                if expanded is not None and section_key not in expanded:
+                    continue
                 for entry in section["entries"]:
                     yield ("entry", entry["id"]), entry, 3
 
@@ -338,24 +396,27 @@ def visible_rows(
     review=None,
     *,
     line_filter: str | None = None,
-) -> tuple[NodeModel, ...]:
+    window=None,
+) -> tuple:
     """The rows whose ancestors are all expanded, in tree order (``selection``: a StudyPathSelection)."""
-    rows, parents = [], []
+    rows = []
     if line_filter == GRAMMAR:
         taxonomy = getattr(selection, "grammar_taxonomy", None)
         if taxonomy is None:
             taxonomy = build_grammar_taxonomy_tree(selection.overview)
-        source = grammar_taxonomy_nodes(taxonomy)
+        source = grammar_taxonomy_nodes(taxonomy, expanded=expanded)
     else:
-        source = tree_nodes(selection.overview)
-    for key, value, depth in source:
-        parents = parents[:depth]
-        visible = all(parent in expanded for parent in parents)
-        parents.append(key)
-        if not visible:
+        source = tree_nodes(selection.overview, expanded=expanded)
+    source = (row for row in source if line_filter is None or selection.has_line(row[0], line_filter))
+    if window is not None:
+        limits, page_size = window
+        source = window_items(list(source), expanded=expanded, limits=limits, page_size=page_size,
+                              outline=lambda row: (row[0], row[2]))
+    for row in source:
+        if len(row) == 4:  # The more-control marker emitted by window_items.
+            rows.append(row)
             continue
-        if line_filter is not None and not selection.has_line(key, line_filter):
-            continue
+        key, value, depth = row
         review_status = None if review is None else review.node_status(key, line_filter=line_filter)
         rows.append(
             NodeModel.of(
@@ -368,6 +429,58 @@ def visible_rows(
             )
         )
     return tuple(rows)
+
+
+def window_items(rows, *, expanded, limits, page_size, outline):
+    """Limit the direct children of large parents, retaining pre-expanded deep links."""
+    if not rows or page_size <= 0:
+        return list(rows)
+    outlines = [outline(row) for row in rows]
+    stack = []
+    parent_of = []
+    direct_children = {}
+    for index, (key, depth) in enumerate(outlines):
+        del stack[depth:]
+        parent = stack[-1] if stack else None
+        parent_of.append(parent)
+        if parent is not None:
+            direct_children.setdefault(parent, []).append(index)
+        stack.append(key)
+
+    active_limits = {}
+    for parent, indices in direct_children.items():
+        if len(indices) <= page_size:
+            continue
+        limit = limits.get(parent, page_size)
+        for position, index in enumerate(indices, start=1):
+            if outlines[index][0] in expanded:
+                limit = max(limit, position)
+        if limit < len(indices):
+            limits[parent] = limit
+            active_limits[parent] = limit
+    if not active_limits:
+        return list(rows)
+
+    items, seen_count, emitted_more = [], {}, set()
+    skip_depth = None
+    for index, row in enumerate(rows):
+        _, depth = outlines[index]
+        if skip_depth is not None and depth > skip_depth:
+            continue
+        skip_depth = None
+        parent = parent_of[index]
+        if parent in active_limits:
+            count = seen_count.get(parent, 0) + 1
+            seen_count[parent] = count
+            limit = active_limits[parent]
+            if count > limit:
+                if parent not in emitted_more:
+                    emitted_more.add(parent)
+                    items.append((parent, limit, len(direct_children[parent]), depth))
+                skip_depth = depth
+                continue
+        items.append(row)
+    return items
 
 
 def selection_feedback(plan: Mapping) -> dict:
@@ -385,7 +498,7 @@ class LineRow:
     """One line's next section on the add page (the first part of the two-line design).
 
     ``text``: 下一节词汇：<title>, with · 建议先加 when it is the suggestion;
-    ``readiness``: 现在能出：理解 6／应用 5, "" without a readiness table;
+    ``readiness``: estimated count after learning the planned background, "" without a table;
     ``missing``: 还缺：<lesson>（<section>）、…, "" while the section is ready;
     ``missing_ids``: the entries 一并加入 ticks.
     """
@@ -397,6 +510,7 @@ class LineRow:
     readiness: str = ""
     missing: str = ""
     missing_ids: tuple[str, ...] = ()
+    word_choices: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -408,8 +522,8 @@ class LinesModel:
     reason: str = ""
 
     @classmethod
-    def of(cls, lines: RouteLines) -> LinesModel:
-        suggestion = lines.suggestion
+    def of(cls, lines: RouteLines, *, show_suggestion: bool = True) -> LinesModel:
+        suggestion = lines.suggestion if show_suggestion else None
         rows = []
         marked = False
         for item in lines.lines:
@@ -418,8 +532,25 @@ class LinesModel:
             marked = marked or suggested
             readiness = missing = ""
             missing_ids: tuple[str, ...] = ()
+            choices = []
             if item.verdict is not None:
                 readiness = counts_text(item.verdict.counts) if item.verdict.counts else ""
+                if item.line == GRAMMAR:
+                    counts = dict(item.verdict.counts)
+                    if not counts or (item.verdict.unavailable and not any(counts.values())):
+                        readiness = "当前题型下暂无可估算的基础题，可先看讲解。"
+                    elif item.verdict.unavailable:
+                        if counts.get("application") == 0 and counts.get("understanding"):
+                            readiness += "。可先练理解，应用题暂不可用。"
+                        elif counts.get("understanding") == 0 and counts.get("application"):
+                            readiness += "。可先练应用，理解题暂不可用。"
+                        else:
+                            missing_types = "、".join(f"{n} 门缺{ABILITY_SHORT[key]}题"
+                                                     for key, n in item.verdict.unavailable)
+                            readiness += f"。当前题型下，{missing_types}。"
+                for word in item.verdict.optional_words:
+                    more = "、".join(f"{ABILITY_SHORT.get(key, key)} +{n}" for key, n in word.gains)
+                    choices.append((word.entry_id, f"选补 {word.title}（学后预计{more}）"))
                 if not item.verdict.ready and item.verdict.missing:
                     named = [MISSING_ITEM.format(title=m.title, section=m.section_title)
                              for m in item.verdict.missing[:MISSING_VISIBLE]]
@@ -428,7 +559,7 @@ class LinesModel:
                     missing_ids = tuple(m.entry_id for m in item.verdict.missing)
             rows.append(LineRow(item.line, item.section_id,
                                 LINE_NEXT.format(line=item.line_title, title=item.title) + (SUGGESTED if suggested else ""),
-                                suggested, readiness, missing, missing_ids))
+                                suggested, readiness, missing, missing_ids, tuple(choices)))
         other = ""
         if suggestion is not None and suggestion.line is not None and not marked:
             other = SUGGEST_OTHER.format(title=suggestion.title)
@@ -446,6 +577,7 @@ class RemovalModel:
     open: bool = False
     titles: tuple[str, ...] = ()
     dependent_titles: tuple[str, ...] = ()
+    record_count: int | None = None
 
     @property
     def active(self) -> bool:
@@ -458,6 +590,35 @@ class RemovalModel:
     @property
     def cascade_label(self) -> str:
         return REMOVAL_CASCADE_LABEL.format(count=self.dependent_count)
+
+    @property
+    def record_summary(self) -> str:
+        return "" if self.record_count is None else f"将清除 {self.record_count} 条作答与复习记录。"
+
+
+@dataclass(frozen=True)
+class PendingChanges:
+    added: int
+    removed: int
+    added_outside_filter: int
+    removed_outside_filter: int
+
+    @property
+    def outside_filter_text(self) -> str:
+        if not (self.added_outside_filter or self.removed_outside_filter):
+            return ""
+        parts = []
+        if self.added_outside_filter:
+            parts.append(f"待加入 {self.added_outside_filter} 项")
+        if self.removed_outside_filter:
+            parts.append(f"待移出 {self.removed_outside_filter} 项")
+        return "当前筛选之外还有" + "、".join(parts) + "，也会列入本次确认。"
+
+
+def removal_confirm_label(destination: str, *, adds: bool = False) -> str:
+    if destination == "apply":
+        return "确认加入和移出" if adds else "确认移出并清除记录"
+    return "移出并返回上一页" if destination == "back" else "移出并返回主界面"
 
 
 def removal_summary(removal: RemovalModel) -> str:
@@ -474,7 +635,9 @@ def removal_confirm_message(
     removal: RemovalModel,
     *,
     selected_count: int = 0,
+    prerequisite_count: int = 0,
     destination: str = "home",
+    outside_filter_text: str = "",
 ) -> str:
     if removal.cascade_dependents and removal.dependent_count:
         lead = (
@@ -492,20 +655,31 @@ def removal_confirm_message(
             f"将把 {removal.direct_count} 个已加入的学习项移出学习计划，并彻底清除这些项的学习进度与复习记录"
             "（移出后可按新路径重新加入学习）。"
         )
+    titles = (*removal.titles, *(removal.dependent_titles if removal.cascade_dependents else ()))
+    names = "、".join(f"「{title}」" for title in titles[:3])
+    examples = ""
+    if names:
+        others = f"以及另外 {removal.total_count - 3} 项" if removal.total_count > 3 else ""
+        examples = f"\n将清除{names}{others}的学习进度。"
+    pause = "\n如果只想暂停复习，可取消本次移出，使用「暂不复习」保留进度。"
     extra = ""
     if destination == "apply":
         if selected_count:
             extra = f"\n同时会加入本次新勾选的 {selected_count} 项学习内容。"
-        tail = "点击“确认”将执行以上变更；点击“取消”留在学习路线页继续调整。"
+            if prerequisite_count:
+                extra += f"另需加入 {prerequisite_count} 项前置内容。"
+        tail = "取消可留在学习路线页继续调整。"
     elif destination == "back":
         if selected_count:
             extra = f"\n（本次返回仅执行移出；已勾选的 {selected_count} 项新内容尚未加入。）"
-        tail = "点击“确认”将执行移出并返回上一页；点击“取消”留在学习路线页继续调整。"
+        tail = "确认后返回上一页。取消可留在学习路线页继续调整。"
     else:
         if selected_count:
             extra = f"\n（本次返回仅执行移出；已勾选的 {selected_count} 项新内容尚未加入。）"
-        tail = "点击“确认”将执行移出并返回主界面；点击“取消”留在学习路线页继续调整。"
-    return f"{lead}{extra}\n\n{tail}"
+        tail = "确认后返回主界面。取消可留在学习路线页继续调整。"
+    records = "\n" + removal.record_summary if removal.record_summary else ""
+    hidden = "\n" + outside_filter_text if outside_filter_text else ""
+    return f"{lead}{examples}{records}{extra}{hidden}{pause}\n\n{tail}"
 
 
 @dataclass(frozen=True)
@@ -536,10 +710,14 @@ class PlanModel:
                 removal: RemovalModel | None = None) -> PlanModel:
         feedback = selection_feedback(plan)
         has_add = bool(plan["total_count"])
+        summary = plan["summary"]
+        if has_add and plan["prerequisite_count"]:
+            summary = (f"待加入 {plan['total_count']} 项（勾选 {plan['selected_count']} 项、"
+                       f"必要前置 {plan['prerequisite_count']} 项） · 涉及 {plan['section_count']} 小节")
         has_remove = bool(removal is not None and removal.active)
         if has_remove:
             rem_text = removal_summary(removal)
-            summary = f"{plan['summary']}\n{rem_text}" if has_add else rem_text
+            summary = f"{summary}\n{rem_text}" if has_add else rem_text
             action_caption = SUBMIT_BOTH if has_add else SUBMIT_REMOVE.format(count=removal.total_count)
             feedback = {
                 **feedback,
@@ -549,7 +727,6 @@ class PlanModel:
                 "cascade_dependents": removal.cascade_dependents,
             }
         else:
-            summary = plan["summary"]
             action_caption = SUBMIT
         return cls(summary, has_add or has_remove, can_save_route, feedback,
                    routes_line=routes_line, workload_text=workload_text, workload=workload,
@@ -653,12 +830,15 @@ def _preview_feedback(requested_text: str) -> dict:
 class AddDelta:
     """The answer to a tick, 清空选择 or 加入勾选: only the rows whose state changed, and the new plan.
 
-    ``rejection``: the request was refused (an invalid count) and nothing changed; ``plan`` is then None.
+    ``rejection`` explains why the requested state could not be saved. ``notice`` reports a saved change
+    whose follow-up refresh failed. Either can accompany row states from a fresh read.
     """
 
     nodes: tuple[NodeModel, ...] = ()
     plan: PlanModel | None = None
     rejection: str = ""
+    notice: str = ""
+    refresh_preview: bool = False
 
 
 @dataclass(frozen=True)
@@ -677,3 +857,5 @@ class AddPageModel:
     has_review: bool = False
     route_progress: RouteProgressModel | None = None
     line_filter: str | None = None
+    recommendation: Recommendation | None = None
+    recommendation_notice: str | None = None

@@ -23,6 +23,20 @@ from .study_routes import CORE_LIBRARY_ID, CORE_ROUTE_ID, CORE_ROUTE_TITLE, ROUT
 
 PATH_SETTING = "study_path_v1"
 _UNREAD = object()
+SELECTION_CHANGED = "学习计划已变化，请检查本次选择并重新确认。"
+
+
+def selection_change_key(addition, removal):
+    """Ordered selections, prerequisite closure and removal policy shown before saving."""
+    addition, removal = addition or {}, removal or {}
+    return (
+        tuple(addition.get("selected_entry_ids", ())),
+        tuple(addition.get("entry_ids", ())),
+        tuple(removal.get("direct_entry_ids", ())),
+        tuple(removal.get("dependent_entry_ids", ())),
+        tuple(removal.get("entry_ids", ())),
+        bool(removal.get("cascade_dependents")),
+    )
 
 
 def _core_key(kana_rows, items, saved):
@@ -215,13 +229,13 @@ class _StudyPathRead:
             return self.service._overview(self.states)
         return self.service._overview(self.route_states(route_id), route_id=route_id)
 
-    def preview_entries(self, entry_ids, route_id=None):
+    def preview_entries(self, entry_ids, route_id=None, *, removing=()):
         self.check_active()
         if route_id is None:
-            return self.service._entry_plan(entry_ids, states=self.states)[0]
+            return self.service._entry_plan(entry_ids, states=self.states, removing=removing)[0]
         rid = self.service._route_key(route_id)
         states = self.states if rid == CORE_ROUTE_ID else {**self.states, **self.route_states(rid)}
-        return self.service._entry_plan(entry_ids, states=states, route_id=route_id)[0]
+        return self.service._entry_plan(entry_ids, states=states, route_id=route_id, removing=removing)[0]
 
     def preview_removal(self, entry_ids, *, cascade_dependents=False, route_id=None):
         self.check_active()
@@ -278,7 +292,7 @@ class StudyPathService:
     states are item-level and shared by all routes (design 10 section 4).
     The kana queue/advancement candidates are the union of enabled routes.
     library_routes (tests/tools): ((route_id, library_id, spec), ...) used
-    instead of the effective catalogue's study_routes().
+    instead of reading the installed or bundled content.
     """
 
     def __init__(self, repo, store, learning_store, catalogue=None, *, library_routes=None, previous=None,
@@ -508,18 +522,36 @@ class StudyPathService:
         damaged or removed since the start drops out of the RouteSet at once
         (status library_unavailable), not only after a restart (review B-05).
         """
+        from .content_availability import library_usable
+        registry = getattr(self, "_route_registry", None)
         if self._library_routes is not None:
             rows, token = self._library_routes, None
         else:
             effective = self._route_catalogue
-            if effective is None or not callable(getattr(effective, "study_routes", None)):
-                return (), None
-            rows, token = tuple(effective.study_routes()), getattr(effective, "token", None)
-        registry = getattr(self, "_route_registry", None)
-        if registry is None:
-            return rows, token
-        from .content_availability import library_usable
+            read_extensions = getattr(effective, "study_routes", None)
+            extensions = tuple(read_extensions()) if callable(read_extensions) else ()
+            core = self._core_route_rows() if library_usable(registry, CORE_LIBRARY_ID) else ()
+            rows, token = (*core, *extensions), getattr(effective, "token", None)
         return tuple(row for row in rows if library_usable(registry, row[1])), token
+
+    @staticmethod
+    def _core_route_rows():
+        """Non-main parallel routes from the actual core package, never from an extension merge."""
+        from . import content_pack, diagnostic_events
+        from .content_library_merge import route_library_id
+
+        try:
+            document = content_pack.load_core_namespace("study_routes", None)
+            if document is None:
+                return ()
+            table = document.get("routes") if isinstance(document, Mapping) else None
+            if not isinstance(table, Mapping):
+                raise ValueError("核心包的学习路线目录无效。")
+            return tuple((rid, CORE_LIBRARY_ID, spec) for rid, spec in table.items()
+                         if rid != CORE_ROUTE_ID and route_library_id(rid) == CORE_LIBRARY_ID)
+        except (OSError, ValueError) as error:
+            diagnostic_events.record_error("content_library", "read", error)
+            return ()
 
     def _refused_route_ids(self):
         """route_ids the merge's prefix rule refused (status refused, not library_unavailable)."""
@@ -1050,6 +1082,133 @@ class StudyPathService:
             raise ValueError("请输入大于零的小节数量。")
         return self._plan_next(count, self.overview(route_id), line)
 
+    def recommend_new(self, overview, *, route_id=None, kinds, paused_members=None):
+        """One optional recommendation for the active core route's next study step."""
+        from .arrangement.settings import GRAMMAR_FIRST_KEY
+
+        read_setting = getattr(self.store, "get_setting", None)
+        if (self._route_key(route_id) != CORE_ROUTE_ID or not callable(read_setting)
+                or read_setting(GRAMMAR_FIRST_KEY, False) is not True
+                or self.active_route_id() != CORE_ROUTE_ID):
+            return None
+        from .arrangement.services.preferences import ArrangementPreferences
+        from .new_course_recommendation import MAX_OPTIONAL_PROBES, MAX_OPTIONAL_WORDS, MIN_READY, near_frontier
+        from .study_lines import BackgroundAnswers, OptionalWord, Recommendation
+        preferences = ArrangementPreferences(self.store)
+        review = preferences.review_filter()
+        if preferences.focus().scope is not None or review.only:
+            return None
+        if paused_members is None and review.excluded:
+            return None  # A caller without the scope catalogue cannot resolve these exclusions.
+        paused = set(paused_members() if paused_members is not None else review.excluded_members)
+        candidates = [entry for entry in near_frontier(overview) if entry["content_id"] not in paused]
+        if not candidates:
+            return None
+
+        from .answer_input import course_non_typing, system_japanese_enabled
+        from .course_planning import known_ids
+        from .learning_dependencies import independent_ready_ids, prerequisite_status
+        from .learning_practice_policy import practice_candidates
+        from .learning_questions import KIND_ABILITIES, practice_templates, template_requires, variant_template
+        from .material_review import reviewed_item
+        enabled = tuple(kinds())
+        selected_kinds = tuple(kind for kind in enabled if KIND_ABILITIES.get(kind) == "understanding")
+        if not selected_kinds:
+            return None
+        system_input = system_japanese_enabled(self.store)
+        non_typing_only = course_non_typing(self.store)
+        known = known_ids(self.learning.queries)
+        ready = independent_ready_ids(self.learning)
+        for entry in candidates:
+            content = self.items.get(entry["content_id"])
+            if content is None or content["id"] in self.unavailable_ids:
+                continue
+            status = prerequisite_status(self.learning, content, ready_ids=ready, catalogue_view=self._route_catalogue)
+            if not status["ready"]:
+                continue
+            item = reviewed_item(content)
+            optional = {}
+            templates = None
+
+            def strict(descriptor, _raw):
+                return not (descriptor.get("fallback") or descriptor.get("relaxed")
+                            or descriptor.get("early_rules") or descriptor.get("stem_gloss"))
+
+            def admit(descriptor, _raw):
+                nonlocal templates
+                if descriptor.get("relaxed") == 1:
+                    if templates is None:
+                        templates = practice_templates(item)
+                    kind = descriptor["kind"]
+                    raw = variant_template(item, kind, descriptor["variant"], templates)
+                    missing = (template_requires(item, kind, raw) or frozenset()) - known
+                    if len(missing) == 1:
+                        word_id = next(iter(missing))
+                        if word_id.startswith("word:") and word_id not in paused:
+                            optional.setdefault(word_id, set()).add((KIND_ABILITIES[kind], descriptor["fingerprint"]))
+                return strict(descriptor, _raw)
+
+            def eligible(background, rule, allowed):
+                return tuple(practice_candidates(
+                    item, allowed, known_background_ids=background, system_japanese=system_input, admit=rule,
+                    non_typing_only=non_typing_only))
+
+            def stimuli(rows):
+                return {(KIND_ABILITIES[row["kind"]], row["fingerprint"]) for row in rows}
+
+            meaning_rows = eligible(known, admit, selected_kinds)
+            available = stimuli(meaning_rows)
+            if len(available) < MIN_READY:
+                continue
+            try:
+                plan = self.preview_entries((entry["id"],))
+            except (KeyError, ValueError):
+                continue
+            if tuple(plan["entry_ids"]) != (entry["id"],):
+                continue
+            application = non_typing = None
+            application_kinds = ()
+            rows = ()
+            direct = available
+            if "application" in item.get("abilities", ()):
+                application_kinds = tuple(kind for kind in enabled if KIND_ABILITIES.get(kind) == "application")
+                rows = eligible(known, admit, application_kinds)
+                applications = stimuli(rows)
+                application = len(applications)
+                non_typing = len({row["fingerprint"] for row in rows
+                                  if row["input_mode"] in {"choice", "reorder", "multi_cloze"}})
+                direct = available | applications
+            # Re-run both abilities with just this word added. A word that only
+            # opens application tasks is still useful, even with typing off.
+            enrolled = set(self.learning.queries.course_ids()) if optional else frozenset()
+            extras = []
+            ranked = sorted(optional, key=lambda word_id: (-len(optional[word_id] - direct), word_id))
+            for word_id in ranked[:MAX_OPTIONAL_PROBES]:
+                word_entry = self.entries.get(self.learning_entries.get(word_id))
+                if not word_entry or word_id in enrolled or word_id in self.unavailable_ids:
+                    continue
+                gains = stimuli(eligible(known | {word_id}, strict, selected_kinds + application_kinds)) - direct
+                if gains:
+                    meaning = sum(ability == "understanding" for ability, _ in gains)
+                    extras.append(OptionalWord(word_entry["id"], word_entry["title"], meaning, len(gains) - meaning))
+            extras.sort(key=lambda word: (-(word.more_questions + word.more_applications), word.entry_id))
+            prerequisites = tuple(self.items.get(row["id"], {}).get("title", row["title"])
+                                  for row in status["dependencies"])
+            # Only the usable, unguided tasks of this recommendation contribute.
+            # Keep this evidence separate from the introduction-based admission gate.
+            words = set()
+            if templates is None:
+                templates = practice_templates(item)
+            for row in (*meaning_rows, *rows):
+                raw = variant_template(item, row["kind"], row["variant"], templates)
+                words.update(cid for cid in template_requires(item, row["kind"], raw) or ()
+                             if cid.startswith("word:"))
+            answers = self.learning.queries.word_background_answers(words - self.unavailable_ids) if words else {}
+            return Recommendation(entry["id"], entry["title"], len(available), prerequisites,
+                                  tuple(extras[:MAX_OPTIONAL_WORDS]), application, non_typing,
+                                  BackgroundAnswers.for_words(words, answers))
+        return None
+
     @staticmethod
     def _plan_next(count, overview, line=None):
         """The next ``count`` sections in route order; ``line`` (study_lines.WORD / GRAMMAR): of that line only."""
@@ -1057,13 +1216,23 @@ class StudyPathService:
             raise ValueError("请输入大于零的小节数量。")
         return next_sections(overview, count, line)
 
-    def line_readiness(self, content_ids):
-        """The readiness of these lessons (route_mix.readiness.Readiness) when this process has read it
-        (the two-line design's readiness hint), else None; never reads content here."""
+    def line_readiness(self, content_ids, *, kinds=None):
+        """Estimate from cached templates and current kinds. The add page supplies device-filtered kinds."""
         mix = getattr(self, "route_mix", None)
         if mix is None or not getattr(self, "_route_inputs", None):
             return None
-        return mix.lesson_readiness(content_ids, self._route_inputs[1])
+        def enabled_abilities():
+            from .learning.model import LEARNING_PREFS
+            from .learning_questions import KIND_ABILITIES, stored_enabled_kinds
+            enabled = (kinds() if kinds is not None else
+                       stored_enabled_kinds(self.store.get_setting(LEARNING_PREFS, {})))
+            if not isinstance(enabled, (list, tuple, set, frozenset)):
+                return {}
+            return {kind: KIND_ABILITIES[kind] for kind in enabled if isinstance(kind, str) and kind in KIND_ABILITIES}
+
+        from .answer_input import course_non_typing
+        return mix.lesson_readiness(content_ids, self._route_inputs[1], enabled_abilities=enabled_abilities,
+                                    non_typing=course_non_typing(self.store))
 
     def line_readiness_job(self, content_ids):
         """A callable for a worker thread that reads the readiness of these lessons for line_readiness
@@ -1073,7 +1242,8 @@ class StudyPathService:
             return None
         return mix.lesson_readiness_job(content_ids, self._route_inputs[1])
 
-    def add_sections(self, section_ids, *, start_learning=False, action_id=None, route_id=None):
+    def add_sections(self, section_ids, *, start_learning=False, action_id=None, route_id=None,
+                     preview_if_expanded=False):
         """Enroll whole sections of one route (default: the core route).
 
         The hard-prerequisite closure is the items' own (build_dependency_plan,
@@ -1081,16 +1251,21 @@ class StudyPathService:
         study_path_v1 (core) or study_routes_v1 (other routes) in the
         enrollment transaction; reserved_entries stay item-level. With an
         explicit route_id the result also has closure_by_route (design 10 D4).
+
+        For a learner shortcut with preview_if_expanded, return None before
+        any writes if the shortcut would select more than the named sections.
+        The caller then opens item-level admission for explicit confirmation.
         """
         if type(start_learning) is not bool:
             raise ValueError('Invalid explicit start choice')
         rid = self._route_key(route_id)
         view = self._route_view(rid)
         lookup = self.entries if rid == CORE_ROUTE_ID else {**self.entries, **view.entries}
-        initial_states = (self._states_for(rid) if rid != CORE_ROUTE_ID else self._entry_states()) if start_learning else {}
+        initial_states = self._states_for(rid) if start_learning or preview_if_expanded else {}
         started_at = _utc(None)
         if isinstance(section_ids, str):
             section_ids = [section_ids]
+        section_ids = tuple(section_ids)
         chosen, visiting = set(), set()
         def visit(sid):
             if sid in chosen:
@@ -1105,9 +1280,24 @@ class StudyPathService:
         for sid in section_ids:
             visit(sid)
         sections = [s for s in view.sections if s["id"] in chosen]
+        if preview_if_expanded:
+            explicit = {e["id"] for sid in section_ids for e in view.by_id[sid]["entries"]}
+            fresh = {eid for eid in explicit if initial_states[eid] == "new"}
+            if any(e["id"] not in explicit and initial_states[e["id"]] == "new"
+                   for s in sections for e in s["entries"]):
+                return None
+            # Include kana prerequisites and legacy sign → reading rule redirects.
+            preview, _, _ = self._entry_plan(explicit, states=initial_states, route_id=route_id)
+            if set(preview["entry_ids"]) != fresh:
+                return None
         targets = [self.items[e["content_id"]] for s in sections for e in s["entries"] if e["kind"] == "learning"]
         from .learning_dependencies import build_dependency_plan
-        planned_items = build_dependency_plan([item["id"] for item in targets], self.items, self.learning)["items"] if targets else []
+        planned_items = []
+        if targets:
+            plan = build_dependency_plan([item["id"] for item in targets], self.items, self.learning)
+            if preview_if_expanded and any(self.learning_entries.get(cid) not in explicit for cid in plan["to_enroll"]):
+                return None
+            planned_items = plan["items"]
         state = self._state()
         routes_encoded = None
         if rid == CORE_ROUTE_ID:
@@ -1146,7 +1336,7 @@ class StudyPathService:
             result["closure_by_route"], result["closure_entry_ids_by_route"] = self._closure_by_route(rid, roots)
         return result
 
-    def _entry_plan(self, entry_ids, *, states=None, route_id=None):
+    def _entry_plan(self, entry_ids, *, states=None, route_id=None, removing=()):
         """Resolve exact new entries and their own prerequisites, without writes.
 
         Section dependencies aggregate every member's prerequisites. They are
@@ -1180,16 +1370,19 @@ class StudyPathService:
         requested = set(requested)
         selected = [eid for eid in order if eid in requested and states[eid] == "new"]
         chosen, visited, visiting, dependency_order = set(), set(), set(), []
+        removing = frozenset(removing)
         kana_state = None
 
         def visit(eid):
             nonlocal kana_state
+            entry = lookup[eid]
+            if eid in removing:
+                raise ValueError(f"新选内容仍需要「{entry['title']}」。请保留该学习项，或取消依赖它的新选内容。")
             if eid in visited:
                 return
             if eid in visiting:
                 raise ValueError("学习项前置关系成环。")
             visiting.add(eid)
-            entry = lookup[eid]
             source = self.items.get(entry["content_id"]) if entry["kind"] == "learning" else entry
             if source is None:
                 raise ValueError("学习项缺少教学材料。")
@@ -1251,11 +1444,16 @@ class StudyPathService:
         """Append exact selected identities; never replace a queue or schedule."""
         if type(start_learning) is not bool:
             raise ValueError('Invalid explicit start choice')
+        plan = self._entry_plan(entry_ids, route_id=route_id)
+        return self._apply_entry_plan(plan, enroll=self.learning.enroll, start_learning=start_learning,
+                                      action_id=action_id, route_id=route_id)
+
+    def _apply_entry_plan(self, plan, *, enroll, start_learning, route_id, action_id=None):
         started_at = _utc(None)
         rid = self._route_key(route_id)
         view = self._route_view(rid)
         lookup = self.entries if rid == CORE_ROUTE_ID else {**self.entries, **view.entries}
-        preview, dependency_order, states = self._entry_plan(entry_ids, route_id=route_id)
+        preview, dependency_order, states = plan
         state = self._state()
         if not preview["entry_ids"]:
             return {**preview, "added_sections": [], "added_learning": [],
@@ -1295,7 +1493,7 @@ class StudyPathService:
                                       for eid in preview['entry_ids']):
                 from .explicit_learning_start import arm, candidates
                 arm(db, candidates(self, preview['entry_ids']), action_id=action_id, now=started_at, service=self)
-        added_learning = self.learning.enroll(targets, _after_enroll=reserve)
+        added_learning = enroll(targets, _after_enroll=reserve)
         return {**preview, "added_sections": added_sections, "added_learning": added_learning,
                 "reserved_entries": state["reserved_entries"], "sections": deepcopy(sections)}
 
@@ -1388,6 +1586,13 @@ class StudyPathService:
         """Return a read-only preview of enrolled items to remove and affected enrolled dependents."""
         return self._removal_plan(entry_ids, cascade_dependents=cascade_dependents, route_id=route_id)[0]
 
+    def removal_record_count(self, entry_ids, *, route_id=None):
+        """Impact of the preview's exact effective removal, without re-planning or writing."""
+        from .learning_removal import count_removal_records
+        rid = self._route_key(route_id)
+        local = self._route_view(rid).entries
+        return count_removal_records(self.store.queries, (local.get(eid) or self.entries[eid] for eid in entry_ids))
+
     def remove_entries(self, entry_ids, *, cascade_dependents=False, route_id=None):
         """Remove enrolled items from the plan and clear their stored learning and review records."""
         plan, lookup = self._removal_plan(entry_ids, cascade_dependents=cascade_dependents, route_id=route_id)
@@ -1402,6 +1607,32 @@ class StudyPathService:
             }
         result = self.store.remove_study_path_entries(self, [lookup[eid] for eid in plan["entry_ids"]])
         return {**plan, **result}
+
+    def change_entries(self, entry_ids, removal_ids, *, expected, cascade_dependents=False, route_id=None,
+                       expected_record_count=None):
+        """Commit exactly the previewed additions and/or removals in one transaction."""
+        def prepare():
+            states = self._states_for(self._route_key(route_id))
+            rem, lookup = self._removal_plan(removal_ids, cascade_dependents=cascade_dependents,
+                                             states=states, route_id=route_id)
+            plan = self._entry_plan(entry_ids, states=states, route_id=route_id, removing=rem["entry_ids"])
+            preview, order, _ = plan
+            if selection_change_key(preview, rem) != expected:
+                raise ValueError(SELECTION_CHANGED)
+            entries = [lookup[eid] for eid in rem["entry_ids"]]
+            if expected_record_count is not None:
+                from .learning_removal import count_removal_records
+                if count_removal_records(self.store.queries, entries) != expected_record_count:
+                    raise ValueError(SELECTION_CHANGED)
+            # A removed entry must not make a partially re-enrolled section look complete.
+            after_removal = {**states, **dict.fromkeys(rem["entry_ids"], "new")}
+            return entries, (preview, order, after_removal) if order else None
+
+        def enroll(plan):
+            return self._apply_entry_plan(plan, enroll=self.learning._enroll_in_transaction,
+                                          start_learning=True, route_id=route_id)
+
+        return self.store.change_study_path_entries(self, prepare, enroll)
 
     def reference_entry(self, entry_id, route_id=None):
         """Return one reference's saved state without enrolling its siblings."""

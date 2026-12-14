@@ -101,6 +101,29 @@ def test_existing_queue_gets_cue_without_rewriting_draft_due_or_snapshot(stores,
     assert learning.get_unit(item["id"], "application") == due
 
 
+def test_replacing_pack_after_submit_keeps_original_verdict_and_checks_settlement_contract(stores, correction):
+    store, learning = stores
+    item = synthetic_item()
+    learning.enroll(item, now=START)
+    when = ready(learning, item["id"])
+    raw = build_learning_question(item, KIND, apply_review=False)
+    learning.append_questions(raw, now=START)
+    shown = learning.get_question(raw["id"])
+    graded = grade_learning_answer(shown, shown["answer"])
+    submitted = learning.submit(raw["id"], shown["answer"], graded["correct"], outcome=graded["status"], now=when)
+    assert submitted["correct"] is True and submitted["material_view"]["task"] == NEW_TASK
+
+    # A later pack changes a scored instruction. The first answer and its reviewed replay remain frozen.
+    correction["questions"][0]["replacements"]["task"][0]["after"] = "A later prompt with a new constraint"
+    reopened = LearningStore(store)
+    assert reopened.get_question(raw["id"])["result"] == submitted
+    assert reopened.get_question(raw["id"])["task"] == NEW_TASK
+    settled = reopened.finalize(raw["id"], 3, now=when)
+    assert not settled["scheduled"] and settled["assessment"]["reason"] == "contract_changed"
+    assert settled["answer"] == submitted and settled["review_count"] == 0
+    assert reopened.finalize(raw["id"], 1, now=when) == settled
+
+
 @pytest.mark.parametrize("saved_question", [False, True])
 def test_answered_guide_keeps_original_task_and_feedback(stores, correction, saved_question):
     store, learning = stores

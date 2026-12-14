@@ -78,6 +78,11 @@ class LearningSettingsPageModel:
     grammar_picker: BatchSizePickerModel
     orientation_title: str = STUDY_ORIENTATION_TITLE
     learning_steps_picker: BatchSizePickerModel | None = None
+    group_course_operations: bool = False
+    word_intake_picker: BatchSizePickerModel | None = None
+    grammar_first: bool = False
+    non_typing_only: bool = False
+    operation_comparison: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

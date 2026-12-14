@@ -10,6 +10,7 @@ Pure: no store, no content and no clock are read.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 MIN_LEN = 6
 ANSWER_KINDS = frozenset({"targeted_correction", "grammar_reorder", "controlled_sentence_production"})
@@ -22,6 +23,15 @@ _DROP = re.compile(r"[\s　、。，．,.!！?？「」『』（）()【】…�
 def without_speaker_labels(text) -> str:
     """text line after line, each line stripped and without its leading speaker label (A：, 店员：)."""
     return "\n".join(_LABEL.sub("", line.strip()) for line in str(text).split("\n"))
+
+
+def spoken_units(text):
+    """Whole utterance and substantial parts, preserving long vowels, script and voicing."""
+    if not isinstance(text, str) or not text.strip():
+        return "", frozenset()
+    normalized = without_speaker_labels(unicodedata.normalize("NFKC", text))
+    parts = ["".join(c for c in part if c.isalnum()) for part in re.split(r"[。！？!?\n]", normalized)]
+    return "".join(parts), frozenset(part for part in parts if len(part) >= 5)
 
 
 def question_sentences(kind, question) -> frozenset[str]:

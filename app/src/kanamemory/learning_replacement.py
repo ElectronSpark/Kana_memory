@@ -139,11 +139,14 @@ class LearningReplacementStore:
         # D5): instruction-ready items plus introduced kana, as the original guide.
         from .course_planning import known_ids
         known = {item['id'], *known_ids(self.store.queries)}
-        return kinds, {'known_background_ids': known, 'system_japanese_input': system_japanese_enabled(self.store)}
+        return kinds, {'known_background_ids': known, 'system_japanese_input': system_japanese_enabled(self.store),
+                       'non_typing_only': self.learning.non_typing_only()}
 
     def _eligible(self, source, q, *, guided=False):
         from .assessment_policy import assessment_decision
-        from .answer_input import available, system_japanese_enabled
+        from .answer_input import available, needs_text, system_japanese_enabled
+        if self.learning.non_typing_only() and needs_text(q):
+            return False
         decision = assessment_decision(source, q, store=self.store,
             purpose='guided_practice' if guided else 'scheduled_review')
         return decision['assessment_eligible'] and available(q, system_japanese=system_japanese_enabled(self.store))
@@ -162,7 +165,7 @@ class LearningReplacementStore:
         return item, _source(self.learning, cid, scope)
 
     def prepare_question(self, question_id, *, now=None, diagnostic_retirement=None, withdrawn=False, retired=False):
-        """withdrawn: also accept an unanswered task of a form the app no longer asks
+        """withdrawn: also accept an untouched task of a form the app no longer asks
         (learning_questions.withdrawn_task); such a task needs no blocked material to be exchanged.
         retired: also accept an unstarted, unassisted pending task (including an untouched open
         probe / initial diagnostic) whose template is retired (learning_questions.retired_queued_question).
@@ -180,6 +183,8 @@ class LearningReplacementStore:
         row = self.db.execute('SELECT * FROM learning_question WHERE question_id=?', (question_id,)).fetchone()
         if not row or row['status'] != 'pending' or row['result_json'] is not None:
             raise ValueError('只能替换尚未提交的待核题；已有结果继续保留。')
+        if (withdrawn or retired) and not untouched_queued_draft(json.loads(row['draft_json'])):
+            raise ValueError('这道题无需替换。原草稿和已看的提示继续保留。')
         authorize_course(self.learning, question_id, None)
         if diagnostic_retirement:
             from .content_queue import archived, PREFIX as QUEUE_RECEIPT
@@ -204,9 +209,7 @@ class LearningReplacementStore:
             withdrawn = withdrawn_task(current)
         if retired:
             from .learning_questions import retired_queued_question
-            retired = (inst_row is not None
-                       and untouched_queued_draft(json.loads(row['draft_json']))
-                       and retired_queued_question(source, current))
+            retired = inst_row is not None and retired_queued_question(source, current)
         if unit['suspended'] or not (diagnostic_retirement or withdrawn or retired
                                      or self.learning.content_question_blocked(item, current)):
             raise ValueError('这道题无需替换，或对应能力已暂停。')
@@ -306,7 +309,8 @@ class LearningReplacementStore:
         kinds = unfamiliar or kinds
         kinds = [k for k in kinds if k not in LISTENING_KINDS]
         sequence = guided_practice_sequence(source, kinds, known_background_ids=state['known_background_ids'],
-                                            system_japanese=state['system_japanese_input'])
+                                            system_japanese=state['system_japanese_input'],
+                                            non_typing_only=state['non_typing_only'])
         if sequence and not all(self._eligible(source, q, guided=True) for q in sequence):
             sequence = []
         q = sequence[0] if sequence else None

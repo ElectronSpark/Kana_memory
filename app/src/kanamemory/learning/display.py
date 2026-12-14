@@ -102,6 +102,45 @@ def learning_steps_code(label: str | None) -> str:
     return _LEARNING_STEPS_LABEL_TO_CODE.get(str(label or ""), "deep")
 
 
+WORD_INTAKE_CHOICES = {"off": "关闭", "normal": "普通（约 4 个进行中的新词）",
+                       "short": "时间紧（约 2 个进行中的新词）"}
+
+
+def word_intake_code(label: str | None) -> str:
+    return next((mode for mode, name in WORD_INTAKE_CHOICES.items() if name == label), "off")
+
+
+def _operation_comparison(counts, responses=None, instructions=None):
+    if not counts:
+        return ()
+    rows = []
+    for mode, label in ((False, "关闭时"), (True, "开启时")):
+        if mode in counts:
+            total, pairs, changes = counts[mode]
+            comparison = f"{pairs} 对相邻题中切换 {changes} 次" if pairs else "还没有相邻题"
+            rows.append(f"{label}完成 {total} 题，{comparison}。")
+            for switched, name in ((False, "继续同操作"), (True, "换操作后")):
+                values = (responses or {}).get((mode, switched))
+                right, wrong, helped, revealed = values or (0, 0, 0, 0)
+                parts = []
+                if right + wrong:
+                    parts.append(f"未用提示答对 {right}/{right + wrong} 题")
+                if helped:
+                    parts.append(f"用提示 {helped} 题")
+                if revealed:
+                    parts.append(f"看答案 {revealed} 题")
+                usage = (instructions or {}).get((mode, switched))
+                if usage:
+                    parts.append(f"展开「怎么答」{usage[0]}/{usage[1]} 题")
+                if parts:
+                    rows.append(name + " · " + "，".join(parts))
+    if instructions:
+        rows.append("「怎么答」只统计有这个按钮的后一道题。同题多次展开只计一次，不算提示。")
+    if responses:
+        rows.append("每对只看后一题。提前看听力选项或展开中文也算用提示。结果不明的题不列入答题统计。")
+    return tuple(rows)
+
+
 def build_learning_settings_model(
     kind_groups: Mapping[str, Set[str]],
     kind_labels: Mapping[str, str],
@@ -112,6 +151,13 @@ def build_learning_settings_model(
     batch_sizes: Mapping[str, int],
     size_ranges: Mapping[str, tuple[int, int]],
     learning_steps_preset: str | None = None,
+    group_course_operations: bool = False,
+    operation_counts: Mapping[bool, tuple[int, int, int]] | None = None,
+    operation_responses: Mapping[tuple[bool, bool], tuple[int, int, int, int]] | None = None,
+    operation_instructions: Mapping[tuple[bool, bool], tuple[int, int]] | None = None,
+    word_intake_mode: str | None = None,
+    grammar_first: bool = False,
+    non_typing_only: bool = False,
 ) -> LearningSettingsPageModel:
     groups: list[KindGroupSwitchModel] = []
     for title, kinds in kind_groups.items():
@@ -154,6 +200,14 @@ def build_learning_settings_model(
         grammar_picker=make_picker("grammar", "每批新语法数"),
         orientation_title=STUDY_ORIENTATION_TITLE,
         learning_steps_picker=steps_picker,
+        group_course_operations=group_course_operations,
+        operation_comparison=_operation_comparison(operation_counts, operation_responses, operation_instructions),
+        grammar_first=grammar_first,
+        non_typing_only=non_typing_only,
+        word_intake_picker=(None if word_intake_mode is None else BatchSizePickerModel(
+            "word_intake", "新词穿插（试用）", tuple(WORD_INTAKE_CHOICES.values()),
+            WORD_INTAKE_CHOICES.get(word_intake_mode, WORD_INTAKE_CHOICES["off"]),
+        )),
     )
 
 

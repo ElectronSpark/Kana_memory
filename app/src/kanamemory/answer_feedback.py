@@ -25,7 +25,7 @@ SIGNALS = {
 }
 
 
-def build_answer_feedback(result: dict, *, structure_error=None):
+def build_answer_feedback(result: dict, *, structure_error=None, distinguish_reveal=False):
     from . import ui_components as u
 
     state = feedback_state(result)
@@ -37,6 +37,10 @@ def build_answer_feedback(result: dict, *, structure_error=None):
     if structure_error:
         state = "incorrect"
     symbol, foreground, background, accessible_name, caption = SIGNALS[state]
+    if distinguish_reveal and state == "assisted":
+        if result.get("outcome") == "revealed" or result.get("revealed") is True:
+            caption = "已显示答案"
+        accessible_name = caption
     if structure_error:
         caption = "语序有误"
     # A kana spelling can be wrong even when it represents the same sound.
@@ -51,7 +55,11 @@ def build_answer_feedback(result: dict, *, structure_error=None):
                 caption = "允许的写法"
             elif result.get("accepted_homophone"):
                 caption = "同音答案可接受"
-        if caption:
+        presentation = result.get("presentation")
+        if (state in {"correct", "incorrect"} and isinstance(presentation, dict)
+                and presentation.get("translation_opened") is True):
+            caption = (caption + " · " if caption else "") + "已展开中文提示"
+        if caption and caption != accessible_name:
             accessible_name = accessible_name + "，" + caption
     icon = u.label(symbol, size=30, color=foreground, bold=True,
                    text_align="center", margin_bottom=0,

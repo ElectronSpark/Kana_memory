@@ -237,6 +237,22 @@ def test_d3_a_due_kana_review_resumes_the_kana_line_with_its_prepared_token(app,
     assert app.page == "question" and "take_over" not in cs.names(log)
 
 
+def test_a_course_input_recovery_head_does_not_preempt_a_ready_kana_review(app, monkeypatch):
+    reviewed(app, "あ")
+    seed_main(app)
+    cid, qid = course(app, "input-recovery")
+    head = {"type": "question", "input_recovery": True, "dispatch_priority": (1, 0),
+            "content": app.learning_store.get_item(cid), "question": app.learning_store.get_question(qid)}
+    monkeypatch.setattr(app.learning_store, "current",
+                        lambda *args, **kwargs: None if kwargs.get("teaching_only") else head)
+    log = cs.watch(app, monkeypatch)
+
+    app.continue_study_path()
+
+    assert [call.name for call in lines(log)] == ["resume_practice"]
+    assert app.page == "question"
+
+
 def test_d4_a_due_course_question_continues_the_course_line_with_the_actions_read(app, monkeypatch):
     """D4: lane course -> continue_learning(_projection=<this action's live read context>) only."""
     course(app, "d4")

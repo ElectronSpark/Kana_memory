@@ -71,6 +71,7 @@ class CourseQueueService:
                     templates = learning_questions.practice_templates(item)
                 q = builder(item, plan["kind"], variant=plan["variant"], templates=templates)
                 q["id"] = plan["id"]
+                course_planning.carry_selection_reason(plan, q)
             if exposure_tables is None:
                 self._learning_store.append_questions([q])
             else:

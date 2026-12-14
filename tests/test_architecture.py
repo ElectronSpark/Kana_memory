@@ -330,3 +330,29 @@ def test_an_app_base_imported_by_name_is_the_app_class_too():
     assert scan_page_coupling(source, "app/src/kanamemory/main_ui.py").app_state == {"window_state"}
     other = "import toga\nfrom somewhere import App\n\nclass Main(App):\n    def start(self):\n        self.x = 1\n"
     assert scan_page_coupling(other, "app/src/kanamemory/main_ui.py").app_state == set()
+
+
+def test_shared_architecture_scan_matches_separate_checks_and_parses_once(tmp_path, monkeypatch):
+    import check_architecture as guard
+    engine = tmp_path / "app/src/kanamemory"
+    (engine / "resources").mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (engine / "resources/ignored.py").write_text("not python!", "utf8")
+    (engine / "page_ui.py").write_text("import toga\ndef show(a): return a.store._db", "utf8")
+    (tmp_path / "tests/test_a.py").write_text("import test_b", "utf8")
+    expected_edges = guard.scan_tree(tmp_path, {})
+    expected_pages = guard.scan_pages(tmp_path)
+    assert expected_pages and expected_edges[0]
+    parsed = []
+    parse = guard.ast.parse
+
+    def counted(source, filename, *args, **kwargs):
+        parsed.append(filename)
+        return parse(source, filename, *args, **kwargs)
+
+    pages = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(guard.ast, "parse", counted)
+        actual = guard.scan_tree(tmp_path, {}, pages=pages)
+    assert actual == expected_edges and pages == expected_pages
+    assert sorted(parsed) == ["app/src/kanamemory/page_ui.py", "tests/test_a.py"]

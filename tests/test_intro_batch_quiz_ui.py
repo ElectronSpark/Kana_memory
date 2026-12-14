@@ -14,8 +14,10 @@ from kanamemory.learning_ui import LEARNING_PREFS
 
 
 @pytest.fixture(autouse=True)
-def _earlier_release(learning_app):
+def _earlier_release(learning_app, monkeypatch):
     """These cards and quizzes belong to batches an earlier release opened (probe first opens none)."""
+    from support.learning_fixtures import use_synthetic_batch_examples
+    use_synthetic_batch_examples(learning_app, monkeypatch)
     earlier_release_batches(learning_app)
 
 

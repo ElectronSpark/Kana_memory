@@ -182,8 +182,13 @@ class CardManager:
         cards, evidence, controls, spelling = self._learning_data(now)
         items = []
         for catalog in self._catalog():
-            if ((catalog.get("_contextual_only") and not spelling[catalog["content_id"]])
-                    or (kind != "all" and catalog["kind"] != kind)
+            content_id = catalog["content_id"]
+            if catalog.get("_contextual_only") and not spelling[content_id]:
+                # Older learners may have standalone reviews but no spelling events.
+                if not any(card.get("history_review_count", card["review_count"]) > 0
+                           for card in cards[content_id]):
+                    continue
+            if ((kind != "all" and catalog["kind"] != kind)
                     or (not include_research and not catalog["practice_approved"])
                     or any(term not in catalog["_search"] for term in terms)):
                 continue

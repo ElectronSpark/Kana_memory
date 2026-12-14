@@ -4,7 +4,7 @@ import unicodedata
 from copy import deepcopy
 
 from .card_quote_readings import CardReadings, drop_kana_echo
-from .structured_lessons import lesson_view, original_sections
+from .structured_lessons import grammar_intro_details, grammar_intro_selection, lesson_view, original_sections
 from .typography import configure_study_ranges
 
 
@@ -182,4 +182,88 @@ def original_notes(u, item, *, furigana=True, known_ids=None):
     result = u.col(trigger, body) if sections else body
     result._feedback_fragment = {"kind": "original_notes", "target_id": item.get("id"),
         "expanded": False, "sections": deepcopy(sections)}
+    return result
+
+
+def _example_word_help(u, words, speak, active):
+    body = u.col()
+    def toggle(widget, **_kwargs):
+        if not active():
+            return
+        if body.children:
+            body.clear()
+            widget.text = "看例句词义和读音"
+            return
+        for title, reading, meaning in words:
+            label = title if title == reading else f"{title}（{reading}）"
+            def listen(button, value=reading, **_kwargs):
+                if active() and any(button in row.children for row in body.children):
+                    speak(value)
+            controls = [u.speaker_button(listen, f"播放「{title}」的读音")] if speak else []
+            body.add(u.row(u.label(label, size=17, text_role="study", flex=1), *controls))
+            if meaning not in (title, reading):
+                body.add(u.row(u.label(meaning, size=14, flex=1)))
+        widget.text = "收起例句词义和读音"
+    return u.col(u.button("看例句词义和读音", toggle, compact=True, multiline=True, height=48), body)
+
+
+def grammar_introduction(u, item, *, example_rows, speak=None, furigana=True, known_ids=None, active=lambda: True,
+                         reference_targets=None, reviewed_identity=None):
+    """Native first-contact grammar. Opening details changes only this page's widgets."""
+    view = lesson_view(item)
+    readings = CardReadings(item.get("id"), None, furigana=furigana, known_ids=known_ids)
+    instruction = item.get("instruction") or {}
+    rule = instruction.get("rule")
+    if not isinstance(rule, str):
+        rule = ""
+    core = [lesson_label(u, readings.text("focus", view["focus"]), size=18, margin_bottom=6)]
+    if rule.strip() and rule != view["focus"]:
+        core.append(lesson_label(u, rule, size=16, margin_bottom=6))
+    examples, extra_examples, support = grammar_intro_selection(
+        item, authored=view.get("authored"), known_ids=known_ids, reference_targets=reference_targets,
+        reviewed_identity=reviewed_identity)
+    for index, example in enumerate(examples):
+        if support and index == len(examples) - 1:
+            core.append(u.label(support, size=13, color=u.MUTED))
+        core.extend(example_rows(example))
+        if support and index == len(examples) - 1:
+            from .question_support import grammar_example_words
+            words = grammar_example_words(example["example"], known_ids, reviewed_identity=reviewed_identity)
+            if words:
+                core.append(_example_word_help(u, words, speak, active))
+    blocks, prerequisites, notes = grammar_intro_details(item, view, rule)
+    capture = {"kind": "teaching_plan", "target_id": item.get("id"), "content_revision": item.get("revision"),
+               "item_snapshot": deepcopy(item), "plan": deepcopy(view), "compact": True, "visible_block_count": 0}
+    if not (blocks or prerequisites or notes or view.get("diagram") or extra_examples):
+        result = u.col(*core)
+        result._feedback_fragment = capture
+        return result
+
+    details = u.col()
+
+    def toggle(widget, **_kwargs):
+        if details.children:
+            details.clear()
+            widget.text = "完整讲解"
+            capture.update(compact=True, visible_block_count=0)
+            return
+        from .lesson_diagram_ui import diagram_widget
+        diagram = view.get("diagram")
+        if diagram:
+            details.add(diagram_widget(u, diagram, speak=speak))
+        details.add(*[block_widget(u, block, index, readings) for index, block in blocks])
+        if prerequisites:
+            details.add(u.col(u.label("先掌握", size=12, bold=True, color=u.MUTED),
+                              *[lesson_label(u, text, size=15) for text in prerequisites]))
+        for label, index, values in notes:
+            lines = [readings.text(f"notes.{index}.{position}", text) for position, text in values]
+            details.add(u.col(u.label(label, size=12, bold=True, color=u.MUTED),
+                              *[lesson_label(u, text, size=15) for text in lines]))
+        for example in extra_examples:
+            details.add(*example_rows(example))
+        widget.text = "收起讲解"
+        capture.update(compact=False, visible_block_count=len(blocks))
+
+    result = u.col(*core, u.button("完整讲解", toggle, compact=True, multiline=True, height=48), details)
+    result._feedback_fragment = capture
     return result

@@ -123,8 +123,12 @@ def _binding(item, source, identity):
 
 def read_readiness(item_ids: Iterable[str], items: Mapping[str, Mapping], *, chunk: int = 64,
                    load: Callable | None = None, cancelled: Callable[[], bool] | None = None,
-                   kinds: Iterable[str] = ()) -> Readiness:
+                   kinds: Iterable[str] = (), by_kind: bool = False) -> Readiness:
     """Readiness of these catalogue items (content id -> catalogue item or view).
+
+    With by_kind, retain the source kinds for live previews instead of grouping
+    by ability and startup switches. Each choice_key(kind) then holds just the
+    non-typing variants of that kind. This never changes the stored route mix.
 
     ``kinds``: the learner's switched-on kinds (params.MixParams.kinds); each template is listed under
     its ability and, when its kind is one of them, under choice_key(ability) too. Meant for a worker
@@ -151,7 +155,7 @@ def read_readiness(item_ids: Iterable[str], items: Mapping[str, Mapping], *, chu
             for cid in ids[start:start + chunk]:
                 table[cid] = _item_readiness(items[cid], declared, varied, provided, providers, questions, sound,
                                              content_pack.DEPENDENCY_ID_FIELDS, strings.setdefault,
-                                             switched=switched)
+                                             switched=switched, by_kind=by_kind)
             del dependencies, declared, varied, provided  # this chunk's decoded shards go with them
     return Readiness(table)
 
@@ -207,7 +211,7 @@ def _item_templates(item, varied, provided, providers, identity) -> dict:
 
 
 def _item_readiness(item, declared, varied, provided, providers, questions, sound, id_fields, shared, *,
-                    switched=frozenset()):
+                    switched=frozenset(), by_kind=False):
     """key -> [(fingerprint, requirement ids)] of one item's declared templates that can be met, each under
     its ability and, when its kind is switched on (``switched``: the learner's kinds), under
     choice_key(ability) too."""
@@ -276,8 +280,19 @@ def _item_readiness(item, declared, varied, provided, providers, questions, soun
             if sha in gone or sha in never:
                 continue
             merged.setdefault(sha, set()).update(shared(value, value) for value in background if isinstance(value, str))
+        # A kind such as grammar_cloze may mix typing and tapping. Only a
+        # concrete live template can supply evidence of the latter.
+        if by_kind:
+            from ..answer_input import needs_text
+            tap = {fingerprint(raw, kind) for raw in templates.get(kind, ())
+                   if isinstance(raw, Mapping) and not needs_text(raw)}
         for sha, needed in merged.items():
             needed.discard(cid)
+            if by_kind:
+                rows.setdefault(kind, []).append((sha, needed))
+                if sha in tap:
+                    rows.setdefault(choice_key(kind), []).append((sha, needed))
+                continue
             rows.setdefault(ability, []).append((sha, needed))
             for key in choices:
                 rows.setdefault(key, []).append((sha, needed))

@@ -89,6 +89,137 @@ def test_base_form_recall_stays_even_when_the_text_shows_the_form(monkeypatch):
     assert s_recall_kept(monkeypatch, "学校", recall) == {0}
 
 
+def _sister_reading_recall():
+    return {
+        "input_mode": "text", "strict": True, "prompt": "妹妹（比自己小的亲姐妹）",
+        "task": "请用平假名写出该词的标准读音（4 个假名，注意长音）。",
+        "answer": "いもうと", "accepted_answers": ["いもうと"], "choices": [],
+        "feedback": "中间的「もう」含长音。",
+        "practice": {
+            "schema_version": 1, "task_family": "kana_reading_recall", "context_id": "sister-kana",
+            "scaffold": "retrieval", "target_spans": [{"start": 0, "end": 2, "quote": "妹妹"}],
+            "background_ids": [], "reviewed": True,
+        },
+    }
+
+
+def _sister(monkeypatch, group, templates):
+    identity = "word:synthetic:sister"
+    listed(monkeypatch, cid=identity, title="妹", reading="いもうと", **{"class": group})
+    return {
+        "id": identity, "family": "word", "title": "妹", "reading": "いもうと",
+        "meaning": "妹妹", "revision": "1", "abilities": ["use"],
+        "instruction": {"rule": "指自己的妹妹。", "example": "妹は高校生です。"},
+        "question_templates": {"vocab_recall": templates},
+    }
+
+
+def test_only_explicit_reading_recall_can_replay_the_written_kana(monkeypatch):
+    from kanamemory.question_support import entered_reading_utterance
+    from kanamemory.course_line.reading_recheck import recall_segment
+
+    item = _sister(monkeypatch, "S", [_sister_reading_recall()])
+    q = lq.build_learning_question(item, "vocab_recall", variant=0)
+    result = dict(correct=False, outcome="incorrect", answered_text="いもと")
+    standard = item["reading"]
+    assert entered_reading_utterance(q, result, standard=standard) == "いもと"
+    check = recall_segment(q, result, standard)
+    assert check.sentence == "い（　）と" and set(check.options) == {"も", "もう"} and check.answer == "もう"
+    assert check.solution == "いもうと"
+    assert recall_segment(dict(q, id=""), result, standard) is None
+    assert recall_segment(q, dict(result, answered_text="あもいと"), standard) is None
+    assert recall_segment(q, result, "いもと") is None
+    assert not entered_reading_utterance(q, result)
+    assert not entered_reading_utterance(q, result, standard="いもと")
+    for change in (dict(ability="reading"), dict(accepted_answers=[standard, "妹"]), dict(choices=["妹"]),
+                   dict(strict=False), dict(guided=True), dict(practice=None), dict(answer="妹"),
+                   dict(practice=dict(q["practice"], scaffold="cued")),
+                   dict(practice=dict(q["practice"], reviewed=False)),
+                   dict(practice=dict(q["practice"], task_family="expression_recall"))):
+        assert not entered_reading_utterance(dict(q, **change), result, standard=standard)
+        assert recall_segment(dict(q, **change), result, standard) is None
+    for change in (dict(correct=None), dict(reading_correct=True), dict(answered_text="妹"),
+                   dict(answered_text="イモウト"), dict(error_category="spelling"),
+                   dict(presentation={"translation_opened": True}), dict(assisted=True)):
+        assert not entered_reading_utterance(q, dict(result, **change), standard=standard)
+        assert recall_segment(q, dict(result, **change), standard) is None
+
+
+@pytest.mark.parametrize("group", ["S", "P"])
+def test_reviewed_kana_reading_stays_even_when_the_cognate_is_in_the_prompt(monkeypatch, group):
+    from kanamemory import question_readings
+    from kanamemory.question_instruction_ui import instruction_view
+    from kanamemory.question_support import prompt_support
+
+    ordinary = dict(_sister_reading_recall(), answer="妹", accepted_answers=["妹", "いもうと"])
+    ordinary.pop("practice")
+    explicit = _sister_reading_recall()
+    item = _sister(monkeypatch, group, [ordinary, explicit])
+    assert {c["variant"] for c in practice_candidates(item, ["vocab_recall"])} == {1}
+    q = lq.build_learning_question(item, "vocab_recall", variant=1)
+    text, _, _, _ = instruction_view(q)
+    assert "平假名" in text and "注意长音" in text
+    assert lq.grade_learning_answer(q, "いもうと")["status"] == "correct"
+    assert lq.grade_learning_answer(q, "いもと")["status"] == "incorrect"
+    assert lq.grade_learning_answer(q, "妹")["status"] == "incorrect"
+    legacy = lq.build_learning_question(item, "vocab_recall", variant=0)
+    assert legacy["prompt"] == ordinary["prompt"]
+    assert lq.grade_learning_answer(legacy, "妹")["status"] == "correct"
+
+    # A reviewed reading of the character in the prompt remains hidden.
+    monkeypatch.setattr(question_readings, "_active", lambda: True)
+    monkeypatch.setattr(question_readings, "question_entry", lambda _: {
+        "ids": [item["id"]], "fields": {"prompt": (q["prompt"], [(0, 1, "いもうと", 0)])},
+    })
+    plan = prompt_support(q, {"furigana": True, "number": True}, known_ids=set())
+    assert plan["audio_text"] is None and not plan["furigana_visible"] and not plan["accent_visible"]
+    assert "いもうと" not in str(plan["segments"])
+
+
+@pytest.mark.parametrize("change", [
+    {"task": "看着「イ・モ・ウ・ト」填入平假名。"},
+    {"hint": "い、も、う、と"},
+    {"context_hint": "答案是いもうと。"},
+    {"audio_text": "いもうと"},
+    {"optional_audio_text": "いもうと"},
+    {"answer": "妹"},
+    {"accepted_answers": ["いもうと", "妹"]},
+    {"accepted_answers": ["いもと", "いもうと"]},
+    {"strict": False},
+])
+def test_kana_reading_mark_cannot_exempt_copying_or_a_written_form_answer(monkeypatch, change):
+    raw = {**_sister_reading_recall(), **change}
+    item = _sister(monkeypatch, "S", [raw])
+    assert ("vocab_recall", 0) in lq.retired_practice_variants(item, item["question_templates"])
+
+
+def test_unreviewed_or_unmarked_recall_does_not_gain_the_exemption(monkeypatch):
+    unreviewed = _sister_reading_recall()
+    unreviewed["practice"]["reviewed"] = False
+    unmarked = _sister_reading_recall()
+    unmarked["practice"]["task_family"] = "word_form_recall"
+    unmarked["practice"]["reviewed"] = True
+    item = _sister(monkeypatch, "S", [unreviewed, unmarked])
+    assert lq.retired_practice_variants(item, item["question_templates"]) == {
+        ("vocab_recall", 0), ("vocab_recall", 1)}
+
+
+def test_exact_retirement_and_mixed_overlay_still_remove_marked_reading(monkeypatch):
+    from kanamemory.material_review import item_fingerprint
+
+    raw = _sister_reading_recall()
+    item = _sister(monkeypatch, "S", [raw])
+    templates = item["question_templates"]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(lq.answer_source, "template_row", lambda *_: {"accepted": ["妹"]})
+        assert not kept(lq.retired_practice_variants(item, templates), "vocab_recall", templates)
+    monkeypatch.setattr(lq, "_PRACTICE", {"template_retirements": {
+        item["id"]: {item_fingerprint(item): {"vocab_recall": [lq.template_fingerprint(raw)]}},
+    }})
+    assert not kept(lq.retired_practice_variants(item, templates), "vocab_recall", templates)
+    assert lq.build_learning_question(item, "vocab_recall", variant=0)["answer"] == "いもうと"
+
+
 def test_p_and_classless_words_keep_their_recall_rules(monkeypatch):
     other_gloss = [{"prompt": "工具；用具", "task": FREE}, {"prompt": "道具でした", "task": "标记部分的基本形是？"}]
     # P: the previous rule (every recall task but base-form recall), whatever the text shows.

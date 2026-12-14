@@ -15,6 +15,7 @@ from tools.build_demo_content import build_demo
 def m1_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     content_dir = tmp_path / "demo_content"
     build_demo(content_dir)
+    clear_content_cache()
     data_dir = tmp_path / "learner_data"
     monkeypatch.delenv("KANAMEMORY_TEACHING_PACK", raising=False)
     monkeypatch.delenv("KANAMEMORY_LIBRARY_ROOT", raising=False)
@@ -32,6 +33,17 @@ def m1_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         os.environ.pop("KANAMEMORY_TEACHING_PACK", None)
         os.environ.pop("KANAMEMORY_LIBRARY_ROOT", None)
         clear_content_cache()
+
+
+def test_card_manager_reads_kana_before_and_after_store_reopen(m1_shell):
+    def read_kana(runtime):
+        return runtime.card_manager.list_items(kind="kana", limit=1)["items"]
+
+    before = m1_shell.actor.call(read_kana)
+    assert before
+    m1_shell.actor.call(lambda runtime: runtime.suspend_store_for_backup())
+    m1_shell.actor.call(lambda runtime: runtime.resume_store_after_backup())
+    assert m1_shell.actor.call(read_kana) == before
 
 
 def test_home_uses_real_home_overview_service_and_orientation_roundtrip(m1_shell):

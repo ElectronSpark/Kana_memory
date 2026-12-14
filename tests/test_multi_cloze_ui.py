@@ -24,7 +24,9 @@ def test_slot_choices_save_then_advance_and_submit_once():
     assert ctx["slots"]["slot1"].style["font_weight"] == "bold"
     ctx["choices"][0].press()
     assert len(saved) == 1 and ctx["draft"]["cloze_state"]["active_slot"] == "slot2"
-    assert ctx["slots"]["slot1"].text == "① ✓"
+    assert ctx["slots"]["slot1"].text == "① 已填"
+    assert ctx["slots"]["slot2"].text == "填 ②"
+    assert ctx["clear"].text == "撤销 ①"
     assert ctx['clear'].enabled  # next gap is empty, but the previous choice can be undone
     ctx["choices"][0].press()
     assert ctx["submit"].enabled
@@ -45,7 +47,8 @@ def test_failed_save_preserves_draft_and_visible_selection(raises):
     before = deepcopy(ctx["draft"])
     ctx["choices"][0].press()
     assert ctx["draft"] == before
-    assert ctx["slots"]["slot1"].text == "①" and not submitted
+    assert ctx["slots"]["slot1"].text == "填 ①" and not submitted
+    assert ctx["clear"].text == "撤销"
     assert "未保存" in ctx["status"].text
 
 
@@ -70,7 +73,10 @@ def test_selecting_old_slot_does_not_change_which_choice_was_last():
     ctx["choices"][0].press()
     ctx["choices"][0].press()
     ctx["slots"]["slot1"].press()
+    assert ctx["slots"]["slot1"].text == "换 ①"
+    assert ctx["clear"].text == "撤销 ②"
     ctx["clear"].press()
+    assert ctx["clear"].text == "撤销 ①"
     assert ctx["draft"]["cloze_state"]["values"] == {"slot1": "は"}
     assert ctx["draft"]["answer"] == "" and not ctx["submit"].enabled
     assert len(saved) == 4
@@ -96,7 +102,32 @@ def test_restored_complete_draft_keeps_choices_and_allows_local_revision():
     view = controls(SimpleNamespace(), ui(), q, draft, lambda state: None, lambda answer: None, lambda: True)
     ctx = view._multi_cloze_context
     assert draft == prior and ctx["draft"] == prior and ctx["submit"].enabled
-    assert ctx["slots"]["slot2"].text == "② ✓"
+    assert ctx["slots"]["slot2"].text == "换 ②"
+
+
+def test_detached_choices_cannot_overwrite_a_reselected_gap():
+    _, _, ctx, saved, _, _ = setup()
+    old = ctx["choices"][1]
+    ctx["choices"][0].press()
+    ctx["slots"]["slot1"].press()
+    old.press()
+    assert len(saved) == 2
+    assert ctx["draft"]["cloze_state"]["values"] == {"slot1": "は"}
+    ctx["choices"][1].press()
+    assert ctx["draft"]["cloze_state"]["values"] == {"slot1": "を"}
+    assert ctx["slots"]["slot1"].text == "① 已填"
+
+
+def test_legacy_gap_draft_labels_the_actual_undo_target_in_sentence_order():
+    q = question()
+    draft = cloze.edit_slot(q, cloze.edit_slot(q, cloze.initial_draft(q), slot_id="slot2", value="に"),
+                            slot_id="slot1", value="は")
+    del draft["cloze_state"]["selection_order"]
+    view = controls(SimpleNamespace(), ui(), q, draft, lambda state: None, lambda answer: None, lambda: True)
+    ctx = view._multi_cloze_context
+    assert ctx["clear"].text == "撤销 ②"
+    ctx["clear"].press()
+    assert ctx["draft"]["cloze_state"]["values"] == {"slot1": "は"}
 
 
 def test_submit_failure_unlocks_same_draft_for_retry():

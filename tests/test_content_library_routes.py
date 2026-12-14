@@ -29,7 +29,7 @@ from kanamemory.study_path import StudyPathService
 from kanamemory.content_library_service import ContentLibraryService
 from kanamemory.domain import StudyStore
 from support.app_fixtures import setup_app, question_app  # noqa: F401
-from support.content_library_support import CORE_ITEMS, build_core_resources, extension_namespaces, pack_bytes
+from support.content_library_support import CORE_ITEMS, CORE_NAMESPACES, build_core_resources, extension_namespaces, pack_bytes
 from support.content_library_support import no_ambient_bundled_stamp  # noqa: F401  (autouse: no ambient stamp)
 from support.fake_ui import text_of
 from support.learning_fixtures import learning_app, click  # noqa: F401
@@ -238,6 +238,125 @@ def test_only_core_has_no_routes(world):
     assert catalogue.study_routes() == () and catalogue.refused_routes == ()
     rows = world["service"].libraries()
     assert [row["route_count"] for row in rows] == [0]
+
+
+CORE_ALT = "route:kanamemory.core:grammar-first"
+
+
+def _parallel_spec(route_id=CORE_ALT, *, title="语法优先路线"):
+    return _spec(route_id, entries=("grammar:demo:desu", "word:demo:mizu"), library_id=CORE, title=title)
+
+
+def _parallel_resources(path, routes, *, version="20260110"):
+    return build_core_resources(path, {**CORE_NAMESPACES, "study_routes": {"routes": routes}}, content_version=version)
+
+
+def _parallel_service(world, **kwargs):
+    class NoKana:
+        def kana_list(self):
+            return []
+
+    store = world["store"]
+    return StudyPathService(NoKana(), store, LearningStore(store), catalogue=_items(), **kwargs)
+
+
+def test_bundled_core_parallel_route_ignores_impostors_and_switches_without_touching_learning(world, tmp_path, monkeypatch):
+    bad = "route:kanamemory.core:bad"
+    resources = _parallel_resources(tmp_path / "bundled", {
+        CORE_ALT: _parallel_spec(),
+        bad: {**_parallel_spec(bad), "stages": []},
+        study_routes.CORE_ROUTE_ID: _parallel_spec(study_routes.CORE_ROUTE_ID, title="不能覆盖主线"),
+        GOOD: _parallel_spec(GOOD),
+    })
+    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
+    with content_pack.bundled_resources(resources):
+        _restart(world)
+        _install(world, _route_pack({GOOD: _spec(), CORE_ALT: _spec(CORE_ALT, title="冒充")}, listed=[GOOD]))
+        _restart(world)
+        paths = _parallel_service(world)
+        routes = paths.routes_overview()
+        assert [(row["route_id"], row["title"]) for row in routes["routes"]] == [
+            (study_routes.CORE_ROUTE_ID, study_routes.CORE_ROUTE_TITLE), (GOOD, "N3 路线"), (CORE_ALT, "语法优先路线")]
+        assert {row["route_id"] for row in routes["diagnostics"]} == {bad}
+        assert paths.route_state(CORE_ALT)["library_id"] == CORE
+        assert paths.route_state(CORE_ALT)["source"] == "library"
+        assert not paths.route_state(CORE_ALT)["stored"]
+        before = paths.learning.queries.course_ids()
+        assert paths.set_active_route(CORE_ALT) and paths.active_route_id() == CORE_ALT
+        assert paths.set_route_enabled(CORE_ALT, False) and paths.active_route_id() == study_routes.CORE_ROUTE_ID
+        with pytest.raises(ValueError, match="停用"):
+            paths.set_active_route(CORE_ALT)
+        assert paths.set_route_enabled(CORE_ALT, True) and paths.active_route_id() == CORE_ALT
+        assert paths.learning.queries.course_ids() == before
+
+
+def test_installed_core_replaces_and_can_remove_bundled_parallel_route_without_erasing_state(world, tmp_path, monkeypatch):
+    bundled_id = "route:kanamemory.core:bundled-alt"
+    bundled = _parallel_resources(tmp_path / "bundled", {bundled_id: _parallel_spec(bundled_id)}, version="20260101")
+    installed = _parallel_resources(tmp_path / "installed", {CORE_ALT: _parallel_spec()}, version="20260112")
+    package = tmp_path / "core.zip"
+    _tool().package(installed, package)
+    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
+    with content_pack.bundled_resources(bundled):
+        _restart(world)
+        before = _parallel_service(world)
+        assert before.route_set().route_ids() == (study_routes.CORE_ROUTE_ID, bundled_id)
+        assert before.set_active_route(bundled_id)
+        _install(world, package.read_bytes())
+        _restart(world)
+        assert content_pack.pack_path() != bundled / "teaching_content.sqlite3"
+        after = _parallel_service(world)
+        assert after.route_set().route_ids() == (study_routes.CORE_ROUTE_ID, CORE_ALT)
+        assert after.active_route_id() == study_routes.CORE_ROUTE_ID
+        assert after.routes_overview()["stored_active_route_id"] == bundled_id
+        old = next(row for row in after.routes_overview()["routes"] if row["route_id"] == bundled_id)
+        assert not old["available"] and old["status"] == "library_unavailable"
+        assert after.set_active_route(CORE_ALT)
+        result = after.add_sections([CORE_ALT + "#a"], route_id=CORE_ALT)
+        assert result["added_learning"] == ["grammar:demo:desu"]
+        persisted = _parallel_service(world)
+        assert persisted.active_route_id() == CORE_ALT
+        assert persisted.overview(CORE_ALT)["next_section"]["id"] == CORE_ALT + "#b"
+        assert "grammar:demo:desu" in persisted.learning.queries.course_ids()
+
+
+def test_installed_core_optional_route_can_come_from_verified_teaching_document(world, monkeypatch):
+    monkeypatch.delenv("KANAMEMORY_TEACHING_PACK")
+    with content_pack.bundled_resources(world["resources"]):
+        _restart(world)
+        _install(world, pack_bytes(CORE, {"study_routes": {"routes": {CORE_ALT: _parallel_spec()}}},
+                                   profile="core", version="20260112"))
+        _restart(world)
+        paths = _parallel_service(world)
+        assert content_pack.pack_path() == world["resources"] / "teaching_content.sqlite3"
+        assert paths.route_set().route_ids() == (study_routes.CORE_ROUTE_ID, CORE_ALT)
+        assert paths.set_active_route(CORE_ALT)
+
+        layer = next(layer for layer in content_pack.library_layers() if layer.library_id == CORE)
+        path = layer.directory / "teaching" / "study_routes.json"
+        original = path.read_bytes()
+        path.write_bytes(b"[" + original[1:])
+        _restart(world)
+        fallback = _parallel_service(world)
+        assert fallback.route_set().route_ids() == (study_routes.CORE_ROUTE_ID,)
+        assert fallback.active_route_id() == study_routes.CORE_ROUTE_ID
+        assert fallback.routes_overview()["stored_active_route_id"] == CORE_ALT
+
+
+def test_corrupt_core_route_namespace_keeps_main_and_explicit_injection_bypasses_it(world, monkeypatch):
+    _restart(world)
+
+    def broken(*_args):
+        raise content_pack.ContentPackError("invalid optional route namespace")
+
+    monkeypatch.setattr(content_pack, "load_core_namespace", broken)
+    assert _parallel_service(world).route_set().route_ids() == (study_routes.CORE_ROUTE_ID,)
+
+    def unused(*_args):
+        pytest.fail("an injected route catalogue must not read the ambient core pack")
+
+    monkeypatch.setattr(content_pack, "load_core_namespace", unused)
+    assert _parallel_service(world, library_routes=()).route_set().route_ids() == (study_routes.CORE_ROUTE_ID,)
 
 
 def test_packaging_tool_writes_routes_and_they_read_back_after_install(world, tmp_path):

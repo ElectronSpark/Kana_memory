@@ -1,11 +1,72 @@
 """Bounded text intake; preserve Unicode spelling and explicit source origin."""
 from hashlib import sha256
 import re
+from unicodedata import category
 
 SETTING = "material_input_v1"
 SELECTION_SETTING = "material_selection_v1"
 MAX_BYTES = 16000
 MAX_CHARS = 4000
+READER_SETTING = "material_reader_v1"
+LOCAL_READER = "material_reader_local_v1"
+_BREAK = re.compile(r"""[。！？!?]+[」』】）”’"'〉》]*|[\r\n]+""")
+_TERMS = re.compile(r"[一-鿿々]{1,12}|[ァ-ヺー]{2,18}")
+
+
+def validate_local_source(text):
+    if (not isinstance(text, str) or len(text) > MAX_CHARS or "\x00" in text
+            or len(text.encode("utf-8")) > MAX_BYTES):
+        raise ValueError("请使用有效日文原稿，最多 4000 字。")
+    return text
+
+
+def reader_source(store, key):
+    if key == LOCAL_READER:
+        return validate_local_source(store.get_setting(LOCAL_READER, ""))
+    from .ai_ui_state import AI_FORM_SETTING
+    return store.get_setting(AI_FORM_SETTING, {}).get("drafts", {}).get(key, {}).get("source_text")
+
+
+def reader_ranges(text):
+    """Half-open offsets in the original input, including closing quotes."""
+    select_ranges(text, [(0, len(text))])
+    rows = []
+    start = 0
+    for stop in [m.end() for m in _BREAK.finditer(text)] + [len(text)]:
+        part = text[start:stop]
+        if part.strip():
+            rows.append((start + len(part) - len(part.lstrip()), start + len(part.rstrip())))
+        start = stop
+    return rows
+
+
+def reader_units(text):
+    """Keep voiced marks and variation selectors with the source character."""
+    units = []
+    for char in text:
+        if units and (category(char).startswith("M") or char in "ﾞﾟ"):
+            units[-1] += char
+        else:
+            units.append(char)
+    return tuple(units)
+
+
+def reader_terms(sentence):
+    """Short search shortcuts only, never a claim about word boundaries or sense."""
+    return tuple(dict.fromkeys(_TERMS.findall(sentence)))[:4]
+
+
+def reader_anchor(draft_key, text):
+    return sha256((draft_key + "\0" + text).encode("utf-8")).hexdigest()
+
+
+def validate_reader_mark(value):
+    if (not isinstance(value, dict) or set(value) != {"version", "anchor", "offset"}
+            or type(value["version"]) is not int or value["version"] != 1
+            or not isinstance(value["anchor"], str) or not re.fullmatch("[a-f0-9]{64}", value["anchor"])
+            or type(value["offset"]) is not int or not 0 <= value["offset"] < MAX_CHARS):
+        raise ValueError("原文书签无效。")
+    return value
 
 
 def decode_text(data):

@@ -99,6 +99,7 @@ def build_kanji_catalog_page(
     on_filter: Callable[[str, str], Any],
     on_open_kanji: Callable[[str], Any],
     on_page_move: Callable[[int], Any],
+    on_toggle_notes: Callable[[bool], Any] | None = None,
 ) -> KanjiCatalogPageHandles:
     """Build the unified Kanji detail catalog page with scope tabs, search, category filter & paging."""
     label_to_key = dict(model.category_label_to_key)
@@ -121,7 +122,7 @@ def build_kanji_catalog_page(
 
     query_input = u.toga.TextInput(
         value=model.query,
-        placeholder="搜汉字、旧字体、大陆简体、假名、罗马音或拼音",
+        placeholder="搜字形、读音或释义",
         style=u.Pack(margin_bottom=6),
     )
     category_picker = u.selection(
@@ -147,6 +148,9 @@ def build_kanji_catalog_page(
         category_picker,
         u.label(model.count_line, size=13, color=u.MUTED),
     ]
+    if on_toggle_notes is not None and model.note_matches:
+        caption = "收起说明中的匹配" if model.include_notes else f"搜索说明全文 · 另有 {model.note_matches} 字"
+        children.append(u.button(caption, lambda _w: on_toggle_notes(not model.include_notes), compact=True))
 
     if not model.entries:
         children.append(u.label("未找到匹配的汉字，可尝试其他字形、读音或放宽筛选条件。", color=u.MUTED))

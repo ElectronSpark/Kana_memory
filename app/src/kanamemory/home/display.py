@@ -35,6 +35,7 @@ WAITING = "待到期 {count} 题"
 COURSE_GATED = "课程待前置 {count} 项"
 MATERIAL_HELD = "材料待核 {count} 题"
 INPUT_BLOCKED = "待调整作答方式 {count} 题"
+PAUSED_TEXT = "免键入已暂存 {count} 题"
 KANA_GATED = "假名待前置 {count} 题"
 # The column under the card.
 ADD_NEXT = "加入下一小节 · "   # followed by the section title
@@ -128,7 +129,7 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
             libraries_page: bool, word_count: int, completed: int, total: int, added: int, partial: int | None,
             next_change_at: datetime | None, scope_done: bool = False, paused_line: str | None = None,
             extra_entry: bool = False, line_sections: Sequence[tuple[str, str, str]] = (),
-            suggested_section: tuple[str, str] | None = None) -> HomeModel:
+            suggested_section: tuple[str, str] | None = None, recommendation=None, paused_text: int = 0) -> HomeModel:
     """The home page from the numbers one refresh read (HomeOverviewService.overview).
 
     ``route_id``: the current route (CORE_ROUTE_ID for the core route), ``core``
@@ -160,12 +161,19 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         lines.append(MATERIAL_HELD.format(count=blocked_material))
     if blocked_input:
         lines.append(INPUT_BLOCKED.format(count=blocked_input))
+    if paused_text:
+        lines.append(PAUSED_TEXT.format(count=paused_text))
     if blocked_kana:
         lines.append(KANA_GATED.format(count=blocked_kana))
+    grammar_action = (HomeAction(HomeActionKind.PREVIEW_RECOMMENDATION, route_id=route_id,
+                                 recommendation_id=recommendation.entry_id, recommendation=recommendation)
+                      if recommendation is not None else None)
     if scope_done:
         caption, hint, then = SCOPE_DONE_TITLE, SCOPE_DONE_HINT, HomeAction(HomeActionKind.CONTINUE)
     elif has_work:
         caption, hint, then = CONTINUE, HINT_JOINER.join(lines) or GO_ON, HomeAction(HomeActionKind.CONTINUE)
+    elif grammar_action is not None:
+        caption, hint, then = "预览推荐语法", recommendation.title, grammar_action
     elif next_section:
         caption, hint = START_NEXT, next_section[1]
         then = HomeAction(HomeActionKind.ADD_SECTIONS, section_id=next_section[0], route_id=route_id)
@@ -176,7 +184,8 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
     # drawn, B10's once-per-start prompt is not shown (the two would advise the opposite).
     backlog_line = review_backlog_hint(ready) if beside_work else None
     primary = HomeButton(caption, HomeAction(HomeActionKind.PRIMARY, route_id=route_id, then=then, route=route,
-                                             no_new_content=no_new_content, backlog=backlog_line is not None))
+                                             no_new_content=no_new_content and grammar_action is None,
+                                             backlog=backlog_line is not None))
     # With work in progress the section is enrolled and queued behind due reviews, not taught at once (review
     # 2026-11-08 2.4); B10's note may already offer the same section first in the card: not twice.
     by_line = beside_work is not None and any(section_id == beside_work[0] for _, section_id, _ in line_sections)
@@ -184,6 +193,8 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
                                                                  route_id=route_id))
                 if beside_work and not by_line and (rows.note is None or rows.note.section_id != beside_work[0])
                 else None)
+    if has_work and grammar_action is not None:
+        add_next = HomeButton("预览推荐语法 · " + recommendation.title, grammar_action)
     offered = {rows.note.section_id} if rows.note is not None else set()
     if then.kind is HomeActionKind.ADD_SECTIONS:
         offered.add(then.section_id)

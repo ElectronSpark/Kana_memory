@@ -135,7 +135,7 @@ class DispatchCandidates:
     def __init__(self, store, learning, *, pending, kana: LaneHead | None, course: LaneHead | None,
                  enabled_kinds, kana_kinds, now: datetime, projection=None, skipped=frozenset(),
                  in_scope: Callable[[Unit, object], bool] | None = None, memo=None,
-                 scope_contents: Collection[str] | None = None, lines=None):
+                 scope_contents: Collection[str] | None = None, lines=None, hold_course_new=None):
         self._store = store
         self._learning = learning
         self._session = pending
@@ -151,6 +151,7 @@ class DispatchCandidates:
         self._new: list = []  # [candidate or None] once probed
         self._empty = False   # the probe ran and the round holds no new content it may show now
         self._lines = lines   # services.dispatch.LineTurn of this dispatch (design 12 LS5-LS7), or None
+        self._hold_course_new = hold_course_new
         self.line_reads = 0       # course reads line_review made (tests, diagnostics)
         self.line_refused = 0     # heads of the other line it read that were not review candidates
 
@@ -253,6 +254,8 @@ class DispatchCandidates:
             **scoped))
         if head_member("course", head) == head_member("course", current):
             return None
+        if self._hold_course_new is not None and self._hold_course_new(head):
+            return None
         if not self.block_open() and not promote(self._store, course_id=head["question"]["id"]):
             lines.found_nothing("new", lines.line_of(head_member("course", head)))
             return None
@@ -312,6 +315,8 @@ class DispatchCandidates:
         lane, head = found
         if (lane == "course" and head.get("type") == "instruction"
                 and head.get("content", {}).get("id") in self._skipped):
+            return None
+        if lane == "course" and self._hold_course_new is not None and self._hold_course_new(head):
             return None
         return self._candidate(lane, head, Unit.NEW)
 

@@ -23,8 +23,10 @@ from support import course_support as _cs
 
 
 @pytest.fixture(autouse=True)
-def _earlier_release(learning_app):
+def _earlier_release(learning_app, monkeypatch):
     """These cards and quizzes belong to batches an earlier release opened (probe first opens none)."""
+    from support.learning_fixtures import use_synthetic_batch_examples
+    use_synthetic_batch_examples(learning_app, monkeypatch)
     earlier_release_batches(learning_app)
 
 
@@ -152,6 +154,34 @@ def test_disabled_earlier_kind_does_not_block_a_later_ability(learning_app):
     # Without the reading choice, the written reading is not held back.
     without_choice = [kind for kind in KINDS if kind != "vocab_reading_choice"]
     assert gate(app, without_choice)["closed_kinds"] == set()
+
+
+def test_earlier_batch_ability_with_no_live_template_cannot_block_later_work(learning_app, monkeypatch):
+    from kanamemory import learning_questions as questions
+
+    app = learning_app
+    through_batch(app)
+    original = questions.retired_practice_variants
+    unavailable = {"vocab_meaning"}
+
+    def retired(item, templates):
+        variants = set(original(item, templates))
+        if item["id"] == CID:
+            variants.update((kind, variant) for kind in unavailable
+                            for variant in range(len(templates.get(kind, ()))))
+        return variants
+
+    monkeypatch.setattr(questions, "retired_practice_variants", retired)
+    assert "reading" not in gate(app)["closed"]
+    assert "use" in gate(app)["closed"]
+    assert gate(app)["passed"] == set()
+
+    unavailable.add("vocab_reading_choice")
+    assert gate(app)["closed_kinds"] == set()
+    assert "use" in gate(app)["closed"]  # The written reading still has an eligible template.
+    unavailable.add("vocab_reading")
+    assert "use" not in gate(app)["closed"]
+    assert gate(app)["passed"] == set()
 
 
 def test_planning_offers_written_reading_only_after_a_formal_choice(learning_app):

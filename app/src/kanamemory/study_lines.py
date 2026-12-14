@@ -47,6 +47,75 @@ NAME_LESSONS = "{title}（{lesson} 等 {count} 课）"
 _UNLEARNED = frozenset({"added", "started"})
 
 
+@dataclass(frozen=True, slots=True)
+class OptionalWord:
+    entry_id: str
+    title: str
+    more_questions: int
+    more_applications: int = 0
+
+    @property
+    def label(self) -> str:
+        gains = []
+        if self.more_questions:
+            gains.append(f"{self.more_questions} 道理解题")
+        if self.more_applications:
+            gains.append(f"{self.more_applications} 道应用题")
+        return f"选补 {self.title}（多 {'、'.join(gains)}）"
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundAnswers:
+    words: int
+    meaning: int
+    reading: int
+    both: int
+
+    @classmethod
+    def for_words(cls, words, answers):
+        if not words:
+            return None
+        meaning = {cid for cid in words if "understanding" in answers.get(cid, ())}
+        reading = {cid for cid in words if "reading" in answers.get(cid, ())}
+        return cls(len(words), len(meaning), len(reading), len(meaning & reading))
+
+    @property
+    def label(self) -> str:
+        if not self.meaning and not self.reading:
+            return f"涉及 {self.words} 个背景词。最近一次正式作答中，词义和读音都缺少独立答对的记录。"
+        return (f"涉及 {self.words} 个背景词。按各项最近一次正式作答统计，独立答对词义 {self.meaning} 个、"
+                f"读音 {self.reading} 个，两项都答对 {self.both} 个。")
+
+
+@dataclass(frozen=True, slots=True)
+class Recommendation:
+    entry_id: str
+    title: str
+    ready_questions: int
+    prerequisites: tuple[str, ...]
+    optional_words: tuple[OptionalWord, ...]
+    application_questions: int | None = None
+    non_typing_applications: int | None = None
+    background: BackgroundAnswers | None = None
+
+    @property
+    def summary(self) -> str:
+        info = f"语法优先 · {self.title}（{self.ready_questions} 道可用理解题）"
+        if self.application_questions == 0:
+            info += "。可先练理解，当前没有能直接练的应用题"
+        elif self.application_questions:
+            info += f"。另有 {self.application_questions} 道应用题"
+            if self.non_typing_applications == 0:
+                info += "，都需键入"
+            elif self.non_typing_applications == self.application_questions:
+                info += "，都无需键入"
+            elif self.non_typing_applications:
+                info += f"，其中 {self.non_typing_applications} 道无需键入"
+        if self.prerequisites:
+            info += "。必要前置已满足 · " + "、".join(self.prerequisites)
+        return info
+
+
 def line_of(family, domain) -> str | None:
     """WORD, GRAMMAR, or None (kana and anything that is not a lesson)."""
     if family == "word":
@@ -159,6 +228,15 @@ class Missing:
 
 
 @dataclass(frozen=True)
+class WordBenefit:
+    """Distinct extra templates unlocked by this optional word alone, per ability."""
+
+    entry_id: str
+    title: str
+    gains: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
 class Verdict:
     """Whether a section can be asked about with what is known (learned, added, ticked).
 
@@ -174,6 +252,8 @@ class Verdict:
     ready: bool
     missing: tuple[Missing, ...] = ()
     unreachable: int = 0
+    optional_words: tuple[WordBenefit, ...] = ()
+    unavailable: tuple[tuple[str, int], ...] = ()
 
     def word_section(self, lines: Mapping[str, str | None]) -> Missing | None:
         """The first missing lesson that lies in a word section (``lines``: section id -> line), else None."""
@@ -185,32 +265,49 @@ def _ability_rank(ability: str) -> tuple:
 
 
 def verdict(section: Mapping, readiness, known: Callable[[str], bool], *,
-            places: Mapping[str, tuple[int, Missing]], floor: int = READY_FLOOR) -> Verdict | None:
+            places: Mapping[str, tuple[int, Missing]], floor: int = READY_FLOOR,
+            optional: Collection[str] = (), nearby: Collection[str] = ()) -> Verdict | None:
     """The verdict of one section, or None when ``readiness`` (a route_mix.readiness.Readiness) is None or
     lacks one of the section's lessons (the table is not built for them).
 
     ``known(content id)``: learned, added or ticked; ``places``: content id ->
     (route position, Missing) of the route's new lessons (route_lines builds it).
     Only abilities count (the switched-on choice keys of the mix are not shown).
+    Optional sections never enter the bulk action or redirect the next section.
     """
     lessons = [entry.get("content_id", entry.get("id")) for entry in section.get("entries", ())
                if entry.get("kind") == "learning"]
     if readiness is None or any(lesson not in readiness for lesson in lessons):
         return None
     totals: dict[str, int] = {}
+    gains: dict[str, dict[str, int]] = {}
+    unavailable: dict[str, int] = {}
+    grammar = section_line(section) == GRAMMAR
     ready, needed = True, set()
     for lesson in lessons:
+        if grammar:
+            for ability in readiness.unavailable_abilities(lesson):
+                unavailable[ability] = unavailable.get(ability, 0) + 1
+                totals.setdefault(ability, 0)
         for ability, templates in readiness.abilities(lesson).items():
             if is_choice_key(ability):
                 continue
             unmet: dict[str, tuple] = {}
+            singles: dict[str, set] = {}
             met = set()
             for sha, requires in templates:
                 unknown = tuple(sorted(r for r in requires if not known(r)))
                 if not unknown:
                     met.add(sha)
+                elif any(cid in optional for cid in unknown):
+                    if len(unknown) == 1 and unknown[0] in places:
+                        singles.setdefault(unknown[0], set()).add(sha)
                 elif sha not in unmet or len(unknown) < len(unmet[sha]):
                     unmet[sha] = unknown
+            for cid, fingerprints in singles.items():
+                if more := len(fingerprints - met):
+                    benefits = gains.setdefault(cid, {})
+                    benefits[ability] = benefits.get(ability, 0) + more
             unmet = {sha: unknown for sha, unknown in unmet.items() if sha not in met}
             totals[ability] = totals.get(ability, 0) + len(met)
             short = min(len(met) + len(unmet), floor) - len(met)
@@ -220,13 +317,18 @@ def verdict(section: Mapping, readiness, known: Callable[[str], bool], *,
                 for unknown in sorted(unmet.values(), key=lambda value: (len(value), value))[:short]:
                     needed.update(unknown)
     missing = sorted((places[lesson] for lesson in needed if lesson in places), key=lambda pair: pair[0])
-    return Verdict(tuple(sorted(totals.items(), key=lambda pair: _ability_rank(pair[0]))), ready,
-                   tuple(item for _, item in missing), sum(lesson not in places for lesson in needed))
+    ranked = sorted(gains, key=lambda cid: (cid not in nearby, -sum(gains[cid].values()), places[cid][0]))
+    extras = tuple(WordBenefit(places[cid][1].entry_id, places[cid][1].title,
+                               tuple(sorted(gains[cid].items(), key=lambda pair: _ability_rank(pair[0]))))
+                   for cid in ranked[:2])
+    return Verdict(tuple(sorted(totals.items(), key=lambda pair: _ability_rank(pair[0]))), ready and not unavailable,
+                   tuple(item for _, item in missing), sum(lesson not in places for lesson in needed), extras,
+                   tuple(sorted(unavailable.items(), key=lambda pair: _ability_rank(pair[0]))))
 
 
 def counts_text(counts: Iterable[tuple[str, int]]) -> str:
-    """现在能出：理解 6／应用 5 (abilities without a short name keep their key)."""
-    return "现在能出：" + "／".join(f"{ABILITY_SHORT.get(ability, ability)} {count}" for ability, count in counts)
+    """Plan estimate, including background lessons selected but not yet learned."""
+    return "按计划学后预计：" + "／".join(f"{ABILITY_SHORT.get(ability, ability)} {count}" for ability, count in counts)
 
 
 # ------------------------------------------------------------------ the suggestion
@@ -359,7 +461,7 @@ def route_lines(overview: Mapping, *, readiness=None, ticked: Iterable[str] = ()
         first = Suggestion(None, str(route_next["id"]), names(route_next))
         return RouteLines((), first, first)
     ticked = set(ticked)
-    known, places = set(), {}
+    known, places, optional = set(), {}, set()
     position = 0
     for section in sections:
         for entry in section.get("entries", ()):
@@ -367,14 +469,27 @@ def route_lines(overview: Mapping, *, readiness=None, ticked: Iterable[str] = ()
             if entry.get("state", "new") != "new" or entry.get("id") in ticked:
                 known.add(content)
             elif entry.get("kind") == "learning":
+                if section.get("optional") and entry.get("family") == "word":
+                    optional.add(content)
                 places.setdefault(content, (position, Missing(str(entry.get("id")), str(entry.get("title", "")),
                                                               str(section["id"]), str(section.get("title", "")))))
             position += 1
     if readiness is None:
         verdicts = {}
     else:
-        verdicts = {line: verdict(section, readiness, known.__contains__, places=places, floor=floor)
-                    for line, section in nexts.items() if section is not None}
+        verdicts = {}
+        for line, section in nexts.items():
+            if section is None:
+                continue
+            # Prefer words placed just before this section, but only when the
+            # individual selection really adds templates in the current mode.
+            nearby = set()
+            index = positions[str(section["id"])]
+            while index and sections[index - 1].get("optional"):
+                index -= 1
+                nearby.update(e.get("content_id", e.get("id")) for e in sections[index].get("entries", ()))
+            verdicts[line] = verdict(section, readiness, known.__contains__, places=places, floor=floor,
+                                     optional=optional, nearby=nearby)
     shown = tuple(LineNext(line, str(section["id"]), names(section), verdicts.get(line))
                   for line, section in nexts.items() if section is not None)
     suggestion = suggest(nexts, unlearned_lines(overview), breadth=breadth, route_next=route_next,

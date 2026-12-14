@@ -149,6 +149,7 @@ class StudyPathUIMixin:
         include_open_route=True,
         can_continue=None,
         service=None,
+        recommendation=None,
     ):
         """Next-step controls of one route's overview (default: the core route)."""
         route = route_kwargs(route_id)
@@ -175,13 +176,17 @@ class StudyPathUIMixin:
                 if route_id is None
                 else (lambda _w: self.show_study_path(route_id=route_id))
             )
-        return _pages.build_next_controls(
+        rows = _pages.build_next_controls(
             model,
             on_continue=self.continue_study_path,
             on_add_section=lambda identity: self._add_study_sections((identity,), **route),
             on_add_other_section=lambda sid, rid: self._add_study_sections((sid,), **route_kwargs(rid)),
             on_open_add=on_open_route,
         )
+        if recommendation is not None:
+            rows.insert(0, _pages.recommendation_button(recommendation, lambda widget: self.show_study_path_add(
+                widget, recommendation_id=recommendation.entry_id, expected_recommendation=recommendation, **route)))
+        return rows
 
     def _path_route_list(self, service, shown):
         """Route list rows of the route page; [] for the core route alone (design 10 section 9)."""
@@ -328,13 +333,19 @@ class StudyPathUIMixin:
             if stage_id is not None:
                 self.show_study_unit(node_id, stage_id, **route)
 
-    def _show_study_path_page(self, *, route_id=None, selection_key=None):
+    def _show_study_path_page(self, *, route_id=None, selection_key=None, recommendation_id=None,
+                              expected_recommendation=None, additional_sections=()):
         """Unified 学习路线 page: route management, next-step shortcuts, focus/pause, selection tree, and notes."""
         from .admission.service import AddOperations
 
         service = self.study_path_service()
         admission = self.study_admission().service
-        session, model = admission.open(route_id=route_id, selection_key=selection_key, path_service=service)
+        options = {"recommendation_id": recommendation_id} if recommendation_id is not None else {}
+        if expected_recommendation is not None:
+            options["expected_recommendation"] = expected_recommendation
+        if additional_sections:
+            options["additional_sections"] = additional_sections
+        session, model = admission.open(route_id=route_id, selection_key=selection_key, path_service=service, **options)
         shown = session.route_id or CORE_ROUTE_ID
         notice = _view_rt.take_notice(self)
         route_list_widgets, header_widgets = self._study_path_header_widgets(
@@ -497,9 +508,15 @@ class StudyPathUIMixin:
         return _adm_rt.get_admission(self)
 
     @page_view()
-    def show_study_path_add(self, widget=None, *, selection_key=None, route_id=None, **kwargs):
+    def show_study_path_add(self, widget=None, *, selection_key=None, route_id=None, recommendation_id=None,
+                            expected_recommendation=None, additional_sections=(), **kwargs):
         """Compatibility entry point opening the unified 学习路线 page with optional preselection."""
-        self._show_study_path_page(route_id=route_id, selection_key=selection_key)
+        options = {"recommendation_id": recommendation_id} if recommendation_id is not None else {}
+        if expected_recommendation is not None:
+            options["expected_recommendation"] = expected_recommendation
+        if additional_sections:
+            options["additional_sections"] = additional_sections
+        self._show_study_path_page(route_id=route_id, selection_key=selection_key, **options)
 
     def _rebase_study_selection(self):
         """Back (app.go_back), and a failed continue after 加入并继续: the page re-reads and redraws."""
@@ -552,19 +569,21 @@ class StudyPathUIMixin:
         """Ask the learner to confirm clearing records for unchecked enrolled items."""
         showing = _adm_rt.peek_showing(self)
         if showing is None:
-            on_confirmed()
+            on_confirmed(None)
             return
-        msg_fn = getattr(showing.operations, "removal_confirm_message", None)
-        message = msg_fn(destination=destination) if callable(msg_fn) else None
-        if not message:
-            on_confirmed()
+        confirmation = showing.operations.removal_confirmation(destination=destination)
+        if confirmation is None:
+            if showing.operations.has_pending_removals():
+                showing.page.rebase()
+            else:
+                on_confirmed(None)
             return
         from . import ui_components as _u
 
         _view_rt.request_removal_confirm(
             self,
-            dialog_builder=lambda: _u.toga.ConfirmDialog(add_text.REMOVAL_CONFIRM_TITLE, message),
-            on_confirmed=on_confirmed,
+            dialog_builder=lambda: _u.toga.ConfirmDialog(confirmation.action_label + "？", confirmation.message),
+            on_confirmed=lambda: on_confirmed(confirmation),
         )
 
     def _apply_study_path_removals_and_leave(self, *, destination: str, proceed) -> bool:
@@ -575,14 +594,14 @@ class StudyPathUIMixin:
             return True
         showing = _adm_rt.peek_showing(self)
 
-        def on_confirmed():
+        def on_confirmed(confirmation):
             if _view_rt.is_adding(self):
                 return
             if self.page != "study_path" or _adm_rt.peek_showing(self) is not showing:
                 return
             _view_rt.set_adding(self, True)
             try:
-                result = showing.operations.apply_removals(**showing.page.shown())
+                result = showing.operations.apply_removals(confirmation=confirmation, **showing.page.shown())
                 if result.message:
                     self.alert(result.message)
                 if result.model is not None:
@@ -600,17 +619,18 @@ class StudyPathUIMixin:
         StudyPathUIMixin._confirm_study_path_removals(self, destination=destination, on_confirmed=on_confirmed)
         return True
 
-    def _execute_study_selection_submit(self, showing, shown):
+    def _execute_study_selection_submit(self, showing, shown, *, confirmation=None):
         """Commit staged removals and/or additions for the active study_path showing."""
         if _view_rt.is_adding(self):
             return
         if self.page != "study_path" or _adm_rt.peek_showing(self) is not showing:
             return
-        from .admission.service import ENROLL_ERRORS, enrollment_failure
+        from .admission.service import ENROLL_ERRORS
 
         _view_rt.set_adding(self, True)
         try:
-            result = showing.operations.submit(**shown)
+            confirmation_args = {"confirmation": confirmation} if confirmation is not None else {}
+            result = showing.operations.submit(**shown, **confirmation_args)
             if result.message:
                 self.alert(result.message)
             if result.model is not None:
@@ -618,14 +638,16 @@ class StudyPathUIMixin:
             if result.ok:
                 if result.removed and getattr(self, "_guide_skipped_ids", None):
                     self._guide_skipped_ids.clear()
+                if result.message:
+                    return
                 if result.removed and not result.added:
                     route_id = showing.operations.session.route_id or CORE_ROUTE_ID
                     self._refresh_study_path_header(route_id, plan=result.model.plan if result.model else None)
                     return
                 try:
                     self.continue_study_path()
-                except ENROLL_ERRORS as exc:
-                    self.alert(enrollment_failure(exc).message)
+                except ENROLL_ERRORS:
+                    self.alert(add_text.SELECTION_REFRESH_FAILED)
                     self._rebase_study_selection()
         finally:
             _view_rt.set_adding(self, False)
@@ -642,7 +664,9 @@ class StudyPathUIMixin:
             StudyPathUIMixin._confirm_study_path_removals(
                 self,
                 destination="apply",
-                on_confirmed=lambda: StudyPathUIMixin._execute_study_selection_submit(self, showing, shown),
+                on_confirmed=lambda confirmation: StudyPathUIMixin._execute_study_selection_submit(
+                    self, showing, shown, confirmation=confirmation,
+                ),
             )
             return
         StudyPathUIMixin._execute_study_selection_submit(self, showing, shown)
@@ -687,15 +711,21 @@ class StudyPathUIMixin:
         try:
             from .continue_runtime import continue_state
 
-            continue_state(self).notice = None
+            identities = tuple(identities)
             if identities:
                 result = self.study_path_service().add_sections(
-                    list(identities), start_learning=True, **route_kwargs(route_id)
+                    list(identities), start_learning=True, preview_if_expanded=True, **route_kwargs(route_id)
                 )
+                if result is None:
+                    self.show_study_path_add(selection_key=("section", identities[0]),
+                                             additional_sections=identities[1:], route_id=route_id or CORE_ROUTE_ID)
+                    return
                 _view_rt.service(self).restart_main_round()
                 from .study_path_runtime import enrollment_notice
 
                 continue_state(self).notice = enrollment_notice(result, identities)
+            else:
+                continue_state(self).notice = None
             self.continue_study_path()
         except (ValueError, KeyError) as exc:
             self.alert(str(exc))

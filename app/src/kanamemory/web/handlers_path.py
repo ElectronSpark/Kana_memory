@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..admission.display import REMOVAL_CONFIRM_TITLE, AddPageModel, NodeModel
+from ..admission.display import REMOVAL_CONFIRM_TITLE, REMOVAL_UNDO, REVIEW_COLUMN_HINT, AddPageModel, NodeModel
 from ..admission.service import AddSession
 from ..study_path_display import active_route, route_kwargs, route_title
 from ..study_path_selection import NodeKey
@@ -25,6 +25,7 @@ class _PathUIState:
     expanded: set[NodeKey] = field(default_factory=set)
     preview_text: str | None = None
     prerequisites_open: bool = False
+    removal_open: bool = False
     last_plan: Any = None
     route_switch: Any = None
     has_review: bool = True
@@ -81,7 +82,7 @@ def _build_path_payload(
         prereqs = model.prerequisites
         preview = model.preview
     else:
-        nodes = state.session.rows(state.expanded)
+        nodes = state.session.shown_rows(state.expanded)
         prereqs = runtime.study_admission().service.prerequisites(state.session, open=state.prerequisites_open)
         preview = (
             runtime.study_admission().service.preview_sections(state.session, state.preview_text)
@@ -106,12 +107,19 @@ def _build_path_payload(
         if model is not None and model.route_progress is not None
         else state.session.route_progress()
     )
+    pending = state.session.pending_changes()
+    impact = (runtime.study_admission().service.removal_details(state.session, open=True)
+              if state.removal_open and state.session.has_pending_removals else None)
     return {
         "route_id": shown_route,
         "route_title": route_title(svc, shown_route),
         "is_core": shown_route == CORE_ROUTE_ID,
         "routes": routes,
         "has_review": state.has_review,
+        "review_hint": REVIEW_COLUMN_HINT,
+        "pending_changes": {**to_jsonable(pending), "outside_filter_text": pending.outside_filter_text},
+        "removal_details": to_jsonable(impact),
+        "undo_removals_label": REMOVAL_UNDO if state.session.has_pending_removals else None,
         "line_filter": state.session.line_filter,
         "route_progress": {
             "active_filter": route_progress.active_filter,
@@ -136,6 +144,7 @@ def _build_path_payload(
         "prerequisites": to_jsonable(prereqs),
         "preview": to_jsonable(preview),
         "preview_text": state.preview_text or "",
+        "recommendation": (to_jsonable(state.session.recommendation) if state.session.line_filter is None else None),
         "route_switch": to_jsonable(state.route_switch),
         "planned_round_running": view_svc.planned_round_running(),
         "rejection": rejection,
@@ -162,11 +171,13 @@ def register_path_handlers(shell: WebShellController) -> None:
         raw_sel = params.get("selection_key")
         sel_key = _node_key_from_param(raw_sel) if raw_sel else None
         service = runtime.study_admission().service
-        session, model = service.open(route_id=route_id, selection_key=sel_key)
+        options = {"recommendation_id": params["recommendation_id"]} if params.get("recommendation_id") else {}
+        session, model = service.open(route_id=route_id, selection_key=sel_key, **options)
         state.session = session
         state.preview_text = None
         state.prerequisites_open = False
-        _render(runtime, model, replace=bool(params.get("replace", False)))
+        state.removal_open = False
+        _render(runtime, model, replace=bool(params.get("replace", False)), rejection=model.recommendation_notice)
 
     def toggle_expand(runtime: WebRuntime, params: dict[str, Any]) -> None:
         if state.session is None:
@@ -218,6 +229,20 @@ def register_path_handlers(shell: WebShellController) -> None:
             state.last_plan = delta.plan
         _render(runtime, replace=True)
 
+    def undo_removals(runtime: WebRuntime, _params: dict[str, Any]) -> None:
+        if state.session is None:
+            return
+        delta = runtime.study_admission().service.undo_removals(state.session)
+        state.last_plan = delta.plan
+        state.removal_open = False
+        _render(runtime, replace=True)
+
+    def toggle_removal_details(runtime: WebRuntime, _params: dict[str, Any]) -> None:
+        if state.session is None or not state.session.has_pending_removals:
+            return
+        state.removal_open = not state.removal_open
+        _render(runtime, replace=True)
+
     def select_next(runtime: WebRuntime, params: dict[str, Any]) -> None:
         if state.session is None:
             return
@@ -238,6 +263,14 @@ def register_path_handlers(shell: WebShellController) -> None:
         if delta.plan is not None:
             state.last_plan = delta.plan
         _render(runtime, replace=True)
+
+    def select_recommendation(runtime: WebRuntime, params: dict[str, Any]) -> None:
+        if state.session is None:
+            return
+        delta = runtime.study_admission().service.select_recommendation(state.session, params.get("entry_id", ""))
+        if delta.plan is not None:
+            state.last_plan = delta.plan
+        _render(runtime, replace=True, rejection=delta.rejection)
 
     def preview_sections(runtime: WebRuntime, params: dict[str, Any]) -> None:
         if state.session is None:
@@ -262,7 +295,7 @@ def register_path_handlers(shell: WebShellController) -> None:
             state.last_plan = delta.plan
         _render(runtime, replace=True)
 
-    def _run_submit(runtime: WebRuntime) -> None:
+    def _run_submit(runtime: WebRuntime, *, confirmation=None) -> None:
         if state.session is None:
             return
         result = runtime.study_admission().service.submit(
@@ -270,9 +303,14 @@ def register_path_handlers(shell: WebShellController) -> None:
             expanded=state.expanded,
             preview_text=state.preview_text,
             prerequisites_open=state.prerequisites_open,
+            confirmation=confirmation,
         )
         if result.ok:
             shell.bump_content_generation()
+            if result.message:
+                shell.toast(result.message)
+                _render(runtime, result.model, replace=True)
+                return
             if result.removed and not result.added:
                 shell.toast("已移出所选学习项并清除其学习记录。")
                 _render(runtime, result.model, replace=True)
@@ -288,42 +326,45 @@ def register_path_handlers(shell: WebShellController) -> None:
         _render(runtime, result.model, replace=True, rejection=result.message)
 
     def submit_selection(runtime: WebRuntime, _params: dict[str, Any]) -> None:
-        if state.session is None:
+        session = state.session
+        if session is None:
             return
-        if state.session.has_pending_removals:
-            message = runtime.study_admission().service.removal_confirm_message(
-                state.session, destination="apply"
-            )
-            if message:
+        if session.has_pending_removals:
+            confirmation = runtime.study_admission().service.removal_confirmation(session, destination="apply")
+            if confirmation:
+                def on_confirmed(rt: WebRuntime, choice: str) -> None:
+                    if choice == "confirm" and state.session is session:
+                        _run_submit(rt, confirmation=confirmation)
+
                 shell.open_dialog(
                     dialog_id="confirm_study_path_removal_apply",
                     title=REMOVAL_CONFIRM_TITLE,
-                    message=message,
-                    confirm_label="确认",
+                    message=confirmation.message,
+                    confirm_label=confirmation.action_label,
                     cancel_label="取消",
                     destructive=True,
-                    on_response=lambda rt, choice: _run_submit(rt) if choice == "confirm" else None,
+                    on_response=on_confirmed,
                 )
                 return
         _run_submit(runtime)
 
     def _leave_guard(runtime: WebRuntime, destination: str, proceed) -> bool:
-        if state.session is None or not state.session.has_pending_removals:
+        session = state.session
+        if session is None or not session.has_pending_removals:
             return False
-        message = runtime.study_admission().service.removal_confirm_message(
-            state.session, destination=destination
-        )
-        if not message:
+        confirmation = runtime.study_admission().service.removal_confirmation(session, destination=destination)
+        if not confirmation:
             return False
 
         def on_response(rt: WebRuntime, choice: str) -> None:
-            if choice != "confirm" or state.session is None:
+            if choice != "confirm" or state.session is not session:
                 return
             result = rt.study_admission().service.apply_removals(
-                state.session,
+                session,
                 expanded=state.expanded,
                 preview_text=state.preview_text,
                 prerequisites_open=state.prerequisites_open,
+                confirmation=confirmation,
             )
             if not result.ok and result.outcome != "ignored":
                 if result.message:
@@ -336,8 +377,8 @@ def register_path_handlers(shell: WebShellController) -> None:
         shell.open_dialog(
             dialog_id="confirm_study_path_removal_leave",
             title=REMOVAL_CONFIRM_TITLE,
-            message=message,
-            confirm_label="确认",
+            message=confirmation.message,
+            confirm_label=confirmation.action_label,
             cancel_label="取消",
             destructive=True,
             on_response=on_response,
@@ -356,7 +397,7 @@ def register_path_handlers(shell: WebShellController) -> None:
             return
         title = str(params.get("title") or "").strip()
         result = runtime.study_admission().service.save_route(state.session, title)
-        if result.status == "ok" and result.route_id:
+        if result.ok and result.route_id:
             shell.bump_content_generation()
             shell.toast("已创建个人学习路线。")
             open_path(runtime, {"route_id": result.route_id, "replace": True})
@@ -438,9 +479,12 @@ def register_path_handlers(shell: WebShellController) -> None:
     shell.register_action("path.toggle_add", toggle_add)
     shell.register_action("path.toggle_review", toggle_review)
     shell.register_action("path.clear", clear_selection)
+    shell.register_action("path.undo_removals", undo_removals)
+    shell.register_action("path.toggle_removal_details", toggle_removal_details)
     shell.register_action("path.set_cascade_dependents", set_cascade_dependents)
     shell.register_action("path.select_next", select_next)
     shell.register_action("path.select_entries", select_entries)
+    shell.register_action("path.select_recommendation", select_recommendation)
     shell.register_action("path.preview_sections", preview_sections)
     shell.register_action("path.toggle_prereqs", toggle_prereqs)
     shell.register_action("path.submit", submit_selection)

@@ -413,6 +413,29 @@ def _latest_due(*values):
     return max(dates).isoformat() if dates else None
 
 
+def pending_review_state(learning, unit, content, *, enabled, non_typing, available, blocked, now):
+    """One retained question's eligibility for the ordinary course, for both records views."""
+    from .answer_input import needs_text
+    from .learning_dependencies import has_started_answer
+    pending, reserved = learning.store.queries.pending_course_entry(unit["unit_id"])
+    question = learning.get_question(pending) if pending else None
+    kind_enabled = bool(question and question["kind"] in enabled)
+    awaiting = bool(question and question["result"] is not None)
+    paused_text = bool(non_typing and question and not awaiting and needs_text(question))
+    effective = (_latest_due(learning.serviceable_ability_due(unit, question, now), question["not_before_utc"])
+                 if question else None)
+    bridging = content["stage"] == "bridge" and not learning.retrieval_ready(content, now)
+    if bridging:
+        effective = _latest_due(effective, content["retrieval_at_utc"])
+    due = bool(kind_enabled and not reserved and not paused_text and not unit["suspended"]
+               and available and not blocked and not bridging and content["stage"] not in {"intro", "guide"}
+               and (awaiting or not effective or datetime.fromisoformat(effective) <= now))
+    return dict(has_pending=question is not None, question_enabled=kind_enabled, awaiting_rating=awaiting,
+                answer_started=bool(question and has_started_answer(question.get("draft"))),
+                reserved=reserved, paused_text=paused_text, prerequisite_blocked=blocked,
+                practice_due_at_utc=effective, due=due)
+
+
 def _ability_due(unit, question):
     """Scheduled due time for a learning unit (free-retrieval probe jump-queue is retired)."""
     return unit["due_at_utc"]
@@ -436,21 +459,14 @@ def _retrieval_delay(checkpoint):
 def _independent_retrieval(question):
     free = question.get("input_mode", question.get("response")) in {"text", "typing", "free_text"}
     if free and "practice" in question:
-        # practice_metadata(question) is not None and question_scaffold(question) == "retrieval", read once and
-        # without copying the metadata (a typed question's scaffold is its metadata's).
-        from .learning_practice_policy import practice_metadata_view
-        meta = practice_metadata_view(question)
-        return meta is not None and meta["scaffold"] == "retrieval"
+        from .learning_practice_policy import practice_metadata_view, question_scaffold
+        return practice_metadata_view(question) is not None and question_scaffold(question) == "retrieval"
     return free
 
 
 def free_retrieval(question):
     """Whether ``question`` (a snapshot or a plan) is a free retrieval: its probe due replaces the due (_ability_due)."""
     return _independent_retrieval(question)
-
-
-def _paused_practice_guide(content, enabled_kinds):
-    return False
 
 
 def ensure_schema(db):
@@ -640,6 +656,10 @@ class LearningStore:
         self.store = store
         ensure_schema(self._db)
 
+    def non_typing_only(self):
+        from .answer_input import course_non_typing
+        return course_non_typing(self.store)
+
     @property
     def _db(self):
         return self.store._db
@@ -710,7 +730,20 @@ class LearningStore:
         not open or commit a transaction. A hook failure rolls back every new
         enrollment in this call; ordinary callers retain their prior behavior.
         """
+        self._transaction()
+        with self._db:
+            return self._enroll_in_transaction(
+                items, now=now, selected_abilities=selected_abilities,
+                _after_enroll=_after_enroll, _after_enroll_with_ids=_after_enroll_with_ids,
+            )
+
+    def _enroll_in_transaction(self, items, now=None, *, selected_abilities=None,
+                               _after_enroll=None, _after_enroll_with_ids=None):
+        """Append enrollment rows and setting writes in a caller-owned transaction."""
         from .learning_dependencies import dependencies_of
+        db = self._db
+        if not db.in_transaction:
+            raise RuntimeError("Enrollment requires an active transaction")
         if _after_enroll is not None and not callable(_after_enroll):
             raise ValueError("Invalid enrollment transaction hook")
         if (_after_enroll_with_ids is not None and not callable(_after_enroll_with_ids)
@@ -748,35 +781,33 @@ class LearningStore:
         if selected_abilities is not None and set(selected_abilities) - {item['id'] for item, _ in normalized}:
             raise ValueError("Selected abilities refer to content outside the admission plan")
         added = []
-        with self._db:
-            self._transaction()
-            # 08 section 7.3: no enrollment or added ability for unavailable content.
-            self.require_available([item["id"] for item, _ in normalized], {item["id"]: item for item, _ in normalized})
-            for item, encoded in normalized:
-                cid = item["id"]
-                exists = self._db.execute("SELECT 1 FROM learning_content WHERE content_id=?", (cid,)).fetchone()
-                if cid.startswith('local:ai:') and (not exists or selected_abilities is not None and any(
-                        self.get_unit(cid, ability) is None for ability in selected_abilities.get(cid, []))):
-                    from .material_reference import admission_readiness
-                    if not admission_readiness(self.store, item, base_snapshot=True)['ready']:
-                        raise ValueError('请先保留材料，并核对本项教案、题目及十条关联例句。')
-                if exists:
-                    if selected_abilities is not None and cid in selected_abilities:
-                        _teaching.append(self._db, item, selected_abilities[cid], now)
-                    continue
-                self._db.execute("INSERT INTO learning_content VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, item["family"], item["revision"], uuid4().hex, "intro", encoded,
-                     _dump({"supports_initial_familiarity": True}), uuid4().hex,
-                     now.isoformat(), None, None))
-                for ability in (selected_abilities or {}).get(cid, item["abilities"]):
-                    self._db.execute("""INSERT INTO learning_unit
-                        (unit_id,content_id,ability,scheduler_version) VALUES (?,?,?,?)""",
-                        (_unit_id(cid, ability), cid, ability, ALGORITHM_VERSION))
-                added.append(cid)
-            if _after_enroll is not None:
-                _after_enroll(self._db)
-            if _after_enroll_with_ids is not None:
-                _after_enroll_with_ids(self._db, tuple(added))
+        # 08 section 7.3: no enrollment or added ability for unavailable content.
+        self.require_available([item["id"] for item, _ in normalized], {item["id"]: item for item, _ in normalized})
+        for item, encoded in normalized:
+            cid = item["id"]
+            exists = db.execute("SELECT 1 FROM learning_content WHERE content_id=?", (cid,)).fetchone()
+            if cid.startswith('local:ai:') and (not exists or selected_abilities is not None and any(
+                    self.get_unit(cid, ability) is None for ability in selected_abilities.get(cid, []))):
+                from .material_reference import admission_readiness
+                if not admission_readiness(self.store, item, base_snapshot=True)['ready']:
+                    raise ValueError('请先保留材料，并核对本项教案、题目及十条关联例句。')
+            if exists:
+                if selected_abilities is not None and cid in selected_abilities:
+                    _teaching.append(db, item, selected_abilities[cid], now)
+                continue
+            db.execute("INSERT INTO learning_content VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, item["family"], item["revision"], uuid4().hex, "intro", encoded,
+                 _dump({"supports_initial_familiarity": True}), uuid4().hex,
+                 now.isoformat(), None, None))
+            for ability in (selected_abilities or {}).get(cid, item["abilities"]):
+                db.execute("""INSERT INTO learning_unit
+                    (unit_id,content_id,ability,scheduler_version) VALUES (?,?,?,?)""",
+                    (_unit_id(cid, ability), cid, ability, ALGORITHM_VERSION))
+            added.append(cid)
+        if _after_enroll is not None:
+            _after_enroll(db)
+        if _after_enroll_with_ids is not None:
+            _after_enroll_with_ids(db, tuple(added))
         return added
 
     def admit_word_listening(self, now=None, *, daily_limit=WORD_LISTENING_DAILY_LIMIT, enabled_kinds=None):
@@ -1276,25 +1307,42 @@ class LearningStore:
         hides started work or due reviews. Nothing is written here.
         """
         from . import intro_batch
-        from .learning_questions import KIND_ABILITIES, content_json_question_kinds
+        from .answer_input import system_japanese_enabled
+        from .course_planning import known_ids
+        from .learning_practice_policy import has_practice_candidate
+        from .learning_questions import KIND_ABILITIES, SOUND_KINDS, practice_templates, question_kinds
         db = self._db
         row = db.execute('SELECT * FROM learning_content WHERE content_id=?', (content_id,)).fetchone()
         if row is None or _load(row['checkpoint_json']).get(intro_batch.ROUTE_KEY) != intro_batch.ROUTE:
             return None
-        units = db.execute('SELECT unit_id,ability,suspended FROM learning_unit WHERE content_id=?',
+        units = db.execute('SELECT ability,suspended,review_count FROM learning_unit WHERE content_id=?',
                            (content_id,)).fetchall()
+        item = self._item(row, [dict(unit) for unit in units])
         # A paused ability is skipped like a disabled one: it cannot be answered.
-        admitted = {unit['ability'] for unit in units if not unit['suspended']}
+        admitted = {unit['ability']: unit for unit in item['units'] if not unit['suspended']}
         started = {r[0] for r in db.execute(
             'SELECT DISTINCT u.ability FROM learning_unit u WHERE u.content_id=? '
             'AND EXISTS (SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id)',
             (content_id,)).fetchall()}
         try:
-            available = content_json_question_kinds(row['content_json'])
+            templates = practice_templates(item)
+            available = question_kinds(item, templates=templates)
         except (ValueError, KeyError, TypeError):
             available = []
         wanted = None if enabled_kinds is None else set(enabled_kinds)
-        enabled = [kind for kind in available if wanted is None or kind in wanted]
+        offered = [kind for kind in available if KIND_ABILITIES.get(kind) in admitted
+                   and (wanted is None or kind in wanted)]
+        enabled = []
+        if offered:
+            system_input = system_japanese_enabled(self.store)
+            non_typing = self.non_typing_only()
+            known = known_ids(self.queries) if any(kind in SOUND_KINDS for kind in offered) else frozenset()
+            for kind in offered:
+                ability = KIND_ABILITIES[kind]
+                policy_state = dict(admitted[ability], system_japanese_input=system_input, known_background_ids=known)
+                policy_state["non_typing_only"] = non_typing
+                if has_practice_candidate(item, ability, (kind,), policy_state, templates=templates, shared=True):
+                    enabled.append(kind)
         evidence = db.execute("""SELECT DISTINCT u.ability,q.kind FROM learning_event e
             JOIN learning_unit u ON u.unit_id=e.unit_id JOIN learning_question q ON q.question_id=e.question_id
             WHERE u.content_id=? AND e.role='primary' AND e.outcome='correct' AND e.assisted=0
@@ -1751,7 +1799,7 @@ class LearningStore:
                 if include_units else [self._lesson_view(row) for row in rows])
 
     def withdrawn_pending_ids(self):
-        """Unanswered queued questions of a task form the app no longer asks, the soonest answerable first.
+        """Untouched queued questions of a task form the app no longer asks, soonest answerable first.
 
         Delegates to learning_questions.withdrawn_task over pending unanswered
         heard-word rows (both retired kana-spelling variants and pure-kana
@@ -1761,13 +1809,15 @@ class LearningStore:
         (the order is a priority, not a schedule).
         """
         from .learning_questions import withdrawn_task
+        from .learning_replacement import untouched_queued_draft
         from .word_sound_questions import AUDIO_WORD
         rows = self._db.execute(
-            """SELECT question_id, snapshot_json FROM learning_question
+            """SELECT question_id, snapshot_json, draft_json FROM learning_question
                WHERE status='pending' AND result_json IS NULL AND kind=?
                ORDER BY not_before_utc IS NOT NULL,not_before_utc,rowid""",
             (AUDIO_WORD,)).fetchall()
-        return [row["question_id"] for row in rows if withdrawn_task(_load(row["snapshot_json"]))]
+        return [row["question_id"] for row in rows if untouched_queued_draft(_load(row["draft_json"]))
+                and withdrawn_task(_load(row["snapshot_json"]))]
 
     def retired_pending_ids(self):
         """Unstarted, unassisted pending questions (including open probes) hitting ``retired_practice_variants``.
@@ -1835,7 +1885,7 @@ class LearningStore:
         return self.get_unit(content_id, ability)
 
     def advance_instruction(self, content_id, checkpoint, now=None, *, state=None, fair_new=False,
-                            instruction_scope=None, skip_guide=False):
+                            instruction_scope=None, skip_guide=False, expected_introduction_id=None):
         """Idempotent teaching transitions. No scheduler or review event here."""
         now = _utc(now)
         if checkpoint not in {"intro_done", "guide_correct", "guide_failed", "prerequisite", "intro", "guide", "bridge", "check"}:
@@ -1843,6 +1893,9 @@ class LearningStore:
         with self._db:
             self._transaction()
             row = self.instruction_row(content_id, instruction_scope)
+            if expected_introduction_id is not None and (
+                    row is None or row["introduction_id"] != expected_introduction_id):
+                raise ValueError("学习范围已经更新，请重新打开本课。")
             if row is None:
                 raise KeyError(content_id)
             self.require_available(content_id)
@@ -2309,15 +2362,20 @@ class LearningStore:
             variants = (templates or {}).get(kind, [])
             is_retired = bool(variants and (kind, variant % len(variants)) in
                               retired_practice_variants(target, templates))
-            if is_retired or not available(question, system_japanese=system_input):
+            from .answer_input import needs_text
+            non_typing = self.non_typing_only()
+            skip_text = non_typing and needs_text(question)
+            if is_retired or skip_text or not available(question, system_japanese=system_input):
                 from .learning_practice_policy import practice_candidates
                 from .course_planning import known_ids
                 for candidate in practice_candidates(target, [kind],
                         known_background_ids=known_ids(self.store.queries),
-                        system_japanese=system_input):
+                        system_japanese=system_input, non_typing_only=non_typing):
                     if candidate.get('relaxed') or candidate.get('top_up'):
                         continue  # A guide never shows unmet material nor the formal top-up (design 11, D4).
                     return build_learning_question(target, kind, guided=True, variant=candidate['variant'])
+                if skip_text:
+                    return None
                 if is_retired:
                     # Not bad data: this kind's example was retired and every
                     # replacement still needs unlearned background. The caller
@@ -2339,7 +2397,8 @@ class LearningStore:
             return []
         from .answer_input import system_japanese_enabled
         return guided_practice_sequence(item, kinds, known_background_ids=known_background_ids,
-                                        system_japanese=system_japanese_enabled(self.store))
+                                        system_japanese=system_japanese_enabled(self.store),
+                                        non_typing_only=self.non_typing_only())
 
     def advance_guided_sequence(self, content_id, *, question_id=None, instruction_scope=None):
         """Complete one frozen exposure exactly once; never schedule a review."""
@@ -2388,12 +2447,34 @@ class LearningStore:
             _teaching.update(self._db, row, checkpoint_json=_dump(checkpoint))
         return {"finished": finished, "item": self.instruction_item(content_id, instruction_scope)}
 
-    def save_draft(self, question_id, state):
+    def record_listening_prompt(self, question_id):
+        """A rendered prompt is context for the later choice, never an attempted short reply."""
+        saved = self.save_draft(question_id, {}, reply_shown=True)
+        if saved["status"] != "pending" or saved.get("result"):
+            raise ValueError("题目已结束。")
+
+    def record_listening_reply(self, question_id, tier, *, identity=None):
+        """Save one pre-choice observation, without submitting a grade or retaining free text."""
+        if not isinstance(tier, str):
+            raise ValueError("无效短答。")
+        state = {}
+        if identity is not None:
+            if (not isinstance(identity, str) or len(identity) != 64
+                    or any(c not in "0123456789abcdef" for c in identity)):
+                raise ValueError("无效的短答版本。")
+            state["reply_identity"] = identity
+        saved = self.save_draft(question_id, state, reply_tier=tier)
+        if saved["status"] != "pending" or saved.get("result"):
+            raise ValueError("题目已结束。")
+
+    def save_draft(self, question_id, state, *, reply_tier=None, reply_shown=False, translation_opened=False):
         with self._db:
             self._transaction()
-            return self._save_draft_in_transaction(question_id, state)
+            return self._save_draft_in_transaction(question_id, state, reply_tier=reply_tier, reply_shown=reply_shown,
+                                                    translation_opened=translation_opened)
 
-    def _save_draft_in_transaction(self, question_id, state, *, diagnostic_context=None):
+    def _save_draft_in_transaction(self, question_id, state, *, diagnostic_context=None, reply_tier=None,
+                                   reply_shown=False, translation_opened=False):
         if not self._db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
         if not isinstance(state, dict):
@@ -2404,13 +2485,51 @@ class LearningStore:
         from .retention_session import authorize_course
         authorize_course(self, question_id, diagnostic_context)
         if row["status"] == "pending" and row["result_json"] is None:
-            old = _load(row["draft_json"])
-            old.update(state)
+            saved = _load(row["draft_json"])
+            old = {**saved, **state}
+            old.pop("translation_opened", None)
+            if saved.get("translation_opened") is True or translation_opened is True:
+                old["translation_opened"] = True
+            if reply_tier is None:
+                old.pop("reply_identity", None)
+                if "reply_identity" in saved:
+                    old["reply_identity"] = saved["reply_identity"]
+            old.pop("reply_prompt_seen", None)
+            if saved.get("reply_prompt_seen") is True:
+                old["reply_prompt_seen"] = True
+            if reply_shown is True or reply_tier is not None:
+                from .listening_replies import KINDS, LABELS
+                q = _load(row["snapshot_json"])
+                if (q.get("kind") not in KINDS or not q.get("audio_text") or q.get("input_mode") != "choice"
+                        or (reply_tier is not None and reply_tier not in LABELS) or saved.get("audio_ok") is not True
+                        or saved.get("options_before_audio") is not False or "reply_before_choices" in saved
+                        or any(saved.get(k) for k in ("assisted", "answer_revealed", "hint_used"))):
+                    raise ValueError("不能再记录短答，请直接看选项。")
+                old["reply_prompt_seen"] = True
+            if reply_tier is not None:
+                old["reply_before_choices"] = reply_tier
+            elif "reply_before_choices" in saved:
+                old["reply_before_choices"] = saved["reply_before_choices"]
+            else:
+                old.pop("reply_before_choices", None)
             # Once an answer has been exposed, toggling settings or
             # saving a fresh input must not erase the assisted condition.
             for key in ("assisted", "answer_revealed", "hint_used"):
-                if _load(row["draft_json"]).get(key):
+                if saved.get(key):
                     old[key] = True
+            if saved.get("transfer_disputed") is True:
+                old["transfer_disputed"] = True
+            elif "transfer_disputed" in old and (old["transfer_disputed"] is not True
+                    or _load(row["snapshot_json"]).get("selection_reason") != "grammar_transfer"):
+                old.pop("transfer_disputed")
+            # A stale page cannot change whether choices preceded the first
+            # successful playback. A legacy heard draft keeps unknown order.
+            if saved.get("audio_ok") is True:
+                old["audio_ok"] = True
+            if "options_before_audio" in saved:
+                old["options_before_audio"] = saved["options_before_audio"]
+            elif saved.get("audio_ok"):
+                old.pop("options_before_audio", None)
             from .pitch_practice import validate_draft
             validate_draft(_load(row["snapshot_json"]), old)
             from .multi_cloze import validate_draft as validate_cloze_draft
@@ -2418,19 +2537,24 @@ class LearningStore:
             self._db.execute("UPDATE learning_question SET draft_json=? WHERE question_id=?", (_dump(old), question_id))
         return self.get_question(question_id)
 
-    def _pending(self, enabled_kinds=None, *, projection=None):
+    def _pending(self, enabled_kinds=None, *, projection=None, counts=None):
         """Internal compatibility alias; external readers use the public API."""
-        yield from self.iter_pending_questions(enabled_kinds, projection=projection)
+        yield from self.iter_pending_questions(enabled_kinds, projection=projection, for_dispatch=True, _counts=counts)
 
-    def iter_pending_questions(self, enabled_kinds=None, *, projection=None):
+    def iter_pending_questions(self, enabled_kinds=None, *, projection=None, for_dispatch=False, _counts=None):
         """Full pending rows in insertion order, excluding paused/reserved units.
 
         Rows of unavailable content (08 section 7.2: orphaned, blocked by a
         missing library dependency, retired) are skipped; they stay pending.
-        No questions are generated or decoded. The iterator belongs to this
+        An unfiltered inventory remains available for maintenance and backups.
+        A dispatch read skips paused text questions but always keeps their submitted results.
+        _counts records only otherwise visible paused rows for this same dispatch pass.
+        The iterator belongs to this
         connection/thread and must be consumed before closing the store.
         """
         kinds = set(enabled_kinds) if enabled_kinds is not None else None
+        non_typing = (for_dispatch or kinds is not None) and self.non_typing_only()
+        from .answer_input import needs_text
         unavailable = self.availability(projection=projection).unavailable_ids
         for row in self._db.execute("""SELECT q.*,u.content_id,u.ability,u.suspended,u.instruction_ready,
                 u.due_at_utc,u.probe_due_at_utc,u.review_count,u.scheduler_state_json
@@ -2441,6 +2565,10 @@ class LearningStore:
                 continue
             if retired_ability(row["content_id"], row["ability"]):
                 continue   # J6 R4: an ability the lesson no longer lists is never served
+            if non_typing and row["result_json"] is None and needs_text(_load(row["snapshot_json"])):
+                if _counts is not None:
+                    _counts["paused_text"] = _counts.get("paused_text", 0) + 1
+                continue
             yield row
 
     def iter_rated_units(self, enabled_kinds, *, projection=None):
@@ -2483,7 +2611,9 @@ class LearningStore:
             yield from projection.kept(key, lambda: share(list(
                 self.dispatch_pending(enabled_kinds, projection=projection, _fresh=True))))
             return
+        from .answer_input import needs_text
         kinds = set(enabled_kinds) if enabled_kinds is not None else None
+        non_typing = self.non_typing_only()
         unavailable = self.availability(projection=projection).unavailable_ids
         for row in self._db.execute("""SELECT q.question_id,q.unit_id,q.kind,q.status,
                 q.draft_json,q.result_json,q.created_at_utc,q.not_before_utc,q.exposure_group,
@@ -2506,12 +2636,15 @@ class LearningStore:
                 continue
             if retired_ability(row['content_id'], row['ability']):
                 continue   # J6 R4
+            if non_typing and row["result_json"] is None and needs_text(_load(row["snapshot_json"])):
+                continue
             yield row
 
     def current(self, enabled_kinds=None, now=None, *, fair_new=False, teaching_only=False,
                 teaching_content_ids=None, include_unassessed=False, prefer_unassessed=False,
                 projection=None, skip_teaching_ids=None, scope_content_ids=None,
-                only_recent=False, only_contents=None) -> LearningCurrent | None:
+                only_recent=False, only_contents=None, course_operation=None,
+                avoid_opening_words=False) -> LearningCurrent | None:
         """Read a tagged dispatch state without consuming or rebuilding questions.
 
         Normal mode returns a course head or an explicit blocking/wait state;
@@ -2546,6 +2679,10 @@ class LearningStore:
         line share reads the first head among one line's lessons): every row of
         another lesson is passed over, in a sealed round too, like the rows
         only_recent passes over; the order and every other rule are unchanged.
+        course_operation: an optional native trial's preference within a short
+        window behind an ordinary review the original dispatch already chose.
+        avoid_opening_words: the optional intake trial's fallback search for
+        existing work, passing over unopened vocabulary lessons.
         """
         from .arrangement.services.review_filter import serving_filter
         serve = serving_filter(self.store)
@@ -2560,15 +2697,21 @@ class LearningStore:
                 teaching_content_ids=teaching_content_ids, include_unassessed=include_unassessed,
                 prefer_unassessed=prefer_unassessed, skip_teaching_ids=skip, scope_content_ids=scope,
                 only_recent=only_recent, serve_filter=serve, only_contents=only)
+            if course_operation is not None:
+                key += (course_operation,)
+            if avoid_opening_words:
+                key += ("avoid-opening-words",)
             return projection.result(key, lambda: self._current(enabled_kinds, now, fair_new=fair_new,
                 teaching_only=teaching_only, teaching_content_ids=teaching_content_ids,
                 include_unassessed=include_unassessed, prefer_unassessed=prefer_unassessed,
                 projection=projection, skip_teaching_ids=skip, focus_scope=scope, only_recent=only_recent,
-                serve=serve, only_contents=only))
+                serve=serve, only_contents=only, course_operation=course_operation,
+                avoid_opening_words=avoid_opening_words))
         return self._current(enabled_kinds, now, fair_new=fair_new, teaching_only=teaching_only,
             teaching_content_ids=teaching_content_ids, include_unassessed=include_unassessed,
             prefer_unassessed=prefer_unassessed, skip_teaching_ids=skip, focus_scope=scope,
-            only_recent=only_recent, serve=serve, only_contents=only)
+            only_recent=only_recent, serve=serve, only_contents=only, course_operation=course_operation,
+            avoid_opening_words=avoid_opening_words)
 
     def _effective_scope(self, scope_content_ids, include_unassessed):
         """The focus scope where it can still act: None without one, or once the course order is frozen."""
@@ -2702,9 +2845,11 @@ class LearningStore:
 
     def _current(self, enabled_kinds, now, *, fair_new, teaching_only, teaching_content_ids,
                  include_unassessed, prefer_unassessed, projection=None, skip_teaching_ids=frozenset(),
-                 focus_scope=None, only_recent=False, serve=None, only_contents=None):
+                 focus_scope=None, only_recent=False, serve=None, only_contents=None, course_operation=None,
+                 avoid_opening_words=False):
         # focus_scope: current()'s effective focus scope (not an instruction scope, which the loop below names "scope").
         # serve: the review filter of the running "继续学习" (design 12 H10), None for none.
+        from .answer_input import available, system_japanese_enabled
         from .learning_dependencies import independent_ready_ids, prerequisite_status, has_started_answer
         from .review_dispatch import review_priority, reviews_today
         now = _utc(now)
@@ -2803,10 +2948,23 @@ class LearningStore:
                     for pool, head in service_heads.items()}}
 
         from .practice_round import freeze_course_rows
+        if course_operation is not None:
+            from .course_operation_group import LOOKAHEAD, review_position
+        anchor = None
+        input_recovery = None
+        system_input = system_japanese_enabled(self.store)
+        searched = 0
         gate_closed = facts.batch_gate(enabled_kinds)
         probe_gate = facts.probe_gate(now)
         firsts.prime(row["unit_id"] for row in pending_rows if row["review_count"])
         for row in freeze_course_rows(self.store, rows, service_priority):
+            if anchor is not None:
+                searched += 1
+                priority = dispatch_priority(row)
+                if (searched > LOOKAHEAD or recent_review(row, priority)
+                        or not review_position(row["question_id"], priority, _load(row["draft_json"]),
+                                               course_operation.resume)):
+                    break
             if only_recent and (_read_only_row(row) or row["result_json"] is not None
                                 or not recent_review(row, dispatch_priority(row))):
                 continue
@@ -2841,8 +2999,8 @@ class LearningStore:
                 if len(service_heads) == 2:
                     return chosen_service_head()
                 continue
-            if _paused_practice_guide(content_row, enabled_kinds):
-                continue
+            # Legacy guides bridge directly to practice. Their archived input
+            # mode must not block the current formal question.
             if gate_closed(row):
                 # 四之二: a later ability of a batch item is not yet open.
                 continue
@@ -2900,6 +3058,10 @@ class LearningStore:
                         or bool(content["checkpoint"].get("instruction_exposed_at_utc"))
                         or (content["checkpoint"].get("initial_familiarity") or {}).get("diagnostic_state") == "needs_teaching")
                 head = {**result, "type": "instruction", "stage": content["stage"]}
+                if avoid_opening_words and not (serve is not None and serve.started_work(content["id"], scope)):
+                    from .adaptive_word_intake import fresh_word_head
+                    if fresh_word_head(head):
+                        continue
                 if not include_unassessed:
                     return facts.own(head)
                 if "introduction" not in service_heads:
@@ -2918,16 +3080,37 @@ class LearningStore:
                 result.update(protected_unassessed_ability=True, service_reason="first_ability_check",
                               new_dispatch_continue=False)
             head = {**result, "type": "question", "stage": "check"}
+            if q["result"] is None and not available(q, system_japanese=system_input):
+                if input_recovery is None:
+                    input_recovery = {**head, "input_recovery": True}
+                continue
             if not include_unassessed:
-                return facts.own(head)
+                if course_operation is None:
+                    return facts.own(head)
+                if anchor is None:
+                    if course_operation.eligible(head) != course_operation.anchor:
+                        return facts.own(head)
+                    anchor = head
+                else:
+                    candidate = course_operation.eligible(head)
+                    if not course_operation.comparable(candidate):
+                        break
+                    if course_operation.accepts(candidate):
+                        return facts.own(head)
+                continue
             if "additional" not in service_heads:
                 service_heads["additional"] = facts.own(head)
             if len(service_heads) == 2:
                 return chosen_service_head()
+        if anchor is not None:
+            return facts.own(anchor)
         if include_unassessed and service_heads:
             return chosen_service_head()
         if teaching_only:
             return None
+        if input_recovery is not None and not only_recent:
+            # Keep the existing way to replace an old question without hiding usable work.
+            return facts.own(input_recovery)
         if blocked_material and not blocked and not waiting:
             return {'type': 'content_blocked', 'question_ids': blocked_material, 'counts': self.counts(enabled_kinds, now, projection=projection)}
         if blocked:
@@ -3012,7 +3195,8 @@ class LearningStore:
                   "blocked": 0, "blocked_content": 0, "blocked_material": 0, "blocked_input": 0,
                   "content": self._db.execute("SELECT COUNT(*) FROM learning_content").fetchone()[0], "next_due_at_utc": None,
                   "unavailable_content": sum(cid not in library_unavailable for cid in unfinished_without_pending)}
-        visible = {row["question_id"]: row for row in self._pending(enabled_kinds, projection=projection)}
+        visible = {row["question_id"]: row for row in
+                   self._pending(enabled_kinds, projection=projection, counts=counts)}
         counts["pending"] = self._db.execute("SELECT COUNT(*) FROM learning_question WHERE status='pending'").fetchone()[0]
         reserved = hidden = retired = 0
         for content_id, ability, is_reserved in self._db.execute("""SELECT u.content_id,u.ability,
@@ -3083,9 +3267,6 @@ class LearningStore:
             if row['result_json'] is None and self.content_question_blocked(
                     teaching_item, question(), _personal=facts.block_possible(teaching_item)):
                 counts['blocked_material'] += 1
-                continue
-            if _paused_practice_guide(content, enabled_kinds):
-                counts["disabled"] += 1
                 continue
             dependency_key = (row['content_id'], scope)
             if dependency_key not in dependencies:
@@ -3211,7 +3392,9 @@ class LearningStore:
             return None
         from .learning_replacement import observation_only
         q = self.get_question(question_id)
+        from .answer_input import needs_text
         if (q is None or q["status"] != "pending" or q["result"] is not None or self._stored_kind_disabled(q["kind"])
+                or (self.non_typing_only() and needs_text(q))
                 or observation_only(self.store, question_id) or content_id in self.availability().unavailable_ids):
             return None
         row = self.ability_instruction_row(content_id, unit["ability"])
@@ -3292,6 +3475,9 @@ class LearningStore:
         if not diagnostic and (not unit["instruction_ready"] or content["stage"] in {"intro", "guide"} or content["stage"] == "bridge" and not self.retrieval_ready(content, now)):
             raise ValueError("Complete teaching and interleaving before independent assessment")
         snapshot = _load(row["snapshot_json"])
+        from .answer_input import needs_text
+        if self.non_typing_only() and needs_text(snapshot):
+            raise ValueError("已开启课程练习免键入，关闭后可以继续这道题。")
         if self._stored_kind_disabled(row["kind"]):
             raise ValueError("This question type is currently disabled")
         due = self.effective_question_due({**dict(unit), **dict(row)}, snapshot, now)
@@ -3335,6 +3521,37 @@ class LearningStore:
             # An explicit reveal can still expose the answer, but a failed
             # or unplayed mandatory stimulus never proves forgetting.
             outcome, correct = "device_failure", None
+        if (snapshot.get("audio_text") and snapshot.get("input_mode", "choice") == "choice"
+                and isinstance(presentation, dict) and "options_before_audio" in presentation):
+            # Retain the persisted first order, not a claim from a later view.
+            presentation = dict(presentation)
+            order = draft.get("options_before_audio")
+            if type(order) is bool and (order or draft.get("audio_ok") is True):
+                presentation["options_before_audio"] = order
+            else:
+                presentation.pop("options_before_audio")
+        if draft.get("translation_opened") is True:
+            presentation = dict(presentation or {}, translation_opened=True)
+        elif isinstance(presentation, dict) and "translation_opened" in presentation:
+            presentation = dict(presentation)
+            presentation.pop("translation_opened")
+        if isinstance(presentation, dict) and ("reply_prompt_seen" in presentation or "reply_prompt_seen" in draft
+                                               or "reply_before_choices" in presentation
+                                               or "reply_before_choices" in draft or "reply_identity" in presentation):
+            from .listening_replies import LABELS
+            presentation = dict(presentation)
+            presentation.pop("reply_before_choices", None)
+            presentation.pop("reply_identity", None)
+            presentation.pop("reply_prompt_seen", None)
+            if (draft.get("reply_prompt_seen") is True and draft.get("audio_ok") is True
+                    and draft.get("options_before_audio") is False):
+                presentation["reply_prompt_seen"] = True
+            tier = draft.get("reply_before_choices")
+            if (isinstance(tier, str) and tier in LABELS and draft.get("audio_ok") is True
+                    and draft.get("options_before_audio") is False):
+                presentation["reply_before_choices"] = tier
+                if "reply_identity" in draft:
+                    presentation["reply_identity"] = draft["reply_identity"]
         if outcome not in {"correct", "incorrect", "revealed", "unresolved", "device_failure", "invalid", "cancelled"}:
             raise ValueError("Invalid outcome")
         if outcome == "correct" and correct is not True or outcome == "incorrect" and correct is not False:
@@ -3558,24 +3775,33 @@ class LearningStore:
         if type(limit) is not int or not 1 <= limit <= HISTORY_LIMIT:
             raise ValueError("Practice history limit must be between 1 and 24")
         unit_id = _unit_id(_identifier(content_id), _ability(ability))
-        rows = self._db.execute("""SELECT e.*,q.snapshot_json FROM (
+        rows = self._db.execute("""SELECT e.*,q.snapshot_json,v.retracted AS evidence_retracted,
+            json_type(q.draft_json,'$.transfer_disputed')='true' AS disputed FROM (
             SELECT rowid AS sequence_number,* FROM learning_event
             WHERE unit_id=? ORDER BY rowid DESC LIMIT ?
             ) e JOIN learning_question q ON q.question_id=e.question_id
+            LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
             ORDER BY e.sequence_number""", (unit_id, limit)).fetchall()
         result = []
         # Everything learning_practice_policy._fingerprint reads: a heard task is told apart
         # by its audio text, a generated sound task by its options.
         fields = ("target_id", "revision", "ability", "kind", "variant", "input_mode",
-                  "prompt", "task", "answer", "practice", "audio_text", "choices")
+                  "prompt", "task", "answer", "practice", "audio_text", "choices", "guided", "requires_audio",
+                  "prompt_visible", "audio_only", "has_hidden_transcript")
         for row in rows:
             snapshot, event = _load(row["snapshot_json"]), _load(row["result_json"])
             answer = event.get("answer") or {}
+            presentation = answer.get("presentation")
             result.append({"event_id": row["event_id"], "question_id": row["question_id"],
                 "occurred_at_utc": row["occurred_at_utc"], "role": row["role"],
                 "outcome": row["outcome"], "correct": answer.get("correct"),
                 "assisted": bool(row["assisted"]), "rating": row["rating"],
                 "scheduled": bool(event.get("scheduled")),
+                **({"retracted": True} if row["evidence_retracted"] else {}),
+                **({"translation_opened": True} if isinstance(presentation, dict)
+                   and presentation.get("translation_opened") is True else {}),
+                **({"transfer_disputed": True} if row["disputed"]
+                   and snapshot.get("selection_reason") == "grammar_transfer" else {}),
                 "question": {key: snapshot[key] for key in fields if key in snapshot}})
         return result
 

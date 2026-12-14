@@ -1,5 +1,6 @@
 """Release by reviews and the stem-gloss tier (design 11 section 18, Q5-Q8). Synthetic data only."""
 from copy import deepcopy
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -417,6 +418,38 @@ def test_selection_ranks_a_glossed_task_after_an_equal_one_without_a_gloss(monke
                                 {"known_background_ids": set()}, history)["variant"] == 1
 
 
+def test_first_grammar_task_prefers_a_familiar_sentence_to_an_unnecessary_gloss(monkeypatch):
+    item = bare_lesson()
+    cloze = item["question_templates"]["grammar_cloze"]
+    cloze[0].update(prompt="駅で友達を待って（ ）。", answer="います")
+    cloze[1].update(prompt="本を毎日読んで（ ）。", answer="います")
+    declared(monkeypatch, needs(), GLOSSED, needs(words=[W2]), item=item)
+    met = policy.met_sentences([{"kind": "grammar_meaning", "prompt": "駅で友達を待っています。", "answer": "等朋友"}])
+    state = {"known_background_ids": set(), "met_sentences": lambda: met, **gloss()}
+    def select(**progress):
+        return select_practice_plan(item, "application", ["grammar_cloze"], {**state, **progress}, [])["variant"]
+    assert select() == 0
+    assert select(attempt_count=1) == select(review_count=1) == 1
+    assert select(known_background_ids={W1}) == 1
+    declared(monkeypatch, needs(words=[W2]), GLOSSED, needs(words=[W2]), item=item)
+    assert select() == 1
+
+
+def test_first_grammar_task_can_use_familiar_reordering_but_never_forces_typing_to_avoid_a_gloss(monkeypatch):
+    item = bare_lesson()
+    cloze = item["question_templates"]["grammar_cloze"]
+    cloze[1].update(input_mode="reorder")
+    declared(monkeypatch, GLOSSED, needs(), needs(words=[W2]), item=item)
+    state = {"known_background_ids": set(), **gloss()}
+    def select(**extra):
+        return select_practice_plan(item, "application", ["grammar_cloze"], {**state, **extra}, [])["variant"]
+    assert select() == select(non_typing_only=True) == 1
+    assert select(review_count=1) == select(known_background_ids={W1}) == 0
+    cloze[1].update(input_mode="text", accepted_answers=["依頼", "いらい"])
+    declared(monkeypatch, GLOSSED, needs(), needs(words=[W2]), item=item)
+    assert select() == 0
+
+
 def test_guided_paths_never_take_a_glossed_task(monkeypatch):
     item = lesson()
     rows = [(CID, kind, template, GLOSSED) for kind, templates in item["question_templates"].items()
@@ -496,6 +529,19 @@ def test_the_practice_deck_plans_without_the_tier(monkeypatch):
     assert lane.build(StateRef(Lane.COURSE, GRAMMAR_ID, "understanding"), None) is None
     assert len(states) == 1 and states[0]["review_count"] == 2
     assert "gloss_allowance" not in states[0] and calls == []
+
+
+def test_deck_remembers_translated_exposure_without_crediting_independent_success():
+    now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    history = [{"occurred_at_utc": now.isoformat(), "outcome": "correct", "assisted": False,
+                "question": {"kind": kind, "variant": 0}, "translation_opened": translated}
+               for kind, translated in (("grammar_meaning", True), ("grammar_cloze", False))]
+    learning = SimpleNamespace(practice_history=lambda *a, **kw: history)
+    queries = SimpleNamespace(recent_practice_exposures=lambda *a: [])
+    lane = CourseDeckLane(SimpleNamespace(teaching_queries=queries), learning)
+    shown, independent = lane._recent_exposures(StateRef(Lane.COURSE, GRAMMAR_ID, "understanding"), now)
+    assert shown == {("grammar_meaning", 0), ("grammar_cloze", 0)}
+    assert independent == {"grammar_cloze"}
 
 
 # ------------------------------------------------------------------ Q7 the course question page

@@ -97,6 +97,15 @@ def proposed_blocks(choices, draft, index=None):
 _REORDER_BLANK = re.compile(r"＿{2,}|_{2,}")
 
 
+def reorder_labels(choices, labels=None):
+    """Make separator chips visible, while keeping position and submitted text unchanged."""
+    result = dict(labels or {})
+    for part in choices:
+        if isinstance(part, str) and part.isspace():
+            result[part] = "〔换行〕" if "\n" in part or "\r" in part else "〔空格〕"
+    return result
+
+
 def reorder_cue_index(question) -> int | None:
     """Index in ``choices`` of the first block already printed in a cued reorder prompt, else None.
 
@@ -105,6 +114,11 @@ def reorder_cue_index(question) -> int | None:
     remaining block. Duplicate block text hides only one occurrence (the first).
     """
     if not isinstance(question, dict) or question.get("input_mode") != "reorder":
+        return None
+    # Keep this pure editor independent of the presentation layer. A hidden
+    # transcript must never determine which chip disappears from the tray.
+    if question.get("prompt_visible") is False or any(
+            question.get(key) for key in ("audio_only", "has_hidden_transcript", "audio_text")):
         return None
     prompt, choices = question.get("prompt"), question.get("choices")
     if not isinstance(prompt, str) or not isinstance(choices, (list, tuple)):
@@ -117,6 +131,22 @@ def reorder_cue_index(question) -> int | None:
         if block == head:
             return index
     return None
+
+
+def reorder_blanks_left(question, used) -> int | None:
+    """Count unfilled public slots, without inspecting an answer or assuming all tasks use every chip.
+
+    An old draft can include the already printed chip. Its position, never
+    the spelling, distinguishes it from a second movable copy. Leave older
+    response-only drafts and unrelated reorder layouts to their own grader.
+    """
+    cue = reorder_cue_index(question)
+    if cue is None or not isinstance(used, (tuple, list)):
+        return None
+    size = len(question["choices"])
+    if any(type(i) is not int or not 0 <= i < size for i in used) or len(set(used)) != len(used):
+        return None
+    return size - 1 - len(set(used) - {cue})
 
 
 def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:

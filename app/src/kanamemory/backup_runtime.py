@@ -10,12 +10,9 @@ from . import ink_runtime as _ink_rt
 from . import practice_setup_runtime as _setup_rt
 from .backup import display as _display
 from .backup.model import BackupState
+from .backup_activity import is_busy, peek_state
 from .backup_worker import BackupCancelled
 from .learning_store import LearningStore
-
-
-def peek_state(app: Any) -> BackupState | None:
-    return getattr(app, "_backup_state", None)
 
 
 def state(app: Any) -> BackupState:
@@ -33,11 +30,6 @@ def state(app: Any) -> BackupState:
         )
         app._backup_state = current
     return current
-
-
-def is_busy(app: Any) -> bool:
-    current = peek_state(app)
-    return bool((current.busy if current is not None else False) or getattr(app, "_backup_busy", False))
 
 
 def is_closing(app: Any) -> bool:
@@ -134,6 +126,7 @@ def check_ready(app: Any) -> None:
         )
         or _setup_rt.is_starting(app)
         or _views_rt.is_model_busy(app)
+        or _views_rt.is_deleting_learning_data(app)
         or _ink_rt.is_busy(app)
         or _ai_rt.has_active_request(app)
         or other_app_work()

@@ -38,6 +38,30 @@ def app(monkeypatch):
     return result, original, draft
 
 
+@pytest.mark.parametrize("page", ["material_local", "material_reader"])
+@pytest.mark.parametrize("provided", [True, False])
+def test_private_reading_report_omits_source_and_any_image(app, page, provided, monkeypatch):
+    import json
+    from kanamemory.feedback_context import capture_feedback_context
+    monkeypatch.setattr(module, "capture_feedback_context", capture_feedback_context)
+    state, original, draft = app
+    state.page = page
+    marker = "個人原稿のテスト"
+    draft.value = marker
+    state._feedback_events = [{"text": marker}]
+    state._view_key = (page, marker)
+    state.platform.capture_feedback_screenshot = Mock(return_value=b"image")
+    state.begin_page_feedback(overlay={"text": marker} if provided else None,
+                              screenshot=b"image" if provided else None)
+    state.platform.capture_feedback_screenshot.assert_not_called()
+    context = state._report_editor["context"]
+    assert marker not in json.dumps(context, ensure_ascii=False)
+    assert context["widget_tree"]["capture_omitted"] == "personal_material"
+    assert context["page"]["name"] == page and not context["screenshot"]["available"]
+    assert context["sha256"] == context_sha256(context) and state._report_editor["screenshot"] is None
+    assert draft.value == marker
+
+
 def test_report_returns_exact_widgets_draft_stack_and_ungraded_attempt(app):
     state, original, draft = app
     prior_stack = list(state.back_stack.pages)

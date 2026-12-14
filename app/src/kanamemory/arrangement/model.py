@@ -518,6 +518,11 @@ class DeckCard:
     texts: DeckTexts
     number: int
 
+    @property
+    def requires_listening(self) -> bool:
+        """A course sound replaces the prompt. Kana cards can have an optional reading."""
+        return self.item.ref.lane is Lane.COURSE and bool(self.texts.audio_text)
+
 
 @dataclass(frozen=True)
 class DeckOutcome:

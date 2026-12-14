@@ -149,15 +149,29 @@ class MainRouteMix:
         held = self._lessons.get(cid)
         return held is not None and held[0] is item.get("question_templates")
 
-    def lesson_readiness(self, content_ids, items):
+    def lesson_readiness(self, content_ids, items, *, enabled_abilities, non_typing=False):
         """A Readiness of these lessons when every catalogue lesson among them was read in this process (the
         lessons not in the catalogue are left out), else None; UI thread, reads nothing."""
-        from .readiness import Readiness
+        from .readiness import Readiness, choice_key
         found = self._wanted(content_ids, items)
         with self._lock:
             if not all(self._held(cid, item) for cid, item in found.items()):
                 return None
-            return Readiness({cid: self._lessons[cid][1] for cid in found})
+            held = {cid: self._lessons[cid][1] for cid in found}
+        # The next lessons stay cached across setting changes. Filter before
+        # deduplicating twins so a disabled kind cannot supply an easier row.
+        enabled = enabled_abilities()
+        table = {}
+        expected = {}
+        for cid, kinds in held.items():
+            rows = table[cid] = {}
+            expected[cid] = tuple(key for key in found[cid].get("abilities") or ()
+                                  if key in ("understanding", "application"))
+            for kind, ability in enabled.items():
+                templates = kinds.get(choice_key(kind) if non_typing else kind)
+                if templates:
+                    rows.setdefault(ability, []).extend(templates)
+        return Readiness(table, expected=expected)
 
     def lesson_readiness_job(self, content_ids, items):
         """A callable for a worker thread reading the lessons lesson_readiness lacks (True when it read
@@ -176,7 +190,7 @@ class MainRouteMix:
         if self._cancel.is_set():
             return False
         try:
-            table = read_readiness(missing, missing, cancelled=self._cancel.is_set, kinds=self.params.kinds)
+            table = read_readiness(missing, missing, cancelled=self._cancel.is_set, by_kind=True)
         except MixCancelled:
             return False
         with self._lock:

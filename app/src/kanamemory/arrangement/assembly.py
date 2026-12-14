@@ -200,20 +200,7 @@ class StoreArrangement:
         return self.review_filter.current(now)
 
     def reconcile_scopes(self) -> dict:
-        """Migrate volatile node scopes across route reorderings and capture snapshots for future updates.
-
-        Fast no-op (zero route reads, zero writes) when neither focus nor paused scopes hold a ``node``
-        scope. Otherwise:
-        - Live node focus: captures/refreshes its member snapshot in ``study_scope_snapshots_v1``.
-        - Missing node focus on a usable route: recovers members from ``study_scope_snapshots_v1`` (or
-          ``study_path_catalog.LEGACY_NODE_SNAPSHOTS`` for pre-snapshot upgrades); if a unique strong
-          match exists on the new route (exact or Jaccard >= 0.5), remaps ``study_focus_v1.scope`` to
-          the new node id; otherwise persists surviving members in ``study_scope_snapshots_v1`` so focus
-          and ``只做范围内`` stay active on the exact original lessons.
-        - Volatile node pauses (unit/section, live or vanished on a usable route): expands surviving
-          members into ``study_review_filter_v1.excluded_members`` and removes the volatile node from
-          ``excluded``; immutable stage pauses remain in ``excluded`` with snapshots captured.
-        """
+        """Preserve the membership of focus and pause scopes across route and library changes."""
         from dataclasses import replace as _replace
         from ..study_path_catalog import legacy_node_snapshot
         from ..study_routes import CORE_ROUTE_ID
@@ -234,38 +221,39 @@ class StoreArrangement:
         focus_outcome = "unchanged"
         active_focus = focus
 
-        # 1. Reconcile focus node scope.
+        def remembered(scope):
+            route_id, node_id = FocusScope.split_node(scope.id) or (None, None)
+            saved = snapshots.get(scope.id)
+            if saved is None and route_id == CORE_ROUTE_ID:
+                saved = legacy_node_snapshot(node_id)
+            return route_id, saved
+
         if has_node_focus:
             scope = focus.scope
+            route_id, old = remembered(scope)
             live_snap = self.catalog.node_snapshot(scope)
-            if live_snap is not None:
+            if old is None and live_snap is not None:
                 snapshots[scope.id] = live_snap
-            else:
-                parts = FocusScope.split_node(scope.id)
-                route_id, old_node_id = parts if parts else (None, None)
-                live_members = None if route_id is None else self.catalog.live_route_members(route_id)
-                if live_members is not None:
-                    old_snap = snapshots.get(scope.id)
-                    if old_snap is None and route_id == CORE_ROUTE_ID:
-                        old_snap = legacy_node_snapshot(old_node_id)
-                    if old_snap is not None:
-                        surviving = [m for m in old_snap["members"] if m in live_members]
-                        if surviving:
-                            matched = self.catalog.match_node(route_id, old_snap["kind"], surviving)
-                            if matched is not None:
-                                new_node_id, new_snap = matched
-                                new_scope = FocusScope.node(route_id, new_node_id)
-                                active_focus = self.preferences.set_focus(_replace(focus, scope=new_scope))
-                                snapshots.pop(scope.id, None)
-                                snapshots[new_scope.id] = new_snap
-                                focus_outcome = "remapped"
-                            else:
-                                snapshots[scope.id] = {
-                                    "kind": old_snap["kind"],
-                                    "title": old_snap["title"],
-                                    "members": sorted(set(surviving)),
-                                }
-                                focus_outcome = "preserved_members"
+            elif old is not None:
+                snapshots[scope.id] = old
+                members = frozenset(old["members"])
+                if live_snap is not None:
+                    if members != frozenset(live_snap["members"]):
+                        focus_outcome = "preserved_members"
+                else:
+                    focus_outcome = "preserved_members"
+                if live_snap is None and route_id is not None and members:
+                    matched = self.catalog.match_node(route_id, old["kind"], members)
+                    if matched is not None:
+                        new_node_id, new_snap = matched
+                        new_scope = FocusScope.node(route_id, new_node_id)
+                        existing = snapshots.get(new_scope.id)
+                        if existing is None or members == frozenset(existing["members"]):
+                            # If interrupted between writes, either focus ID must still resolve its original range.
+                            snapshots[new_scope.id] = new_snap
+                            self.preferences.set_scope_snapshots(snapshots)
+                            active_focus = self.preferences.set_focus(_replace(focus, scope=new_scope))
+                            focus_outcome = "remapped"
 
         # 2. Reconcile paused node scopes (expand volatile unit/section pauses into excluded_members).
         paused_expanded = 0
@@ -276,34 +264,24 @@ class StoreArrangement:
                 if scope.kind != "node":
                     kept_excluded.append(scope)
                     continue
-                live_snap = self.catalog.node_snapshot(scope)
-                if live_snap is not None:
-                    if live_snap["kind"] == "stage":
-                        kept_excluded.append(scope)
-                        snapshots[scope.id] = live_snap
-                    else:
-                        extra_members.extend(live_snap["members"])
-                        paused_expanded += 1
-                    continue
-                parts = FocusScope.split_node(scope.id)
-                route_id, old_node_id = parts if parts else (None, None)
-                live_members = None if route_id is None else self.catalog.live_route_members(route_id)
-                if live_members is None:
+                route_id, old = remembered(scope)
+                live = self.catalog.node_snapshot(scope)
+                snapshot = old if old is not None else live
+                if snapshot is not None:
+                    snapshots[scope.id] = snapshot
+                usable = (live is not None or (route_id is not None and
+                                               self.catalog.live_route_members(route_id) is not None))
+                if snapshot is None or snapshot["kind"] == "stage" or not usable:
                     kept_excluded.append(scope)
                     continue
-                old_snap = snapshots.get(scope.id)
-                if old_snap is None and route_id == CORE_ROUTE_ID:
-                    old_snap = legacy_node_snapshot(old_node_id)
-                if old_snap is None:
-                    kept_excluded.append(scope)
-                    continue
-                surviving = [m for m in old_snap["members"] if m in live_members]
-                extra_members.extend(surviving)
+                extra_members.extend(snapshot["members"])
                 paused_expanded += 1
             if paused_expanded:
                 kept_covered: set[str] = set()
                 for kept in kept_excluded:
-                    kept_covered |= self.catalog.members(kept) or frozenset()
+                    snapshot = snapshots.get(kept.id) if kept.kind == "node" else None
+                    covered = self.catalog.members(kept) or frozenset()
+                    kept_covered.update(covered if snapshot is None else covered.intersection(snapshot["members"]))
                 merged_members: list[str] = []
                 seen_members: set[str] = set()
                 for member in (*rf.excluded_members, *extra_members):

@@ -50,7 +50,8 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
     `field` is the answer_controls input, whose script choice matches its preview.
     A kana keypad field (`kana_only`) refuses Latin letters it cannot convert.
     """
-    result = None if revealed else reading_input_conversion(question, answer)
+    script = getattr(field, "kana_script", None) or "hiragana"
+    result = None if revealed else reading_input_conversion(question, answer, script=script)
     if result is None:
         # Only this question's own kana keypad field (answer_controls) can
         # refuse: a pitch/choice question submits through other controls, and
@@ -64,18 +65,18 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
         return True, answer
     if not result["complete"]:
         if invalid_romaji_submission(question, answer) is not None:
-            script = getattr(field, "kana_script", None) or "hiragana"
             return True, prepare_invalid_romaji_text(question, answer, script=script)
         _refuse(INCOMPLETE_ROMAJI, status, field, near_field=True)
         return False, answer
-    prepared = katakana(result["text"]) if getattr(field, "kana_script", None) == "katakana" else result["text"]
+    prepared = result["text"]
     if not _check_partial_correction(question, prepared, status, field, revealed=revealed):
         return False, answer
     return True, prepared
 
 
-def _input_placeholder(question, *, native: bool, romaji: bool = False, group: str | None = None) -> str:
-    """Placeholder text for the answer field; targeted_correction reflects local-or-full vs full-only rules."""
+def _input_placeholder(question, *, native: bool, romaji: bool = False, group: str | None = None,
+                       scope: str | None = None) -> str:
+    """Name what to enter and, when needed, the current keyboard."""
     if isinstance(question, dict) and question.get("kind") == "targeted_correction":
         local_ok = correction_slot(question) is not None
         if local_ok:
@@ -93,6 +94,12 @@ def _input_placeholder(question, *, native: bool, romaji: bool = False, group: s
         if native:
             return "用下方按键输入修改后的完整句子"
         return "输入修改后的完整句子（罗马音或假名）" if romaji else "输入修改后的完整句子"
+    if scope:
+        if group == "罗马音":
+            return f"{scope}（罗马音）"
+        if romaji and not native:
+            return f"{scope}（可用罗马音）"
+        return scope
     if group == "罗马音":
         return "输入罗马音，例如 a・ka・sa"
     if group == "ABC":
@@ -102,7 +109,51 @@ def _input_placeholder(question, *, native: bool, romaji: bool = False, group: s
     return "输入罗马音或假名，例如 a・ka・sa" if romaji else "输入答案"
 
 
-def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None):
+def _field_scope(question):
+    from .question_presentation import local_transform_cue, question_presentation, recall_input_cue, response_operation
+
+    presentation = question_presentation(question)
+    operation = response_operation(question, presentation)
+    if operation == "word_reading":
+        return "输入假名读音"
+    if operation == "fill_gap":
+        return "只填括号中的空缺"
+    if operation == "write_sentence":
+        return "输入修改后的整句" if question.get("kind") == "grammar_transform" else "输入整句"
+    local = local_transform_cue(question)
+    if local:
+        return local[1]
+    if question.get("kind") == "vocab_recall":
+        recall = recall_input_cue(question)
+        if recall:
+            return recall[1]
+        cue = presentation["instruction"]
+        if cue == "単語":
+            return "输入整个词"
+        if cue == "単語 · かな":
+            return "输入整个词的假名"
+        if cue == "基本形" or cue.startswith(("基本形（", "基本形 · ")):
+            return "输入单词原形"
+    return None
+
+
+def _short_gap(gap):
+    if gap is None:
+        return False
+    parts, prompt = gap
+    before, _, after = parts
+    fixed = before + after
+    # Use the existing rendered block for wrapped, annotated or mixed prompts.
+    if len(fixed) > 6 or "\n" in fixed or "\r" in fixed or "\t" in fixed:
+        return False
+    if getattr(prompt, "text", None) != "".join(parts):
+        return False
+    from .text_layout import font_scale
+    return font_scale() <= 1.3
+
+
+def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
+                    saved_script=None, on_script_change=None):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
@@ -111,14 +162,20 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     """
     native = japanese_text(question) and not system_japanese
     romaji = romaji_reading_input(question)
-    state = {"script": "hiragana", "group": "清音", "editing": False}
+    scope = "空缺" if gap is not None else _field_scope(question)
+    compact_gap = gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
+    field_layout = {"flex": 1} if compact_gap else {}
+    script_saved = saved_script in ("hiragana", "katakana")
+    resume_romaji = script_saved and romaji
+    state = {"script": saved_script if script_saved and (native or romaji) else "hiragana",
+             "group": "清音", "editing": False}
     # Empty unrestricted reading/grammar answers open Latin input directly.
     # A saved kana draft keeps its original keypad and is never rewritten.
     if romaji and (not (value or "").strip() or reading_input_conversion(question, value) is not None):
         state["group"] = "罗马音"
     field = configure_text_role(u.toga.TextInput(value=value, readonly=native,
-        placeholder=_input_placeholder(question, native=native),
-        style=u.text_style(font_size=18, margin_bottom=4)), learning_text_role(question, "input"))
+        placeholder=_input_placeholder(question, native=native, scope=scope),
+        style=u.text_style(font_size=18, margin_bottom=4, **field_layout)), learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
@@ -126,14 +183,26 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     preview = u.label("", size=22, text_role="study", margin_bottom=4)
     pending = u.label("", size=12, color=u.MUTED, margin_bottom=4)
     typed = u.col()
+    answer_widgets = [field]
+    if gap is not None:
+        (before, _, after), prompt = gap
+        if compact_gap:
+            left = [u.label(before, size=20, text_role="study", wrap=False, margin_bottom=4)] if before else []
+            right = [u.label(after, size=20, text_role="study", wrap=False, margin_bottom=4)] if after else []
+            row = u.row(*left, field, *right)
+            row._feedback_fragment = prompt._feedback_fragment
+            answer_widgets = [row]
+        else:
+            answer_widgets.append(prompt)
+            # The Android keyboard bridge keeps companions below its focused field visible.
+            bind_keyboard_companion(field, prompt)
     if romaji:
         bind_keyboard_companion(field, typed, preview, pending)
 
     def refresh_preview(*, reveal=False):
         raw = field.value or ""
-        result = reading_input_conversion(question, raw)
-        text = result["text"] if result else ""
-        preview.text = katakana(text) if state["script"] == "katakana" else text
+        result = reading_input_conversion(question, raw, script=state["script"])
+        preview.text = result["text"] if result else ""
         if result and not result["complete"]:
             label_prefix = "无效罗马音：" if invalid_romaji_submission(question, raw) is not None else "未完成："
             pending.text = label_prefix + result["pending"][:40]
@@ -146,7 +215,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             if list(typed.children) != wanted:
                 typed.clear()
                 typed.add(*wanted)
-        if reveal and romaji and (not native or state["group"] == "罗马音"):
+        if reveal and (romaji or gap is not None) and (not native or state["group"] in {"ABC", "罗马音"}):
             keep_above_keyboard(field)
 
     # Beside the field: shown only for a refusal (an empty label still takes a line).
@@ -178,14 +247,35 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     field.on_change = on_change
     if on_submit is not None:
         bind_enter_submit(field, on_submit, active=active)
+
+    def switch_script(widget=None):
+        if active() and field.enabled:
+            state["script"] = "katakana" if state["script"] == "hiragana" else "hiragana"
+            field.kana_script = state["script"]
+            script.text = "アイウ" if state["script"] == "katakana" else "あいう"
+            if native:
+                render()
+            else:
+                refresh_preview()
+            if on_script_change is not None:
+                on_script_change(field)
+
+    # A restored Latin draft still needs a visible way to change conversion
+    # after switching from the in-app keypad to the system keyboard.
+    if native or resume_romaji:
+        script = u.button("アイウ" if state["script"] == "katakana" else "あいう", switch_script,
+                          compact=True, flex=1, text_role="study")
     if not native:
         if romaji:
-            field.placeholder = _input_placeholder(question, native=False, romaji=True)
+            field.placeholder = _input_placeholder(question, native=False, romaji=True, scope=scope)
             refresh_preview()
-        return field, [field, typed] if romaji else [field]
+            if resume_romaji:
+                return field, [*answer_widgets, typed, u.row(script)]
+        return field, [*answer_widgets, typed] if romaji else answer_widgets
     keyboard = u.col()
     key_slot = u.col()
-    system_note = u.label(SYSTEM_KEYBOARD, size=12, color=u.MUTED)
+    system_note = u.label("系统键盘" if scope else SYSTEM_KEYBOARD, size=12, color=u.MUTED)
+    visible_keys = "".join(public_characters(question))
 
     def edit(value):
         if not active() or not field.enabled:
@@ -203,7 +293,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         keyboard.clear()
         group = state["group"]
         field.readonly = group not in {"ABC", "罗马音"}
-        field.placeholder = _input_placeholder(question, native=True, group=group)
+        field.placeholder = _input_placeholder(question, native=True, group=group, scope=scope)
         refresh_preview()
         # Typing modes have no keys: a reserved key area would only push Submit
         # further from the system keyboard. Pack display="none" keeps the space.
@@ -217,7 +307,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             key_slot.clear()
             key_slot.add(keys)
         letters = {"清音": BASIC, "浊音": VOICED, "小字": SMALL,
-                   "符号": SYMBOLS + EXTRA, "题干用字": "".join(public_characters(question))}[group]
+                   "符号": SYMBOLS + EXTRA, "题干用字": visible_keys}[group]
         if state["script"] == "katakana" and group in {"清音", "浊音", "小字"}:
             letters = katakana(letters)
         from .kana_keyboard_ui import key_table
@@ -234,19 +324,11 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             if field.readonly:
                 dismiss_keyboard(field)  # It would cover the keys just opened.
 
-    def switch_script(widget=None):
-        if active() and field.enabled:
-            state["script"] = "katakana" if state["script"] == "hiragana" else "hiragana"
-            field.kana_script = state["script"]
-            script.text = "アイウ" if state["script"] == "katakana" else "あいう"
-            render()
-
-    script = u.button("あいう", switch_script, compact=True, flex=1, text_role="study")
     toolbar = u.row(script, *[u.button(group, lambda w, g=group: select(g), compact=True, flex=1)
                              for group in ("清音", "浊音", "小字")])
     extra = [u.button("符号", lambda w: select("符号"), compact=True, flex=1),
              u.button("罗马音" if romaji else "ABC", lambda w: select("罗马音" if romaji else "ABC"), compact=True, flex=1)]
-    if public_characters(question):
+    if visible_keys:
         extra.append(u.button("题干用字", lambda w: select("题干用字"), compact=True, flex=1))
     extra.extend([u.button("⌫", lambda w: edit((field.value or "")[:-1]), compact=True, flex=1),
                   u.button("清空", lambda w: edit(""), compact=True, flex=1)])
@@ -258,4 +340,4 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     render()
     # Keep the live kana preview directly under the input field (above the keypad
     # tab rows) so typing with the Android soft keyboard never hides the preview.
-    return field, [field, note_slot, typed, toolbar, u.row(*extra), key_slot]
+    return field, [*answer_widgets, note_slot, typed, toolbar, u.row(*extra), key_slot]

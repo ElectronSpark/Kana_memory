@@ -186,6 +186,183 @@ def test_material_service_share_and_selection_persistence(tmp_path):
         svc.save_selection(draft_key, expected_text=text, full_selection=full, chosen_ranges=[ranges[0]])
 
 
+def test_local_reader_binds_bookmark_to_exact_source_and_draft_without_copying_text(tmp_path):
+    from kanamemory import material_input as mi
+
+    text = "  「学校へ行く！？」\r\n　猫です。 猫です。  \n終わり"
+    key = "analyze:"
+    with StudyStore(tmp_path) as store:
+        svc = MaterialAppService(store)
+        store.set_setting(AI_FORM_SETTING, {"drafts": {key: {"source_text": text}}})
+        page = svc.local_reader(text, key)
+        assert [line.text for line in page.lines] == ["「学校へ行く！？」", "猫です。", "猫です。", "終わり"]
+        assert all(text[line.start:line.end] == line.text for line in page.lines)
+        assert page.lines[0].terms == ("学校", "行") and page.initial == 0
+        svc.bookmark_line(key, text, page.lines[2].start)
+        mark = store.get_setting(mi.READER_SETTING)
+        assert set(mark) == {"version", "anchor", "offset"}
+        assert store.get_setting(mi.SELECTION_SETTING, None) is None
+        assert svc.local_reader(text, key + "another").initial == svc.local_reader(text + "。", key).initial == 0
+        with pytest.raises(ValueError):
+            svc.bookmark_line(key, text, page.lines[2].start + 1)
+        with pytest.raises(ValueError):
+            svc.bookmark_line(key, text + "。", page.lines[2].start)
+        with pytest.raises(ValueError):
+            mi.validate_reader_mark(dict(mark, offset=True))
+        with pytest.raises(ValueError):
+            svc.local_reader("　 \n", key)
+    with StudyStore(tmp_path) as store:
+        assert MaterialAppService(store).local_reader(text, key).initial == 2
+
+
+def test_local_reader_requires_exact_live_example_and_limits_support_to_three_less_familiar_targets():
+    from unittest.mock import Mock
+
+    examples = Mock()
+    svc = MaterialAppService(None, example_store_getter=lambda: examples)
+    source = "駅にいます。"
+    row = dict(id="old-catalogue-id", text=source, reading="えきにいます。", translation="在车站。")
+    for old in (None, dict(row, text="駅にいます！"), dict(row, personal_content_unavailable=True),
+                dict(row, personal_withdrawal_id="retired")):
+        examples.bundled_for_text.return_value = old
+        assert svc.reader_support(source) is None
+    examples.references.assert_not_called()
+    examples.bundled_for_text.return_value = row
+    examples.references.return_value = [
+        dict(target=dict(title=f"词条{i}", unavailable=i == 0), familiarity=i / 10,
+             hints=[{"kind": "reading", "text": "えき"}]) for i in reversed(range(5))]
+    result = svc.reader_support(source)
+    examples.bundled_for_text.assert_called_with(source)
+    examples.references.assert_called_once_with(row["id"])
+    assert [title for title, _ in result.hints] == ["词条1", "词条2", "词条3"]
+    assert result.reading == row["reading"] and result.translation
+    assert MaterialAppService(None).reader_support(source) is None
+
+
+def test_reader_uses_reviewed_text_with_opaque_ids_skips_personal_readings_and_translation_hints(
+        tmp_path, monkeypatch):
+    from kanamemory import sentence_annotations
+    from kanamemory.example_store import ExampleStore
+    from kanamemory.learning_store import LearningStore
+    from support.example_store_support import pack, targets
+
+    data = pack()
+    source = data["examples"][0]
+    source["id"] = "example:retained"
+    for ref in data["references"]:
+        ref["example_id"] = source["id"]
+    with StudyStore(tmp_path) as store:
+        ex = ExampleStore(store, LearningStore(store), targets(), bundled_pack=data)
+        svc = MaterialAppService(store, example_store_getter=lambda: ex)
+        assert svc.reader_support(source["text"] + "！") is None
+        assert svc.reader_support(source["text"]).translation == source["translation"]
+        monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: {"segments": [
+            dict(surface="私", start=0, end=1, reading="わたし"),
+            dict(surface="学生", start=2, end=4, reading="がくせい")]})
+        monkeypatch.setattr(ex, "references", lambda _: [
+            dict(target=dict(title="学生"), personal_reading={"pending": True},
+                 spans=[dict(start=2, end=4)], hints=[dict(kind="rule", text="提示 " + source["translation"])])])
+        aid = svc.reader_support(source["text"])
+        assert not aid.hints and aid.word_readings == (("私", "わたし"),)
+
+
+def test_local_draft_save_rejects_stale_page_and_invalid_text(tmp_path):
+    with StudyStore(tmp_path) as store:
+        svc = MaterialAppService(store)
+        assert svc.local_source() == ""
+        svc.save_local_source("", "晴れた。")
+        for old, new in [("", "雨。"), ("晴れた。", "あ" * 4001), ("晴れた。", "あ\x00")]:
+            with pytest.raises(ValueError):
+                svc.save_local_source(old, new)
+        assert svc.local_source() == "晴れた。"
+        assert store.get_setting(AI_FORM_SETTING) is None
+
+
+def test_personal_clips_reopen_dedupe_and_keep_the_first_source_and_due_date(tmp_path, monkeypatch):
+    from datetime import date
+    from kanamemory.materials import clips
+
+    key, text = "analyze:", "本です。駅です。駅です。"
+    with StudyStore(tmp_path) as store:
+        svc = MaterialAppService(store)
+        store.set_setting(AI_FORM_SETTING, {"drafts": {key: {"source_text": text}}})
+        lines = svc.local_reader(text, key).lines
+        deck = svc.clip_deck()
+        monkeypatch.setattr(deck, "today", lambda: date(2026, 12, 31))
+        assert deck.add(key, text, lines[2])
+        assert not deck.add(key, text, lines[1])
+        card, = deck.cards(key, text, lines)
+        assert card.due and card.source == 2 and card.item.text == "駅です。"
+        assert "本です" not in str(store.get_setting(clips.SETTING))
+        deck.change(card.item, "tomorrow")
+        assert not deck.add(key, text, lines[1])
+        later, = deck.cards(key, text, lines)
+        assert not later.due and later.item.due == "2027-01-01"
+        assert deck.cards(key, text + "。", lines)[0].source is None
+        assert deck.cards("other", text, lines)[0].source is None
+        with pytest.raises(ValueError):
+            deck.change(card.item, "remove")
+        deck.change(later.item, "remove")
+        assert not deck.items()
+        deck.undo()
+        assert deck.items() == (later.item,)
+        with pytest.raises(ValueError):
+            deck.undo()
+        assert deck.add(key, text, lines[0], ("本", "ほん", "书"))
+        other = svc.clip_deck()
+        other.change(later.item, "remove")
+        with pytest.raises(ValueError):
+            deck.undo()
+        other.undo()
+        store.set_setting(AI_FORM_SETTING, {})
+        with pytest.raises(ValueError):
+            deck.add(key, text, lines[0])
+        saved = store.get_setting(clips.SETTING)
+        for bad in (dict(saved, version=True), dict(saved, items=saved["items"] * 2),
+                    dict(saved, items=[dict(saved["items"][0], due="2026-02-30")])):
+            with pytest.raises(ValueError):
+                clips.validate(bad)
+    with StudyStore(tmp_path) as store:
+        deck = MaterialAppService(store).clip_deck()
+        monkeypatch.setattr(deck, "today", lambda: date(2027, 1, 1))
+        cards = deck.cards(key, "", ())
+        assert len(cards) == 2 and all(c.due and c.source is None for c in cards)
+        assert cards[0].speech == "ほん"
+        assert not clips.reader_speech("これは · 例文")
+
+
+def test_context_drill_uses_distinct_written_lines_not_punctuation_or_gloss(tmp_path):
+    from kanamemory.materials.clips import Clip, other_contexts
+    from kanamemory.materials.model import ClipCard
+    with StudyStore(tmp_path) as store:
+        lines = MaterialAppService(store).local_reader(
+            "スーパーに行く。スーパーに行く！スパに行く。スーパーとスーパー。スーパー。", "a").lines
+    item = Clip("a" * 64, 0, "スーパー", "スーパー", "超市", "2026-12-13")
+    word = ClipCard(item, True, "スーパー", 0)
+    quote = ClipCard(Clip("b" * 64, 2, "スーパーで買う。", "", "", item.due), True, "", None)
+    cards = (word, quote)
+    other = other_contexts(word, lines, cards)
+    assert [(c.masked, c.source) for c in other] == [("＿＿と＿＿。", 3), ("＿＿で買う。", None)]
+    assert not other_contexts(ClipCard(item, True, "", None), lines, cards)
+    assert len(other_contexts(quote, lines, cards)) == 2
+    assert not other_contexts(quote, (), (quote,))
+
+
+def test_local_dictionary_uses_only_bounded_queries_and_handles_missing_content():
+    from unittest.mock import Mock
+
+    repo = Mock()
+    repo.word_list_page.return_value = {"words": [{"form": "学校", "reading": "がっこう", "chinese_gloss": "学校"}]}
+    svc = MaterialAppService(None, repo=repo)
+    assert svc.reader_dictionary(" 学校 ") == (("学校", "がっこう", "学校"),)
+    for invalid in ("", "a" * 49, "A\0"):
+        with pytest.raises(ValueError):
+            svc.reader_dictionary(invalid)
+    repo.word_list_page.assert_called_once_with("学校", limit=4)
+    with pytest.raises(ValueError):
+        MaterialAppService(None).reader_dictionary("学校")
+
+
 def test_material_service_reference_draft_and_lock_classification(tmp_path):
     store = StudyStore(tmp_path)
     svc = MaterialAppService(store)

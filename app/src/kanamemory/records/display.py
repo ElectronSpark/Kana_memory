@@ -76,8 +76,12 @@ def build_records_page_model(
                 if availability != AVAILABLE
                 else "已暂停"
                 if unit["suspended"]
+                else "检查掌握中"
+                if unit.get("reserved")
                 else "题型未启用"
                 if unit["has_pending"] and not unit["question_enabled"]
+                else "免键入中，已保留"
+                if unit.get("paused_text")
                 else "待前置"
                 if unit["prerequisite_blocked"]
                 else "待评分"

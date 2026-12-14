@@ -119,6 +119,59 @@ def test_a_speakable_prompt_gives_a_twin_with_the_same_number_answer_options_and
             lq.build_learning_question(item, KIND, variant=variant, apply_review=False)
 
 
+def test_expression_kana_choice_protects_the_written_reading_and_labels_the_heard_twin():
+    from kanamemory.question_instruction_ui import instruction_view, listening_choice_cue
+    from kanamemory.question_presentation import response_operation
+    from kanamemory.question_readings import hides_card_reading, reading_sensitive
+    from kanamemory.question_support import prompt_audio_text, prompt_support
+
+    item = lesson(prompts=("夜は、おやすみ。",))
+    raw = item["question_templates"][SOURCE][0]
+    raw["practice"]["task_family"] = "reading_recognition"
+    raw.update(task="句中「おやすみ」正确的假名读音是什么？", answer="おやすみ",
+               choices=["おやすみ", "おやずみ", "おはすみ", "おやすめ"])
+    written = lq.build_learning_question(item, SOURCE, variant=0, apply_review=False)
+    heard = lq.build_learning_question(item, KIND, variant=0, apply_review=False)
+    original = deepcopy((written, heard))
+    assert reading_sensitive(written) and hides_card_reading(written)("休", "おやすみ")
+    assert prompt_audio_text(written) is None
+    assert prompt_support(written, {"furigana": True}, known_ids=set())["audio_text"] is None
+    assert instruction_view(written, set()) == ("选读音 · 标记处", "ui", "", False)
+    assert response_operation(written) == "choose_reading"
+    assert heard["audio_text"] == raw["prompt"] and heard["task"] == gam.HEARD_TASK
+    assert instruction_view(heard, set()) == ("听句 · 选读音", "ui", "", False)
+    assert response_operation(heard) == "listen_choice"
+    assert listening_choice_cue(heard) == "现在选听到的读音。"
+    assert lq.grade_learning_answer(heard, "おやすみ")["correct"]
+    assert not lq.grade_learning_answer(heard, "おやずみ")["correct"]
+    assert (written, heard) == original
+    # A saved question may have lost its anchors. Stay conservative with speech.
+    legacy = dict(written, practice=None)
+    assert reading_sensitive(legacy) and prompt_audio_text(legacy) is None
+    assert instruction_view(legacy)[0] == raw["task"]
+    custom = dict(written, task="按句中语境回答，注意说话人。")
+    assert prompt_audio_text(custom) is None and instruction_view(custom)[0] == custom["task"]
+    assert instruction_view(dict(heard, answer="別", choices=["甲", "乙"])) == instruction_view(heard)
+
+
+def test_local_reading_keeps_only_a_reviewed_isolated_title_without_the_new_dialogue():
+    from kanamemory.course_line.expression_reading import _check
+
+    item = lesson(prompts=("夜は、おやすみ。",))
+    raw = item["question_templates"][SOURCE][0]
+    raw["practice"]["task_family"] = "reading_recognition"
+    raw.update(task="句中「おやすみ」正确的假名读音是什么？", answer="おやすみ",
+               choices=["おやすみ", "おやずみ", "おはすみ", "おやすめ"])
+    written = lq.build_learning_question(item, SOURCE, variant=0, apply_review=False)
+    check = _check(written, "おやすみ", "q1")
+    assert check.sentence == "おやすみ" and check.answer == raw["answer"]
+    assert check == _check(written, "おやすみ", "q1") and set(check.options) == set(raw["choices"])
+    assert _check(written, "别的词", "q1") is None
+    for changes in (dict(choices=["おやすみ", "夜"]), dict(choices=["おやすみ", "おやすみ"]),
+                    dict(prompt_visible=False), dict(practice=None), dict(task="写出读音。")):
+        assert _check(dict(written, **changes), "おやすみ", "q1") is None
+
+
 def test_no_twin_for_a_retired_source_an_unspeakable_lesson_or_another_grammar_lesson(monkeypatch):
     from kanamemory.material_review import item_fingerprint
     item = lesson()
@@ -164,6 +217,25 @@ def test_with_listening_off_no_twin_is_a_candidate_and_with_it_on_one_can_be_cho
     assert plan == {"kind": KIND, "variant": 0, "input_mode": "choice"}
     # The default and stored kind lists never switch it on.
     assert KIND not in lq.stored_enabled_kinds({})
+
+
+def test_cross_lesson_exposure_only_rotates_heard_peers_and_respects_disabled_kinds():
+    from kanamemory.question_sentences import spoken_units
+
+    item = lesson()
+    calls = []
+    def read():
+        calls.append(1)
+        return {spoken_units(PROMPTS[0])[0]}
+    state = _state(met_sentences=lambda: {}, exposed_audio=read)
+    plan = policy.select_practice_plan(item, "understanding", [SOURCE], state, [])
+    assert plan["kind"] == SOURCE and not calls
+    on = policy.select_practice_plan(item, "understanding", [KIND], state, [])
+    assert on["kind"] == KIND and on["variant"] in (1, 4)
+    assert calls == [1]
+    avoid = {"recent": {(KIND, 1), (KIND, 4)}}
+    assert policy.select_practice_plan(item, "understanding", [KIND], state, [], avoid=avoid)["variant"] == 0
+    assert calls == [1]
 
 
 def test_a_twin_shares_its_sources_sentence_units():
@@ -245,6 +317,16 @@ def test_saved_kind_lists_gain_the_twin_only_with_the_listening_group_on():
     oldest = {"enabled": ["vocab_meaning"]}
     assert lq.stored_enabled_kinds(oldest) == ["vocab_meaning", "vocab_audio_word", "vocab_reading_choice",
                                                "vocab_context_choice"]
+
+
+def test_voice_unavailable_filters_all_listening_kinds_without_mutating_preferences():
+    listening = ["vocab_audio_word", "vocab_audio_meaning", KIND, "listening_comprehension"]
+    enabled = [SOURCE, *listening, "vocab_reading_choice"]
+    prefs = {"enabled": enabled, lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION}
+    assert lq.audio_ready_kinds(lq.stored_enabled_kinds(prefs), False) == [SOURCE, "vocab_reading_choice"]
+    assert lq.audio_ready_kinds(listening, False) == []
+    assert lq.audio_ready_kinds(lq.stored_enabled_kinds(prefs), True) == enabled
+    assert prefs["enabled"] == [SOURCE, *listening, "vocab_reading_choice"]
 
 
 _RUN = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff々]{3,}")

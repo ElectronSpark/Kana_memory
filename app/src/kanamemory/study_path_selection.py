@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .grammar_taxonomy import GRAMMAR_CATEGORY_KIND, GRAMMAR_SECTION_KIND, build_grammar_taxonomy_tree
+from .study_lines import entry_line as _entry_line
 
 NodeKey = tuple[str, str]
 SelectionState = Literal["none", "all", "partial"]
@@ -25,6 +26,7 @@ class NodeSelectionStatus:
     new_count: int
     selected_count: int
     removed_count: int = 0
+    separate_count: int = 0
 
     @property
     def added_count(self) -> int:
@@ -53,6 +55,8 @@ class NodeSelectionStatus:
         }
         if self.removed_count:
             result["removed_count"] = self.removed_count
+        if self.separate_count:
+            result["separate_count"] = self.separate_count
         return result
 
 
@@ -94,21 +98,6 @@ def entry_review_member(entry) -> str | None:
         return entry.get("content_id")
     if kind == "kana":
         return entry.get("id")
-    return None
-
-
-_WORD_LINE_DOMAINS = frozenset({"pronunciation", "expression"})
-
-
-def _entry_line(entry) -> str | None:
-    """Match study_lines.entry_line without adding a module dependency."""
-    if entry.get("kind") != "learning":
-        return None
-    family = entry.get("family")
-    if family == "word":
-        return "word"
-    if family == "grammar":
-        return "word" if entry.get("domain") in _WORD_LINE_DOMAINS else "grammar"
     return None
 
 
@@ -197,6 +186,8 @@ class StudyPathSelection:
             stage["units"] = [unit for unit in stage["units"] if unit["id"] not in removed_units]
         nodes, descendants, order, new, enrolled = {}, {}, [], set(), set()
         entry_lines: dict[str, str | None] = {}
+        optional_entries: set[str] = set()
+        separate: dict[NodeKey, frozenset[str]] = {}
 
         def visit(kind, value):
             identity = (kind, value["id"])
@@ -221,6 +212,15 @@ class StudyPathSelection:
                 entries = []
                 for child in value[field]:
                     entries.extend(visit(child_kind, child))
+                if kind == "section" and value.get("optional"):
+                    optional_entries.update(entries)
+                elif kind in {"unit", "stage"}:
+                    # A mixed parent operates on its regular sections. The
+                    # optional choices stay independent, even after filtering.
+                    # A wholly optional group can still be chosen explicitly.
+                    excluded = optional_entries.intersection(entries)
+                    if excluded and len(excluded) < len(entries):
+                        separate[identity] = frozenset(excluded)
                 descendants[identity] = tuple(entries)
             return descendants[identity]
 
@@ -241,8 +241,21 @@ class StudyPathSelection:
         self.overview = snapshot
         self.grammar_taxonomy = grammar_taxonomy
         self._nodes, self._descendants = nodes, descendants
+        self._separate = separate
         self._order, self._new, self._enrolled = tuple(order), new, enrolled
         self._entry_lines = entry_lines
+        related: dict[str, list[NodeKey]] = {}
+        for key, entry_ids in descendants.items():
+            for eid in entry_ids:
+                related.setdefault(eid, []).append(key)
+        self._related = related
+        self._node_rank = {key: index for index, key in enumerate(nodes)}
+        members: dict[str, list[str]] = {}
+        for eid in order:
+            member = entry_review_member(nodes[("entry", eid)])
+            if member is not None:
+                members.setdefault(member, []).append(eid)
+        self._entries_by_member = members
         self._selected &= new
         self._removed &= enrolled
         return self.selected_entry_ids
@@ -263,8 +276,29 @@ class StudyPathSelection:
     def removed_count(self):
         return len(self._removed)
 
+    def outside_line_count(self, entry_ids, line_filter: str | None) -> int:
+        if line_filter is None:
+            return 0
+        return sum(self._entry_lines.get(eid) != line_filter for eid in entry_ids)
+
+    def entry_title(self, entry_id: str) -> str | None:
+        return self._nodes.get(("entry", entry_id), {}).get("title")
+
+    def related_keys(self, entry_ids) -> tuple[NodeKey, ...]:
+        keys = {key for eid in entry_ids for key in self._related.get(eid, ())}
+        return tuple(sorted(keys, key=self._node_rank.__getitem__))
+
+    def related_selection_keys(self, key, line_filter: str | None) -> tuple[NodeKey, ...]:
+        return self.related_keys(self._filtered_descendants(key, line_filter))
+
+    def related_review_keys(self, member_ids) -> tuple[NodeKey, ...]:
+        return self.related_keys(eid for member in member_ids for eid in self._entries_by_member.get(member, ()))
+
     def _filtered_descendants(self, key: NodeKey, line_filter: str | None = None) -> tuple[str, ...]:
         entries = self._descendants[key]
+        excluded = self._separate.get(key)
+        if excluded:
+            entries = tuple(eid for eid in entries if eid not in excluded)
         if line_filter is None:
             return entries
         return tuple(eid for eid in entries if self._entry_lines.get(eid) == line_filter)
@@ -277,6 +311,7 @@ class StudyPathSelection:
 
     def node_status(self, key: NodeKey, *, line_filter: str | None = None) -> NodeSelectionStatus:
         entries = self._filtered_descendants(key, line_filter)
+        separate = self._separate.get(key, ())
         eligible_new = [eid for eid in entries if eid in self._new]
         eligible_enrolled = [eid for eid in entries if eid in self._enrolled]
         return NodeSelectionStatus(
@@ -284,6 +319,7 @@ class StudyPathSelection:
             new_count=len(eligible_new),
             selected_count=sum(eid in self._selected for eid in eligible_new),
             removed_count=sum(eid in self._removed for eid in eligible_enrolled),
+            separate_count=sum(line_filter is None or self._entry_lines.get(eid) == line_filter for eid in separate),
         )
 
     def counts(self, key: NodeKey, *, line_filter: str | None = None) -> dict[str, int]:
@@ -305,6 +341,15 @@ class StudyPathSelection:
             self._selected.difference_update(eligible_new)
             self._removed.update(eligible_enrolled)
         return self.selected_entry_ids
+
+    def select_many(self, keys) -> set[str]:
+        """Stage a batch with one identity pass and return the changed entries."""
+        entries = {eid for key in keys for eid in self._filtered_descendants(key)}
+        added = (entries & self._new) - self._selected
+        restored = entries & self._removed
+        self._selected.update(added)
+        self._removed.difference_update(restored)
+        return added | restored
 
     def toggle(self, key, *, line_filter: str | None = None):
         status = self.node_status(key, line_filter=line_filter)
@@ -403,8 +448,11 @@ class StudyPathReviewSelection:
         self._descendant_entries = entries_by_node
         self._paused = set(paused_members)
 
-    def set_paused(self, paused_members) -> None:
-        self._paused = set(paused_members)
+    def set_paused(self, paused_members) -> set[str]:
+        updated = set(paused_members)
+        changed = self._paused ^ updated
+        self._paused = updated
+        return changed
 
     def _filtered_members(self, key: NodeKey, line_filter: str | None = None) -> tuple[int, tuple[str, ...]]:
         if line_filter is None:

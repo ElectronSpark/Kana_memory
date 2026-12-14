@@ -166,6 +166,36 @@ def completed_cloze_utterance(question: dict) -> str:
     return clean_utterance(answer_label(question))
 
 
+_SCENE = re.compile(r"^（[^（）\r\n]{1,40}）\s*")
+_TURN = re.compile(r"([A-ZＡ-Ｚ]|先生|学生|母|子供|医者|田中|李)[：:]\s*(.+)")
+
+
+def completed_dialogue_utterance(prompt: str, answer: str) -> str:
+    """Recover spoken lines of a reviewed dialogue when labels prevent ordinary completion."""
+    script = _SCENE.sub("", prompt.strip(), count=1)
+    if len(_GAP.findall(script)) != 1 or not answer:
+        return ""
+    lines = script.splitlines()
+    if not 2 <= len(lines) <= 4:
+        return ""
+    turns = []
+    speakers = set()
+    for line in lines:
+        match = _TURN.fullmatch(line.strip())
+        if not match:
+            return ""
+        speaker, text = match.groups()
+        text = _GAP.sub(lambda _: answer, text)
+        if not text.endswith(("。", "！", "？", "!", "?")) or not _ANY_KANA.search(text):
+            return ""
+        text = clean_utterance(text)
+        if not text:
+            return ""
+        speakers.add(speaker)
+        turns.append(text)
+    return " ".join(turns) if len(speakers) > 1 else ""
+
+
 def tts_speech_segments(text: str, language: str = "ja") -> list[str]:
     """Prepare spoken segment(s) for TTS synthesis without mutating display or grading text.
 
@@ -192,3 +222,32 @@ def tts_speech_segments(text: str, language: str = "ja") -> list[str]:
         if part:
             segments.append(part)
     return segments or [text.strip()]
+
+
+def answer_replay_segments(utterance: str) -> tuple[str, ...]:
+    """Expose only complete Japanese turns already separated by the standard answer TTS."""
+    segments = tts_speech_segments(utterance)
+    if not 2 <= len(segments) <= 4:
+        return ()
+    if not all(part.endswith(("。", "！", "？", "!", "?")) and _ANY_KANA.search(part)
+               and clean_utterance(part) == part for part in segments):
+        return ()
+    return tuple(segments)
+
+
+def word_dialogue_segments(prompt: str) -> tuple[str, ...]:
+    """Two explicit speaker turns only. Never turn an unlabeled gloss into word audio."""
+    lines = prompt.splitlines()
+    if len(lines) != 2:
+        return ()
+    turns = []
+    for label, line in zip(("A", "B"), lines):
+        match = _SPEAKER.match(line)
+        if not match or normalize("NFKC", match.group().strip())[0] != label:
+            return ()
+        text = line[match.end():].strip()
+        if not text or clean_utterance(text) != text:
+            return ()
+        turns.append(text)
+    segments = answer_replay_segments("\n".join(turns))
+    return segments if len(segments) == 2 else ()

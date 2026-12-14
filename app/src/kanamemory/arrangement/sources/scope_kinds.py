@@ -22,7 +22,6 @@ from ..settings import SCOPE_SNAPSHOTS_KEY, scope_snapshots_of
 from .scope_reads import FAMILIES, ScopeReads
 
 PRESERVED_SCOPE_SUFFIX = "（已保留原内容，路线已更新）"
-MIGRATION_MIN_JACCARD = 0.5
 
 
 def _entries(tree) -> Iterator[dict]:
@@ -93,40 +92,14 @@ def iter_tree_nodes(tree, kind: str | None = None) -> Iterator[tuple[str, str, s
 
 
 def match_migrated_node(tree, old_kind: str, old_members: frozenset[str]):
-    """Find a unique strong replacement node of ``old_kind`` in ``tree`` for ``old_members``, else None.
-
-    Returns ``(node_id, kind, title, new_members)`` when either a unique exact member-set match exists,
-    or a strictly unique best candidate reaches Jaccard overlap >= MIGRATION_MIN_JACCARD (0.5). Ties or
-    low overlap return None so the caller falls back to explicit surviving members instead of guessing.
-    """
+    """Relocate only to a single node of the same kind and exact members."""
     if not old_members or old_kind not in ("stage", "unit", "section"):
         return None
-    exact = []
-    scored = []
-    for node_id, kind, title, members in iter_tree_nodes(tree, old_kind):
-        if not members:
-            continue
-        if members == old_members:
-            exact.append((node_id, kind, title, members))
-            continue
-        inter = len(old_members & members)
-        if not inter:
-            continue
-        union = len(old_members | members)
-        jaccard = inter / union
-        if jaccard >= MIGRATION_MIN_JACCARD:
-            scored.append(((jaccard, inter), (node_id, kind, title, members)))
-    if len(exact) == 1:
-        return exact[0]
-    if len(exact) > 1 or not scored:
-        return None
-    scored.sort(key=lambda row: row[0], reverse=True)
-    if len(scored) > 1 and scored[0][0] == scored[1][0]:
-        return None
-    return scored[0][1]
+    exact = [row for row in iter_tree_nodes(tree, old_kind) if row[3] == old_members]
+    return exact[0] if len(exact) == 1 else None
 
 
-def _stored_node_snapshot(scope_id: str, route_id: str, node_id: str, reads: ScopeReads) -> dict | None:
+def _stored_node_snapshot(scope_id: str, route_id: str, node_id: str, reads: ScopeReads, *, legacy: bool) -> dict | None:
     store = reads.store
     if store is not None and callable(getattr(store, "get_setting", None)):
         raw = store.get_setting(SCOPE_SNAPSHOTS_KEY, None)
@@ -137,31 +110,29 @@ def _stored_node_snapshot(scope_id: str, route_id: str, node_id: str, reads: Sco
                 entry = None
             if entry is not None:
                 return entry
-    from ...study_routes import CORE_ROUTE_ID
-    if route_id == CORE_ROUTE_ID:
-        from ...study_path_catalog import legacy_node_snapshot
-        return legacy_node_snapshot(node_id)
+    if legacy:
+        from ...study_routes import CORE_ROUTE_ID
+        if route_id == CORE_ROUTE_ID:
+            from ...study_path_catalog import legacy_node_snapshot
+            return legacy_node_snapshot(node_id)
     return None
 
 
-def _fallback_node_snapshot(scope_id: str, route_id: str, node_id: str, tree, reads: ScopeReads):
-    """(kind, title, surviving_members) when a saved node id vanished after a route reorder, else None."""
-    entry = _stored_node_snapshot(scope_id, route_id, node_id, reads)
-    if entry is None:
-        return None
+def _available_snapshot_members(entry, tree, reads: ScopeReads) -> frozenset[str]:
+    """Read only the currently usable members without discarding unavailable IDs from the snapshot."""
     raw_members = frozenset(entry.get("members") or ())
     if not raw_members:
-        return None
+        return frozenset()
     live_members = _node_members(tree) | frozenset(reads.lessons())
-    surviving = raw_members & live_members
+    surviving = (raw_members & live_members) - reads.availability().unavailable_ids
     if not surviving:
-        return None
+        return surviving
     for item in _entries(tree):
         if item.get("kind") in {"learning", "kana"}:
             identity = item["content_id"] if item["kind"] == "learning" else item["id"]
             if identity in surviving:
                 reads.note_entry(identity, item)
-    return entry["kind"], entry["title"], surviving
+    return surviving
 
 
 def _sections(tree) -> list[dict]:
@@ -231,28 +202,50 @@ class NodeScope:
             return route_id, node_id, None, None
         return route_id, node_id, tree, _find_with_kind(tree, node_id)
 
+    def preserves_members(self, scope_id: str, reads: ScopeReads) -> bool:
+        route_id, node_id, tree, found = self._route_and_node(scope_id, reads)
+        if tree is None:
+            return False
+        snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
+        return snapshot is not None and (found is None or frozenset(snapshot["members"]) != _node_members(found[0]))
+
     def members(self, scope_id: str, reads: ScopeReads) -> frozenset[str] | None:
         route_id, node_id, tree, found = self._route_and_node(scope_id, reads)
         if tree is None:
             return None
-        if found is not None:
-            return _members(found[0], reads)
-        fallback = _fallback_node_snapshot(scope_id, route_id, node_id, tree, reads)
-        return None if fallback is None else fallback[2]
+        snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
+        if snapshot is not None and (found is None or frozenset(snapshot["members"]) != _node_members(found[0])):
+            return _available_snapshot_members(snapshot, tree, reads)
+        return None if found is None else _members(found[0], reads)
 
     def title(self, scope_id: str, reads: ScopeReads) -> str | None:
         route_id, node_id, tree, found = self._route_and_node(scope_id, reads)
         if tree is None:
             return None
-        if found is not None:
-            return str(found[1].get("title") or node_id)
-        fallback = _fallback_node_snapshot(scope_id, route_id, node_id, tree, reads)
-        return None if fallback is None else f"{fallback[1]}{PRESERVED_SCOPE_SUFFIX}"
+        snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
+        if snapshot is not None and (found is None or frozenset(snapshot["members"]) != _node_members(found[0])):
+            return f"{snapshot['title']}{PRESERVED_SCOPE_SUFFIX}"
+        return None if found is None else str(found[1].get("title") or node_id)
 
     def sections(self, scope_id: str, reads: ScopeReads):
         route_id, node_id = _split(scope_id)
         service = None if route_id is None else RouteScope.usable(route_id, reads)
-        found = None if service is None else _find(_overview(service, route_id), node_id)
+        if service is None:
+            return None
+        tree = _overview(service, route_id)
+        found = _find(tree, node_id)
+        snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
+        if snapshot is not None:
+            allowed = frozenset(snapshot["members"])
+            if found is None or allowed != _node_members(found[0]):
+                sections = []
+                for section in _sections(tree):
+                    members = _node_members({"stages": [{"units": [{"sections": [section]}]}]})
+                    if members and members <= allowed and not any(
+                            entry.get("kind") == "reference" and entry.get("state") == "new"
+                            for entry in section.get("entries", ())):
+                        sections.append(section)
+                return route_id, sections
         return None if found is None else (route_id, _sections(found[0]))
 
     def snapshot(self, scope_id: str, reads: ScopeReads) -> dict | None:

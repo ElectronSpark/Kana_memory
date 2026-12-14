@@ -39,6 +39,7 @@ from .pronunciation_samples import pronunciation_samples
 from .origin_images import OriginImageCatalog
 from .practice_worker import build_in_background, study_revision
 from .draft_debounce import DraftDebouncer, call_later_awake, is_database_locked, loop_scheduler
+from .draft_notice_runtime import bind_banner, notices
 from .practice_availability import summarize_queue_availability
 from .practice_inventory import kana_scope_inventory
 from .word_romaji_units import compose_romaji_parts
@@ -95,7 +96,7 @@ DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references"
                 "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
                 "question_bank_lessons", "question_bank_item", "question_bank_detail",
                 "records_browse", "records_browse_item_detail", "records_browse_kana_detail",
-                "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_share_inbox"}
+                "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_reader", "material_local", "material_share_inbox"}
 REPORT_PAGES = {"report_editor", "report_list", "report_detail", "feedback_analysis", "feedback_batch"}
 QUESTION_PAGES = {"question", "word_question", "ink_question"}
 # WP5: short wait page while a worker assembles the kana queue.
@@ -120,7 +121,8 @@ PAGE_BINDINGS = {
     "learning_card": "_course_teaching _intro_batch_page".split(),
     "learning_batch_quiz": "_course_teaching _intro_batch_page".split(),
     "learning_guide": "_course_teaching _learning_guide_result _learning_pitch_binding".split(),
-    "learning_question": "_course_answer _learning_input _learning_composition _learning_status _learning_pitch_binding _learning_blocks_context".split(),
+    "learning_question": ("_course_answer _learning_input _learning_composition _learning_status "
+                          "_learning_pitch_binding _learning_blocks_context _learning_listening_options").split(),
     "learning_feedback": ["_course_answer"],
     "learning_feedback_detail": ["_course_answer"],
     "ai_service": ["_ai_settings_page"],
@@ -131,6 +133,8 @@ PAGE_BINDINGS = {
     "tutor_loading": ["_tutor_page"],
     "ai_form": ["_ai_page"],
     "material_selection": ["_material_page"],
+    "material_reader": ["_material_page"],
+    "material_local": ["_material_page"],
     "ai_target_picker": ["_ai_page"],
     "ai_proposal": ["_ai_page"],
     "material_task": ["_ai_page"],
@@ -363,7 +367,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return False
         if KanaMemory.flush_drafts(self) is False:
             # Like an unsaved kana checkpoint: stay open; the draft stays queued.
-            self.alert(KanaMemory.DRAFT_UNSAVED_EXIT)
+            self.alert(KanaMemory._unsaved_notice(self, exiting=True))
             return False
         _backup_rt.set_closing(self, True)
         KanaMemory.clear_ai_secret_input(self)
@@ -392,6 +396,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if retry is not None:
             retry.cancel()
             self._draft_retry_handle = None
+        _ret_rt.cancel_visit_retry(self)
         self.platform.close()
         if getattr(self, "_feedback_store", None) is not None:
             self._feedback_store.close()
@@ -441,8 +446,15 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.practice_preview_slot = ui.col()
             position = 2 if name == "feedback" else 0
             children = (*children[:position], self.practice_preview_slot, *children[position:])
-        if unsaved:
-            children = (ui.label(KanaMemory.DRAFT_UNSAVED_NOTICE, size=13, color=INK, bold=True), *children)
+        banner = None
+        if unsaved and name == "learning_question":
+            draft = getattr(self, "_learning_draft", None)
+            if draft is not None and draft.pending_count:
+                LearningUIMixin._course_draft_notice(self, busy=True)
+        if unsaved and (name != "learning_question" or notices(self).other_failed):
+            banner = ui.label(KanaMemory._unsaved_notice(self), size=13, color=INK, bold=True)
+            children = (banner, *children)
+        bind_banner(self, banner)
         body = ui.col(*children, padding=16, background_color=PAPER, **({} if scroll else {"flex": 1}))
         if scroll:
             container = toga.ScrollContainer(content=body, horizontal=False, style=Pack(flex=1))
@@ -467,6 +479,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             names += INK_BINDINGS
         bindings = {name: getattr(self, name) for name in names if hasattr(self, name)}
         bindings["_practice_context"] = getattr(self, "_practice_context", False)
+        bindings["_draft_notice_label"] = getattr(self, "_draft_notice_label", None)
         if self.page in {"learning_wait", "kana_intro_wait"}:
             bindings["_learning_wait_due"] = getattr(self, "_learning_wait_due", None)
         from .personal_content_refresh import generation
@@ -580,7 +593,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if getattr(self, "_draft_unsaved_back", False):
                 self._draft_unsaved_back = False
                 if self._page_token != token:
-                    self.alert(KanaMemory.DRAFT_UNSAVED_NOTICE)
+                    self.alert(KanaMemory._unsaved_notice(self))
 
     def _go_back_navigate(self):
         if self.page in DIAGNOSTIC_PAGES:
@@ -652,6 +665,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.page, self._view_key = previous.name, previous.key
         from .page_restore import restore_bindings, restore_header, mount_retained_content, schedule_scroll_restore
         restore_bindings(self, previous.bindings)
+        KanaMemory._refresh_draft_notice(self, getattr(self, "_draft_unsaved_back", False))
+        if self.page == "learning_question":
+            draft = getattr(self, "_learning_draft", None)
+            LearningUIMixin._course_draft_notice(self, busy=bool(draft and draft.pending_count))
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return True
         if self.page in DIAGNOSTIC_RUNNING:
@@ -1445,6 +1462,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     DRAFT_UNSAVED_NOTICE = "上一页的草稿暂未保存（数据库正忙），继续操作时会自动重试。"
     DRAFT_RETRY_DELAY = 2.0
 
+    def _unsaved_notice(self, *, exiting=False):
+        from .course_answer_runtime import pending_course_scope
+        scope = pending_course_scope(self)
+        if scope:
+            action = "请稍后再退出。" if exiting else "继续操作时会重试，请先别关闭应用。"
+            other = "其他更改也未保存。" if notices(self).other_failed else ""
+            return f"有 {scope}的输入暂未保存。{other}{action}"
+        return KanaMemory.DRAFT_UNSAVED_EXIT if exiting else KanaMemory.DRAFT_UNSAVED_NOTICE
+
+    def _refresh_draft_notice(self, unsaved):
+        label = getattr(self, "_draft_notice_label", None)
+        if label is not None:
+            label.text = KanaMemory._unsaved_notice(self) if unsaved else ""
+
+    def _refresh_course_banner(self):
+        draft = getattr(self, "_learning_draft", None)
+        KanaMemory._refresh_draft_notice(self, notices(self).other_failed or bool(draft and draft.pending_count))
+
     def _checkpoint_failed(self, exc):
         """A lock timeout is a quiet, retryable status; other errors still alert.
 
@@ -1522,8 +1557,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         """
         result = KanaMemory.flush_kana_draft(self)
         learning = getattr(self, "flush_learning_draft", None)
-        if callable(learning) and learning() is False:
-            result = False
+        course_failed = callable(learning) and learning() is False
         pages = KanaMemory.save_material_reference_draft(self)
         if pages is False:
             result = False
@@ -1533,13 +1567,27 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 result = False
         if KanaMemory._apply_text_input(self, leaving=True) is False:
             result = False
+        notices(self).other_failed = result is False
+        if course_failed:
+            result = False
+        KanaMemory._refresh_draft_notice(self, result is False)
         return result
 
     def _visibility_changed(self, visible, at=None):
         if not visible:
+            if getattr(self, "page", None) in ("practice_deck", "tutor_question"):
+                self._audio_serial = getattr(self, "_audio_serial", 0) + 1
             # Android may kill a backgrounded process without further callbacks.
             if KanaMemory.flush_drafts(self) is False:
                 KanaMemory._retry_drafts_later(self)
+            draft = getattr(self, "_learning_draft", None)
+            notices(self).retry_courses_on_resume = bool(draft and draft.pending_count)
+        elif notices(self).retry_courses_on_resume:
+            notices(self).retry_courses_on_resume = False
+            draft = getattr(self, "_learning_draft", None)
+            if draft is not None and draft.pending_count:
+                # The background timer can be suspended. Retry only the outstanding course inputs.
+                self.flush_learning_draft()
         self.activity_visibility(visible, at)
 
     def _retry_drafts_later(self):
@@ -2051,7 +2099,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                            self.show_character_catalog, assisted=True)
 
     @page_view()
-    def show_character_catalog(self, widget=None, *, scope=None, category=None, query=None, offset=0, **kwargs):
+    def show_character_catalog(self, widget=None, *, scope=None, category=None, query=None, offset=0,
+                               include_notes=None, **kwargs):
         if _kanji_profiles.has_kanji_profiles():
             _, handles = _views_rt.build_kanji_catalog_page(
                 self,
@@ -2059,6 +2108,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 category=category,
                 query=query,
                 offset=offset,
+                include_notes=include_notes,
             )
             self.screen("character_catalog", "汉字详解目录", *handles.children)
             return
@@ -2206,12 +2256,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if getattr(self, "learning_store", None) is not None
             else []
         )
+        from .extra_practice_runtime import practice_page_guard
+        mounted = None
         children = _views_rt.build_progress_page(
             self,
+            current=lambda: mounted is not None and mounted(),
             progress_rows=rows,
             event_row_builder=lambda title, meta: self.mixed_label(ContentText(title), meta, size=14),
         )
-        self.screen("progress", home_counts.RECORDS_TITLE, *children)
+        body = self.screen("progress", home_counts.RECORDS_TITLE, *children)
+        mounted = practice_page_guard(self, "progress", body)
 
     def _activate_practice_lane(self, lane):
         return _setup_rt.activate_practice_lane(self, lane)
@@ -3103,6 +3157,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                     self.alert(str(exc))
         self.loop.create_task(play())
 
+    def speak_reviewed_parts(self, parts, pauses, *, current):
+        from .reviewed_audio import play_parts
+        token = self._page_token
+        self._audio_serial += 1
+        serial = self._audio_serial
+
+        def active():
+            return token == self._page_token and serial == self._audio_serial and current()
+
+        async def play():
+            try:
+                await play_parts(parts, pauses, play=self.platform.play, active=active)
+            except Exception as exc:
+                if active():
+                    self.alert(str(exc))
+
+        self.loop.create_task(play())
+
     def speak_chinese(self, text, language):
         token = self._page_token
         self._audio_serial += 1
@@ -3290,7 +3362,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         and ``flow`` (leave, finish, before_next): extra practice's own
         (extra_practice_runtime).
         """
-        from .answer_autoplay import autoplay_answer, autoplay_prompt
+        from .answer_autoplay import autoplay_answer, autoplay_prompt, play_deck_listening
         from .arrangement.services import DeckPresenter
         from .arrangement.ui.practice_deck_flow import DeckFlow
         from .domain import utc_now
@@ -3342,6 +3414,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
         flow.setdefault("leave", lambda: self.show_question())
         flow.setdefault("autoplay_prompt", deck_autoplay_prompt)
+        flow.setdefault("play_listening", lambda text, key, done: play_deck_listening(self, text, key, done))
         flow.setdefault("autoplay_answer", deck_autoplay_answer)
         return DeckFlow(deck, presenter or DeckPresenter(), show=show, failed=failed, unreadable=unreadable,
                         speak=self.speak_text, now=utc_now, **flow).start()

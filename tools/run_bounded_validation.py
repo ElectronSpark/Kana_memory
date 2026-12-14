@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import time
 
@@ -22,8 +23,35 @@ def write(path,value):
 
 
 def size(paths):
-    return sum(p.stat().st_size for root in paths if root.exists() for p in
-               ([root] if root.is_file() else root.rglob('*')) if p.is_file() and not p.is_symlink())
+    """Measure the same regular files each poll using cached directory-entry metadata."""
+    total = 0
+    pending = []
+    for root in paths:
+        try:
+            info = root.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            total += info.st_size
+        elif stat.S_ISDIR(info.st_mode) and not root.is_junction():
+            pending.append(root)
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = os.scandir(directory)
+        except FileNotFoundError:
+            continue  # A temporary output directory was removed between polls.
+        with entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.is_junction():
+                            pending.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        total += entry.stat(follow_symlinks=False).st_size
+                except FileNotFoundError:
+                    continue  # The child has already removed this temporary file.
+    return total
 
 
 def monitor(command,*,ledger,report,log,seconds,total_seconds=7200,memory_bytes=2*1024**3,
@@ -56,10 +84,11 @@ def monitor(command,*,ledger,report,log,seconds,total_seconds=7200,memory_bytes=
                 children=[process]
                 try:
                     children=[process,*process.children(recursive=True)]
-                    private=sum(getattr(p.memory_info(),'private',p.memory_info().rss) for p in children)
+                    private=sum(getattr(info,'private',info.rss) for info in (p.memory_info() for p in children))
                     threads=sum(p.num_threads() for p in children)
                 except psutil.Error:private=threads=0
                 disk=size(paths)
+                elapsed=time.monotonic()-begun
                 row['peak_private_bytes']=max(row['peak_private_bytes'],private)
                 row['peak_threads']=max(row['peak_threads'],threads)
                 row['peak_storage_bytes']=max(row['peak_storage_bytes'],disk)
@@ -82,7 +111,16 @@ def monitor(command,*,ledger,report,log,seconds,total_seconds=7200,memory_bytes=
                 if elapsed-last>=30:
                     last=elapsed;row['seconds']=round(elapsed,3);write(ledger,state)
                     print(json.dumps({'phase':report.stem,'elapsed':round(elapsed,1),'private_mib':round(private/1024**2,1)}),flush=True)
-                time.sleep(.25)
+                try:
+                    child.wait(timeout=min(.25, cap-elapsed))
+                except subprocess.TimeoutExpired:
+                    pass
+        # Short-lived children can finish between polls. Include their final files.
+        row['peak_storage_bytes'] = max(row['peak_storage_bytes'], size(paths))
+        if not reason and row['peak_storage_bytes'] > storage_bytes:
+            reason = 'storage_cap'
+        if not reason and time.monotonic() - begun >= cap:
+            reason = 'wall_cap'
         row.update(status='inconclusive' if reason else 'passed' if child.returncode==0 else 'failed',
                    seconds=round(time.monotonic()-begun,3),reason=reason,exit_code=child.returncode)
     finally:

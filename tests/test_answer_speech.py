@@ -3,7 +3,147 @@ from copy import deepcopy
 
 import pytest
 
-from kanamemory.answer_speech import clean_utterance, pronunciation_utterance, tts_speech_segments
+from kanamemory.answer_speech import (answer_replay_segments, clean_utterance, pronunciation_utterance,
+                                      tts_speech_segments)
+from kanamemory.question_support import entered_reading_utterance
+
+
+def test_marked_spelling_speaks_the_inflection_only_when_both_reviewed_sources_agree(monkeypatch):
+    from kanamemory import question_readings
+    from kanamemory.question_support import course_answer_audio_text
+
+    item = {"reading": "よむ"}
+    span = dict(start=2, end=5, quote="よんで")
+    meta = dict(reviewed=True, schema_version=1, task_family="contextual_orthography", target_spans=[span])
+    q = dict(family="word", kind="vocab_orthography", input_mode="choice", task="选出标记词的写法。",
+             prompt="本をよんで。", answer="読んで", choices=["読んで", "呼んで"], practice=meta)
+    options = {"読んで": ((0, 1, "よ", -1),)}
+    monkeypatch.setattr(question_readings, "question_entry", lambda _: {"options": options})
+
+    def audio(**change):
+        return course_answer_audio_text(dict(q, **change), lookup_item=lambda _: item)
+
+    assert audio() == "よんで"
+    assert audio(prompt_visible=False) == audio(practice=None) == audio(prompt="本を読んで。") == "よむ"
+    item["personal_reading"] = {"pending": True}
+    assert audio() == ""
+    item["personal_reading"] = {"pending": False}
+    assert audio() == "よむ"
+    item.pop("personal_reading")
+    options["読んで"] = ((0, 1, "どく", -1),)
+    assert audio() == "よむ"
+    options.clear()
+    assert audio() == "よむ"
+
+
+@pytest.mark.parametrize("text", ["", "おはようございます。", "こんにちは。春です。", "お元気ですか。 はい",
+                                 "わかります。 （　）です。", "いいえ。 中文说明。",
+                                 "あ。 い。 う。 え。 お。"])
+def test_replay_only_exposes_existing_complete_turns(text):
+    assert answer_replay_segments(text) == ()
+
+
+def test_replay_uses_the_same_turns_as_the_whole_standard_reading():
+    text = clean_utterance("A：学生ですか。\nB：はい、そうです。\nA：よろしくお願いします。")
+    assert answer_replay_segments(text) == ("学生ですか？", "はい、そうです。", "よろしくお願いします。")
+    assert tuple(tts_speech_segments(text)) == answer_replay_segments(text)
+
+
+@pytest.mark.parametrize("prompt", [
+    "ありがとうございます。\nどういたしまして。", "A：ありがとうございます。\nA：どういたしまして。",
+    "A：ありがとうございます。\nB：不用客气。", "A：ありがとう。\nB：（　）。",
+    "A：ありがとう。\nB：どういたしまして。\n説明。", "A：お元気ですか。\n是的。",
+])
+def test_word_replay_never_infers_a_dialogue_from_unlabeled_or_incomplete_text(prompt):
+    from kanamemory.answer_speech import word_dialogue_segments
+    assert word_dialogue_segments(prompt) == ()
+
+
+def test_word_replay_requires_a_visible_reviewed_dialogue_and_a_standard_reading():
+    from kanamemory.question_support import course_replay_segments
+    from support.learning_practice_policy_support import raw
+
+    question = dict(raw("A", family="word_in_context"), kind="vocab_meaning", family="word",
+                    prompt="A：学生ですか。\nB：はい、学生です。")
+    assert course_replay_segments(question, "がくせい") == ("学生ですか？", "はい、学生です。")
+    assert course_replay_segments(question, "") == ()
+    for fields in ({"guided": True}, {"prompt_visible": False}, {"has_hidden_transcript": True},
+                   {"requires_audio": True}, {"practice": None}, {"audio_text": "がくせい"},
+                   {"practice": dict(question["practice"], reviewed=False)},
+                   {"practice": dict(question["practice"], task_family="choose_context")}):
+        assert course_replay_segments(dict(question, **fields), "がくせい") == ()
+
+
+@pytest.mark.parametrize(("prompt", "answer", "expected"), [
+    ("先生：誰か読みますか。\n学生：はい、私（　）読みます。", "が", "誰か読みますか。 はい、私が読みます。"),
+    ("（会議の後、友達に）\nA：明日、どこで会う？\nB：公園（　）会おう。", "で", "明日、どこで会う？ 公園で会おう。"),
+    ("（ホテルで）A：ここに住所も書きますか。\nB：いいえ、（　）。", "書かなくてもいいです",
+     "ここに住所も書きますか。 いいえ、書かなくてもいいです。"),
+])
+def test_reviewed_dialogue_speaks_the_completed_turns_without_labels_or_stage_direction(prompt, answer, expected):
+    from kanamemory.question_support import course_answer_audio_text
+    from support.learning_practice_policy_support import raw
+
+    question = dict(raw("dialogue", mode="text", scaffold="retrieval", family="dialogue_response"),
+                    kind="grammar_cloze", family="grammar", prompt=prompt, answer=answer,
+                    text_roles={"prompt": "study", "answer": "study"})
+    gap = prompt.index("（　）")
+    question["practice"]["target_spans"] = [{"start": gap, "end": gap + 3, "quote": "（　）"}]
+    original = deepcopy(question)
+    assert course_answer_audio_text(question) == expected
+    assert len(answer_replay_segments(expected)) == 2 and question == original
+    question["practice"]["reviewed"] = False
+    assert course_answer_audio_text(question) == answer
+    question.pop("practice")
+    assert course_answer_audio_text(question) == answer
+
+
+@pytest.mark.parametrize("prompt", [
+    "先生：誰ですか。\n学生：（　）。\n未标注的说明。",
+    "先生：誰ですか。\n先生：（　）。", "先生：誰ですか。\n学生：（　）",
+    "解説：誰ですか。\n学生：（　）。", "先生：谁在教室？\n学生：（　）。",
+    "先生：（　）ですか。\n学生：（　）。", "（　）A：誰ですか。\nB：私です。",
+])
+def test_dialogue_fallback_requires_a_single_spoken_gap_and_complete_known_turns(prompt):
+    from kanamemory.answer_speech import completed_dialogue_utterance
+    assert not completed_dialogue_utterance(prompt, "私です")
+
+
+@pytest.mark.parametrize("entered,fields,spoken", [
+    ("はなち", {}, "はなち"),
+    ("はなじ", {}, ""),
+    ("っはなち", {}, ""),
+    ("はなち♪", {}, ""),
+    ("hanachi", {}, ""),
+    ("鼻血", {}, ""),
+    ("はなち", {"reading_correct": None}, ""),
+    ("はなち", {"assisted": True}, ""),
+    ("はなち", {"outcome": "revealed"}, ""),
+])
+def test_user_reading_speech_requires_a_saved_safe_kana_comparison(entered, fields, spoken):
+    question = {"kind": "vocab_reading", "input_mode": "text", "answer": "はなぢ"}
+    answer = {"outcome": "incorrect", "reading_correct": False, "answered_text": entered, **fields}
+    assert entered_reading_utterance(question, answer) == spoken
+
+
+@pytest.mark.parametrize("entered,standard,expected", [
+    ("てかみ", "てがみ", "てかみ"), ("きて", "きって", "きて"), ("コーヒ", "コーヒー", "コーヒ"),
+    ("はなじ", "はなぢ", ""), ("ハナヂ", "はなぢ", ""), ("テガミ", "てがみ", ""),
+    ("手紙", "てがみ", ""), ("てかみ", "字", ""), ("てかみ", "っかみ", ""),
+    ("っかみ", "てがみ", ""), ("きっ", "きって", ""), ("きっゃ", "きって", ""),
+    ("きーー", "きって", ""), ("う" * 33, "きって", ""), ("てかみ", "う" * 33, ""),
+])
+def test_choice_audio_only_compares_the_two_distinct_playable_saved_readings(entered, standard, expected):
+    q = dict(family="word", ability="reading", kind="vocab_reading_choice", input_mode="choice",
+             choices=[entered, standard], answer=standard)
+    result = dict(outcome="incorrect", correct=False, answered_text=entered)
+    assert entered_reading_utterance(q, result) == expected
+    for fields in (dict(choices=[entered]), dict(choices=[standard]), dict(family="grammar"), dict(guided=True),
+                   dict(input_mode="text"), dict(ability="use"), dict(kind="vocab_audio_word")):
+        assert not entered_reading_utterance(dict(q, **fields), result)
+    for fields in (dict(correct=True), dict(assisted=True), dict(outcome="revealed"), dict(reading_correct=True),
+                   dict(error_category="spelling"), dict(initial_diagnostic=True), dict(answered_text="かに")):
+        assert not entered_reading_utterance(q, dict(result, **fields))
 
 
 @pytest.mark.parametrize("label,spoken", [

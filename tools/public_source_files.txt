@@ -14,6 +14,7 @@ app/native/java/org/example/kanamemory/KanaTtsListener.java
 app/native/java/org/example/kanamemory/KanaTextShareActivity.java
 app/native/res/xml/kana_data_extraction_rules.xml
 app/pyproject.toml
+app/src/kanamemory/backup_activity.py
 app/src/kanamemory/__init__.py
 app/src/kanamemory/__main__.py
 app/src/kanamemory/_vocabulary_catalog.py
@@ -48,6 +49,9 @@ app/src/kanamemory/material_study.py
 app/src/kanamemory/material_admission.py
 app/src/kanamemory/material_study_ui.py
 app/src/kanamemory/material_input.py
+app/src/kanamemory/materials/clips.py
+app/src/kanamemory/listening_replies.py
+app/src/kanamemory/reviewed_audio.py
 app/src/kanamemory/material_share.py
 app/src/kanamemory/material_share_ui.py
 app/src/kanamemory/ai_practice_store.py
@@ -58,6 +62,7 @@ app/src/kanamemory/ai_ui.py
 app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
+tests/test_route_scope_migration.py
 tests/test_answer_speech.py
 tests/test_answer_furigana.py
 tests/test_answer_policy.py
@@ -240,6 +245,7 @@ app/src/kanamemory/detail_enrichment.py
 app/src/kanamemory/domain.py
 app/src/kanamemory/diagnostic_events.py
 app/src/kanamemory/draft_debounce.py
+app/src/kanamemory/draft_notice_runtime.py
 app/src/kanamemory/early_rules.py
 app/src/kanamemory/enrichment_presentation.py
 app/src/kanamemory/exam_grammar_curriculum.py
@@ -264,6 +270,7 @@ app/src/kanamemory/explicit_learning_start.py
 app/src/kanamemory/first_teaching_kana.py
 app/src/kanamemory/grammar_curriculum.py
 app/src/kanamemory/grammar_taxonomy.py
+app/src/kanamemory/grammar_transfer.py
 app/src/kanamemory/ink_candidates.py
 app/src/kanamemory/ink_renderer.py
 app/src/kanamemory/intro_batch.py
@@ -370,6 +377,7 @@ app/src/kanamemory/structured_lessons_grammar_a.py
 app/src/kanamemory/structured_lessons_grammar_b.py
 app/src/kanamemory/structured_lessons_pronunciation.py
 app/src/kanamemory/structured_lessons_words.py
+app/src/kanamemory/new_course_recommendation.py
 app/src/kanamemory/study_path.py
 app/src/kanamemory/study_path_cache.py
 app/src/kanamemory/kana_early_batch.py
@@ -393,6 +401,7 @@ app/src/kanamemory/learning_harness.py
 app/src/kanamemory/learning_practice_policy.py
 app/src/kanamemory/learning_conditions.py
 app/src/kanamemory/learning_evidence.py
+app/src/kanamemory/reading_reflection.py
 app/src/kanamemory/semantic_errors.py
 app/src/kanamemory/shared_tables.py
 app/src/kanamemory/tutor_context.py
@@ -430,6 +439,7 @@ environment/build_personal_app.ps1
 environment/requirements-public.txt
 environment/run_app.ps1
 tests/test_public_distribution.py
+tools/derive_example_dependencies.py
 tools/app_build_identity.py
 tools/build_demo_content.py
 tools/build_teaching_content.py
@@ -465,6 +475,7 @@ docs/python-engineering.txt
 environment/requirements-quality.txt
 tools/check_python.py
 tests/test_app_clock.py
+tests/test_new_course_recommendation.py
 tests/test_study_path_selection.py
 tests/test_study_lines.py
 tests/test_study_lines_pages.py
@@ -492,6 +503,9 @@ tests/test_app_build_identity.py
 docs/build-environment.txt
 tools/run_evidence.py
 tests/test_run_evidence.py
+tests/test_check_python.py
+tests/test_run_bounded_validation.py
+tests/test_vocab_recall_prompt_hierarchy.py
 app/src/kanamemory/feedback_export_worker.py
 app/src/kanamemory/word_blocks.py
 app/src/kanamemory/material_request_outcome.py
@@ -504,6 +518,7 @@ docs/practice_round_0300.txt
 tests/test_practice_round.py
 tests/test_practice_archive.py
 tests/test_practice_archive_untouched.py
+tests/support/demo_runtime.py
 tests/support/practice_archive_original.py
 tests/support/__init__.py
 tests/support/dex_files.py
@@ -514,6 +529,7 @@ app/src/kanamemory/reading_form_answers.py
 app/src/kanamemory/furigana_ui.py
 app/src/kanamemory/learning_dispatch_types.py
 app/src/kanamemory/adaptive_evidence.py
+app/src/kanamemory/adaptive_word_intake.py
 app/src/kanamemory/prosody_cue.py
 app/src/kanamemory/prosody_cue_ui.py
 README.md
@@ -575,6 +591,7 @@ tests/test_practice_build_cancellation.py
 tests/test_practice_expansion281_presentation.py
 tests/test_practice_modes_backup.py
 tests/test_practice_rotation.py
+tests/test_question_bank_inventory.py
 tests/test_question_expansion_typography.py
 tests/test_retention_dictionary_ui.py
 tests/test_retention_request_errors.py
@@ -709,6 +726,7 @@ tools/build_linguistic_review.py
 tools/build_order_translations.py
 tools/build_origin_diagrams.py
 tools/check_content_pack_compatibility.py
+tools/check_grammar_transfer.py
 tools/check_lexical_review_snapshot.py
 tools/collect_additional_examples.py
 tools/collect_chinese_audio_modern.py
@@ -937,6 +955,8 @@ tests/test_multiline_buttons.py
 tests/test_natural_translations.py
 tests/test_navigation.py
 tests/test_opt_in_listening.py
+tests/test_listening_replies.py
+tests/test_reviewed_audio.py
 tests/test_origin_image_ui.py
 tests/test_page_restore.py
 tests/test_paused_word_questions.py
@@ -1001,6 +1021,7 @@ tests/test_text_layout.py
 tests/test_tree_checkbox.py
 tests/test_tts_setup.py
 tests/test_tutor_draft_performance.py
+tests/test_tutor_native_answers.py
 tests/test_tutor_service.py
 tests/test_tutor_suggestions.py
 tests/test_tutor_type_coverage.py
@@ -1016,6 +1037,7 @@ tests/test_word_romaji_unit_state.py
 tests/test_word_spelling_analysis.py
 tests/test_question_kind_registry.py
 tests/test_grammar_audio_meaning.py
+tests/test_grammar_transfer.py
 tests/test_draft_debounce.py
 tests/test_content_pack_shards.py
 app/src/kanamemory/content_library_merge.py
@@ -1036,11 +1058,14 @@ app/src/kanamemory/next_step/model.py
 app/src/kanamemory/next_step/ui/__init__.py
 app/src/kanamemory/next_step/ui/end_pages.py
 app/src/kanamemory/continue_runtime.py
+app/src/kanamemory/course_line/reading_recheck.py
+app/src/kanamemory/course_line/sentence_history.py
 app/src/kanamemory/course_line/__init__.py
 app/src/kanamemory/course_line/display.py
 app/src/kanamemory/course_line/model.py
 app/src/kanamemory/course_line/ui/__init__.py
 app/src/kanamemory/course_line/ui/line_pages.py
+app/src/kanamemory/course_operation_group.py
 app/src/kanamemory/course_runtime.py
 app/src/kanamemory/home_runtime.py
 tests/support/library_availability_support.py
@@ -1147,6 +1172,9 @@ tests/test_intro_batch_service.py
 tests/test_course_batch_pages.py
 app/src/kanamemory/course_answer_runtime.py
 app/src/kanamemory/course_line/answer.py
+app/src/kanamemory/course_line/gap_feedback.py
+app/src/kanamemory/course_line/expression_reading.py
+app/src/kanamemory/segment_recall.py
 app/src/kanamemory/course_line/answer_display.py
 app/src/kanamemory/course_line/answer_model.py
 app/src/kanamemory/course_line/ui/answer_pages.py
@@ -1345,6 +1373,7 @@ tests/test_preview_question_card.py
 tests/test_targeted_correction_c2.py
 app/src/kanamemory/arrangement/rules/verb_contrast.py
 tests/test_verb_contrast_deck.py
+app/src/kanamemory/browse_bank/progress.py
 app/src/kanamemory/browse_bank/__init__.py
 app/src/kanamemory/browse_bank/model.py
 app/src/kanamemory/browse_bank/display.py
@@ -1359,6 +1388,7 @@ tests/test_swipe_navigation.py
 tests/test_no_guide_and_no_consolidation.py
 app/src/kanamemory/day0_practice.py
 tests/test_study_flow_retention_fixes.py
+app/src/kanamemory/web/download_cache.py
 app/src/kanamemory/web/__init__.py
 app/src/kanamemory/web/__main__.py
 app/src/kanamemory/web/actor.py
@@ -1370,6 +1400,7 @@ app/src/kanamemory/web/handlers_path.py
 app/src/kanamemory/web/serialize.py
 app/src/kanamemory/web/server.py
 app/src/kanamemory/web/shell.py
+tests/test_web_course_answer_drafts.py
 tests/test_web_shell.py
 tests/test_m1_audit_fixes.py
 tests/test_device_feedback_03649.py

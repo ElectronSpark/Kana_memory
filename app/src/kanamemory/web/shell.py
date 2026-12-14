@@ -16,6 +16,7 @@ from ..build_info import BUILD_DATE, VERSION
 from ..navigation import BackStack, PageState
 from ..ui_theme import ENTRY_BACKGROUNDS, GREEN, INK, MUTED, NEUTRAL, PAPER, SELECTED_TINT, WHITE
 from .actor import StoreActor, WebRuntime
+from .download_cache import DownloadCache
 from .serialize import to_jsonable
 
 PRACTICE_PAGES = frozenset({
@@ -158,7 +159,7 @@ class WebShellController:
         self._leave_guards: dict[str, Callable[[WebRuntime, str, Callable[[], None]], bool]] = {}
         self._sse_lock = threading.Lock()
         self._sse_subscribers: set[queue.Queue[dict[str, Any]]] = set()
-        self._downloads: dict[str, tuple[str, str, bytes]] = {}
+        self.downloads = DownloadCache()
         self._lock = threading.RLock()
 
         self._register_core_handlers()
@@ -233,16 +234,8 @@ class WebShellController:
         self._dialog_callbacks.clear()
 
     def register_download(self, token: str, filename: str, content_type: str, data: bytes) -> str:
-        with self._lock:
-            if len(self._downloads) > 16:
-                oldest = next(iter(self._downloads))
-                self._downloads.pop(oldest, None)
-            self._downloads[token] = (filename, content_type, data)
+        self.downloads.register(token, filename, content_type, data)
         return f"/api/download/{token}"
-
-    def pop_download(self, token: str) -> tuple[str, str, bytes] | None:
-        with self._lock:
-            return self._downloads.get(token)
 
     def _compute_chrome(self, runtime: WebRuntime | None = None) -> dict[str, Any]:
         focused = self.page in FOCUSED_PAGES

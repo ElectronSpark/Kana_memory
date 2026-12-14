@@ -15,7 +15,7 @@ from ..kanji_profiles import (
     get_kanji_profile,
     kanji_catalog_caption,
     kanji_profiles_metadata,
-    list_kanji_profiles,
+    search_kanji_catalog,
     mainland_simplified_line,
     simplification_detail_line,
     traditional_form_line,
@@ -357,6 +357,7 @@ def build_kanji_catalog_model(
     offset: int = 0,
     historical_chars: Sequence[str] = (),
     page_size: int = KANJI_PAGE_SIZE,
+    include_notes: bool = False,
 ) -> KanjiCatalogPageModel:
     meta = kanji_profiles_metadata()
     hist_count = len(dict.fromkeys(ch for ch in historical_chars if isinstance(ch, str) and ch))
@@ -370,24 +371,25 @@ def build_kanji_catalog_model(
     valid_scopes = {key for key, _ in scope_choices}
     active_scope = scope if scope in valid_scopes else SCOPE_COURSE
 
-    matched, counts = list_kanji_profiles(
+    result = search_kanji_catalog(
         scope=active_scope,
         category=category,
         query=query,
         historical_chars=historical_chars,
+        include_notes=include_notes,
     )
-    total = len(matched)
+    total = len(result.identities)
     safe_size = max(1, int(page_size))
     clamped_offset = max(0, min(int(offset), max(0, total - 1)))
     if clamped_offset % safe_size:
         clamped_offset = (clamped_offset // safe_size) * safe_size
-    page_items = matched[clamped_offset : clamped_offset + safe_size]
+    page_items = result.entries(clamped_offset, safe_size)
 
     category_choices: list[str] = []
     label_to_key: list[tuple[str, str]] = []
     selected_label = ""
     for key, label in COMPARISON_CATEGORIES:
-        item_label = f"{label} ({counts.get(key, 0)})"
+        item_label = f"{label} ({result.counts.get(key, 0)})"
         category_choices.append(item_label)
         label_to_key.append((item_label, key))
         if key == category:
@@ -425,7 +427,9 @@ def build_kanji_catalog_model(
         has_next=clamped_offset + safe_size < total,
         previous_offset=max(0, clamped_offset - safe_size),
         next_offset=clamped_offset + safe_size,
-        matched_characters=tuple(str(p.get("character") or "") for p in matched if p.get("character")),
+        matched_characters=result.identities,
+        include_notes=include_notes,
+        note_matches=result.note_matches,
     )
 
 

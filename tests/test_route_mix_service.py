@@ -578,6 +578,8 @@ def test_readiness_follows_the_selection_rules(monkeypatch):
     a, b, c = template("a"), template("b", practice={"background_ids": ["word:bg"]}), template(
         "c", practice={"background_ids": ["grammar:y"]})
     d, e, r = template("d", practice={"background_ids": ["word:q", "word:main"]}), template("e"), template("r")
+    c["input_mode"] = "typing"
+    r["response"] = "free_text"
     sound = template("s")
     main = word("word:main", {"vocab_meaning": [a, b, c, d, e], "vocab_recall": [r], "vocab_audio_word": [sound]})
     narrow = word("word:narrow", {"vocab_meaning": [a], "vocab_recall": [r]}, abilities=("understanding",))
@@ -624,11 +626,55 @@ def test_readiness_follows_the_selection_rules(monkeypatch):
     # with the learner's switched-on kinds: the templates of those kinds once more, per ability; a kind
     # switched on that this item has no template of (grammar_cloze) adds nothing
     on = switched(("grammar_cloze", "vocab_meaning"))
+    raw = sources.read_readiness(["word:main"], items, by_kind=True,
+                                 load=lambda name, default: namespaces.get(name, default))
+    assert raw.abilities("word:main") == {
+        "vocab_meaning": meaning, "vocab_recall": ((sha(r), ()),),
+        choice_key("vocab_meaning"): tuple(row for row in meaning if row[0] != sha(c))}
     assert on.abilities("word:main") == {"understanding": meaning, choice_key("understanding"): meaning,
                                          "use": ((sha(r), ()),)}
     both = switched(("vocab_audio_word", "vocab_meaning", "vocab_recall"))  # a sound kind is never counted
     assert both.abilities("word:main") == {"understanding": meaning, choice_key("understanding"): meaning,
                                            "use": ((sha(r), ()),), choice_key("use"): ((sha(r), ()),)}
+
+
+def test_line_preview_follows_live_switches_without_rebuilding_the_route(tmp_path, monkeypatch):
+    items = [{"id": "grammar:g", "question_templates": {}, "abilities": ["understanding", "application"]}]
+    mix = MainRouteMix(tmp_path)
+    settings = {"enabled": []}
+    paths = SimpleNamespace(route_mix=mix, _route_inputs=((), items, None),
+                            store=SimpleNamespace(get_setting=lambda *_: settings))
+    cid = "grammar:g"
+    calls = []
+
+    def read(ids, _items, *, cancelled, by_kind):
+        calls.append((list(ids), by_kind))
+        return Readiness({cid: {"grammar_meaning": [("a", ["word:extra"]), ("b", [])],
+                                 choice_key("grammar_meaning"): [("a", ["word:extra"])],
+                                 "grammar_audio_meaning": [("a", [])]}})
+
+    monkeypatch.setattr(sources, "read_readiness", read)
+    assert StudyPathService.line_readiness(paths, [cid]) is None
+    assert StudyPathService.line_readiness_job(paths, [cid])()
+
+    def preview(*enabled):
+        return StudyPathService.line_readiness(paths, [cid], kinds=lambda: enabled).abilities(cid)
+
+    assert not StudyPathService.line_readiness(paths, [cid]).abilities(cid)
+    assert preview("grammar_meaning") == {"understanding": (("a", ("word:extra",)), ("b", ()))}
+    assert preview("grammar_audio_meaning") == {questions.KIND_ABILITIES["grammar_audio_meaning"]: (("a", ()),)}
+    assert preview() == {}
+    assert StudyPathService.line_readiness(paths, [cid], kinds=lambda: ()).unavailable_abilities(cid) == {
+        "understanding", "application"}
+    assert StudyPathService.line_readiness(paths, [cid], kinds=lambda: ["grammar_meaning"]).unavailable_abilities(
+        cid) == {"application"}
+    from kanamemory.answer_input import COURSE_NON_TYPING
+    paths.store.get_setting = lambda key, default: key == COURSE_NON_TYPING
+    assert preview("grammar_meaning") == {"understanding": (("a", ("word:extra",)),)}
+    assert preview("grammar_audio_meaning") == {}
+    paths.store.get_setting = lambda key, default: default
+    assert preview("grammar_meaning") == {"understanding": (("a", ("word:extra",)), ("b", ()))}
+    assert calls == [([cid], True)]
 
 
 class _Connection:

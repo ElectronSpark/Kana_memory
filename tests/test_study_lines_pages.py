@@ -115,7 +115,7 @@ class LinePaths:
                                preview_entries=self.preview_entries, plan_next=self.plan_next)
         yield read
 
-    def line_readiness(self, content_ids):
+    def line_readiness(self, content_ids, *, kinds=None):
         self.log.append(("line_readiness", tuple(content_ids)))
         return self.readiness
 
@@ -137,6 +137,46 @@ def service_of(paths, *, breadth=False, monkeypatch):
     return service
 
 
+def test_home_refresh_and_delayed_read_use_the_same_device_kinds():
+    from kanamemory.home.service import HomeOverviewService
+
+    seen = []
+    path = LinePaths().overview()
+    service = SimpleNamespace(line_readiness=lambda ids, *, kinds: seen.append(tuple(kinds())))
+    enabled = ("grammar_meaning",)
+    lines = HomeOverviewService._lines(service, path, kinds=enabled)
+    snapshot = (path, None, HomeOverviewService.line_view(lines), enabled)
+    assert not HomeOverviewService.lines_changed(service, snapshot)
+    assert seen == [enabled, enabled]
+
+
+@pytest.mark.parametrize(("enabled", "message"), [
+    (("understanding",), "理解 1／应用 0。可先练理解，应用题暂不可用"),
+    (("application",), "理解 0／应用 1。可先练应用，理解题暂不可用"),
+    ((), "可先看讲解"),
+])
+def test_grammar_preview_distinguishes_absent_kinds_from_a_missing_word(enabled, message):
+    table = Readiness({"word:e1": {key: [(key, ())] for key in enabled}, "word:e0": {}, "word:e0b": {}},
+                      expected={"word:e1": ("understanding", "application")})
+    lines = route_lines(LinePaths().overview(), readiness=table)
+    row = LinesModel.of(lines).rows[1]
+    assert message in row.readiness
+    assert not row.word_choices and not row.missing_ids
+    assert not lines.lines[1].verdict.ready
+
+
+def test_mixed_grammar_section_does_not_hide_a_lesson_with_no_application_tasks():
+    route = LinePaths().overview()
+    from kanamemory.study_lines import route_sections
+    section = next(s for s in route_sections(route) if s["id"] == "s1")
+    section["entries"].append({"id": "other", "kind": "learning", "family": "grammar", "state": "new"})
+    table = Readiness({"word:e1": {"understanding": [("a", ())]},
+                       "other": {"understanding": [("b", ())], "application": [("c", ())]}},
+                      expected={"word:e1": ("understanding", "application")})
+    row = LinesModel.of(route_lines(route, readiness=table)).rows[1]
+    assert "理解 2／应用 1" in row.readiness and "1 门缺应用题" in row.readiness
+
+
 def test_each_plan_draws_both_lines_with_the_selection_known(monkeypatch):
     paths = LinePaths(GRAMMAR_NEEDS_E3)
     service = service_of(paths, breadth=True, monkeypatch=monkeypatch)
@@ -148,14 +188,14 @@ def test_each_plan_draws_both_lines_with_the_selection_known(monkeypatch):
     # Breadth, nothing unlearned: route order says s0 first (a word section), marked.
     assert word.text == "下一节词汇：认识假名" + display.SUGGESTED and word.suggested and word.readiness == ""
     assert grammar.text == "下一节语法：表达身份" and not grammar.suggested
-    assert grammar.readiness == "现在能出：理解 1／应用 0"
+    assert grammar.readiness == "按计划学后预计：理解 1／应用 0"
     assert grammar.missing == "还缺：また（稍后再见）" and grammar.missing_ids == ("e3",)
     assert lines.suggestion == "" and lines.reason == ""
     # 一并加入 ticks e3: the grammar section is ready, nothing is missing any more.
     delta = service.select_entries(session, grammar.missing_ids)
     assert "e3" in session.selection.selected_entry_ids
     ready = delta.plan.lines.rows[1]
-    assert ready.readiness == "现在能出：理解 1／应用 1" and ready.missing == ""
+    assert ready.readiness == "按计划学后预计：理解 1／应用 1" and ready.missing == ""
 
 
 def test_the_suggestion_is_marked_and_a_grammar_section_waits_for_its_word_section(monkeypatch):
@@ -189,6 +229,32 @@ def test_adding_by_line_ticks_the_next_sections_of_that_line(monkeypatch):
     assert service.select_next(session, "x", WORD).rejection == display.COUNT_INVALID
 
 
+@pytest.mark.parametrize("line,added", [(None, ("e0",)), (WORD, ("e0", "e0b")), (GRAMMAR, ("e1",))])
+def test_changed_preview_never_ticks_a_different_section_or_partial_members(monkeypatch, line, added):
+    paths = LinePaths()
+    service = service_of(paths, monkeypatch=monkeypatch)
+    session, _ = service.open()
+    service.preview_sections(session, "1")
+    paths.enroll(*added)
+    refused = service.select_next(session, "1", line)
+    assert refused.rejection and refused.refresh_preview
+    assert not session.selection.selected_entry_ids
+    service.refresh(session, expanded=(), preview_text="1")
+    assert not service.select_next(session, "1", line).rejection
+    assert session.selection.selected_entry_ids == {None: ["e0b"], WORD: ["e3"], GRAMMAR: []}[line]
+
+
+def test_mixed_change_shows_full_additions_and_removals_separately():
+    plan = dict(summary="原摘要", selected_entry_ids=["target"], prerequisite_entry_ids=["a", "b"],
+                selected_count=1, prerequisite_count=2, total_count=3, section_count=2)
+    removal = display.RemovalModel(direct_count=1, total_count=1)
+    model = PlanModel.planned(plan, {}, "", routes_line=None, can_save_route=True, removal=removal)
+    added, removed = model.summary.splitlines()
+    assert added == "待加入 3 项（勾选 1 项、必要前置 2 项） · 涉及 2 小节"
+    assert removed == display.removal_summary(removal)
+    assert model.action_caption == display.SUBMIT_BOTH and plan["summary"] == "原摘要"
+
+
 def test_the_preview_names_what_each_quick_choice_will_tick(monkeypatch):
     paths = LinePaths()
     service = service_of(paths, monkeypatch=monkeypatch)
@@ -212,6 +278,27 @@ def test_the_preview_names_what_each_quick_choice_will_tick(monkeypatch):
     assert service.preview_sections(session, "1").feedback["line_sections"] == {WORD: ["s0"], GRAMMAR: []}
     invalid = service.preview_sections(session, "x")
     assert invalid.error == display.COUNT_INVALID and invalid.lines == () and "line_sections" not in invalid.feedback
+
+
+def test_native_shortcut_rebases_after_an_external_enrollment_and_requires_another_tap(fake_ui, monkeypatch):
+    from kanamemory.admission.service import AddOperations
+
+    monkeypatch.setattr(component_ui.toga, "Switch", lambda text, **kw: View(text=text, **kw))
+    paths = LinePaths()
+    service = service_of(paths, monkeypatch=monkeypatch)
+    session, model = service.open()
+    messages = []
+    page = add_page.AddPage(model, AddOperations(service, session), live=lambda: True,
+                            on_submit=lambda shown: None, on_save_route=lambda title: None,
+                            on_detail=lambda detail: None, on_switch_route=lambda rid: None, alert=messages.append)
+    page.toggle_shortcut()
+    assert "认识假名" in texts(page.section_preview)
+    paths.enroll("e0", "e0b")
+    press(page.shortcut, "加入勾选")
+    assert messages and "没有勾选" in messages[-1] and not session.selection.selected_entry_ids
+    assert "表达身份" in texts(page.section_preview)
+    press(page.shortcut, "加入勾选")
+    assert session.selection.selected_entry_ids == ["e1"]
 
 
 def test_a_line_of_the_preview_names_three_titles_then_the_whole_count():
@@ -284,6 +371,10 @@ class Ops:
         self.calls.append(("select_entries", tuple(entry_ids)))
         return AddDelta((), plan(None))
 
+    def select_optional_word(self, entry_id):
+        self.calls.append(("select_optional_word", entry_id))
+        return AddDelta((), plan(None))
+
     def preview_sections(self, count_text):
         from kanamemory.admission.display import ShortcutPreview
         return ShortcutPreview({"kind": "study_path_add_preview"}, heading="将勾选 1 节")
@@ -323,6 +414,67 @@ def test_the_add_page_draws_the_lines_under_the_main_button(fake_ui):
     assert texts(page.lines) == []
 
 
+def test_recommendation_marks_only_the_entries_currently_in_the_plan(fake_ui):
+    from dataclasses import replace
+    from kanamemory.study_lines import Recommendation, OptionalWord
+
+    page, ops = build(LINES)
+    page._recommendation = Recommendation("g", "语法", 3, (), (OptionalWord("w", "会議", 2),), 0)
+    page._draw_plan(replace(plan(LINES), feedback={"selected_entry_ids": ["g"], "prerequisite_entry_ids": ["w"]}))
+    labels = texts(page.recommendation_box)
+    assert "这门语法已在计划中" in labels and "已在计划中 · 会議" in labels
+    assert "勾选这门语法" not in labels and "可先练理解" in labels[0]
+    page._draw_plan(plan(LINES))
+    assert "勾选这门语法" in texts(page.recommendation_box)
+    press(page.recommendation_box, "选补 会議（多 2 道理解题）")
+    assert ops.calls == [("select_optional_word", "w")]
+
+
+def test_recommended_grammar_does_not_treat_all_introduced_words_as_familiar(fake_ui):
+    from kanamemory.study_lines import BackgroundAnswers, Recommendation
+    page, _ = build(LINES)
+    stats = BackgroundAnswers.for_words({"a", "b", "c", "d"}, {
+        "a": {"reading"}, "b": {"understanding"}, "c": {"reading", "understanding"}, "other": {"reading"}})
+    assert stats == BackgroundAnswers(4, 2, 2, 1)
+    page._recommendation = Recommendation("g", "语法", 3, (), (), background=stats)
+    page._draw_plan(plan(LINES))
+    assert "涉及 4 个背景词。按各项最近一次正式作答统计，独立答对词义 2 个、读音 2 个，两项都答对 1 个。" in texts(page.recommendation_box)
+    assert BackgroundAnswers.for_words(set(), {}) is None
+
+
+def test_replaced_recommendation_cannot_reselect_a_word_or_grammar(fake_ui):
+    from kanamemory.study_lines import Recommendation, OptionalWord
+
+    page, ops = build(LINES)
+    page._recommendation = Recommendation("g", "语法", 3, (), (OptionalWord("w", "計画", 0, 2),), 0)
+    page._draw_plan(plan(LINES))
+    old = [node for node in descendants(page.recommendation_box) if node.on_press]
+    assert len(old) == 2
+    page._draw_plan(plan(LINES))
+    for control in old:
+        control.on_press(control)
+    assert not ops.calls
+    press(page.recommendation_box, "选补 計画（多 2 道应用题）")
+    assert ops.calls == [("select_optional_word", "w")]
+
+
+def test_single_word_choice_ticks_only_that_word_and_is_independent_of_save(fake_ui):
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "语法", "new_count": 1, "entries": [
+            {"id": "p", "kind": "learning", "family": "grammar", "state": "new"}]},
+        {"id": "w", "title": "选补", "new_count": 2, "optional": True, "entries": [
+            {"id": eid, "content_id": word, "title": word, "kind": "learning", "family": "word", "state": "new"}
+            for eid, word in [("e1", "会議"), ("e2", "計画")]]}]}]}]}
+    readiness = Readiness({"p": {"application": [("x", ["会議"]), ("y", ["計画"])]}})
+    page, ops = build(LinesModel.of(route_lines(route, readiness=readiness, breadth=True)))
+    assert "一并加入" not in texts(page.lines)
+    press(page.lines, "选补 会議（学后预计应用 +1）")
+    assert ops.calls == [("select_entries", ("e1",))]
+    unknown = LinesModel.of(route_lines(route, readiness=Readiness({"p": {}}))).rows[0]
+    assert "暂无可估算" in unknown.readiness
+    assert not unknown.missing_ids and not unknown.word_choices
+
+
 def test_the_shortcut_has_three_quick_choices_by_route_and_by_line(fake_ui):
     page, ops = build(LINES)
     page.toggle_shortcut()
@@ -333,6 +485,21 @@ def test_the_shortcut_has_three_quick_choices_by_route_and_by_line(fake_ui):
     press(page.shortcut, "只勾选词汇")
     press(page.shortcut, "只勾选语法")
     assert ops.calls == [("select_next", "2", None), ("select_next", "2", WORD), ("select_next", "2", GRAMMAR)]
+
+
+def test_replaced_line_choices_and_closed_shortcuts_cannot_change_the_selection(fake_ui):
+    page, ops = build(LINES)
+    page.toggle_shortcut()
+    old = [node for box in (page.shortcut, page.lines) for node in descendants(box) if node.on_press]
+    assert len(old) >= 4
+    page.toggle_shortcut()
+    page.toggle_shortcut()
+    page._draw_plan(PlanModel.failed("过期", [], can_save_route=True))
+    for node in old:
+        node.on_press(node)
+    assert ops.calls == []
+    press(page.shortcut, "加入勾选")
+    assert len(ops.calls) == 1
 
 
 def test_a_dead_page_ignores_the_line_controls(fake_ui):
@@ -376,6 +543,16 @@ def home(**changes):
                   next_change_at=None, line_sections=(("词汇", "w1", "动物"), ("语法", "g1", "は")))
     values.update(changes)
     return compose(**values)
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_home_grammar_button_carries_the_displayed_proposal(busy):
+    from kanamemory.study_lines import Recommendation, OptionalWord
+    proposal = Recommendation("g", "语法", 3, (), (OptionalWord("w", "会議", 2),), 0)
+    model = home(recommendation=proposal, has_work=busy)
+    action = model.add_next.action if busy else model.primary.action.then
+    assert action.kind == HomeActionKind.PREVIEW_RECOMMENDATION
+    assert action.recommendation_id == "g" and action.recommendation == proposal
 
 
 def test_the_line_buttons_take_the_place_of_the_next_section_button():

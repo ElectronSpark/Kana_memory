@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import ExitStack
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
 import queue
 import threading
@@ -18,7 +18,6 @@ from typing import Any
 from ..card_management import CardManager
 from ..content import ContentRepository
 from ..content_library_service import ContentLibraryService
-from ..content_pack import clear_cache as clear_content_cache
 from ..content_pack import lexicon_path, validate_installed_pack
 from ..domain import StudyStore
 from ..feedback_store import FeedbackStore
@@ -202,29 +201,18 @@ class WebRuntime:
         self._closed = False
         self._suspended = False
 
-        self._configure_content_env()
-        self._open_stores()
-
-    def _configure_content_env(self) -> None:
-        # Isolate content library root under this Web instance's data_dir so the
-        # owner's personal desktop AppData libraries are never touched.
-        lib_root = self.data_dir / "content_libraries"
-        lib_root.mkdir(parents=True, exist_ok=True)
-        os.environ["KANAMEMORY_LIBRARY_ROOT"] = str(lib_root)
-        if self.content_root is not None:
-            teaching = self.content_root / "teaching_content.sqlite3"
-            if teaching.is_file():
-                os.environ["KANAMEMORY_TEACHING_PACK"] = str(teaching)
-        clear_content_cache()
+        self._content_context = ExitStack()
+        try:
+            from . import content_environment
+            self._content_context.enter_context(content_environment(self.data_dir, self.content_root))
+            self._open_stores()
+        except BaseException:
+            self.close()
+            raise
 
     def _open_stores(self) -> None:
         validate_installed_pack()
-        lex_path = (
-            self.content_root / "content.sqlite3"
-            if self.content_root is not None and (self.content_root / "content.sqlite3").is_file()
-            else lexicon_path()
-        )
-        self.repo = ContentRepository(lex_path)
+        self.repo = ContentRepository(lexicon_path())
         self.store = StudyStore(self.data_dir, time_zone=None, upgrade_defaults=True)
         from ..material_qualification import bind_resources
 
@@ -246,7 +234,7 @@ class WebRuntime:
         self.kana_links = KanaLinkIndex(self.repo.kana_list())
         self.source_map = {s["id"]: s for s in self.repo.sources()}
         self.origin_images = OriginImageCatalog(self.resources_dir / "glyph_origins")
-        self.card_manager = CardManager(self.store, self.repo)
+        self.card_manager = CardManager(repository=self.repo, store=self.store)
         self.practice_preferences = clean_preferences(self.store.get_setting("practice_preferences", {}))
         self._suspended = False
         try:
@@ -381,7 +369,7 @@ class WebRuntime:
         self.learning_store = LearningStore(self.store)
         archive_previous_rounds(self.store)
         enable(self.store)
-        self.card_manager = CardManager(self.store, self.repo)
+        self.card_manager = CardManager(repository=self.repo, store=self.store)
         self.practice_preferences = clean_preferences(self.store.get_setting("practice_preferences", {}))
         self._suspended = False
 
@@ -410,6 +398,7 @@ class WebRuntime:
             self.repo.close()
         except Exception:  # noqa: BLE001
             pass
+        self._content_context.close()
 
 
 class StoreActor:

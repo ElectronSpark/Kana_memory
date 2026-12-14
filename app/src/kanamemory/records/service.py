@@ -7,7 +7,7 @@ from typing import Any
 from ..content_availability import AVAILABLE
 from ..domain import _utc
 from ..learning_questions import stored_enabled_kinds
-from ..learning_store import _latest_due
+from ..learning_store import _latest_due, pending_review_state
 from ..practice_archive import archived_attempts
 from .display import build_records_page_model
 from .model import PAGE_SIZE, RecordsPageModel
@@ -50,6 +50,7 @@ def learning_records_snapshot(learning: Any, *, offset: int = 0, limit: int = PA
     due = len(ready_content)
     items = []
     availability = learning.availability()
+    non_typing = learning.non_typing_only()
     for content_id in queries.course_ids_page(limit, offset):
         item = learning.get_item(content_id)
         item["dependency_status"] = dependency_state(content_id)
@@ -59,29 +60,10 @@ def learning_records_snapshot(learning: Any, *, offset: int = 0, limit: int = PA
         for unit in item["units"]:
             event = queries.latest_primary_rating(unit["unit_id"])
             unit["latest_rating"] = dict(event) if event is not None else None
-            pending = queries.first_pending_question_id(unit["unit_id"])
-            question = learning.get_question(pending) if pending else None
-            unit["question_enabled"] = bool(question and question["kind"] in enabled)
-            unit["has_pending"] = question is not None
-            unit["awaiting_rating"] = bool(question and question["result"] is not None)
-            unit["prerequisite_blocked"] = item["dependency_status"]["blocked"]
-            effective_due = (
-                _latest_due(learning.serviceable_ability_due(unit, question, now), question["not_before_utc"])
-                if question
-                else None
-            )
-            if content["stage"] == "bridge" and not learning.retrieval_ready(content, now):
-                effective_due = _latest_due(effective_due, content["retrieval_at_utc"])
-            unit["practice_due_at_utc"] = effective_due
-            unit["due"] = bool(
-                question
-                and unit["question_enabled"]
-                and not unit["suspended"]
-                and item["availability"] == AVAILABLE
-                and not unit["prerequisite_blocked"]
-                and content["stage"] not in {"intro", "guide"}
-                and (unit["awaiting_rating"] or not effective_due or datetime.fromisoformat(effective_due) <= now)
-            )
+            unit.update(pending_review_state(
+                learning, unit, content, enabled=enabled, non_typing=non_typing,
+                available=item["availability"] == AVAILABLE, blocked=item["dependency_status"]["blocked"], now=now,
+            ))
         items.append(item)
     return {
         "items": items,

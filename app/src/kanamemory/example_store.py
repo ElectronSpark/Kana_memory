@@ -537,6 +537,18 @@ class ExampleStore:
         self._ensure_fresh()
         return self._get(example_id)
 
+    def bundled_for_text(self, text):
+        """Match the reviewed display text, including corrections that kept the old ID."""
+        if not hasattr(self, '_bundled_text_ids'):
+            index = {}
+            for row in self.bundled['examples']:
+                key = row['text']
+                # A homograph with multiple distinct entries needs sense selection.
+                index[key] = row['id'] if key not in index else None
+            self._bundled_text_ids = index
+        identity = self._bundled_text_ids.get(text)
+        return self.get(identity) if identity else None
+
     def _get(self, example_id):
         graph = self._graph_resources()
         if graph is not None:
@@ -940,6 +952,21 @@ class ExampleStore:
         if token is not None:
             read.update(library_token=token, library_unavailable=value)
         return value
+
+    def reviewed_teaching_identity(self, text, target_id):
+        """A replacement with a new ID must match both the sentence and this lesson."""
+        entry = self.bundled_for_text(text)
+        if not entry or entry.get("text") != text or entry.get("personal_content_unavailable"):
+            return None
+        identity = entry["id"]
+        return identity if target_id in self.reference_targets(identity) else None
+
+    def teaching_reference_targets(self, example_id, text):
+        """Never borrow the links of a correction that kept the old identity."""
+        entry = self.get(example_id)
+        if not entry or entry.get("text") != text or entry.get("personal_content_unavailable"):
+            return ()
+        return self.reference_targets(example_id)
 
     def reference_targets(self, example_id):
         """Target ids of references(example_id), without the display copies."""

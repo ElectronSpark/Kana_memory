@@ -9,6 +9,7 @@ learning_data, learning_records, progress, cards, card_detail.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,7 +32,7 @@ from ..kanji_profiles import (
     has_kanji_profiles,
     kanji_catalog_caption,
     kanji_profiles_metadata,
-    list_kanji_profiles,
+    search_kanji_catalog,
     word_form_variants,
 )
 from ..learning.service import LearningViewService
@@ -51,7 +52,7 @@ class _BrowseState:
     library_ids: list[str] = field(default_factory=list)
     kana_ids: list[str] = field(default_factory=list)
     word_ids: list[str] = field(default_factory=list)
-    kanji_ids: list[str] = field(default_factory=list)
+    kanji_ids: tuple[str, ...] = ()
     bank_lesson_ids: list[str] = field(default_factory=list)
     bank_item_entries: tuple[dict[str, Any], ...] = ()
     bank_item_cid: str = ""
@@ -59,7 +60,8 @@ class _BrowseState:
     records_kana_ids: list[str] = field(default_factory=list)
 
 
-def _swipe_meta(sequence: list[str], current_id: str, action: str, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _swipe_meta(sequence: Sequence[str], current_id: str, action: str,
+                extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
     idx, total, prev_id, next_id = adjacent_ids(sequence, current_id)
     if idx < 0 or total < 2:
         return None
@@ -282,7 +284,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
             }
             for img in runtime.origin_images.for_kana(item)
         ] if hasattr(runtime.origin_images, "for_kana") else []
-        words = runtime.repo.words_for_kana(kana_id)[:12] if hasattr(runtime.repo, "words_for_kana") else []
+        words = runtime.repo.kana_words(kana_id, limit=12)
         src_ids = origin_source_ids(data)
         sources = [runtime.source_map[sid] for sid in src_ids if sid in runtime.source_map]
         swipe = _swipe_meta(state.kana_ids, kana_id, "browse.kana_detail")
@@ -331,7 +333,8 @@ def register_browse_handlers(shell: WebShellController) -> None:
         collection = str(params.get("collection") or next(iter(WORD_COLLECTION_MAP)))
         offset = max(0, int(params.get("offset") or 0))
         page = BrowseService(runtime.repo).word_page(query=query, collection_label=collection, offset=offset, limit=30)
-        items = list(page.get("items") or ())
+        items = page["words"]
+        has_next = page["has_next"]
         state.word_ids = [str(w["id"]) for w in items]
         shell.navigate(
             runtime,
@@ -342,9 +345,9 @@ def register_browse_handlers(shell: WebShellController) -> None:
                 "collection": collection,
                 "collections": list(WORD_COLLECTION_MAP.keys()),
                 "offset": offset,
-                "total": int(page.get("total") or len(items)),
+                "total": None if has_next or (offset and not items) else offset + len(items),
                 "has_previous": offset > 0,
-                "has_next": offset + len(items) < int(page.get("total") or 0),
+                "has_next": has_next,
                 "items": [
                     {"id": w["id"], "form": w.get("form", ""), "reading": w.get("reading", ""), "gloss": w.get("gloss", "")}
                     for w in items
@@ -367,7 +370,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
         senses = to_jsonable(sense_entries(data))
         enrichment = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in word_enrichment_blocks(data)]
         external = [{"title": t, "text": "".join(str(x) for x in parts)} for t, parts in external_word_blocks(data)]
-        examples = runtime.repo.examples_for_word(word_id)[:10] if hasattr(runtime.repo, "examples_for_word") else []
+        examples = data["examples"]  # ContentRepository.get_word uses the reviewed word_examples service.
         kanji_variants = word_form_variants(str(word.get("form") or ""))
         swipe = _swipe_meta(state.word_ids, word_id, "browse.word_detail")
         shell.navigate(
@@ -429,16 +432,17 @@ def register_browse_handlers(shell: WebShellController) -> None:
         query = str(opts.get("query") or "")
         offset = max(0, int(opts.get("offset") or 0))
         limit = max(1, min(100, int(opts.get("limit") or 30)))
-        hist_fn = getattr(runtime.repo, "historical_characters", None)
-        historical = tuple(hist_fn()) if callable(hist_fn) else ()
-        matched, counts = list_kanji_profiles(
+        include_notes = opts.get("include_notes") is True
+        historical = runtime.repo.historical_character_ids()
+        result = search_kanji_catalog(
             scope=scope,
             category=category,
             query=query,
             historical_chars=historical,
+            include_notes=include_notes,
         )
-        state.kanji_ids = [str(p.get("character") or "") for p in matched if p.get("character")]
-        page_items = matched[offset : offset + limit]
+        state.kanji_ids = result.identities
+        page_items = result.entries(offset, limit)
         meta = kanji_profiles_metadata()
         scopes = [
             {"key": SCOPE_COURSE, "label": "当前学习包汉字", "count": meta["course_characters"]},
@@ -446,7 +450,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
             {"key": SCOPE_HISTORICAL, "label": "历史字音汉字", "count": len(historical)},
         ]
         categories = [
-            {"key": key, "label": label, "count": counts.get(key, 0)}
+            {"key": key, "label": label, "count": result.counts.get(key, 0)}
             for key, label in COMPARISON_CATEGORIES
         ]
         shell.navigate(
@@ -460,9 +464,11 @@ def register_browse_handlers(shell: WebShellController) -> None:
                 "categories": categories,
                 "query": query,
                 "offset": offset,
-                "total": len(matched),
+                "total": len(result.identities),
+                "include_notes": include_notes,
+                "note_matches": result.note_matches,
                 "has_previous": offset > 0,
-                "has_next": offset + len(page_items) < len(matched),
+                "has_next": offset + len(page_items) < len(result.identities),
                 "items": [
                     {
                         "character": str(p.get("character") or ""),
@@ -472,7 +478,7 @@ def register_browse_handlers(shell: WebShellController) -> None:
                     for p in page_items
                 ],
             },
-            view_key=("character_catalog", f"{scope}:{category}:{query}:{offset}"),
+            view_key=("character_catalog", (scope, category, query, offset, include_notes)),
             replace=bool(opts.get("in_place", False)),
         )
 

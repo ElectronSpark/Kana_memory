@@ -57,6 +57,9 @@ from .tutor_runtime import current_question_ids as _current_question_ids
 from .tutor_runtime import page_draft_debouncer
 
 
+INVALID_ANSWER = "这次输入尚未保存。请缩短至 4000 字以内，或删除不支持的字符。"
+
+
 class TutorUIMixin:
     def tutor_store(self):
         return _tutor_rt.tutor_store(self)
@@ -161,7 +164,14 @@ class TutorUIMixin:
             self._show_tutor_wait(self._tutor_context())
 
     def show_tutor_question(self, current):
+        queued = _tutor_rt.peek_answer_draft(self)
+        if queued is not None and not current.get("result"):
+            pending = queued.pending_for(current["id"])
+            if pending is not None and "answer" in pending:
+                live = {key: pending[key] for key in ("answer", "kana_script") if key in pending}
+                current = {**current, "draft": {**(current.get("draft") or {}), **live}}
         _tutor_rt.set_current(self, deepcopy(current))
+        _tutor_rt.set_answer_input(self, None)
         if current.get("result"):
             self.show_tutor_feedback(current["result"])
             return
@@ -169,21 +179,46 @@ class TutorUIMixin:
         _tutor_rt.set_answer_state(self, deepcopy(draft))
         row_id = current["id"]
         svc = _tutor_rt.service(self)
+        status_label = u.label("", size=12, color=u.MUTED)
+        _tutor_rt.set_status(self, status_label)
+
+        def active():
+            return (self.page == "tutor_question" and _tutor_rt.status(self) is status_label
+                    and (_tutor_rt.current(self) or {}).get("id") == row_id)
+
+        def submit(answer, *, revealed=False):
+            if active():
+                self.submit_tutor_answer(answer, revealed=revealed, row_id=row_id)
+
+        def play_prompt(widget=None):
+            if active():
+                self.play_tutor_prompt(row_id=row_id, on_heard=heard)
+
+        def heard():
+            if active():
+                actions[0].enabled = True
+                if panel is not None and list(panel.children) != options:
+                    panel.clear()
+                    panel.add(*options)
+
+        panel = None
+        options = []
         actions = [
-            u.button("显示答案", lambda w: self.submit_tutor_answer("", revealed=True, row_id=row_id),
+            u.button("显示答案", lambda w: submit("", revealed=True),
                      compact=True, font_size=12, flex=1),
-            u.button("问 AI", lambda w: self.open_tutor_question(source="tutor", question_id=row_id),
+            u.button("问 AI", lambda w: self.open_tutor_question(source="tutor", question_id=row_id) if active() else None,
                      compact=True, font_size=12, flex=1),
         ]
+        actions[0].enabled = not q.get("audio_text") or bool(draft.get("audio_ok"))
         public_audio = prompt_audio_text(q)
-        if public_audio:
-            actions.append(u.speaker_button(lambda w: self.play_tutor_prompt(row_id=row_id), "朗读题干"))
+        if public_audio and not q.get("audio_text"):
+            actions.append(u.speaker_button(play_prompt, "朗读题干"))
         children = []
         prompt = None
         # One read per displayed question: words the learner has not learned keep their kana (display only).
         course_known = svc.known_word_ids()
         if q.get("audio_text"):
-            children.append(u.speaker_button(lambda w: self.play_tutor_prompt(row_id=row_id), "播放题目"))
+            children.append(u.speaker_button(play_prompt, "播放题目"))
         elif q.get("input_mode") not in {"pitch_fill", "pitch_identify"}:
             prefs = svc.prompt_preferences()
             if q.get("input_mode") == "multi_cloze":
@@ -199,14 +234,14 @@ class TutorUIMixin:
                 "draft": deepcopy(draft),
             })
             children.append(prompt)
-        children.extend(instruction_widgets(u, q, course_known))
+        children.extend(instruction_widgets(u, q, course_known, active=active))
         children.append(u.row(*actions))
-        if q.get("gloss"):
+        if q.get("gloss") and not q.get("audio_text"):
             children.append(u.label(q["gloss"], size=12, color=u.MUTED))
         display_info = learning_question_display(q)
-        if display_info.get("context_hint"):
+        if display_info.get("context_hint") and not q.get("audio_text"):
             children.append(u.label(display_info["context_hint"], size=13, color=u.MUTED))
-        if display_info.get("background_glosses"):
+        if display_info.get("background_glosses") and not q.get("audio_text"):
             known = svc.independent_ready_ids()
             gloss_model = build_background_gloss_model(display_info["background_glosses"], known)
             if gloss_model is not None:
@@ -221,8 +256,8 @@ class TutorUIMixin:
                 q,
                 draft,
                 on_change=save_pitch,
-                on_submit=lambda answer: self.submit_tutor_answer(answer, row_id=row_id),
-                is_active=lambda: self.page == "tutor_question" and _tutor_rt.current(self)["id"] == row_id,
+                on_submit=submit,
+                is_active=active,
             )
             controls._feedback_fragment = {
                 "kind": "tutor_question",
@@ -239,8 +274,8 @@ class TutorUIMixin:
                 _tutor_rt.answer_state(self).update(deepcopy(updated))
 
             def submit_cloze(answer):
-                self.submit_tutor_answer(answer, row_id=row_id)
-                return self.page != "tutor_question" or _tutor_rt.current(self)["id"] != row_id
+                submit(answer)
+                return not active()
 
             children.append(
                 cloze_controls(
@@ -250,7 +285,7 @@ class TutorUIMixin:
                     draft,
                     save_cloze,
                     submit_cloze,
-                    lambda: self.page == "tutor_question" and _tutor_rt.current(self)["id"] == row_id,
+                    active,
                     prompt=prompt,
                     known_ids=course_known,
                 )
@@ -258,44 +293,60 @@ class TutorUIMixin:
         elif mode == "choice":
             # Captions may carry kana (all options or none); the callbacks keep the raw choice.
             labels = option_labels(q, course_known)
-            children.extend(
+            options = [
                 u.button(
                     labels.get(choice, choice),
-                    lambda w, answer=choice: self.submit_tutor_answer(answer, row_id=row_id),
+                    lambda w, answer=choice: submit(answer),
                     multiline=True,
                     text_role=learning_text_role(q, "choice"),
                 )
                 for choice in q.get("choices", [])
-            )
+            ]
+            if q.get("audio_text") and not draft.get("audio_ok"):
+                panel = u.col(u.label("先听题目，播放完成后显示选项。", size=13, color=u.MUTED))
+                children.append(panel)
+            else:
+                children.extend(options)
         elif mode == "reorder":
+            from .word_blocks import reorder_blanks_left, reorder_cue_index, reorder_filled_prompt, reorder_labels
+            choices = q.get("choices", [])
+            used = draft.get("parts", [])
+            labels = reorder_labels(choices, option_labels(q, course_known))
+            fixed = reorder_cue_index(q)
+            composed = None
+            if fixed is not None:
+                composed = reorder_filled_prompt(q, [choices[i] for i in used], labels=labels, used=used)
             reorder_model = build_reorder_model(
-                q.get("choices", []),
-                draft.get("parts", []),
-                option_labels(q, course_known),
+                choices, used, labels, fixed=fixed, remaining=reorder_blanks_left(q, used), prompt=composed,
             )
-            children.extend(
-                build_reorder_controls(
-                    reorder_model,
-                    on_add_part=lambda idx: self.add_tutor_part(idx, row_id=row_id),
-                    on_delete_part=lambda: self.delete_tutor_part(row_id=row_id),
-                    on_submit=lambda text: self.submit_tutor_answer(text, row_id=row_id),
-                )
+            widgets = build_reorder_controls(
+                reorder_model,
+                on_add_part=lambda idx: self.add_tutor_part(idx, row_id=row_id) if active() else None,
+                on_delete_part=lambda: self.delete_tutor_part(row_id=row_id) if active() else None,
+                on_submit=submit,
             )
+            if composed and prompt is not None:
+                children.remove(prompt)
+                widgets[0]._feedback_fragment = prompt._feedback_fragment
+            children.extend(widgets)
         else:
             from .answer_input_ui import answer_controls
 
             sys_ja = svc.system_japanese_enabled()
             can_submit = svc.input_available(q, system_japanese=sys_ja)
+            def change_script(field):
+                _tutor_rt.answer_state(self)["kana_script"] = field.kana_script
+                self.save_tutor_answer(field)
+
             answer_input, controls = answer_controls(
                 u,
                 q,
                 draft.get("answer", ""),
                 self.save_tutor_answer,
-                lambda: self.page == "tutor_question" and _tutor_rt.current(self)["id"] == row_id,
+                active,
                 system_japanese=sys_ja,
-                on_submit=(
-                    lambda w: self.submit_tutor_answer(_tutor_rt.answer_input(self).value or "", row_id=row_id)
-                ) if can_submit else None,
+                saved_script=draft.get("kana_script"), on_script_change=change_script,
+                on_submit=(lambda w: submit(w.value or "")) if can_submit else None,
             )
             _tutor_rt.set_answer_input(self, answer_input)
             children.extend(controls)
@@ -303,22 +354,19 @@ class TutorUIMixin:
                 children.append(
                     u.button(
                         "提交",
-                        lambda w: self.submit_tutor_answer(_tutor_rt.answer_input(self).value or "", row_id=row_id),
+                        lambda w: submit(answer_input.value or ""),
                         primary=True,
                     )
                 )
             else:
                 def skip():
-                    if self.page == "tutor_question" and _tutor_rt.current(self)["id"] == row_id:
-                        TutorUIMixin.flush_tutor_answer_draft(self)
+                    if active() and TutorUIMixin.flush_tutor_answer_draft(self) is not False:
                         self.tutor_store().skip_unavailable_input(row_id)
                         self.continue_tutor()
 
                 children.extend(
                     build_unavailable_input_controls(on_skip=skip, on_settings=self.show_learning_settings)
                 )
-        status_label = u.label("", size=12, color=u.MUTED)
-        _tutor_rt.set_status(self, status_label)
         children.append(status_label)
         self.screen("tutor_question", "针对性练习", *children)
         if draft.get("presented") is not True:
@@ -330,7 +378,9 @@ class TutorUIMixin:
             from .answer_autoplay import autoplay_prompt
 
             async def play():
-                started = TutorUIMixin.play_tutor_prompt(self, row_id=row_id, automatic=True)
+                if not active():
+                    return
+                started = TutorUIMixin.play_tutor_prompt(self, row_id=row_id, automatic=True, on_heard=heard)
                 if started is not None:
                     await started
 
@@ -339,25 +389,27 @@ class TutorUIMixin:
                 ("tutor", row_id),
                 play,
                 heard=lambda: bool((_tutor_rt.answer_state(self) or {}).get("audio_ok"))
-                or (_tutor_rt.current(self) or {}).get("id") != row_id,
+                or not active(),
             )
 
     def save_tutor_answer(self, widget=None, **kwargs):
         answer_input = _tutor_rt.answer_input(self)
-        if self.page != "tutor_question" or (widget is not None and widget is not answer_input):
+        if self.page != "tutor_question" or answer_input is None or (widget is not None and widget is not answer_input):
             return
+        status = _tutor_rt.status(self)
+        if not _tutor_rt.service(self).valid_answer_text(answer_input.value or ""):
+            if status is not None:
+                status.text = INVALID_ANSWER
+            return False
+        if status is not None and status.text == INVALID_ANSWER:
+            status.text = ""
         state = _tutor_rt.answer_state(self)
         state["answer"] = answer_input.value or ""
         # Same save_draft as before, coalesced to at most one write per 0.25 s;
         # flush_tutor_drafts forces it before submit, navigation and exit.
         row_id = _tutor_rt.current(self)["id"]
-        draft = _tutor_rt.ensure_answer_draft_debouncer(
-            self,
-            lambda: TutorUIMixin.flush_tutor_answer_draft(self),
-        )
-        if draft is None:
-            return TutorUIMixin._persist_tutor_answer(self, row_id, state)
-        draft.accept(row_id, deepcopy(state))
+        return _tutor_rt.queue_answer_draft(
+            self, row_id, state, lambda: TutorUIMixin.flush_tutor_answer_draft(self))
 
     def flush_tutor_answer_draft(self):
         """Synchronously persist a pending typed tutor answer.
@@ -365,16 +417,17 @@ class TutorUIMixin:
         None: nothing pending; False: a lock timeout, shown as a retry status.
         """
         draft = _tutor_rt.peek_answer_draft(self)
-        pending = draft.flush_now() if draft is not None else None
-        if pending is None:
+        if draft is None:
             return None
-        row_id, snapshot = pending
-        current = _tutor_rt.current(self) or {}
-        if self.page == "tutor_question" and current.get("id") == row_id:
-            state = _tutor_rt.answer_state(self)  # Also carries audio_ok/presented flags.
-        else:
-            state = snapshot  # The last on-screen draft of a page already left.
-        return TutorUIMixin._persist_tutor_answer(self, row_id, state)
+        result = None
+        while (pending := draft.flush_now()) is not None:
+            row_id, snapshot = pending
+            # The queued input owns its text even if a retained page has
+            # been remounted. The store merges durable, positive help flags.
+            result = TutorUIMixin._persist_tutor_answer(self, row_id, snapshot)
+            if result is False:
+                break
+        return result
 
     def _persist_tutor_answer(self, row_id, state):
         status = _tutor_rt.status(self)
@@ -401,58 +454,80 @@ class TutorUIMixin:
         return False if any(result is False for result in results) else None
 
     def add_tutor_part(self, index, *, row_id):
-        if self.page != "tutor_question" or _tutor_rt.current(self)["id"] != row_id:
-            return
-        draft = deepcopy(_tutor_rt.answer_state(self))
-        used = list(draft.get("parts", []))
-        if index in used:
-            return
-        used.append(index)
-        draft["parts"] = used
-        self.tutor_store().save_draft(row_id, draft)
-        self.show_tutor_question(self._tutor_row(row_id))
+        self._edit_tutor_part(index, row_id)
 
     def delete_tutor_part(self, *, row_id):
-        if self.page != "tutor_question" or _tutor_rt.current(self)["id"] != row_id:
-            return
-        draft = deepcopy(_tutor_rt.answer_state(self))
-        draft["parts"] = list(draft.get("parts", []))[:-1]
-        self.tutor_store().save_draft(row_id, draft)
-        self.show_tutor_question(self._tutor_row(row_id))
+        self._edit_tutor_part(None, row_id)
 
-    def play_tutor_prompt(self, widget=None, *, row_id, automatic=False, **kwargs):
-        """The prompt's play path; automatic=True (the start when shown) keeps a failure off the status line."""
+    def _edit_tutor_part(self, index, row_id):
+        from .word_blocks import proposed_blocks, reorder_cue_index
+        from .draft_debounce import is_database_locked
         current = _tutor_rt.current(self)
-        if self.page != "tutor_question" or current["id"] != row_id:
+        if self.page != "tutor_question" or not current or current["id"] != row_id:
+            return
+        question = current["question"]
+        if index is not None and index == reorder_cue_index(question):
+            return
+        used = _tutor_rt.answer_state(self).get("parts", [])
+        proposal = proposed_blocks(question["choices"], {"used": used}, index)
+        if proposal is None:
+            return
+        # Tutor snapshots store positions under "parts", unlike a course draft.
+        try:
+            saved = self.tutor_store().save_draft(row_id, {"parts": proposal["used"]})
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            _tutor_rt.status(self).text = "数据库正忙，词块尚未保存，请重试。"
+            return
+        self.show_tutor_question({**current, "draft": saved})
+
+    def play_tutor_prompt(self, widget=None, *, row_id, automatic=False, on_heard=None, **kwargs):
+        """Only the latest successful playback on this page can unlock an answer."""
+        current = _tutor_rt.current(self)
+        if self.page != "tutor_question" or not current or current["id"] != row_id:
             return
         q = current["question"]
         text = q.get("audio_text") or prompt_audio_text(q)
         if not text:
             return
         token = self._page_token
+        if not automatic:
+            from .course_answer_runtime import advance_audio_serial
+            advance_audio_serial(self)
+        serial = getattr(self, "_audio_serial", 0)
+        failed = "播放失败，本题尚未评分。请检查日语语音后重试。"
+        unsaved = "语音已播放，但播放状态未保存。请重试；本题尚未评分。"
+
+        def active():
+            return (token == self._page_token and self.page == "tutor_question"
+                    and current is _tutor_rt.current(self) and getattr(self, "_audio_serial", 0) == serial)
 
         async def play():
             from .diagnostic_events import record_error
 
-            if token != self._page_token or self.page != "tutor_question":
+            if not active():
                 return
             try:
                 await self.platform.play(text)
             except Exception as exc:
-                record_error("tutor_audio", "play", exc)
-                if token == self._page_token and not automatic:
-                    _tutor_rt.status(self).text = "播放失败，本题尚未评分。请检查日语语音后重试。"
+                if active() and not getattr(exc, "app_stopped", False):
+                    record_error("tutor_audio", "play", exc)
+                    _tutor_rt.status(self).text = failed
                 return
-            if token == self._page_token and self.page == "tutor_question":
+            if active():
                 state = _tutor_rt.answer_state(self)
-                draft = {**state, "audio_ok": True}
                 try:
-                    self.tutor_store().save_draft(row_id, draft)
+                    self.tutor_store().save_draft(row_id, {"audio_ok": True})
                 except Exception as exc:
                     record_error("tutor_audio", "save", exc)
-                    _tutor_rt.status(self).text = "语音已播放，但播放状态未保存。请重试；本题尚未评分。"
+                    _tutor_rt.status(self).text = unsaved
                     return
                 state.update(audio_ok=True)
+                if _tutor_rt.status(self).text in (failed, unsaved, "请先成功播放题目。"):
+                    _tutor_rt.status(self).text = ""
+                if on_heard:
+                    on_heard()
 
         if automatic:
             return play()
@@ -460,12 +535,16 @@ class TutorUIMixin:
 
     def submit_tutor_answer(self, answer, *, revealed=False, row_id=None):
         current = _tutor_rt.current(self)
-        if self.page != "tutor_question" or row_id is not None and current["id"] != row_id:
+        if self.page != "tutor_question" or not current or row_id is not None and current["id"] != row_id:
             return
         # The typed draft reaches storage before the answer is graded.
-        TutorUIMixin.flush_tutor_answer_draft(self)
+        if TutorUIMixin.flush_tutor_answer_draft(self) is False:
+            return
         q = current["question"]
         status = _tutor_rt.status(self)
+        if not revealed and not _tutor_rt.service(self).valid_answer_text(answer or ""):
+            status.text = INVALID_ANSWER
+            return
         from .answer_input_ui import prepare_submission
 
         ready, answer = prepare_submission(
@@ -480,7 +559,7 @@ class TutorUIMixin:
         if not revealed and not str(answer or "").strip():
             status.text = "请先作答。"
             return
-        if q.get("audio_text") and not (_tutor_rt.answer_state(self) or {}).get("audio_ok") and not revealed:
+        if q.get("audio_text") and not (_tutor_rt.answer_state(self) or {}).get("audio_ok"):
             status.text = "请先成功播放题目。"
             return
         try:
@@ -494,6 +573,12 @@ class TutorUIMixin:
             )
         except (KeyError, ValueError):
             status.text = "题型或学习范围已变化，原题和草稿已保留。"
+            return
+        except Exception as exc:
+            from .draft_debounce import is_database_locked
+            if not is_database_locked(exc):
+                raise
+            status.text = "数据库正忙，本题尚未提交，请重试。"
             return
         self.platform.stop()
         _tutor_rt.set_current(self, self._tutor_row(current["id"]))

@@ -1,7 +1,7 @@
 """Pure data models and state holders for material study, references and share inbox (design 13, S7.3)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -51,6 +51,62 @@ ENROLLMENT_ABILITY_LABELS = {
 
 
 # --- Page-bound & runtime-scoped state holders -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReaderLine:
+    start: int
+    end: int
+    text: str
+    speech: str
+    terms: tuple[str, ...]
+    units: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReaderPage:
+    lines: tuple[ReaderLine, ...]
+    initial: int
+
+
+@dataclass
+class ReaderLookups:
+    """One open reader. Count completed searches by line, never their terms or results."""
+    counts: dict[int, int] = field(default_factory=dict)
+    empty: int = 0
+
+    def record(self, index: int, *, found: bool):
+        self.counts[index] = self.counts.get(index, 0) + 1
+        if not found:
+            self.empty += 1
+
+    def frequent(self):
+        return sorted(self.counts, key=lambda i: (-self.counts[i], i))[:3]
+
+
+@dataclass(frozen=True)
+class ReaderSupport:
+    hints: tuple[tuple[str, tuple[str, ...]], ...]
+    reading: str
+    translation: str
+    order: str
+    word_readings: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ClipCard:
+    item: Any
+    due: bool
+    speech: str
+    source: int | None
+
+
+@dataclass(frozen=True)
+class ClipContext:
+    sentence: str
+    masked: str
+    speech: str
+    source: int | None
+
 
 @dataclass(frozen=True)
 class MaterialPageBinding:

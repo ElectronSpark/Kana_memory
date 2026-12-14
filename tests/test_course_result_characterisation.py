@@ -59,7 +59,8 @@ def enrolled(app, cid, *, kind, family="grammar", **item_fields):
     """A synthetic course item taught two minutes ago, with ``kind`` the only enabled question kind."""
     app.store.set_setting(PREFS, {"enabled": [kind]})
     learning = app.learning_store
-    learning.enroll(item(cid, family=family, title="合成结果", abilities=["understanding"], **item_fields),
+    abilities = item_fields.pop("abilities", ["understanding"])
+    learning.enroll(item(cid, family=family, title="合成结果", abilities=abilities, **item_fields),
                     now=NOW - timedelta(minutes=2))
     learning.advance_instruction(cid, "intro_done", now=NOW - timedelta(minutes=2))
     learning.advance_instruction(cid, "guide_correct", now=NOW - timedelta(minutes=2))
@@ -272,7 +273,8 @@ def test_b_a_heard_question_after_its_audio_records_audio_used(learning_app, mon
     log = course_line.record_store_calls(app, monkeypatch, "submit")
     course_line.press(app, RIGHT)
     assert _submit_calls(log) == [("submit", (q["id"], RIGHT, True), {
-        "assisted": False, "outcome": "correct", "presentation": {**PLAIN, "audio_used": True}})]
+        "assisted": False, "outcome": "correct",
+        "presentation": {**PLAIN, "audio_used": True, "options_before_audio": False}})]
 
 
 @pytest.mark.parametrize("furigana, accent", [(True, False), (False, True)])
@@ -303,6 +305,8 @@ def test_b_the_plain_plan_when_the_drawn_prompt_belongs_to_another_question(lear
     course_line.set_course_question(app, dict(course_line.course_question(app)))
     plans = course_line.record_prompt_plans(monkeypatch)
     course_line.press(app, RIGHT)
+    assert not plans and app.page == "learning_question"  # the old button belongs to the previous drawing
+    app.submit_learning_answer(RIGHT)
     assert [call.args[2] for call in plans] == [None]
 
 
@@ -401,6 +405,14 @@ def test_c_a_locked_database_on_rating_alerts_and_the_same_press_works_afterward
     errors = course_line.record_errors(monkeypatch)
     error = locked()
     real = app.learning_store.finalize
+    from kanamemory import practice_round
+    from kanamemory.course_operation_group import Review
+    practice_round.enable(app.store)
+    practice_round.begin(app.store)
+    sample = practice_round.operation_sample(app.store, create=True)
+    sample.show(Review("earlier", "other", "reorder", "grammar", 0), False)
+    sample.complete("earlier")
+    sample.show(Review(q["id"], q["target_id"], "choice", "grammar", 0), False)
     log = course_line.record_store_calls(app, monkeypatch, "finalize",
                                          answers={"finalize": failing_once(real, error)})
     entries = course_line.record_entries(app, monkeypatch, real=False,
@@ -410,7 +422,10 @@ def test_c_a_locked_database_on_rating_alerts_and_the_same_press_works_afterward
     assert app.alert.call_args_list == [((BUSY_RATING,), {})]
     assert errors == [("learning_submit", "commit", error)] and entries == []
     assert app.page == "learning_feedback" and app.learning_store.history() == []
+    assert sample.counts == {False: (1, 0, 0)} and not sample.responses
     widget.on_press(widget)
+    assert sample.counts == {False: (2, 1, 1)}
+    assert sample.responses == {(False, True): (1, 0, 0, 0)}
     assert course_line.calls(log) == [("finalize", (q["id"], 3), {"fair_new": False})] * 2
     assert [call.name for call in entries] == ["_queue_learning_questions", "continue_learning"]
     assert len(app.learning_store.history()) == 1
@@ -487,6 +502,326 @@ def test_d_an_early_question_queues_its_next_question_as_early(learning_app, mon
                                      names=("_queue_learning_questions", "continue_learning"))
     course_line.press(app, "记住了")
     assert log[0].kwargs == {"early_ability": "understanding"}
+
+
+@pytest.mark.parametrize("first,second,save", [("去", "来", "保存并继续"), ("来", "去", "记住了")])
+def test_d_meaning_recheck_never_changes_the_original_result_or_rates_twice(
+        learning_app, monkeypatch, first, second, save):
+    from unittest.mock import Mock
+    app = learning_app
+    app.platform.tts_ready = True
+    app.speak_reviewed_parts = Mock()
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning", context_id="come",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=0, end=2, quote="くる")])
+    q = answered(app, monkeypatch, first, kind="vocab_meaning", family="word", item_fields={"reading": "くる"},
+                 prompt="くる", task="「くる」在本课中的意思是？", answer="来", strict=True, practice=meta,
+                 choices=["来", "去", "跑", "回家"])
+    learning = app.learning_store
+    original = learning.get_question(q["id"])
+    assert original["result"]["correct"] is (first == "来")
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    app.speak_reviewed_parts.assert_not_called()
+    listen = course_line.press(app, "听音回想")
+    assert not {"くる", *q["choices"], save, "问 AI"}.intersection(course_line.texts(app))
+    call = app.speak_reviewed_parts.call_args
+    assert call.args == (("くる",), ()) and call.kwargs["current"]()
+    replay = course_line.press(app, "重听")
+    course_line.press(app, "看题面")
+    assert not call.kwargs["current"]()
+    assert "くる" in course_line.texts(app)
+    replay.on_press(replay)
+    course_line.press(app, "返回结果")
+    listen.on_press(listen)
+    assert app.speak_reviewed_parts.call_count == 2
+    course_line.press(app, "再想词义")
+    assert not set(q["choices"]).intersection(course_line.texts(app))
+    course_line.press(app, "看选项")
+    assert ("回家" in course_line.texts(app)) is (first == "来")
+    course_line.press(app, second)
+    if second == "去":
+        course_line.press(app, "遮住词义再想一次")
+        assert not {*q["choices"], save, "问 AI", "くる · 来"}.intersection(course_line.texts(app))
+        course_line.press(app, "核对词义")
+        assert "くる · 来" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert learning.get_question(q["id"]) == original and not learning.history() and not log
+    course_line.press(app, save)
+    assert [call.name for call in log] == ["finalize"] and len(learning.history()) == 1
+    assert learning.get_question(q["id"])["result"]["correct"] is (first == "来")
+
+
+def test_reviewed_katakana_distractor_can_be_heard_only_after_an_independent_miss(monkeypatch):
+    from kanamemory import question_readings
+    from kanamemory.question_support import selected_spelling_utterance, spelling_contrast_note
+
+    meta = dict(schema_version=1, reviewed=True, task_family="contextual_orthography", context_id="desk",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=0, end=3, quote="つくえ")])
+    q = dict(kind="vocab_orthography", family="word", ability="use", input_mode="choice", strict=True,
+             prompt="つくえの上です。", task="选出标记词的写法。", answer="机", practice=meta)
+    entry = {"fields": {}, "ids": (), "options": {"机": ((0, 1, "つくえ", -1),)}}
+    monkeypatch.setattr(question_readings, "question_entry", lambda _q: entry)
+
+    def pair(choice, note=None):
+        options = {"机": "机（つくえ）", "本": "本（ほん）", "木": "木（き）", choice: note or f"{choice} 表示其他事物。"}
+        return dict(q, choices=list(options), option_notes=options), dict(
+            correct=False, outcome="incorrect", answered_text=choice)
+
+    task, result = pair("テーブル")
+    assert selected_spelling_utterance(task, result, "つくえ") == "テーブル"
+    assert spelling_contrast_note(task, result, "つくえ") == "标记处读「つくえ」。再和「テーブル」对照一下。"
+    for change in (dict(assisted=True), dict(revealed=True), dict(presentation={"translation_opened": True})):
+        assert not selected_spelling_utterance(task, dict(result, **change), "つくえ")
+    for option in ("机上", "テーぶる", "テーー", "ュウ", "ッカ", "ツクエ", "テーブル。", "テーブル A"):
+        assert not selected_spelling_utterance(*pair(option), "つくえ")
+    assert not selected_spelling_utterance(*pair("テーブル", "未说明该项"), "つくえ")
+    assert not selected_spelling_utterance(dict(task, prompt_visible=False), result, "つくえ")
+    entry["options"].clear()
+    assert not selected_spelling_utterance(task, result, "つくえ")
+
+
+@pytest.mark.parametrize("second, pair_available", [("書く", True), ("聞く", True), ("聞く", False)])
+def test_spelling_recall_hides_the_reviewed_options_and_saves_only_the_original_choice(
+        learning_app, monkeypatch, second, pair_available):
+    from unittest.mock import Mock
+    from kanamemory import question_readings
+    from kanamemory.question_support import marked_recall_audio, selected_spelling_utterance
+    from kanamemory.course_line.gap_feedback import spelling_recheck
+
+    app = learning_app
+    app.platform.tts_ready = True
+    app.speak_reviewed_parts = Mock()
+    meta = dict(schema_version=1, reviewed=True, task_family="contextual_orthography", context_id="write",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=2, end=4, quote="かく")])
+    notes = {"書く": "書く（かく）", "聞く": "聞く（きく）", "読む": "読む（よむ）", "見る": "見る（みる）"}
+    spans = {"書く": ((0, 1, "か", -1),), "聞く": ((0, 1, "き", -1),)}
+    if not pair_available:
+        spans.pop("聞く")
+    monkeypatch.setattr(question_readings, "question_entry", lambda _q: {"fields": {}, "ids": (), "options": spans})
+    q = answered(app, monkeypatch, "聞く", kind="vocab_orthography", family="word",
+                 ability="use", item_fields={"reading": "かく", "abilities": ["use"]},
+                 prompt="字をかく。", task="选出标记词的写法。", answer="書く", strict=True, practice=meta,
+                 choices=list(notes), option_notes=notes)
+    learning = app.learning_store
+    original = learning.get_question(q["id"])
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    save = course_line.control(app, "保存并继续")
+    app.speak_reviewed_parts.assert_not_called()
+    if pair_available:
+        compare = course_line.press(app, "连听所选和标准")
+        pair = app.speak_reviewed_parts.call_args
+        assert pair.args == (("きく", "かく"), (420,)) and pair.kwargs["current"]()
+        app.speak_reviewed_parts.reset_mock()
+    else:
+        assert "连听所选和标准" not in course_line.texts(app)
+    course_line.press(app, "听音回想")
+    if pair_available:
+        assert not pair.kwargs["current"]()
+        compare.on_press(compare)
+        app.speak_reviewed_parts.assert_called_once()
+    call = app.speak_reviewed_parts.call_args
+    assert call.args == (("かく",), ()) and call.kwargs["current"]()
+    assert "听这个词，想想原句里的写法（不计分）" in course_line.texts(app)
+    assert "字を【かく】。" not in course_line.texts(app)
+    replay = course_line.control(app, "重听")
+    course_line.press(app, "看题面")
+    assert not call.kwargs["current"]()
+    replay.on_press(replay)
+    app.speak_reviewed_parts.assert_called_once()
+    course_line.press(app, "返回结果")
+    course_line.press(app, "再想写法")
+    save.on_press(save)
+    assert "字を【かく】。" in course_line.texts(app)
+    assert not any(option in text for option in notes for text in course_line.texts(app))
+    course_line.press(app, "看选项")
+    assert set(notes).intersection(course_line.texts(app)) == {"書く", "聞く"}
+    assert not any("きく" in text for text in course_line.texts(app))
+    previous = course_line.press(app, second)
+    assert "かく · 書く" in course_line.texts(app)
+    assert ("「聞く」读作「きく」。" in course_line.texts(app)) == (pair_available and second == "聞く")
+    if second == "聞く":
+        course_line.press(app, "遮住写法再想一次")
+        previous.on_press(previous)
+        assert not any(option in text for option in notes for text in course_line.texts(app))
+        assert not any("きく" in text for text in course_line.texts(app))
+        course_line.press(app, "核对写法")
+        assert "かく · 書く" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert learning.get_question(q["id"]) == original and not learning.history() and not log
+    course_line.press(app, "保存并继续")
+    assert [call.name for call in log] == ["finalize"] and len(learning.history()) == 1
+    assert learning.get_question(q["id"])["result"]["correct"] is False
+
+    wrong = dict(correct=False, outcome="incorrect", answered_text="聞く")
+    assert not spelling_recheck(q, dict(wrong, presentation={"translation_opened": True}))
+    spans["聞く"] = ((0, 1, "か", -1),)
+    assert not selected_spelling_utterance(q, wrong, "かく")
+    assert spelling_recheck(q, wrong).contrast_note == "两项都读「かく」，要看句意来选。"
+    spans["聞く"] = ((0, 1, "き", -1),)
+    assert selected_spelling_utterance(q, wrong, "かく") == "きく"
+    assert not selected_spelling_utterance(q, dict(wrong, presentation={"translation_opened": True}), "かく")
+    assert not selected_spelling_utterance(q, wrong, "かいた")
+    for change in (dict(correct=True), dict(assisted=True), dict(revealed=True), dict(answered_text="その他")):
+        assert not selected_spelling_utterance(q, dict(wrong, **change), "かく")
+    spans["書く"] = ((0, 1, "しょ", -1),)
+    assert not selected_spelling_utterance(q, wrong, "かく")
+    assert not spelling_recheck(q, wrong).contrast_note
+    other = dict(q, prompt="字をかく。読む。")
+    assert spelling_recheck(other, wrong).sentence == "字を【かく】。読む。"
+    assert not spelling_recheck(other, dict(wrong, answered_text="読む"))
+    assert marked_recall_audio(q, "かく") == "かく"
+    assert not marked_recall_audio(q, "かいた")
+    for change in (dict(prompt_visible=False), dict(practice=None), dict(kind="vocab_usage"),
+                   dict(practice=dict(meta, target_spans=[dict(start=0, end=2, quote="かく")])),
+                   dict(practice=dict(meta, reviewed=False)), dict(prompt="書く"), dict(requires_audio=True)):
+        assert not marked_recall_audio(dict(q, **change), "かく")
+    for change in (dict(practice=dict(meta, reviewed=False)), dict(practice=dict(meta, target_spans=[])),
+                   dict(practice=dict(meta, scaffold="cued")), dict(prompt="字を書く。"), dict(prompt_visible=False),
+                   dict(prompt="字をかく。書く"), dict(strict=False), dict(guided=True), dict(option_notes={}),
+                   dict(option_notes=dict(notes, 聞く="没有说明")), dict(task="另选一种写法"), dict(requires_audio=True)):
+        assert spelling_recheck(dict(q, **change), wrong) is None
+    for change in (dict(correct=True), dict(assisted=True), dict(revealed=True), dict(initial_diagnostic=True),
+                   dict(answered_text="書く"), dict(answered_text="其他"), dict(outcome="unresolved")):
+        assert spelling_recheck(q, dict(wrong, **change)) is None
+
+
+def test_pair_recheck_preserves_both_sentences_before_revealing_the_two_confused_options(learning_app, monkeypatch):
+    from kanamemory.course_line.gap_feedback import nuance_recheck
+    app = learning_app
+    prompt = "「来てね。」と「来てよ。」"
+    start = prompt.index("よ")
+    span = dict(start=start, end=start + 1, quote="よ")
+    meta = dict(schema_version=1, reviewed=True, task_family="nuance_contrast", context_id="comparison",
+                scaffold="recognition", background_ids=[], target_spans=[span])
+    a, b, c = "后句更像在催促", "后句表示拒绝", "前句是过去时"
+    q = answered(app, monkeypatch, b, prompt=prompt, task="这两句在语气或用法上有什么区别？",
+                 choices=[a, b, c], answer=a, strict=True, practice=meta)
+    wrong = dict(correct=False, outcome="incorrect", answered_text=b)
+    assert nuance_recheck(dict(q, task="这句话中，本课的表达起什么作用？"), wrong)
+    for change in (dict(assisted=True), dict(presentation=dict(translation_opened=True)), dict(answered_text=a),
+                   dict(revealed=True), dict(answered_text="不在选项里"), dict(outcome="unresolved")):
+        assert not nuance_recheck(q, dict(wrong, **change))
+    for change in (dict(prompt=prompt + "请比较。"), dict(choices=[a, b, b]), dict(prompt_visible=False),
+                   dict(guided=True), dict(task="请判断第二句的时态。"), dict(practice=dict(meta, reviewed=False))):
+        assert not nuance_recheck(dict(q, **change), wrong)
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    save = course_line.control(app, "保存并继续")
+    course_line.press(app, "再想差异")
+    save.on_press(save)
+    texts = course_line.texts(app)
+    assert "「来てね。」\n「来てよ。」" in texts and "先想两句的区别（不计分）" in texts
+    assert not any(option in line for line in texts for option in q["choices"])
+    course_line.press(app, "看选项")
+    assert {a, b, c}.intersection(course_line.texts(app)) == {a, b}
+    course_line.press(app, b)
+    course_line.press(app, "遮住差异再想一次")
+    assert "不看选项，回想两句的区别（不计分）" in course_line.texts(app)
+    course_line.press(app, "核对差异")
+    assert "两句对照 · " + a in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert not log
+    course_line.press(app, "保存并继续")
+    assert [call.name for call in log] == ["finalize"]
+    assert app.learning_store.get_question(q["id"])["result"]["correct"] is False
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_usage_recheck_separates_reason_from_verdict_and_never_grades_the_second_try(learning_app, monkeypatch, same):
+    from kanamemory.course_line.gap_feedback import judgment_recheck
+    app = learning_app
+    meta = dict(schema_version=1, reviewed=True, task_family="usage_judgment", context_id="friend",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=3, end=8, quote="ありがとう")])
+    answer = "得体，朋友之间可以这样致谢"
+    entered = "得体，用了尊敬语" if same else "不妥，朋友之间不能这么说"
+    q = answered(app, monkeypatch, entered, prompt="友達にありがとうと言った。", task="这个场景下这样表达恰当吗？",
+                 strict=True, choices=[entered, answer, "不妥，主语错误"], answer=answer, practice=meta)
+    learning = app.learning_store
+    original = learning.get_question(q["id"])
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    save = course_line.control(app, "保存并继续")
+    focus = "理由" if same else "用法"
+    assert ("判断相同，理由不同。对照原句再选一次理由。" if same else
+            "判断不同。先看说话的场景，再核对理由。") in course_line.texts(app)
+    course_line.press(app, "再想" + focus)
+    save.on_press(save)
+    texts = course_line.texts(app)
+    assert q["prompt"] in texts and not any(option in line for line in texts for option in q["choices"])
+    assert ("先想「得体」的理由（不计分）" if same else "先想判断和理由（不计分）") in texts
+    course_line.press(app, "看选项")
+    a, b = (answer.split("，")[1], entered.split("，")[1]) if same else (answer, entered)
+    assert {a, b}.issubset(course_line.texts(app)) and "不妥，主语错误" not in course_line.texts(app)
+    course_line.press(app, b)
+    course_line.press(app, f"遮住{focus}再想一次")
+    assert not any(a in line for line in course_line.texts(app))
+    if same:
+        assert "不看选项，回想「得体」的理由（不计分）" in course_line.texts(app)
+    course_line.press(app, "核对" + focus)
+    assert any(answer in line for line in course_line.texts(app))
+    course_line.press(app, "返回结果")
+    assert learning.get_question(q["id"]) == original and not log
+    course_line.press(app, "保存并继续")
+    assert [call.name for call in log] == ["finalize"] and len(learning.history()) == 1
+    assert learning.get_question(q["id"])["result"]["correct"] is False
+    wrong = dict(correct=False, outcome="incorrect", answered_text=entered)
+    assert judgment_recheck(dict(q, task="这种说法对不对？"), wrong).focus == focus
+    for change in (dict(assisted=True), dict(correct=True), dict(answered_text=answer), dict(revealed=True),
+                   dict(initial_diagnostic=True), dict(presentation=dict(translation_opened=True))):
+        assert not judgment_recheck(q, dict(wrong, **change))
+    for change in (dict(strict=False), dict(prompt=q["prompt"] + a), dict(guided=True), dict(requires_audio=True)):
+        assert not judgment_recheck(dict(q, **change), wrong)
+
+
+@pytest.mark.parametrize("second", ["说明理由", "表示起点"])
+def test_grammar_function_contrast_keeps_the_marked_occurrence_and_original_grade(learning_app, monkeypatch, second):
+    from kanamemory.course_line.gap_feedback import grammar_recheck
+
+    app = learning_app
+    meta = dict(schema_version=1, reviewed=True, task_family="grammar_in_context", context_id="cause",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=3, end=5, quote="から")])
+    q = answered(app, monkeypatch, "表示起点", prompt="雨ですから、休みます。", task="句中「から」对应本课的什么作用？",
+                 strict=True, choices=["说明理由", "表示起点", "限定时间"], answer="说明理由", practice=meta)
+    learning = app.learning_store
+    original = learning.get_question(q["id"])
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    save = course_line.control(app, "保存并继续")
+    course_line.press(app, "再想作用")
+    save.on_press(save)
+    assert "雨です【から】、休みます。" in course_line.texts(app)
+    assert "先想标记处的作用（不计分）" in course_line.texts(app)
+    assert not any(choice in text for choice in q["choices"] for text in course_line.texts(app))
+    assert not {"再想词义", "听音回想", "保存并继续"}.intersection(course_line.texts(app))
+    course_line.press(app, "看选项")
+    assert set(q["choices"]).intersection(course_line.texts(app)) == {"表示起点", "说明理由"}
+    course_line.press(app, second)
+    if second == "表示起点":
+        course_line.press(app, "遮住作用再想一次")
+        assert "から · 说明理由" not in course_line.texts(app)
+        course_line.press(app, "核对作用")
+    assert "から · 说明理由" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert learning.get_question(q["id"]) == original and not learning.history() and not log
+    course_line.press(app, "保存并继续")
+    assert [call.name for call in log] == ["finalize"] and len(learning.history()) == 1
+    assert learning.get_question(q["id"])["result"]["correct"] is False
+
+    wrong = dict(correct=False, outcome="incorrect", answered_text="表示起点")
+    for task in ("句中「から」在这句话里表达什么？", "这句话里的本课表达是什么意思？"):
+        contrast = grammar_recheck(dict(q, task=task), wrong)
+        assert contrast.focus == "含义" and contrast.title == "选标记处的含义"
+    for change in (dict(task="这句话的意思是？"), dict(task="句中「まで」对应本课的什么作用？"),
+                   dict(practice=dict(meta, reviewed=False)), dict(practice=dict(meta, target_spans=[])),
+                   dict(practice=dict(meta, task_family="reading_recognition")), dict(prompt_visible=False),
+                   dict(choices=["说明理由", "表示起点", "说明理由"]), dict(requires_audio=True), dict(guided=True),
+                   dict(strict=False), dict(prompt="雨ですまで、休みます。"), dict(prompt=q["prompt"] + "说明理由")):
+        assert not grammar_recheck(dict(q, **change), wrong)
+    for change in (dict(correct=True), dict(assisted=True), dict(revealed=True), dict(initial_diagnostic=True),
+                   dict(answered_text="说明理由"), dict(answered_text="其他"), dict(outcome="unresolved"),
+                   dict(presentation=dict(translation_opened=True))):
+        assert not grammar_recheck(q, dict(wrong, **change))
 
 
 def test_d_a_second_press_after_the_line_went_on_does_nothing(learning_app, monkeypatch):
@@ -573,8 +908,8 @@ def test_e_an_assisted_right_answer_offers_only_save_and_continue(learning_app, 
     assert [(call.args, call.kwargs) for call in presses] == [(("again",), {"question_id": q["id"]})]
 
 
-def test_e_a_revealed_answer_shows_the_assisted_verdict_and_save_and_continue(learning_app, monkeypatch):
-    """显示答案: the verdict 已用提示, the answer with its speaker, the explanation, 问 AI / 详细, 保存并继续
+def test_e_a_revealed_answer_shows_that_the_answer_was_revealed_and_save_and_continue(learning_app, monkeypatch):
+    """显示答案: the verdict 已显示答案, the answer with its speaker, the explanation, 问 AI / 详细, 保存并继续
     (no entered answer: none was given)."""
     app = learning_app
     answered(app, monkeypatch, "显示答案")
@@ -582,7 +917,7 @@ def test_e_a_revealed_answer_shows_the_assisted_verdict_and_save_and_continue(le
         ("row", "", {"align_items": "center", "background_color": "#FFF1CF", "padding": 4, "margin_bottom": 4}),
         ("label", "↪", {"size": 30, "color": "#865800", "bold": True, "text_align": "center", "margin_bottom": 0,
                         "width": 52.0}),
-        ("label", "已用提示", {"size": 13, "color": "#865800", "flex": 1, "margin_bottom": 0}),
+        ("label", "已显示答案", {"size": 13, "color": "#865800", "flex": 1, "margin_bottom": 0}),
         *ANSWER_ROW, ("label", EXPLANATION, {}), *HELP_ROW, *SAVE]
 
 
@@ -703,6 +1038,35 @@ def test_e_a_wrong_reading_shows_the_spelling_comparison_instead_of_the_entered_
         ("label", EXPLANATION, {}), *HELP_ROW, *SAVE]
 
 
+def test_e_a_supported_voice_can_compare_the_entered_kana_and_the_standard_reading(learning_app):
+    from unittest.mock import Mock
+    app = learning_app
+    app.speak_reviewed_parts = Mock()
+    app.platform.tts_ready = True
+    q = reading(app)
+    app.submit_learning_answer("てかみ", question_id=q["id"])
+    course_line.press(app, "听我的读音")
+    compare = course_line.control(app, "连听输入和标准")
+    app.speak_reviewed_parts.assert_not_called()
+    compare.on_press(compare)
+    call = app.speak_reviewed_parts.call_args
+    assert call.args == (("てかみ", "てがみ"), (420,))
+    current = call.kwargs["current"]
+    assert current()
+    app.platform.tts_ready = False
+    assert not current()
+    compare.on_press(compare)
+    app.platform.tts_ready = True
+    course_line.press(app, "🔊")
+    app.page = "home"
+    assert not current()
+    compare.on_press(compare)
+    app.speak_reviewed_parts.assert_called_once()
+    assert [call.args for call in app.speak_text.call_args_list] == [("てかみ",), ("てがみ",)]
+    assert app.learning_store.get_question(q["id"])["status"] == "pending"
+    assert app.learning_store.history() == []
+
+
 def test_e_a_revealed_pitch_answer_shows_the_answer_diagram_without_a_speaker(learning_app, monkeypatch):
     """A pitch question shown: the verdict, then the answer's pitch diagram in place of a label (no speaker:
     a pitch answer is not read aloud), no asked text, then the explanation and 保存并继续."""
@@ -720,6 +1084,81 @@ def test_e_a_revealed_pitch_answer_shows_the_answer_diagram_without_a_speaker(le
     assert getattr(children[1], "_pitch_diagram", False)
     assert "🔊" not in course_line.texts(app)
     assert [call.args[0] for call in plays] == [""] and app.platform.play.await_count == 0
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_dialogue_replay_uses_the_current_result_without_rating_or_restarting(learning_app, monkeypatch, ready):
+    app = learning_app
+    app.platform.tts_ready = ready
+    plays = course_line.record_answer_autoplay(monkeypatch)
+    q = answered(app, monkeypatch, prompt="A：学生ですか。\nB：はい、そうです。")
+    assert len(plays) == 1
+    app.speak_text.assert_not_called()
+    if not ready:
+        assert "听第 1 段" not in course_line.texts(app)
+        return
+    second = course_line.press(app, "听第 2 段")
+    course_line.press(app, "听第 1 段")
+    assert [call.args for call in app.speak_text.call_args_list] == [("はい、そうです。",), ("学生ですか？",)]
+    assert app.learning_store.get_question(q["id"])["status"] == "pending" and app.learning_store.history() == []
+    app.platform.tts_ready = False
+    second.on_press(second)
+    app.platform.tts_ready = True
+    app.page = "learning_question"
+    second.on_press(second)
+    assert app.speak_text.call_count == 2 and len(plays) == 1
+
+
+def test_reviewed_chunks_are_opt_in_and_bound_to_the_current_result(learning_app, monkeypatch):
+    from unittest.mock import Mock
+    from kanamemory import reviewed_audio
+
+    app = learning_app
+    app.platform.tts_ready = True
+    app.speak_reviewed_parts = Mock()
+    plays = course_line.record_answer_autoplay(monkeypatch)
+    row = {"target": "切手を買って。", "reading": "きってをかって",
+           "parts": ["きってを", "かって"], "pause_ms": [160]}
+    monkeypatch.setattr(reviewed_audio, "find_row", lambda q, audio: row)
+    q = answered(app, monkeypatch, prompt=row["target"])
+    assert "分拍听读" in course_line.texts(app) and "听第 1 组" not in course_line.texts(app)
+    course_line.press(app, "分拍听读")
+    assert "き・っ・て・を" in course_line.texts(app)
+    first = course_line.press(app, "听第 1 组")
+    app.speak_text.assert_called_once_with("きってを")
+    all_parts = course_line.press(app, "分组连听")
+    assert app.speak_reviewed_parts.call_args.args == (("きってを", "かって"), (160,))
+    check = app.speak_reviewed_parts.call_args.kwargs["current"]
+    assert check()
+    course_line.press(app, "收起分拍")
+    assert "听第 1 组" not in course_line.texts(app)
+    app.page = "learning_question"
+    assert not check()
+    first.on_press(first)
+    all_parts.on_press(all_parts)
+    assert app.speak_reviewed_parts.call_count == app.speak_text.call_count == len(plays) == 1
+    assert app.learning_store.get_question(q["id"])["status"] == "pending"
+
+
+def test_meaning_dialogue_keeps_standard_word_audio_and_both_turns_optional(learning_app, monkeypatch):
+    from support.learning_practice_policy_support import raw
+
+    app = learning_app
+    app.platform.tts_ready = True
+    plays = course_line.record_answer_autoplay(monkeypatch)
+    prompt = "A：ありがとうございます！\nB：どういたしまして。"
+    practice = raw("expression", family="word_in_context")["practice"]
+    start = prompt.index("どう")
+    practice["target_spans"] = [{"start": start, "end": start + 8, "quote": "どういたしまして"}]
+    answered(app, monkeypatch, kind="vocab_meaning", family="word", prompt=prompt, practice=practice,
+             item_fields={"reading": "どういたしまして"})
+    assert [call.args[0] for call in plays] == ["どういたしまして"]
+    course_line.press(app, "听第 1 段")
+    course_line.press(app, "听第 2 段")
+    course_line.press(app, "🔊")
+    assert [call.args[0] for call in app.speak_text.call_args_list] == [
+        "ありがとうございます！", "どういたしまして。", "どういたしまして"]
+    assert len(plays) == 1 and app.learning_store.history() == []
 
 
 def test_e_the_speaker_reads_the_answer_only_on_its_own_result_page(learning_app, monkeypatch):
@@ -771,6 +1210,46 @@ def test_f_the_detail_page_shows_the_item_and_its_teaching_in_order(learning_app
     assert course_line.texts(app)[:2] == ["合成结果", "〈错误详情〉"]
 
 
+def test_sentence_history_is_opt_in_and_bound_to_the_current_listening_detail(learning_app, monkeypatch):
+    from kanamemory.course_line import sentence_history
+
+    app = use_real_detail_back(learning_app)
+    q = answered(app, monkeypatch, kind="grammar_audio_meaning", audio_text="本を読んでいます。",
+                 prompt="本を読んでいます。")
+    original = sentence_history.compare
+    requests = []
+
+    def lookup(queries, candidates, *, exclude_id, personal_quotes):
+        requests.append(exclude_id)
+        if len(requests) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return original(queries, candidates, exclude_id=exclude_id, personal_quotes=personal_quotes)
+
+    monkeypatch.setattr(sentence_history, "compare", lookup)
+    course_line.press(app, "详细")
+    first = course_line.control(app, "查同句记录")
+    assert not requests
+    course_line.press(app, "返回结果")
+    first.on_press(first)
+    assert not requests
+    course_line.press(app, "详细")
+    course_line.press(app, "查同句记录")
+    assert "暂时无法核对，请稍后再试。" in course_line.texts(app)
+    course_line.press(app, "查同句记录")
+    assert "保留的课程记录中未找到相同原句。" in course_line.texts(app)
+    assert "查同句记录" not in course_line.texts(app)
+    assert requests == [q["id"], q["id"]]
+    course_line.press(app, "返回结果")
+    from kanamemory.materials.clips import SETTING
+    app.store.set_setting(SETTING, {"version": 1, "items": [
+        dict(text="本を読んでいます！", gloss="", reading="", due="2026-12-01", anchor="1" * 64, offset=0)]})
+    course_line.press(app, "详细")
+    course_line.press(app, "查同句记录")
+    assert "相同原句 · 个人摘录" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert app.learning_store.history() == [] and app.page == "learning_feedback"
+
+
 def test_f_error_details_are_built_from_the_result_just_viewed(learning_app, monkeypatch):
     """The error details are asked with the question and the remembered view of its result page."""
     app = learning_app
@@ -780,6 +1259,32 @@ def test_f_error_details_are_built_from_the_result_just_viewed(learning_app, mon
     shown, result = details[0].args
     assert shown is course_line.course_question(app) and result == course_line.result_view(app)[1]
     assert shown["id"] == q["id"]
+
+
+def test_only_the_current_result_can_open_details_or_rate_even_when_the_question_is_unchanged(learning_app, monkeypatch):
+    app = use_real_detail_back(learning_app)
+    q = answered(app, monkeypatch, WRONG)
+    old = course_line.control(app, "详细")
+    save = course_line.control(app, "保存并继续")
+    app.show_learning_feedback(course_line.result_view(app)[1])
+    old.on_press(old)
+    save.on_press(save)
+    assert app.page == "learning_feedback" and not app.learning_store.history()
+    assert app.learning_store.get_question(q["id"])["status"] == "pending"
+    fresh = course_line.control(app, "详细")
+    app._leave_confirmation_active = True
+    fresh.on_press(fresh)
+    assert app.page == "learning_feedback"
+    app._leave_confirmation_active = False
+    fresh.on_press(fresh)
+    assert app.page == "learning_feedback_detail"
+    old_back = course_line.press(app, "返回结果")
+    fresh.on_press(fresh)
+    assert app.page == "learning_feedback_detail"
+    old_back.on_press(old_back)
+    assert app.page == "learning_feedback_detail"
+    course_line.press(app, "返回结果")
+    assert app.page == "learning_feedback" and not app.learning_store.history()
 
 
 def test_f_no_error_details_for_a_result_viewed_for_another_question(learning_app, monkeypatch):
@@ -812,6 +1317,373 @@ def test_f_back_from_the_detail_page_restores_the_result_and_asks_for_no_other_q
     assert [call.name for call in log] == ["screen"] and stores == [] and plays == []
     assert course_line.result_view(app) == view and course_line.course_question(app)["id"] == q["id"]
     assert app.platform.play.await_count == 1
+
+
+@pytest.mark.parametrize("title,standard,given", [
+    ("続ける", "つづける", "つずける"), ("短い", "みじかい", "みぢかい"), ("続く", "つづく", "つずく")])
+def test_same_sound_miss_offers_writing_only_and_preserves_the_original_result(learning_app, title, standard, given):
+    from kanamemory.course_line.reading_recheck import spelling_segment
+    from unittest.mock import Mock
+    app, learning = learning_app, learning_app.learning_store
+    app.platform.tts_ready = True
+    app.speak_reviewed_parts = Mock()
+    cid = "word:synthetic:spelling"
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["use"], title=title, reading=standard,
+                         instruction={"rule": "读音", "example": title}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_reading_recall", context_id="written",
+                scaffold="retrieval", background_ids=[], target_spans=[dict(start=0, end=len(title), quote=title)])
+    q = question(cid, "check-written", family="word", ability="use", kind="vocab_recall", strict=True,
+                 input_mode="text", choices=[], prompt=title, answer=standard, accepted_answers=[standard],
+                 practice=meta, task="用平假名写出本课读音。")
+    learning.append_questions(q, now=start)
+    app.show_learning_question({"question": learning.get_question(q["id"]), "draft": {}})
+    app.submit_learning_answer(given, question_id=q["id"])
+    saved = learning.get_question(q["id"])
+    result = saved["result"]
+    assert result["error_category"] == "spelling" and result["reading_correct"]
+    for change in (dict(assisted=True), dict(revealed=True), dict(initial_diagnostic=True),
+                   dict(presentation={"translation_opened": True}), dict(answered_text="みず")):
+        assert not spelling_segment(q, dict(result, **change), standard)
+    assert not spelling_segment(q, result, "べつ")
+    assert not spelling_segment(dict(q, guided=True), result, standard)
+    assert not spelling_segment(dict(q, answer="いなずま", accepted_answers=["いなずま"]),
+                                dict(result, answered_text="いなづま"), "いなずま")
+    assert "练本课读音" not in course_line.texts(app) and "连听输入和本课读音" not in course_line.texts(app)
+    course_line.press(app, "练假名写法")
+    assert standard[:1] + "（　）" + standard[2:] in course_line.texts(app)
+    assert standard not in course_line.texts(app) and given not in course_line.texts(app)
+    course_line.press(app, given[1])
+    assert standard in course_line.texts(app) and "本课读作" not in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    course_line.press(app, "练假名写法")
+    course_line.press(app, standard[1])
+    assert "选对了" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert learning.get_question(q["id"]) == saved and not learning.history()
+    app.speak_reviewed_parts.assert_not_called()
+
+
+def test_saved_reading_recall_uses_the_real_word_voice_without_changing_ability(learning_app):
+    from unittest.mock import Mock
+    app = learning_app
+    app.platform.tts_ready = True
+    app.speak_reviewed_parts = Mock()
+    learning = app.learning_store
+    cid = "word:s5-synthetic:recall-compare"
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["use"], title="妹", reading="いもうと",
+                         meaning="妹妹", instruction={"rule": "读音", "example": "妹"}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_reading_recall", context_id="sister",
+                scaffold="retrieval", background_ids=[], target_spans=[dict(start=0, end=2, quote="妹妹")])
+    q = question(cid, "recall-compare", family="word", ability="use", kind="vocab_recall", strict=True,
+                 input_mode="text", choices=[], prompt="妹妹", answer="いもうと", accepted_answers=["いもうと"],
+                 practice=meta, task="用平假名写出本课读音。")
+    learning.append_questions(q, now=start)
+    app.show_learning_question({"question": learning.get_question(q["id"]), "draft": {}})
+    assert "听我的读音" not in course_line.texts(app)
+    app.submit_learning_answer("いもと", question_id=q["id"])
+    saved = learning.get_question(q["id"])
+    assert saved["result"]["outcome"] == "incorrect"
+    assert "连听输入和标准" not in course_line.texts(app)
+    compare = course_line.press(app, "连听输入和本课读音")
+    assert app.speak_reviewed_parts.call_args.args == (("いもと", "いもうと"), (420,))
+    current = app.speak_reviewed_parts.call_args.kwargs["current"]
+    assert current()
+    standard = course_line.control(app, "🔊")
+    listen = course_line.control(app, "听我的读音")
+    save = course_line.control(app, "保存并继续")
+    serial = getattr(app, "_audio_serial", 0)
+    app.speak_text.reset_mock()
+    course_line.press(app, "练本课读音")
+    assert not current() and app._audio_serial > serial
+    assert "い（　）と" in course_line.texts(app)
+    assert not {"保存并继续", "いもと", "いもうと"}.intersection(course_line.texts(app))
+    for old in (standard, listen, compare, save):
+        old.on_press(old)
+    app.speak_text.assert_not_called()
+    app.speak_reviewed_parts.assert_called_once()
+    course_line.press(app, "もう")
+    assert "选对了" in course_line.texts(app) and "いもうと" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    assert not current()
+    course_line.press(app, "练本课读音")
+    course_line.press(app, "も")
+    assert "本课读作" in course_line.texts(app) and "いもうと" in course_line.texts(app)
+    course_line.press(app, "返回结果")
+    course_line.press(app, "连听输入和本课读音")
+    assert app.speak_reviewed_parts.call_count == 2 and app.speak_reviewed_parts.call_args.kwargs["current"]()
+    assert saved["ability"] == "use" and learning.get_question(q["id"]) == saved and not learning.history()
+
+
+def test_wrong_reading_option_is_playable_only_on_the_current_saved_result(learning_app, monkeypatch):
+    from unittest.mock import Mock
+    app = use_real_detail_back(learning_app)
+    app.speak_reviewed_parts = Mock()
+    app.platform.tts_ready = True
+    course_line.record_controls(monkeypatch)
+    learning = app.learning_store
+    cid = "word:s5-synthetic:choice-compare"
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="手紙", reading="てがみ",
+                         meaning="信", instruction={"rule": "读音", "example": "手紙"}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    q = question(cid, "choice-compare", family="word", ability="reading", kind="vocab_reading_choice", strict=True,
+                 input_mode="choice", choices=["てかみ", "てがみ", "てがき"], prompt="手紙", answer="てがみ")
+    learning.append_questions(q, now=start)
+    app.show_learning_question({"question": learning.get_question(q["id"]), "draft": {}})
+    app.submit_learning_answer("てかみ", question_id=q["id"])
+    before = learning.get_question(q["id"])
+    assert before["result"]["outcome"] == "incorrect" and before["result"]["correct"] is False
+    assert "听我的读音" not in course_line.texts(app)
+    app.speak_reviewed_parts.assert_not_called()
+    single = course_line.press(app, "听所选读音")
+    assert app.speak_text.call_args.args == ("てかみ",)
+    compare = course_line.press(app, "连听所选和标准")
+    call = app.speak_reviewed_parts.call_args
+    assert call.args == (("てかみ", "てがみ"), (420,)) and call.kwargs["current"]()
+    app.page = "home"
+    assert not call.kwargs["current"]()
+    single.on_press(single)
+    compare.on_press(compare)
+    app.speak_reviewed_parts.assert_called_once()
+    app.speak_text.assert_called_once_with("てかみ")
+    assert learning.get_question(q["id"]) == before and not learning.history()
+
+
+@pytest.mark.parametrize("writing", [False, True])
+def test_confirming_a_correct_choice_offers_confidence_not_mistake_labels(learning_app, monkeypatch, writing):
+    from types import MethodType
+    from kanamemory.learning_ui import LearningUIMixin
+
+    app = use_real_detail_back(learning_app)
+    app.show_learning_reading_recheck = MethodType(LearningUIMixin.show_learning_reading_recheck, app)
+    course_line.record_controls(monkeypatch)
+    learning = app.learning_store
+    cid = "word:s5-synthetic:guessed"
+    app.learning_preferences = lambda: {"enabled": ["vocab_reading_choice"] + (["vocab_reading"] if writing else [])}
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="手紙", reading="てがみ",
+                         meaning="信", instruction={"rule": "读音", "example": "手紙"}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    q = question(cid, "guessed-reading", family="word", ability="reading", kind="vocab_reading_choice",
+                 input_mode="choice", choices=["てかみ", "てがみ"], prompt="手紙", answer="てがみ")
+    learning.append_questions(q, now=start)
+    app.show_learning_question({"question": learning.get_question(q["id"]), "draft": {}})
+    app.submit_learning_answer("てがみ", question_id=q["id"])
+    course_line.press(app, "再试读音")
+    assert ("核对读音" in course_line.texts(app)) is writing
+    assert ("选出这个词的读音。" in course_line.texts(app)) is not writing
+    assert "猜对了" not in course_line.texts(app)
+    course_line.press(app, "补充原题自评（可选）")
+    assert "完全忘了" not in course_line.texts(app)
+    course_line.press(app, "猜对了")
+    assert "原题自评 · 猜对了（修改）" in course_line.texts(app)
+    course_line.press(app, "返回答题结果")
+    assert "再试读音" in course_line.texts(app) and "查看读音短练" not in course_line.texts(app)
+    assert learning.get_question(q["id"])["result"]["correct"] and not learning.history()
+
+
+@pytest.mark.parametrize("writing,report", [(True, None), (False, None), (True, "只是打错了"),
+                                             (False, "完全忘了"), (True, "记混了")])
+def test_f_reading_short_check_returns_to_the_same_native_result(learning_app, monkeypatch, writing, report):
+    from types import MethodType
+    from kanamemory.learning_ui import LearningUIMixin
+    from support.fake_ui import descendants
+
+    app = use_real_detail_back(learning_app)
+    app.show_learning_reading_recheck = MethodType(LearningUIMixin.show_learning_reading_recheck, app)
+    app.platform.tts_ready = report == "记混了"
+    course_line.record_controls(monkeypatch)
+    learning = app.learning_store
+    cid = "word:s5-synthetic:reading-check"
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["reading"], title="手紙", reading="てがみ",
+                         meaning="信", instruction={"rule": "读音", "example": "手紙"}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    q = question(cid, "short-reading", family="word", ability="reading", kind="vocab_reading",
+                 input_mode="text", prompt="手紙", answer="てがみ", strict=True)
+    learning.append_questions(q, now=start)
+    q = learning.get_question(q["id"])
+    app.show_learning_question({"question": q, "draft": {}})
+    app.submit_learning_answer("てかみ", question_id=q["id"])
+    result = course_line.result_view(app)
+    result_body = app.content_slot.children[0]
+    assert app.page == "learning_feedback"
+    course_line.press(app, "短练读音")
+    assert app.page == "learning_feedback_detail"
+    assert "手紙" in course_line.texts(app) and "本题读音" not in course_line.texts(app)
+    assert "てがみ" not in course_line.texts(app) and "核对读音" in course_line.texts(app)
+    old_submit = course_line.control(app, "核对读音")
+    old_field = next(node for node in descendants(app.body) if getattr(node, "kana_question", None))
+    course_line.type_into(old_field, "tegami")
+    if report:
+        course_line.press(app, "补充原题自评（可选）")
+        old_report = course_line.press(app, "完全忘了")
+        assert old_field.value and "核对读音" in course_line.texts(app)
+        course_line.press(app, "原题自评 · 完全忘了（修改）")
+        course_line.press(app, "跳过自评")
+        old_report.on_press(old_report)
+        assert "补充原题自评（可选）" in course_line.texts(app)
+    course_line.press(app, "返回答题结果")
+    assert app.content_slot.children[0] is result_body and course_line.result_view(app) == result
+    assert learning.get_question(q["id"])["status"] == "pending" and learning.history() == []
+
+    course_line.press(app, "短练读音")
+    old_submit.on_press(old_submit)
+    assert "本题读音" not in course_line.texts(app)
+    field = next(node for node in descendants(app.body) if getattr(node, "kana_question", None))
+    if report:
+        course_line.press(app, "补充原题自评（可选）")
+        course_line.press(app, "记混了")
+        course_line.press(app, "原题自评 · 记混了（修改）")
+        course_line.press(app, report)
+    if report == "完全忘了":
+        assert "核对读音" not in course_line.texts(app)
+        assert "先辨认读音，下次再试着写。" in course_line.texts(app)
+        course_line.press(app, "てがみ")
+        assert "原题自评 · 完全忘了" in course_line.texts(app)
+        course_line.press(app, "返回答题结果")
+        assert course_line.result_view(app) == result and learning.history() == []
+        course_line.press(app, "查看读音短练")
+        assert "原题自评 · 完全忘了" in course_line.texts(app)
+        assert "补充原题自评（可选）" not in course_line.texts(app)
+        return
+    course_line.type_into(field, "teg")
+    course_line.press(app, "核对读音")
+    assert "本题读音" not in course_line.texts(app)
+    course_line.type_into(field, "teqxx")
+    course_line.press(app, "核对读音")
+    assert "请补全假名读音再核对。" in course_line.texts(app)
+    assert "本题读音" not in course_line.texts(app)
+    assert "听标准读音" not in course_line.texts(app)
+    assert "连听输入和标准" not in course_line.texts(app)
+    if report == "记混了":
+        from unittest.mock import Mock
+        app.speak_reviewed_parts = Mock()
+        course_line.type_into(field, "tekami")
+        course_line.press(app, "核对读音")
+        app.speak_text.assert_not_called()
+        previous = course_line.control(app, "听标准读音")
+        compare = course_line.control(app, "连听输入和标准")
+        compare.on_press(compare)
+        call = app.speak_reviewed_parts.call_args
+        assert call.args == (("てかみ", "てがみ"), (420,))
+        assert call.kwargs["current"]()
+        course_line.press(app, "听输入读音")
+        course_line.press(app, "听标准读音")
+        assert [call.args for call in app.speak_text.call_args_list] == [("てかみ",), ("てがみ",)]
+        app.platform.stop = Mock()
+        hide = course_line.press(app, "只练这一拍")
+        hide.on_press(hide)
+        app.platform.stop.assert_called_once_with()
+        assert not call.kwargs["current"]()
+        compare.on_press(compare)
+        app.speak_reviewed_parts.assert_called_once()
+        previous.on_press(previous)
+        assert "听标准读音" not in course_line.texts(app)
+        course_line.press(app, "が")
+        previous.on_press(previous)
+        assert app.speak_text.call_count == 2
+        recent = course_line.control(app, "听输入读音")
+        course_line.press(app, "听标准读音")
+        app.platform.tts_ready = False
+        recent.on_press(recent)
+        app.platform.tts_ready = True
+        course_line.press(app, "返回答题结果")
+        recent.on_press(recent)
+        assert app.speak_text.call_count == 3
+        assert course_line.result_view(app) == result and learning.history() == []
+        return
+    if writing:
+        course_line.type_into(field, "tegami")
+        course_line.press(app, "核对读音")
+        assert "这次写对了。" in course_line.texts(app)
+    else:
+        abandoned = course_line.control(app, "核对读音")
+        course_line.press(app, "改练辨认")
+        abandoned.on_press(abandoned)
+        assert "本题读音" not in course_line.texts(app) and "核对读音" not in course_line.texts(app)
+        course_line.press(app, "てがみ")
+        assert "这次辨认正确。" in course_line.texts(app)
+    assert "听标准读音" not in course_line.texts(app)
+    assert "本题读音" in course_line.texts(app)
+    course_line.press(app, "返回答题结果")
+    assert app.content_slot.children[0] is result_body and course_line.result_view(app) == result
+    assert learning.get_question(q["id"])["status"] == "pending" and learning.history() == []
+    course_line.press(app, "查看读音短练")
+    assert "本题读音" in course_line.texts(app)
+    assert "核对读音" not in course_line.texts(app) and "改练辨认" not in course_line.texts(app)
+    if report:
+        assert f"原题自评 · {report}" in course_line.texts(app)
+
+
+@pytest.mark.parametrize("typo", [False, True])
+def test_kana_recall_can_revisit_just_the_original_mora_after_recognition(learning_app, monkeypatch, typo):
+    from types import MethodType
+    from kanamemory import learning_evidence
+    from kanamemory.learning_ui import LearningUIMixin
+
+    app = use_real_detail_back(learning_app)
+    app.show_learning_reading_recheck = MethodType(LearningUIMixin.show_learning_reading_recheck, app)
+    course_line.record_controls(monkeypatch)
+    monkeypatch.setattr(learning_evidence, "reviewed_question", lambda _: True)
+    learning = app.learning_store
+    cid = "word:synthetic:letter"
+    start = NOW - timedelta(minutes=3)
+    learning.enroll(item(cid, family="word", abilities=["reading", "use"], title="手紙", reading="てがみ",
+                         meaning="信", instruction={"rule": "读音", "example": "手紙"}), now=start)
+    learning.advance_instruction(cid, "intro_done", now=start)
+    learning.advance_instruction(cid, "guide_correct", now=start)
+    meta = dict(schema_version=1, task_family="kana_reading_recall", context_id="letter", reviewed=True,
+                scaffold="retrieval", target_spans=[dict(start=0, end=1, quote="信")], background_ids=[])
+    q = question(cid, "letter-recall", family="word", ability="use", kind="vocab_recall", input_mode="text",
+                 task="写出该词的平假名读音（只写平假名）。", prompt="信", answer="てがみ", strict=True,
+                 choices=[], accepted_answers=["てがみ"], practice=meta)
+    learning.append_questions(q, now=start)
+    app.show_learning_question({"question": learning.get_question(q["id"]), "draft": {}})
+    app.submit_learning_answer("てかみ", question_id=q["id"])
+    saved = learning.get_question(q["id"])
+    assert "练本课读音" in course_line.texts(app)
+    if typo:
+        from kanamemory.answer_input import COURSE_NON_TYPING
+        app.store.set_setting(COURSE_NON_TYPING, True)
+        old_check = course_line.control(app, "练本课读音")
+    course_line.press(app, "短练读音")
+    assert "再练原题的这一拍" not in course_line.texts(app)
+    if typo:
+        assert "核对读音" not in course_line.texts(app)
+        course_line.press(app, "补充原题自评（可选）")
+        course_line.press(app, "只是打错了")
+        assert "选出原本想写的读音。" in course_line.texts(app)
+        course_line.press(app, "てがみ")
+        assert "再练原题的这一拍" not in course_line.texts(app)
+        course_line.press(app, "返回答题结果")
+        old_check.on_press(old_check)
+        assert "练本课读音" not in course_line.texts(app) and "短练读音" not in course_line.texts(app)
+        course_line.press(app, "查看读音短练")
+        assert "原题自评 · 只是打错了" in course_line.texts(app)
+        assert learning.get_question(q["id"]) == saved and not learning.history()
+        return
+    course_line.press(app, "改练辨认")
+    course_line.press(app, "てがみ")
+    course_line.press(app, "再练原题的这一拍")
+    assert "て（　）み" in course_line.texts(app) and "てがみ" not in course_line.texts(app)
+    old = course_line.control(app, "か")
+    course_line.press(app, "が")
+    old.on_press(old)
+    assert "这一拍选对了。" in course_line.texts(app)
+    course_line.press(app, "返回答题结果")
+    course_line.press(app, "查看读音短练")
+    assert "再练原题的这一拍" in course_line.texts(app)
+    assert learning.get_question(q["id"]) == saved and not learning.history()
 
 
 def test_f_material_not_verified_shows_its_page_instead_of_the_details(learning_app, monkeypatch):

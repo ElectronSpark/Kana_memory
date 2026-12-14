@@ -33,7 +33,8 @@ class DeckFlow:
                  finish: Callable[[], object] | None = None, before_next: Callable[[], bool] | None = None,
                  more: Callable[[], bool] | None = None,
                  autoplay_prompt: Callable[[str, object], object] | None = None,
-                 autoplay_answer: Callable[[str, object], object] | None = None):
+                 autoplay_answer: Callable[[str, object], object] | None = None,
+                 play_listening: Callable[[str, object, Callable[[bool], None]], object] | None = None):
         """``deck``: a services.PracticeDeck; ``presenter``: its services.DeckPresenter.
 
         ``finish`` (extra practice, design 12 E1): called instead of the end
@@ -49,12 +50,13 @@ class DeckFlow:
         self._unreadable = unreadable
         self._finish, self._before_next, self._more = finish, before_next, more
         self._autoplay_prompt, self._autoplay_answer = autoplay_prompt, autoplay_answer
+        self._play_listening = play_listening
 
     def start(self) -> bool:
         """Show the first question (or the end). False: the deck could not be read and nothing was shown."""
         return self._question(first=True)
 
-    def _page(self, header: str, build: Callable[[Callable], list]) -> None:
+    def _page(self, header: str, build: Callable[[Callable], list]) -> Callable:
         """Build a page whose callbacks act only while it is the page on screen, then show it."""
         shown: dict[str, Callable[[], bool]] = {}
 
@@ -69,6 +71,7 @@ class DeckFlow:
         # The back key on every deck page does what its leave button does, through the same handler
         # (先到这里 / 结束加练 / 结束练习, and 完成 on the end page): the leave pause and records stay as with the button.
         shown["live"] = self._show(header, widgets, live(self._leave))
+        return live
 
     def _question(self, first: bool = False) -> bool:
         deck, presenter = self._deck, self._presenter
@@ -89,18 +92,50 @@ class DeckFlow:
             self._finish()
             return True
         if card is None:
-            model = presenter.end(deck.served, deck.correct)
+            skipped = getattr(deck, "skipped_audio", 0)
+            model = (presenter.end(deck.served, deck.correct, skipped_audio=skipped) if skipped
+                     else presenter.end(deck.served, deck.correct))
             self._page(model.header, lambda live: pages.deck_end_page(model, on_finish=live(self._leave)))
             return True
         model = presenter.question(card, deck.pending)
-        self._page(model.header, lambda live: pages.deck_question_page(
+        panel = pages.ListeningPanel() if card.requires_listening else None
+        key = ("practice-deck-prompt", id(self), card.number)
+        attempt = 0
+
+        def listen(text, automatic=False):
+            nonlocal attempt
+            attempt += 1
+            current = attempt
+
+            def complete(success):
+                if current == attempt:
+                    panel.completed(success)
+
+            if self._play_listening is None:
+                complete(False)
+                return
+            self._play_listening(text, key if automatic else None, page_callback(complete))
+
+        def skip():
+            if panel is not None and not panel.heard:
+                deck.skip_unheard(card)
+                self._question()
+
+        def settle(action):
+            if panel is None or panel.heard:
+                self._settle(action)
+
+        page_callback = self._page(model.header, lambda live: pages.deck_question_page(
             model,
-            on_answer=live(lambda text: self._settle(lambda now: deck.answer(text, now))),
-            on_reveal=live(lambda: self._settle(lambda now: deck.answer("", now, revealed=True))),
-            on_self_check=live(lambda knew: self._settle(lambda now: deck.self_check(knew, now))),
-            on_play=live(self._speak), on_leave=live(self._leave)))
-        if model.audio_text and self._autoplay_prompt is not None:
-            self._autoplay_prompt(model.audio_text, ("practice-deck-prompt", id(self), card.number))
+            on_answer=live(lambda text: settle(lambda now: deck.answer(text, now))),
+            on_reveal=live(lambda: settle(lambda now: deck.answer("", now, revealed=True))),
+            on_self_check=live(lambda knew: settle(lambda now: deck.self_check(knew, now))),
+            on_play=live(listen if panel else self._speak), on_leave=live(self._leave),
+            listening=panel, on_skip=live(skip)))
+        if panel:
+            page_callback(listen)(model.audio_text, True)
+        elif model.audio_text and self._autoplay_prompt is not None:
+            self._autoplay_prompt(model.audio_text, key)
         return True
 
     def _settle(self, answer: Callable[[object], DeckOutcome]) -> None:

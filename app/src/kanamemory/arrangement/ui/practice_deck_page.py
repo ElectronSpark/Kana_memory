@@ -74,6 +74,31 @@ def practice_result_rows(model: PracticeResultModel, *, on_continue: Callable[[]
     return rows
 
 
+class ListeningPanel:
+    """Keep response controls out of the widget tree until the stimulus finishes."""
+
+    def __init__(self):
+        self.heard = False
+        self.status = u.label("先听题目，播放完成后可作答。", size=13, color=u.MUTED)
+        self.body = u.col()
+        self.responses = []
+
+    def widgets(self, responses, retry, skip):
+        self.responses = responses
+        self.body.add(u.button("跳过听力", lambda w: skip(), compact=True))
+        return [u.button("播放题目", lambda w: retry()), self.status, self.body]
+
+    def completed(self, success):
+        if not success:
+            self.status.text = "重听未完成，可重试。" if self.heard else "播放未完成，可重试或跳过听力。"
+            return
+        self.status.text = ""
+        if not self.heard:
+            self.heard = True
+            self.body.clear()
+            self.body.add(*self.responses)
+
+
 class _QuestionForm:
     """One question: options, a text field or the self-check steps; holds only what is on the screen."""
 
@@ -89,8 +114,9 @@ class _QuestionForm:
         self._block_buttons: list[tuple[int, object]] = []
         self._reorder_line = None
         self._undo_button = None
+        self._submit_button = None
 
-    def widgets(self) -> list:
+    def widgets(self, *, listening=None, skip=None) -> list:
         model = self._model
         rows = [u.label(model.progress, size=12, color=u.MUTED)]
         if model.note:
@@ -100,17 +126,18 @@ class _QuestionForm:
             rows.extend(_cue_rows(model.cue()))
         elif model.task:
             rows.append(u.label(model.task, size=14))
-        cued_reorder = model.mode is DeckAnswerMode.REORDER and callable(model.reorder_prompt)
+        cued_reorder = listening is None and model.mode is DeckAnswerMode.REORDER and callable(model.reorder_prompt)
         if cued_reorder:
             self._reorder_line = u.label(model.reorder_prompt(()), size=20, text_role="study")
             rows.append(self._reorder_line)
-        else:
+        elif listening is None:
             # Design 12 N12: the prompt as the ordinary question page draws it (readings, emphasised target);
             # a view that gives None (or none given): the prompt as a plain label.
             drawn = model.prompt_view() if model.prompt_view is not None else None
             rows.extend([u.label(model.prompt, size=22, text_role="study")] if drawn is None else drawn)
-        if model.audio_text and self._on_play is not None:
+        if listening is None and model.audio_text and self._on_play is not None:
             rows.append(u.button(model.play_caption, lambda widget: self._on_play(model.audio_text)))
+        start = len(rows)
         if model.mode is DeckAnswerMode.CHOICE:
             rows.extend(u.button(option, lambda widget, value=option: self._on_answer(value), text_role="study")
                         for option in model.options)
@@ -129,8 +156,9 @@ class _QuestionForm:
                 rows.append(button)
             self._undo_button = u.button(model.undo_caption, lambda widget: self._undo_block())
             self._undo_button.enabled = False
-            rows.extend([self._undo_button,
-                         u.button(model.submit_caption, lambda widget: self._submit_reorder(), primary=True),
+            self._submit_button = u.button(model.submit_caption, lambda widget: self._submit_reorder(), primary=True)
+            self._refresh_reorder()
+            rows.extend([self._undo_button, self._submit_button,
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         elif model.mode is DeckAnswerMode.TEXT:
             self.field = u.toga.TextInput(placeholder=model.input_hint, style=u.text_style(font_size=18, margin_bottom=8))
@@ -141,6 +169,8 @@ class _QuestionForm:
         else:
             self._self_check.add(u.button(model.show_answer_caption, lambda widget: self._show_answer(), primary=True))
             rows.append(self._self_check)
+        if listening is not None:
+            rows[start:] = listening.widgets(rows[start:], lambda: self._on_play(model.audio_text), skip)
         rows.append(u.button(model.leave_caption, lambda widget: self._on_leave()))
         return rows
 
@@ -156,6 +186,11 @@ class _QuestionForm:
             button.enabled = index not in self._used
         if self._undo_button is not None:
             self._undo_button.enabled = bool(self._used)
+        if callable(model.reorder_prompt) and model.reorder_cue_index is not None:
+            remaining = len(self._block_buttons) - len(self._used)
+            self._submit_button.enabled = not remaining
+            self._submit_button.text = (f"{model.submit_caption}（还差 {remaining} 块）"
+                                        if remaining else model.submit_caption)
 
     def _add_block(self, index: int) -> None:
         if index in self._used or not 0 <= index < len(self._model.options):
@@ -170,6 +205,8 @@ class _QuestionForm:
         self._refresh_reorder()
 
     def _submit_reorder(self) -> None:
+        if self._submit_button.enabled is False:
+            return
         self._on_answer("".join(self._model.options[i] for i in self._used))
 
     def _submit(self) -> None:
@@ -185,10 +222,11 @@ class _QuestionForm:
 
 def deck_question_page(model: DeckQuestionModel, *, on_answer: Callable[[str], object],
                        on_reveal: Callable[[], object], on_self_check: Callable[[bool], object],
-                       on_leave: Callable[[], object], on_play: Callable[[str], object] | None = None) -> list:
+                       on_leave: Callable[[], object], on_play: Callable[[str], object] | None = None,
+                       listening: ListeningPanel | None = None, on_skip: Callable[[], object] | None = None) -> list:
     """One deck question; the caller shows it under model.header."""
     return _QuestionForm(model, on_answer=on_answer, on_reveal=on_reveal, on_self_check=on_self_check,
-                         on_play=on_play, on_leave=on_leave).widgets()
+                         on_play=on_play, on_leave=on_leave).widgets(listening=listening, skip=on_skip)
 
 
 def deck_result_page(model: DeckResultModel, *, on_next: Callable[[], object],

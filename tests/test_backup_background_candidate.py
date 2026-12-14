@@ -24,6 +24,29 @@ from support.backup_background_candidate_support import backup, tables, app
 from support import kana_support as _ks
 
 
+def test_reset_and_backup_barriers_respect_current_and_legacy_state(monkeypatch):
+    from kanamemory import app_views_runtime, backup_activity, backup_runtime
+
+    monkeypatch.setattr(backup_runtime, "other_app_work", lambda: False)
+    shell = SimpleNamespace()
+    assert not backup_activity.is_busy(shell) and not vars(shell)
+    shell._backup_busy = True
+    assert backup_activity.is_busy(shell)
+    shell._backup_busy = False
+    backup_runtime.state(shell).busy = True
+    assert backup_activity.is_busy(shell)
+    backup_runtime.state(shell).busy = False
+    shell._deleting_learning_data = True
+    with pytest.raises(RuntimeError):
+        backup_runtime.check_ready(shell)
+    shell._deleting_learning_data = False
+    app_views_runtime.state(shell).deleting_learning_data = True
+    with pytest.raises(RuntimeError):
+        backup_runtime.check_ready(shell)
+    app_views_runtime.state(shell).deleting_learning_data = False
+    backup_runtime.check_ready(shell)
+
+
 def test_worker_constructs_uses_and_closes_own_connection(tmp_path, monkeypatch):
     ui_thread, threads = get_ident(), []
     class Tracked(StudyStore):

@@ -13,13 +13,14 @@ from kanamemory import content_caches, study_path, study_path_cache, study_path_
 from kanamemory import ui_components as component_ui
 from kanamemory.admission import display
 from kanamemory.admission.display import AddDelta, AddPageModel, NodeModel, PlanModel, Prerequisites
+from kanamemory.admission.service import AddSession
 from kanamemory.admission.ui import add_page
 from kanamemory.content import ContentRepository
 from kanamemory.content_pack import lexicon_path
 from kanamemory.domain import StudyStore
 from kanamemory.learning_store import LearningStore
 from kanamemory.study_path import StudyPathService
-from kanamemory.study_path_selection import NodeSelectionStatus
+from kanamemory.study_path_selection import NodeReviewStatus, NodeSelectionStatus, StudyPathReviewSelection, StudyPathSelection
 from support.fake_ui import View, descendants
 
 
@@ -39,6 +40,143 @@ def _node(key, depth, title, *, total=1, new=1, selected=0, detail=None):
     status = NodeSelectionStatus(total, new, selected)
     desc = "状态" if key[0] == "entry" else display.group_description(status.counts())
     return NodeModel(key, depth, title, status, desc, {"id": key[1], "title": title}, detail)
+
+
+def test_large_route_creates_models_only_for_the_open_window_and_touches_related_rows(monkeypatch):
+    units = []
+    for number in range(240):
+        entry_id = f"word:window:{number}"
+        units.append({"id": f"unit:{number}", "title": f"单元 {number}", "sections": [
+            {"id": f"section:{number}", "title": f"小节 {number}", "entries": [
+                {"id": entry_id, "content_id": entry_id, "kind": "learning", "family": "word",
+                 "state": "new", "title": f"词汇 {number}"},
+            ]},
+        ]})
+    selection = StudyPathSelection({"stages": [{"id": "stage:window", "title": "大目录", "units": units}]})
+    session = AddSession(selection)
+    stage = ("stage", "stage:window")
+    expanded = {stage, ("unit", "unit:0"), ("section", "section:0")}
+    calls = []
+    original = selection.node_status
+
+    def counted(key, **kwargs):
+        calls.append(key)
+        return original(key, **kwargs)
+
+    monkeypatch.setattr(selection, "node_status", counted)
+    complete = session.rows(expanded)
+    assert len(complete) == len(calls) == 243
+    calls.clear()
+    limits = {}
+    bounded = session.rows(expanded, window=(limits, 30))
+    assert len(calls) == 33  # stage, 30 units and the open section and entry
+    assert bounded[-1] == (stage, 30, 240, 1)
+    assert tuple(row.key for row in bounded[:-1]) == tuple(row.key for row in complete[:33])
+
+    target = ("entry", "word:window:0")
+    selection.toggle(target)
+    calls.clear()
+    changed = session.changed_rows(selection.related_selection_keys(target, None))
+    assert {row.key for row in changed} == expanded | {target}
+    assert len(calls) == 4
+
+    expanded.add(("unit", "unit:45"))
+    assert session.rows(expanded, window=(limits, 30))[-1] == (stage, 46, 240, 1)
+
+
+def test_android_large_type_tree_keeps_roles_targets_and_failed_pause_state(fake_ui, monkeypatch):
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    monkeypatch.setattr(component_ui, "font_scale", lambda: 1.8)
+
+    def control(text, handler, **style):
+        widget = View(text=text, on_press=handler, style=style)
+        widget.refresh = Mock()
+        widget._impl = SimpleNamespace(native=Mock())
+        return widget
+
+    def checkbox(_ui, on_change, **style):
+        widget = control("", on_change, **style)
+        widget.on_change = on_change
+        return widget
+
+    monkeypatch.setattr(component_ui, "button", control)
+    monkeypatch.setattr(add_page, "tree_checkbox", checkbox)
+    leaf = {"id": "word:long", "content_id": "word:long", "kind": "learning", "family": "word",
+            "title": "一门需要完整朗读名称的课程", "state": "added"}
+    section = {"id": "section:long", "title": "完整的小节名称", "entries": [leaf]}
+    stage = {"id": "stage:long", "title": "完整的阶段名称", "units": [
+        {"id": "unit:long", "title": "完整的单元名称", "sections": [section]},
+    ]}
+    selection = StudyPathSelection({"stages": [stage]})
+    review = StudyPathReviewSelection(selection.overview)
+    session = AddSession(selection, review)
+    expanded = frozenset({("stage", stage["id"]), ("unit", "unit:long"), ("section", section["id"])})
+    first = session.rows(expanded)
+    plan = PlanModel(summary="", can_submit=False, can_save_route=False, feedback={})
+
+    def choose(key):
+        selection.toggle(key)
+        return AddDelta(session.changed_rows(selection.related_selection_keys(key, None)))
+
+    def pause(key):
+        members, paused = review.toggle_plan(key)
+        changed = review.set_paused(members if paused else ())
+        return AddDelta(session.changed_rows(selection.related_review_keys(changed)), notice=display.REVIEW_REFRESH_FAILED)
+
+    alerts = []
+    operations = SimpleNamespace(rows=session.rows, toggle=choose,
+                                 toggle_review=lambda _key: AddDelta(rejection="未能保存复习设置"),
+                                 selection_feedback=lambda: {})
+    page = add_page.AddPage(AddPageModel(first, expanded, plan, False), operations, live=lambda: True,
+                            on_submit=lambda _shown: None, on_save_route=lambda _title: None,
+                            on_detail=lambda _detail: None, on_switch_route=lambda _route: None, alert=alerts.append,
+                            on_node_detail=lambda _key: None)
+    target = ("entry", leaf["id"])
+    check, _, _, _ = page.node_controls[target]
+    review_check = page.review_controls[target]
+    assert (check.style["width"], check.style["height"]) == (48, 48)
+    assert (review_check.style["width"], review_check.style["height"]) == (48, 48)
+    assert check.style["margin_right"] == 4
+    assert page.action.style["height"] == 48 and page.action.style["multiline"]
+    check._impl.native.setTreeAccessibility.assert_called_with("选课，" + leaf["title"], "已加入")
+    review_check._impl.native.setTreeAccessibility.assert_called_with("复习，" + leaf["title"], "参与复习")
+
+    group = ("section", section["id"])
+    heading = page.node_controls[group][1]
+    assert heading.style["height"] == 48 and "\n共 1 项，已加入 1 项" in heading.text
+    heading._impl.native.setContentDescription.assert_called_with(
+        section["title"] + "，已展开，点按收起，共 1 项，已加入 1 项")
+
+    review_check.value = False  # a native tap already changed the displayed check before its callback
+    review_check.on_change(review_check)
+    assert alerts == ["未能保存复习设置"] and review_check.value is True
+    assert check.value is True and not selection.removed_entry_ids
+
+    operations.toggle_review = pause
+    review_check.value = False
+    review_check.on_change(review_check)
+    assert check.value is True and review_check.value is False
+    assert alerts[-1] == display.REVIEW_REFRESH_FAILED
+    review_check._impl.native.setTreeAccessibility.assert_called_with("复习，" + leaf["title"], "暂不复习")
+    assert "暂不复习 1 项" in heading.text
+    heading._impl.native.setText.assert_called_with(heading.text)
+    check.value = False
+    check.on_change(check)
+    assert selection.removed_entry_ids == [leaf["id"]] and review_check.value is False
+    check._impl.native.setTreeAccessibility.assert_called_with("选课，" + leaf["title"], "待移出")
+
+    heading.on_press(heading)
+    assert target not in page.node_controls
+    assert page.node_controls[group][1] is heading
+    assert "已收起，点按展开" in heading._impl.native.setContentDescription.call_args.args[0]
+    heading.on_press(heading)
+    assert target in page.node_controls
+    assert selection.removed_entry_ids == [leaf["id"]]
+
+    mixed = page.review_controls[group]
+    tree_checkbox.update_review_checkbox(mixed, component_ui, NodeReviewStatus(2, 2, 1), section["title"])
+    mixed._impl.native.setMixed.assert_called_with(True)
+    mixed._impl.native.setTreeAccessibility.assert_called_with("复习，" + section["title"], "部分暂不复习")
 
 
 def _plan(summary="尚未选择新内容"):
@@ -117,6 +255,7 @@ def test_android_tree_checkbox_reuses_single_cached_class_and_avoids_wrapper_mea
     assert type(first) is type(second)
     assert type(first._impl) is type(second._impl)
     assert first._impl.native_toplevel is first._impl.native  # no ContainedWidget RelativeLayout wrapper
+    assert first._impl.focusable is True
     first._impl.rehint()
     first._impl.native.measure.assert_not_called()
     assert first.intrinsic.height == 48

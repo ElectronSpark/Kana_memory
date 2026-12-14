@@ -86,6 +86,7 @@ class RouteEndView:
     route_id: str | None
     others: object
     keyed: bool
+    recommendation: object = None
 
 
 def continue_action(app, K, widget=None, *, checkpoint_saved=False, **kwargs):
@@ -97,6 +98,9 @@ def continue_action(app, K, widget=None, *, checkpoint_saved=False, **kwargs):
     and the pages shown from here read it (StoreArrangement.serving).
     """
     from .domain import _utc
+    if not checkpoint_saved:
+        from .practice_round import interrupt_operations
+        interrupt_operations(app.store, keep_pending=True)
     arrangement = StudyPathRuntimeMixin.study_arrangement(app)
     with arrangement.serving(arrangement.serve_filter(_utc(None))):
         return _continue_action_served(app, K, widget, checkpoint_saved=checkpoint_saved, **kwargs)
@@ -110,17 +114,19 @@ def _renew_round_after_break(app):
         _utc(None), leave_alone=lambda: manages_round(app))
 
 
-def rearrange_round(app, outcome):
+def rearrange_round(app, outcome, *, allow_intake=False):
     """Design 12 B5: re-arrange the frozen round once for new content it could not show, and continue."""
     if not isinstance(outcome, Rearrange):
         return
     StudyPathRuntimeMixin.study_arrangement(app).rearrange(outcome.identities)
-    app.continue_study_path(_checkpoint_saved=True, _rearranged=True)
+    override = {"_allow_intake": True} if allow_intake else {}
+    app.continue_study_path(_checkpoint_saved=True, _rearranged=True, **override)
 
 
 def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kwargs):
     """continue_action under the review filter it put in force."""
     from .domain import _utc
+    allow_intake = kwargs.get("_allow_intake") is True
     resume = kwargs.get("_course_resume")
     if resume is not None:
         resume_course(app, K, resume)
@@ -156,7 +162,7 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
             # WP5: assemble the kana queue on a worker connection when the app
             # enabled it; this action then ends on a short wait page and resumes
             # here with the plan (finish_kana_wait).
-            if plan is None and (step := kana_wait_request(app, service, kinds,
+            if not allow_intake and plan is None and (step := kana_wait_request(app, service, kinds,
                     audio_available=audio, handwriting_available=handwriting,
                     attempt=kwargs.get("_kana_attempt", 0))) is not None and perform(app, step):
                 return
@@ -189,7 +195,7 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
     # WP7a: in a sealed round, course candidate filtering/order runs on a
     # worker with the frozen round snapshot; this action ends on the short
     # wait page and resumes through resume_course.
-    if (not kwargs.get("_course_inline")
+    if (not allow_intake and not kwargs.get("_course_inline")
             and (step := course_wait_request(app, pending, now, prepared_kana)) is not None and perform(app, step)):
         return
     # One read context for the rest of this synchronous action: course
@@ -197,13 +203,14 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
     rearrange = not kwargs.get("_rearranged")
     was_sealed = sealed(app.store)
     with app.learning_store.read_operation(now=now) as read:
-        step = decide(app, K, pending, now, read, service, prepared_kana, scope=scope, rearrange=rearrange)
+        step = decide(app, K, pending, now, read, service, prepared_kana, scope=scope, rearrange=rearrange,
+                      **({"allow_intake": True} if allow_intake else {}))
         if not isinstance(step, Rearrange):
             step = _perform_or_fallback(app, K, step, pending=pending, now=now, read=read, service=service,
                                         prepared_kana=prepared_kana, scope=scope, rearrange=rearrange,
                                         sealed_before=was_sealed)
     if isinstance(step, Rearrange):
-        rearrange_round(app, step)
+        rearrange_round(app, step, **({"allow_intake": True} if allow_intake else {}))
 
 
 def _perform_or_fallback(app, K, step, *, pending, now, read, service, prepared_kana, scope, rearrange, sealed_before):
@@ -441,7 +448,7 @@ def _thorough_hold_notice(app, priority, now, read):
 
 
 def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_priority, now, read, skipped,
-                   kana_kinds, scope=None, rearrange=True):
+                   kana_kinds, scope=None, rearrange=True, *, intake=None):
     """Breadth-first dispatch (design 12 B2-B5, N4, LS5-LS7): (protected/Rearrange/Consolidate or None, lane or None)."""
     from .arrangement.model import Unit
     from .arrangement.rules.recent import REVIEW_TIER
@@ -472,7 +479,8 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
         course=LaneHead(current, course_priority) if course_priority is not None else None,
         enabled_kinds=enabled, kana_kinds=kana_kinds, now=now, projection=read, skipped=skipped,
         memo=arrangement.probe_memo, scope_contents=scope,
-        lines=arrangement.line_turn(now))
+        lines=arrangement.line_turn(now),
+        hold_course_new=None if intake is None else intake.hold_protected_word)
     if priority is None or priority[0] >= REVIEW_TIER:
         before = _before_share(app, source, now)
         if before is not None:
@@ -484,7 +492,7 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
                 return ("course", turned), None
         return None, None
     dispatcher = arrangement.dispatcher
-    decision = dispatcher.decide(source, now)
+    decision = dispatcher.decide(source.without_new() if learned_only else source, now)
     memo = arrangement.probe_memo
     if decision.unit is Unit.NEW:
         lane, head = decision.candidate.ref
@@ -497,7 +505,7 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
             return Rearrange(identity), None
         source.promotion_refused()
         decision = dispatcher.decide(source.without_new(), now)
-    elif rearrange and source.found_nothing_in_round() and was_sealed:
+    elif not learned_only and rearrange and source.found_nothing_in_round() and was_sealed:
         from .home_runtime import home_service
         outside = home_service(app).unqueued_teaching(projection=read)
         if outside and memo.may_rearrange(outside):
@@ -555,8 +563,10 @@ def _read_dispatch_heads(app, K, pending, now, read, *, scope):
                 from .kana_learning_intro import should_introduce
                 if should_introduce(app, q):
                     kana_priority = (5, 0)
+    # A retained question that cannot be answered is reached by the terminal recovery branch.
     course_priority = (current.get("dispatch_priority", (4 if current["type"] == "question" else 5, 0))
-                       if current and current["type"] in {"question", "instruction"} else None)
+                       if current and current["type"] in {"question", "instruction"}
+                       and not current.get("input_recovery") else None)
     if kana_priority is not None:
         kana_priority = frozen_priority(app.store, "cross-kana",
             (pending["session_id"], native_key(q)), kana_priority)
@@ -585,7 +595,8 @@ def _decide_after_nothing_else(app, pending, read, service, prepared_kana, *,
             return ExtraOr(_maybe_scope_done(serve, RoundEnd()))
     # Reference-only symbols have no made-up independent audio cards.
     path = _path.route_overview(service)
-    reference = service.next_reference_entry()
+    learned_only = getattr(serve, "learned_only", False)
+    reference = None if learned_only else service.next_reference_entry()
     if reference:
         return Reference(reference["id"])
     elif (availability.waiting_count and availability.next_due_utc
@@ -601,7 +612,7 @@ def _decide_after_nothing_else(app, pending, read, service, prepared_kana, *,
         return ExtraOr(_maybe_scope_done(serve, KanaItem(prepared=token), due=availability.next_due_utc))
     elif availability.blocked_count:
         return KanaItem(prepared=token)
-    elif not (isinstance(pending, dict) and pending.get("serve_held")) and any(
+    elif not learned_only and not (isinstance(pending, dict) and pending.get("serve_held")) and any(
             e["kind"] == "kana" and e["state"] in {"added", "started"}
             for stage in path["stages"] for unit in stage["units"] for section in unit["sections"]
             for e in section["entries"]):
@@ -623,9 +634,130 @@ def _next_day0_practice(app, now, *, scope, serve):
     return None
 
 
+def _grouped_course_head(app, current, now, read, *, scope, serve):
+    """Apply the native trial inside the normal course review already chosen."""
+    from .course_operation_group import device_inputs, enabled, review
+    from .practice_round import operation_group
+    if getattr(serve, "learned_only", False):
+        return None
+    trial = enabled(app.store)
+    group = operation_group(app.store, create=trial)
+    if group is None:
+        return None
+    scope = None if scope is None else frozenset(scope)
+    resume = group.pending if group.scope == scope else None
+    if not trial and resume is None:
+        return None
+    audio_ready, system_japanese = device_inputs(app)
+    anchor = review(current, resume=resume, audio_ready=audio_ready, system_japanese=system_japanese)
+    preference = group.prefer(anchor, scope, audio_ready=audio_ready, system_japanese=system_japanese)
+    if anchor is None:
+        return None
+    if preference is not None:
+        candidate = app.learning_store.current(
+            app.learning_preferences()["enabled"], now=now, fair_new=True,
+            scope_content_ids=scope, projection=read, course_operation=preference,
+            skip_teaching_ids=_path.skipped_teaching_ids(app),
+        )
+        descriptor = preference.eligible(candidate)
+        if (candidate is not None and preference.comparable(descriptor)
+                and preference.accepts(descriptor)):
+            current = candidate
+    returning = resume is not None and current["question"]["id"] == resume.question_id
+    if not trial and not returning:
+        return None
+    return {**current, "operation_group_anchor_id": anchor.question_id,
+            "operation_group_resume": returning,
+            "operation_group_scope": scope, "operation_group_token": group.preview_token(app.store)}
+
+
+def _intake_preference(app, now, read, *, serve, scope, skipped, current, normal_kana, availability):
+    """Set up the optional plan only for native main-lane automatic dispatch."""
+    from .adaptive_word_intake import ACTIVE_WINDOW, Intake, OFF, setting
+    from .practice_round import word_intake_history
+    if getattr(serve, "learned_only", False) or (mode := setting(app.store)) == OFF:
+        return None
+    history = word_intake_history(app.store, create=True)
+    if history is None:
+        return None
+
+    def enabled_abilities():
+        from .learning_questions import KIND_ABILITIES
+        enabled = app.learning_preferences()["enabled"]
+        abilities = sorted({KIND_ABILITIES[kind] for kind in enabled if kind in KIND_ABILITIES})
+        return enabled, abilities
+
+    def active_words():
+        enabled, abilities = enabled_abilities()
+        unavailable = app.learning_store.availability(projection=read).unavailable_ids
+        for cid in app.store.teaching_queries.active_intake_words(
+                now - ACTIVE_WINDOW, now, enabled, enabled_abilities=abilities):
+            if cid not in skipped and cid not in unavailable and (serve is None or serve.allows(cid)):
+                yield cid
+
+    def difficult_words(members):
+        enabled, abilities = enabled_abilities()
+        return app.store.teaching_queries.difficult_intake_words(
+            members, now - ACTIVE_WINDOW, now, enabled_abilities=abilities, enabled_kinds=enabled)
+
+    def manual_words():
+        from .explicit_learning_start import active
+        intent = active(app.store)
+        if intent:
+            for request in (intent, intent.get("pending_start")):
+                if request:
+                    selected = request.get("selected_entry_id")
+                    for entry in request["entries"]:
+                        if selected is None or selected == entry["entry_id"]:
+                            yield entry["content_id"]
+
+    from .arrangement.sources.candidates import head_member
+    reviews = []
+    for lane, head in (("course", current), ("kana", normal_kana)):
+        if not head or not (priority := head.get("dispatch_priority")) or priority[0] != 3:
+            continue
+        member = head_member(lane, head)
+        if member is not None:
+            reviews.append((member, priority))
+    kana_due = normal_kana and normal_kana["dispatch_priority"][0] == 3
+    return Intake(mode, now, scope, active_words, manual_words, history, tuple(reviews),
+                  availability.ready_count if kana_due else 0, difficult_words=difficult_words)
+
+
+def _intake_alternative(app, intake, current, now, read, *, scope, allow_wait_override=False):
+    """Look for servable work before falling back to the unopened word."""
+    from .adaptive_word_intake import SHORT_WAIT
+    if intake is None or not intake.prefers_existing(current):
+        return None
+    member = current["content"]["id"]
+    alternative = app.learning_store.current(
+        app.learning_preferences()["enabled"], now=now, fair_new=True,
+        scope_content_ids=scope,
+        projection=read, avoid_opening_words=True, skip_teaching_ids=_path.skipped_teaching_ids(app),
+    )
+    if not alternative:
+        return None
+    if alternative["type"] == "waiting":
+        due = alternative.get("due_at_utc")
+        if (not allow_wait_override and scope is None and due
+                and now < datetime.fromisoformat(due) <= now + SHORT_WAIT):
+            return {**alternative, "adaptive_intake_wait": True, "intake_difficult_count": intake.difficult_count}
+        return None
+    if alternative["type"] in {"instruction", "question"}:
+        content = alternative["content"]
+        priority = alternative["dispatch_priority"][0]
+        if priority >= 3 and not intake.same_scope(member, content["id"]):
+            return None
+        if (alternative.get("new_dispatch_continue") or alternative["type"] == "question"
+                and (priority <= 3 or content["stage"] in {"bridge", "check"})):
+            return alternative
+    return None
+
+
 def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
                        scope, rearrange, sealed_before, availability, serve, current,
-                       kana_priority, course_priority, normal_kana, protected, share_lane):
+                       kana_priority, course_priority, normal_kana, protected, share_lane, intake=None,
+                       allow_intake=False):
     """Decide from seal onward once pre-lane consolidation (if any) did not take over."""
     from .practice_round import mark_finished, seal
     seal(app.store)
@@ -662,7 +794,20 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
     if lane == "kana":
         return KanaItem(preserve_audio=True, prepared=token, hold_notice=hold)
     if lane == "course":
-        return CourseItem(hold_notice=hold)
+        alternative = _intake_alternative(app, intake, current, now, read, scope=scope,
+                                          allow_wait_override=allow_intake)
+        if alternative is not None:
+            if alternative.get("adaptive_intake_wait"):
+                # The optional pause applies to fresh words. Keep the real kana queue's
+                # service opportunity, including an earlier deadline during the pause.
+                if normal_kana is not None and share_lane is None:
+                    return KanaItem(preserve_audio=True, prepared=token, hold_notice=hold)
+                due = availability.next_due_utc if availability.waiting_count else None
+                if due and now < datetime.fromisoformat(due) < datetime.fromisoformat(alternative["due_at_utc"]):
+                    alternative = {**alternative, "due_at_utc": due}
+            return CourseItem(selected_current=alternative)
+        grouped = _grouped_course_head(app, current, now, read, scope=scope, serve=serve)
+        return CourseItem(selected_current=grouped, hold_notice=hold)
     # Newly due formal course work outside this frozen round (10-min learning steps, bridge checks,
     # newly opened abilities): re-arrange once and serve it instead of ending the round early.
     due_outside = _ready_due_outside(app, read, now) if rearrange and sealed_before else None
@@ -705,7 +850,8 @@ def _fallback_after_empty_consolidation(app, K, pending, now, read, service, pre
                               normal_kana=normal_kana, protected=None, share_lane=None)
 
 
-def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD, rearrange=True):
+def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD, rearrange=True,
+           allow_intake=False):
     """The next step of this continue action, with the round's writes made in order; nothing is drawn.
 
     ``scope``: the focus scope's content the caller read for this action (None: no scope); read here when not given.
@@ -718,12 +864,16 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
     sealed_before = sealed(app.store)
     availability, serve, skipped, current, kana_priority, course_priority, normal_kana = _read_dispatch_heads(
         app, K, pending, now, read, scope=scope)
+    normal_course = None if current and current.get("input_recovery") else current
     share_lane = None
+    intake = _intake_preference(app, now, read, serve=serve, scope=scope, skipped=skipped,
+                                current=current, normal_kana=normal_kana, availability=availability)
     if StudyPathRuntimeMixin.study_arrangement(app).dispatcher.active():
         # Breadth first (design 12 B2-B5): new content and review share time.
         protected, share_lane = share_dispatch(
-            app, K, pending, current, normal_kana, kana_priority, course_priority, now, read, skipped,
-            K._queue_kinds(app, pending) if pending else (), scope, rearrange)
+            app, K, pending, normal_course, normal_kana, kana_priority, course_priority, now, read, skipped,
+            K._queue_kinds(app, pending) if pending else (), scope, rearrange,
+            **({"intake": intake} if intake is not None else {}))
         if isinstance(protected, Rearrange):
             return protected
     else:
@@ -734,12 +884,15 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
     if not StudyPathRuntimeMixin.study_arrangement(app).dispatcher.active():
         # Design 12 E11: inside 加练 no protected first teaching (new content) is chosen.
         protected = (None if sealed(app.store) or getattr(serve, "learned_only", False)
-                     else choose_protected(app.store, app.learning_store, normal_kana, current,
+                     else choose_protected(app.store, app.learning_store, normal_kana, normal_course,
             enabled_kinds=app.learning_preferences()["enabled"],
             kana_kinds=K._queue_kinds(app, pending) if pending else (), now=now, projection=read,
             **({} if scope is None else {"scope": scope})))
         if (protected and protected[0] == "course" and protected[1].get("type") == "instruction"
                 and protected[1].get("content", {}).get("id") in skipped):
+            protected = None
+        if (protected and protected[0] == "course" and intake is not None
+                and intake.hold_protected_word(protected[1])):
             protected = None
         if protected:
             protected_lane, protected_head = protected
@@ -751,7 +904,8 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
                               scope=scope, rearrange=rearrange, sealed_before=sealed_before,
                               availability=availability, serve=serve, current=current,
                               kana_priority=kana_priority, course_priority=course_priority,
-                              normal_kana=normal_kana, protected=protected, share_lane=share_lane)
+                              normal_kana=normal_kana, protected=protected, share_lane=share_lane,
+                              intake=intake, allow_intake=allow_intake)
 
 
 def route_end_view(app, service, path) -> RouteEndView:
@@ -764,14 +918,18 @@ def route_end_view(app, service, path) -> RouteEndView:
     others = other_route_rows(service, current) if not shown.get("next_section") else ()
     # B10 under breadth: the next section first (presenter.end_note is None otherwise), named apart
     # from sections of the same title (study_lines.section_name).
-    note = StudyPathRuntimeMixin.study_arrangement(app).presenter.end_note(
-        RouteFacts.from_overview(shown, name=SectionNames(shown)))
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    recommend = getattr(service, "recommend_new", None)
+    suggestion = (recommend(shown, route_id=current, kinds=lambda: app.learning_preferences()["enabled"],
+                             paused_members=arrangement.review_filter.paused_members) if callable(recommend) else None)
+    note = (arrangement.presenter.end_note(RouteFacts.from_overview(shown, name=SectionNames(shown)))
+            if suggestion is None else None)
     if note is not None and not StudyPathRuntimeMixin.offered_section(
             app, note.route_id or current, {"id": note.section_id}):
         note = None   # design 12 H12: not a section the learner's filter leaves out
     keyed = bool(route_key(current) or others)
     return RouteEndView(note, (note.route_id or current) if note is not None else None,
-                        shown if keyed else path, current, others, keyed)
+                        shown if keyed else path, current, others, keyed, suggestion)
 
 
 def run_end_action(app, action, widget=None):
@@ -800,6 +958,9 @@ def perform(app, step, *, K=None, read=None) -> bool:
     while it was drawn (the action goes on inline), or a consolidation deck
     that could serve nothing (the caller falls through).
     """
+    if isinstance(step, (ExtraOr, ScopeDoneOr, KanaItem, Reference, RoundEnd, RouteEnd)):
+        from .practice_round import interrupt_operations
+        interrupt_operations(app.store)
     if isinstance(step, ExtraOr):
         from .extra_practice_runtime import take_over
         if take_over(app):
@@ -875,8 +1036,9 @@ def perform(app, step, *, K=None, read=None) -> bool:
         from .next_step.display import study_end_model
         from .next_step.ui.end_pages import study_end_page
         view = route_end_view(app, step.service, step.path)
-        next_rows = (app._path_next_controls(view.overview, route_id=view.route_id, others=view.others)
-                     if view.keyed else app._path_next_controls(step.path))
+        options = {"recommendation": view.recommendation} if view.recommendation is not None else {}
+        next_rows = (app._path_next_controls(view.overview, route_id=view.route_id, others=view.others, **options)
+                     if view.keyed else app._path_next_controls(step.path, **options))
         extra = extra_button_rows(app)
         model = study_end_model(view.note, view.note_route_id)
         app.screen(model.page, model.title,

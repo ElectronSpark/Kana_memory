@@ -85,6 +85,7 @@ class TutorReorderModel:
     has_used: bool
     options: tuple[TutorReorderOption, ...]
     submit_text: str
+    remaining: int | None = None
 
 
 @dataclass(frozen=True)

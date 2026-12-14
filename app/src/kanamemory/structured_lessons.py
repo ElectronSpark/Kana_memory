@@ -129,3 +129,92 @@ def lesson_view(item):
             "focus": str(instruction.get("summary") or item.get("meaning") or item.get("title") or ""),
             "blocks": [{"kind": "points", "label": label, "items": values}
                        for label, values in original_sections(item)]}
+
+
+def grammar_intro_examples(item):
+    """The author's primary sentence followed by the other authored examples in their order."""
+    instruction = item.get("instruction") or {}
+    primary = {"example": instruction.get("example"), "translation": instruction.get("translation"),
+               "example_text_role": instruction.get("example_text_role", "study"),
+               "order_translation": instruction.get("order_translation")}
+    examples = [primary]
+    for source in (item.get("examples"), instruction.get("examples")):
+        if isinstance(source, (list, tuple)):
+            for example in source:
+                if isinstance(example, dict):
+                    examples.append({"example": example.get("text"), "translation": example.get("translation"),
+                                     "example_text_role": example.get("text_role", "study"),
+                                     "order_translation": example.get("order_translation")})
+    unique = {}
+    for example in examples:
+        text = example["example"]
+        if isinstance(text, str) and text.strip():
+            unique.setdefault(text.strip(), example)
+    return tuple(unique.values())
+
+
+def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None, reviewed_identity=None):
+    """Choose from this lesson's own examples. Return visible, folded and an optional support note.
+
+    Only compare examples with explicit dependency entries, by exact Japanese text.
+    Keep the primary when its background is unknown. Never substitute catalogue
+    text, infer familiarity from missing metadata or alter the stored lesson.
+    """
+    examples = grammar_intro_examples(item)
+    original = examples[:1], examples[1:], ""
+    if not examples or not authored or known_ids is None or item.get("personal_revision"):
+        return original
+    from .example_dependencies import teaching_requirements, unlearned_dependencies
+    ranked = []
+    for index, example in enumerate(examples):
+        if example.get("example_text_role") != "study":
+            continue
+        text = example["example"]
+        identity, requirements = teaching_requirements(text, reviewed_identity)
+        if requirements is None:
+            continue
+        missing, outside = unlearned_dependencies(identity, item["id"], known_ids, requirements=requirements)
+        # An explicit link may add a construction the derived dependencies missed.
+        # Only a ready candidate can change status, so skip other store lookups.
+        if not missing and not outside and reference_targets is not None:
+            missing, outside = unlearned_dependencies(identity, item["id"], known_ids,
+                requirements=requirements, reference_targets=reference_targets(identity, text))
+        ranked.append((len(missing) + len(outside), index))
+    if not ranked or ranked[0][1] != 0:
+        return original
+    # A lesson may contrast two senses or forms. Do not silently replace
+    # its main example with a different branch to reduce vocabulary.
+    need = ranked[0][0]
+    visible = [0]
+    if len(examples[0]["example"]) <= 24:
+        for count, index in ranked[1:]:
+            if count == 0 and len(examples[index]["example"]) <= 24:
+                visible = [index, 0] if need else [0, index]
+                break
+    note = ""
+    if need:
+        note = ("这句含未学内容，可以对照译文读。" if examples[0].get("translation")
+                else "这句含未学内容，先看本课用法即可。")
+    return (tuple(examples[i] for i in visible),
+            tuple(example for i, example in enumerate(examples) if i not in visible), note)
+
+
+def grammar_intro_details(item, view, core_rule):
+    """Unabridged authored blocks and remaining instruction, keeping their reading paths."""
+    notes = []
+    instruction = item.get("instruction") or {}
+    prerequisites = instruction.get("prerequisite")
+    if isinstance(prerequisites, dict):
+        prerequisites = tuple(prerequisites.values())
+    elif isinstance(prerequisites, str):
+        prerequisites = (prerequisites,)
+    prerequisite_lines = ([value for value in prerequisites if isinstance(value, str) and value.strip()]
+                          if isinstance(prerequisites, (tuple, list)) else [])
+    if view["authored"]:
+        for index, (label, values) in enumerate(original_sections(item)):
+            extra = [(position, value) for position, value in enumerate(values) if value != core_rule]
+            if extra:
+                notes.append((label, index, extra))
+    blocks = [(index, block) for index, block in enumerate(view["blocks"])
+              if view["authored"] or block.get("items") != [core_rule]]
+    return blocks, prerequisite_lines, notes

@@ -503,6 +503,50 @@ def _find_word_in_prompt(prompt, title):
         pos = start + 1
 
 
+def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None):
+    """Optional glossary for a teaching example only. Never use it to annotate a question."""
+    if not isinstance(text, str) or not text or known_ids is None or limit < 1:
+        return ()
+    from .example_dependencies import teaching_requirements
+    from .learning_content import get_learning_item
+    _, requires = teaching_requirements(text, reviewed_identity)
+    if not requires:
+        return ()
+    # Resolve only the exact lesson senses the author attached to this
+    # sentence. Skip homographs, fragments of compounds and uncertain readings.
+    by_title = {}
+    for cid in requires.get("words", ()):
+        item = get_learning_item(cid)
+        if (not item or item.get("family") != "word" or item.get("ai_generated")
+                or item.get("personal_revision") or item.get("dictionary_only")):
+            continue
+        title = item.get("title")
+        if not isinstance(title, str) or not title or len(title) > 32 or title.strip() != title:
+            continue
+        if title in by_title or cid in known_ids or item.get("id") in known_ids:
+            by_title[title] = None
+            continue
+        reading, meaning = item.get("reading"), item.get("meaning")
+        by_title[title] = None
+        if (not isinstance(reading, str) or not re.fullmatch(r"[ぁ-ゖァ-ヺー]{1,40}", reading)
+                or not isinstance(meaning, str) or not meaning.strip() or len(meaning) > 80):
+            continue
+        if not _KANJI.search(title) and len(title) < 2:
+            continue
+        index = _find_word_in_prompt(text, title)
+        if index >= 0:
+            by_title[title] = (index, title, reading, meaning.strip())
+    chosen = []
+    spans = set()
+    for index, title, reading, meaning in sorted(
+            (value for value in by_title.values() if value), key=lambda v: (-len(v[1]), v[0])):
+        span = range(index, index + len(title))
+        if spans.isdisjoint(span):
+            chosen.append((index, title, reading, meaning))
+            spans.update(span)
+    return tuple((title, reading, meaning) for _, title, reading, meaning in sorted(chosen)[:limit])
+
+
 def unmet_requirement_glosses(question, known_ids, *, requires=None):
     """Lesson glosses for the unmet declared words of a scheduled question.
 
@@ -688,7 +732,8 @@ def _reviewed(question):
             or any(unicodedata.category(c) in {"Cc", "Cf"} and c not in "\n\t" for c in text)):
         return None
     # Reading rules never gain answer-bearing support from forged safe flags.
-    if question.get("domain") == "pronunciation" or question.get("kind") in {
+    from .question_kinds.grammar_audio_meaning import tests_expression_reading
+    if tests_expression_reading(question) or question.get("domain") == "pronunciation" or question.get("kind") in {
             "pronunciation_rule", "pronunciation_application"}:
         return None
     # Use kind as a hard upper bound, even if imported metadata claims safety.
@@ -1143,6 +1188,187 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
     return result
 
 
+def is_single_reading_recall(question):
+    """Identify a reviewed kana retrieval in a saved use task, without consulting the current lesson."""
+    from .kana_orthography import kana_sound_key
+    from .learning_practice_policy import practice_metadata_view
+    answer = question.get("answer")
+    if (question.get("kind") != "vocab_recall" or question.get("guided")
+            or question.get("family") != "word" or question.get("ability") != "use"
+            or question.get("input_mode") != "text" or question.get("strict") is not True
+            or not isinstance(answer, str) or not kana_sound_key(answer) or question.get("accepted_answers") != [answer]
+            or any(question.get(field) for field in (
+                "choices", "alternative_answers", "audio_only", "requires_audio", "audio_text", "optional_audio_text"))):
+        return False
+    meta = practice_metadata_view(question)
+    return bool(meta and meta["task_family"] == "kana_reading_recall" and meta["scaffold"] == "retrieval")
+
+
+def entered_reading_utterance(question: dict, result: dict, *, standard: str = "") -> str:
+    """Speak only a different, graded kana reading from the saved response."""
+    presentation = result.get("presentation")
+    if (result.get("outcome") != "incorrect" or result.get("correct") is True
+            or (isinstance(presentation, dict) and presentation.get("translation_opened") is True)
+            or result.get("assisted") or result.get("revealed") or result.get("error_category") == "spelling"
+            or question.get("guided") or result.get("initial_diagnostic") or result.get("diagnostic_needs_teaching")):
+        return ""
+    actual = result.get("answered_text")
+    expected = question.get("answer")
+    if question.get("kind") == "vocab_reading_choice":
+        choices = question.get("choices")
+        if (question.get("family") != "word" or question.get("ability") != "reading"
+                or question.get("input_mode") != "choice" or result.get("correct") is not False
+                or result.get("reading_correct") is True or not isinstance(choices, (list, tuple))
+                or actual not in choices or expected not in choices):
+            return ""
+    elif question.get("kind") == "vocab_recall":
+        if (result.get("correct") is not False or result.get("reading_correct") is True
+                or expected != standard or not is_single_reading_recall(question)):
+            return ""
+    elif (question.get("kind") != "vocab_reading" or question.get("input_mode") != "text"
+          or result.get("reading_correct") is not False):
+        return ""
+    return _different_reading(actual, expected)
+
+
+def selected_spelling_utterance(question, result, standard):
+    other = _selected_spelling_reading(question, result, standard)
+    return _different_reading(other, standard) if other else ""
+
+
+def spelling_contrast_note(question, result, marked):
+    """Compare the actual inflected forms, and distinguish missing data from identical kana."""
+    other = _selected_spelling_reading(question, result, marked)
+    if not other:
+        return ""
+    if other == marked:
+        return f"两项都读「{marked}」，要看句意来选。"
+    if _different_reading(other, marked):
+        if other == result["answered_text"]:
+            return f"标记处读「{marked}」。再和「{other}」对照一下。"
+        return f"「{result['answered_text']}」读作「{other}」。"
+    return ""
+
+
+def _selected_spelling_reading(question, result, standard):
+    """After a spelling miss, use only the exact template's reviewed option readings."""
+    from .question_readings import question_entry
+
+    presentation = result.get("presentation")
+    if (question.get("kind") != "vocab_orthography" or question.get("ability") != "use"
+            or result.get("correct") is not False or result.get("outcome") != "incorrect"
+            or (isinstance(presentation, dict) and presentation.get("translation_opened") is True)
+            or result.get("revealed") or result.get("assisted") or question.get("guided")
+            or not marked_recall_audio(question, standard)):
+        return ""
+    selected, expected = result.get("answered_text"), question.get("answer")
+    choices = question.get("choices")
+    if (not isinstance(choices, (tuple, list)) or not isinstance(selected, str) or not isinstance(expected, str)
+            or selected == expected or selected not in choices or expected not in choices):
+        return ""
+    entry = question_entry(question)
+    if entry is None:
+        return ""
+
+    if _option_reading(entry, expected) != standard:
+        return ""
+    # Kana-only loanwords have no kanji spans. Use their literal spelling only
+    # for a reviewed, explicitly named choice, never to fill a missing kanji reading.
+    if selected not in entry["options"] and re.fullmatch(r"[ァ-ヴー]{2,32}", selected):
+        from .learning_questions import reviewed_option_notes
+        if selected in reviewed_option_notes(question).get(selected, "") and _different_reading(selected, standard):
+            return selected
+    return _option_reading(entry, selected)
+
+
+def _option_reading(entry, text):
+    # Spans cover kanji. Keep the surrounding kana, including inflected endings.
+    spans = entry["options"].get(text)
+    if not spans:
+        return ""
+    for start, end, kana, _ in reversed(spans):
+        text = text[:start] + kana + text[end:]
+    return text
+
+
+def _marked_spelling_voice(question, answer):
+    """Prefer the exact inflected form when the prompt and the answer agree independently."""
+    from .question_presentation import reviewed_kana_span
+    from .question_readings import question_entry
+
+    span = reviewed_kana_span(question, "contextual_orthography")
+    if (not span or question.get("task") != "选出标记词的写法。"
+            or not isinstance(question.get("choices"), (tuple, list)) or answer not in question["choices"]):
+        return ""
+    entry = question_entry(question)
+    if not entry:
+        return ""
+    return _exact_recall_audio(span["quote"], _option_reading(entry, answer))
+
+
+def _different_reading(actual, expected):
+    from .answer_speech import clean_utterance
+    from .kana_orthography import kana_sound_key
+    from .pitch_accent import morae
+
+    actual_key, expected_key = kana_sound_key(actual), kana_sound_key(expected)
+    if not actual_key or not expected_key or actual_key == expected_key:
+        return ""
+    for key in (actual_key, expected_key):
+        if (len(key) > 32 or key[0] in "ぁぃぅぇぉっゃゅょゎゕゖー" or not morae(key)
+                or key.endswith("っ") or "っっ" in key or "ーー" in key):
+            return ""
+    return clean_utterance(actual)
+
+
+def meaning_recall_audio(question: dict, standard: str) -> str:
+    """A listening cue may only replay the exact public kana, never a gloss or earlier recording."""
+    from .question_presentation import kana_meaning_cue
+
+    if question.get("family") != "word" or not standard or not kana_meaning_cue(question):
+        return ""
+    return _exact_recall_audio(question["practice"]["target_spans"][0]["quote"], standard)
+
+
+def marked_recall_audio(question: dict, standard: str) -> str:
+    """For an eligible local recheck, match the entire marked reading to the word voice."""
+    from .question_presentation import reviewed_kana_span
+
+    if question.get("kind") == "vocab_meaning":
+        return meaning_recall_audio(question, standard)
+    if (question.get("kind") != "vocab_orthography" or question.get("family") != "word"
+            or question.get("task") != "选出标记词的写法。" or not standard):
+        return ""
+    span = reviewed_kana_span(question, "contextual_orthography")
+    return _exact_recall_audio(span["quote"], standard) if span else ""
+
+
+def _exact_recall_audio(word, standard):
+    if word != standard or len(word) > 32 or word[0] in "ぁぃぅぇぉっゃゅょァィゥェォッャュョー":
+        return ""
+    return word
+
+
+def course_replay_segments(question: dict, standard: str) -> tuple[str, ...]:
+    """Optional post-answer replay. Keep the primary word speaker and autoplay unchanged."""
+    from .answer_speech import answer_replay_segments, word_dialogue_segments
+    from .learning_practice_policy import practice_metadata_view
+    from .question_presentation import has_public_prompt
+
+    segments = answer_replay_segments(standard)
+    if (segments or not standard or question.get("family") != "word"
+            or question.get("kind") != "vocab_meaning" or question.get("input_mode") != "choice"
+            or question.get("guided") or question.get("requires_audio") or not has_public_prompt(question)):
+        return segments
+    prompt = question.get("prompt")
+    if not isinstance(prompt, str) or "\n" not in prompt or learning_text_role(question) != "study":
+        return ()
+    practice = practice_metadata_view(question)
+    if not practice or practice["task_family"] != "word_in_context":
+        return ()
+    return word_dialogue_segments(prompt)
+
+
 def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
     """Speak the Japanese content of a course question on its result page, never a Chinese meaning or pitch chart.
 
@@ -1170,6 +1396,10 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
         if item.get("personal_reading", {}).get("pending"):
             return ""
         if item.get("reading"):
+            if kind == "vocab_orthography" and not item.get("personal_reading"):
+                voice = _marked_spelling_voice(question, answer)
+                if voice:
+                    return clean_utterance(voice)
             return clean_utterance(item["reading"])
     prompt = str(question.get("prompt") or "").strip()
     parts = _plain_prompt_parts(question, prompt)
@@ -1190,6 +1420,14 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
             completed = clean_utterance(_ANSWER_GAP.sub(lambda match: spoken_answer, public_text))
             if completed:
                 return completed
+            if kind == "grammar_cloze" and "\n" in public_text:
+                from .answer_speech import completed_dialogue_utterance
+                from .learning_practice_policy import practice_metadata_view
+                practice = practice_metadata_view(question)
+                if practice and practice["task_family"] == "dialogue_response":
+                    dialogue = completed_dialogue_utterance(public_text, spoken_answer)
+                    if dialogue:
+                        return dialogue
         spoken = clean_utterance(spoken_answer)
         if spoken:
             return spoken

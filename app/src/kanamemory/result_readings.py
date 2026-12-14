@@ -212,6 +212,111 @@ def _contextual_stem_reading(text, first, last, kana):
     return kana
 
 
+def _display_stem(text, first, last, kana, *, chinese_prefix=False):
+    """Disambiguate a recycled stem on a result page, never in the judge.
+
+    A prompt may teach 出る while another example uses 出す. Only switch
+    between known readings of the same stem, outside compounds. In particular
+    行った can be 行く or 行う and 入れる can be the potential form of 入る.
+    """
+    if (last - first != 1 or (first and _KANJI.match(text[first - 1]) and not chinese_prefix)
+            or _KANJI.match(text[last:last + 1])):
+        return kana
+    stem = text[first]
+    norm = _hiragana(kana)
+    after = _hiragana(text[last:last + 5])
+    before = text[first - 1:first]
+    if stem == "出" and norm in {"だ", "で"}:
+        if after.startswith(("す", "さ", "し", "せ")):
+            return "だ"
+        if after.startswith(("る", "ま", "て", "た", "な", "よ", "れ", "ら")):
+            return "で"
+    elif stem == "入" and norm in {"い", "はい"}:
+        if after.startswith(("り口", "り＋口", "り+口", "り（いり")):
+            return "い"
+        if text[:first].endswith(("気に", "立ち", "恐れ")) and after.startswith(("る", "ら", "り", "った", "って")):
+            return "い"
+        if after.startswith(("る", "ら", "り", "ろ", "った", "って", "っちゃ")):
+            return "はい"
+        if after.startswith("れ"):
+            # Contrastive explanations name the transitive verb explicitly.
+            # Do not generalize to potential negatives such as 家に入れない.
+            context = text[max(0, first - 36):first].rstrip("「『")
+            if (before == "を" or after.startswith(("れてくだ", "れないでく", "れられ"))
+                    or context.endswith(("他动词", "一段动词"))
+                    or re.search(r"一段动词[^。；\n]{0,24}礼貌形是$", context)):
+                return "い"
+    elif stem == "行" and norm in {"い", "ゆ", "おこな"}:
+        if after.startswith(("う", "わ", "いま", "い、", "え", "おう")):
+            return "おこな"
+        if after.startswith(("った", "って", "っちゃ")):
+            if text[:first].endswith(("会議を", "練習を", "試験を", "調査を", "式を", "授業を", "手続きを")):
+                return "おこな"
+            if before in {"に", "へ"} and norm == "おこな":
+                return "い"
+        if norm == "おこな" and after.startswith(("か", "き", "く", "け", "こう")):
+            return "い"
+    elif stem in {"父", "母"}:
+        plain, familiar = ("ちち", "とう") if stem == "父" else ("はは", "かあ")
+        if norm in {plain, familiar}:
+            if after.startswith(("さん", "さま", "ちゃん")):
+                return familiar
+            if before != "お" and (not after or after.startswith(("は", "が", "を", "の", "に", "も", "と", "で"))
+                                  or not _KANA.match(after)):
+                return plain
+    return kana
+
+
+def _located_result_spans(question, entry, text):
+    """Keep positional readings when a single gap was filled in the original sentence."""
+    prompt = entry["fields"].get("prompt") if entry else None
+    answer = question.get("answer") if prompt else None
+    if not prompt or not isinstance(answer, str) or not answer or prompt[0] != question.get("prompt"):
+        return []
+    raw, located = prompt
+    gaps = list(_GAP.finditer(raw))
+    if len(gaps) != 1:
+        return []
+    gap = gaps[0]
+    if text != raw[:gap.start()] + answer + raw[gap.end():]:
+        return []
+    shift = len(text) - len(raw)
+    result = []
+    for start, end, reading, _ in located:
+        if end <= gap.start():
+            result.append((start, end, reading))
+        elif start >= gap.end():
+            result.append((start + shift, end + shift, reading))
+    if answers_in_japanese(question):
+        result.extend((gap.start() + start, gap.start() + end, reading)
+                      for start, end, reading, _ in entry["options"].get(answer, ()))
+    return result
+
+
+def _prefer_located(text, fallback, located):
+    """Keep an exact span at its own location instead of a reading borrowed from another occurrence."""
+    if not located:
+        return fallback
+    kept = [span for span in fallback if not any(a < span[1] and span[0] < b for a, b, _ in located)]
+    for a, b, kana in located:
+        word = text[a:b]
+        if _KANA.search(word) and _KANJI.search(word):
+            kept.extend((a + start, a + end, part) for start, end, part in word_spans(word, kana)
+                        if not _already_noted(text, a + end, part))
+        elif not _already_noted(text, b, kana):
+            kept.append((a, b, kana))
+    return sorted(kept)
+
+
+def _sentence_readings(question, entry, sentence):
+    """A verb repeated in a result sentence need not have the same reading at every position."""
+    if entry:
+        for raw, spans in entry["fields"].values():
+            if raw == sentence:
+                return [(a, b, kana) for a, b, kana, _ in spans]
+    return _located_result_spans(question, entry, sentence)
+
+
 def _already_noted(text, last, kana=""):
     """True when the kanji span ending at ``last`` already has an inline reading after it
     (directly ``漢字（かな）``, after its okurigana ``待つ（まつ）`` / ``取り消す（とりけす）``,
@@ -278,7 +383,7 @@ def _tail(text, run, surfaces):
     return None
 
 
-def _spans(text, pairs, allowed=None, *, course=True, tails=False):
+def _spans(text, pairs, allowed=None, *, course=True, tails=False, after_answer=False):
     """Readings for the kanji words of text, left to right; never for one already followed by （かな）.
 
     A word is taken only as a whole run of kanji: first the question's own words (pairs), tiled over the
@@ -291,7 +396,9 @@ def _spans(text, pairs, allowed=None, *, course=True, tails=False):
         if run is None:
             return spans
         start = run.start()
-        tiles = _tile(text, start, surfaces) or (_tail(text, run, surfaces) if tails else None)
+        tiles = _tile(text, start, surfaces)
+        if not tiles and tails:
+            tiles = _tail(text, run, surfaces)
         located = None
         if course:
             candidate = _course_word(text, start)
@@ -310,6 +417,10 @@ def _spans(text, pairs, allowed=None, *, course=True, tails=False):
             continue
         found = [(first, last, _contextual_stem_reading(text, first, last, kana))
                  for first, last, kana in found]
+        if after_answer:
+            tail = tiles[0][0] if tiles and located is None and tiles[0][0] > start else None
+            found = [(first, last, _display_stem(text, first, last, kana, chinese_prefix=first == tail))
+                     for first, last, kana in found]
         spans.extend((first, last, kana) for first, last, kana in found
                      if not _already_noted(text, last, kana) and (allowed is None or allowed(first, last)))
         cursor = max(end, run.end())
@@ -360,13 +471,13 @@ def annotate(question, text):
 
 def annotation_spans(question, text):
     """[(start, end, kana)] that annotate writes inline: the same readings, for a page that sets them above."""
-    return annotation_reader(question)(text)
+    return annotation_reader(question, after_answer=True)(text)
 
 
-def annotation_reader(question):
+def annotation_reader(question, *, after_answer=False):
     """annotation_spans of one question as a function of the text. Its entry and known words are looked up
     once, at the first text that needs them, for a caller that reads many texts of the same question (the
-    judge's accepted answers)."""
+    judge's accepted answers). Contextual display corrections are never grading evidence."""
     looked_up = {}
 
     def spans(text):
@@ -389,7 +500,10 @@ def annotation_reader(question):
             looked_up["pairs"] = known_pairs(question)
         pairs = looked_up["pairs"]
         # A text that is one course word (an option of a generated kind) before any word-by-word reading.
-        raw_spans = ([] if any(surface in text for surface in pairs) else _whole(text, pairs)) or _spans(text, pairs)
+        raw_spans = ([] if any(surface in text for surface in pairs) else _whole(text, pairs)) or _spans(
+            text, pairs, after_answer=after_answer)
+        if after_answer:
+            raw_spans = _prefer_located(text, raw_spans, _located_result_spans(question, entry, text))
         return _merge_affix_spans(text, raw_spans)
     return spans
 
@@ -418,9 +532,8 @@ def annotate_explanation(question, text, line_record=None):
     over single-kanji fallback entries in ``known_pairs``, so wrong-option quotes (e.g. 「母」/「一つ」/「行く」)
     keep their own contextual readings instead of the prompt/answer's reading.
     line_record: the caller's lookup of a whole line (line -> reading segments with offsets in that line, or
-    None). On a line it answers the record's readings (sentence_line_spans) are added where the rules here
-    give none: every reading the line shows without the record stays. The lookup stays with the caller:
-    this module reads no sidecar.
+    None). Sentence records fill gaps. Only an exact reviewed reading can correct a borrowed
+    reading at the same offsets, never the question's own positional reading or option.
     """
     if not isinstance(text, str) or not _KANJI.search(text):
         return text
@@ -443,14 +556,27 @@ def annotate_explanation(question, text, line_record=None):
         # (动词行く的学校在这里。 has kana too, but it is a Chinese sentence about a Japanese verb).
         japanese = (not _CHINESE_MARKS.search(line)
                     and 2 * len(_KANA.findall(line)) >= len(_KANJI.findall(line)) > 0)
-        quoted = [match.span() for match in _QUOTED.finditer(line)
-                  if line[match.start() + 1:match.end() - 1] not in chinese_options]
+        quoted, excluded = [], []
+        # Older word feedback uses かな＝表記（Chinese answer）. Match the whole
+        # option, including its own parentheses, before borrowing Japanese readings.
+        if chinese_options and question.get("kind") == "vocab_meaning":
+            gloss = re.fullmatch(r"[ぁ-ゖァ-ヺー]+＝[^（）]+（(.+)）", line)
+            if gloss and gloss[1] in chinese_options:
+                excluded.append(gloss.span(1))
+        for match in _QUOTED.finditer(line):
+            target = excluded if line[match.start() + 1:match.end() - 1] in chinese_options else quoted
+            target.append(match.span())
         option_spans, option_quoted = [], []
-        if options:
+        located = _sentence_readings(question, entry, line)
+        if entry:
             for first, last in quoted:
                 inner = line[first + 1:last - 1]
                 dedicated = options.get(inner)
                 if not dedicated:
+                    if not located:
+                        option_spans.extend((first + 1 + a, first + 1 + b, kana)
+                                            for a, b, kana in _sentence_readings(question, entry, inner)
+                                            if not _already_noted(line, first + 1 + b, kana))
                     continue
                 option_quoted.append((first + 1, last - 1))
                 for start, end, reading, _ in dedicated:
@@ -458,19 +584,29 @@ def annotate_explanation(question, text, line_record=None):
                     if 0 <= start < end <= len(inner) and not _already_noted(line, abs_end, reading):
                         option_spans.append((abs_start, abs_end, reading))
 
-        def allowed(start, end, line=line, japanese=japanese, quoted=quoted, option_quoted=option_quoted):
-            if any(opt_start < end and start < opt_end for opt_start, opt_end in option_quoted):
+        reserved = option_quoted + excluded
+
+        def allowed(start, end, line=line, japanese=japanese, quoted=quoted, reserved=reserved):
+            if any(opt_start < end and start < opt_end for opt_start, opt_end in reserved):
                 return False
             return (japanese or any(first < start and end < last for first, last in quoted)
                     or start > 0 and bool(_KANA.match(line[start - 1]))
                     or end < len(line) and bool(_KANA.match(line[end])))
-        spans = _spans(line, pairs, allowed, tails=True)
-        if option_spans:
-            spans = sorted([*option_spans, *spans])
+        spans = _spans(line, pairs, allowed, tails=True, after_answer=True)
         segments = line_record(line) if callable(line_record) else None
         if segments:
+            # A dictionary candidate alone must not displace a contextual reading.
+            reviewed = [s for s in segments if s.get("review_status") != "pending" and (
+                s.get("reading_source_id") == "curated-reading-reference"
+                or s.get("reading_derivation") in {"exact_context_reference", "exact_context_correction"})]
+            corrections = {(a, b): kana for a, b, kana in sentence_line_spans(line, reviewed)}
+            spans = [(a, b, corrections.get((a, b), kana)) for a, b, kana in spans]
+        spans = _prefer_located(line, spans, [span for span in located if allowed(*span[:2])])
+        spans = _prefer_located(line, spans, option_spans)
+        if segments:
             spans = sorted([*spans, *(added for added in sentence_line_spans(line, segments)
-                                      if not any(start < added[1] and added[0] < end for start, end, _ in spans))])
+                                      if not any(start < added[1] and added[0] < end for start, end, _ in spans)
+                                      and not any(a < added[1] and added[0] < b for a, b in reserved))])
         spans = _merge_affix_spans(line, spans)
         lines.append(inline_kana(line, spans) if spans else line)
     return "\n".join(lines)

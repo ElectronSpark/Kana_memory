@@ -133,6 +133,99 @@ class MaterialAppService:
     def paragraph_ranges(self, text: str) -> list[tuple[int, int]]:
         return material_input.paragraph_ranges(text)
 
+    def clip_deck(self):
+        from .clips import ClipDeck
+        return ClipDeck(self.store)
+
+    def local_source(self):
+        return material_input.reader_source(self.store, material_input.LOCAL_READER)
+
+    def save_local_source(self, previous, text):
+        if previous != self.local_source():
+            raise ValueError("本地原稿已变化，请重新打开。")
+        self.store.set_setting(material_input.LOCAL_READER, material_input.validate_local_source(text))
+
+    def local_reader(self, text: str, draft_key: str):
+        from .clips import reader_speech
+        from .model import ReaderLine, ReaderPage
+        lines = tuple(ReaderLine(a, b, text[a:b], reader_speech(text[a:b]), material_input.reader_terms(text[a:b]),
+                                 material_input.reader_units(text[a:b]))
+                      for a, b in material_input.reader_ranges(text))
+        initial = 0
+        saved = self.store.get_setting(material_input.READER_SETTING, None)
+        if saved is not None:
+            mark = material_input.validate_reader_mark(saved)
+            if mark["anchor"] == material_input.reader_anchor(draft_key, text):
+                initial = next((i for i, line in enumerate(lines) if line.start == mark["offset"]), 0)
+        return ReaderPage(lines, initial)
+
+    def bookmark_line(self, draft_key: str, text: str, start: int) -> None:
+        if (material_input.reader_source(self.store, draft_key) != text
+                or not any(start == a for a, _ in material_input.reader_ranges(text))):
+            raise ValueError("原文已修改，请返回重新打开。")
+        mark = {"version": 1, "anchor": material_input.reader_anchor(draft_key, text), "offset": start}
+        self.store.set_setting(material_input.READER_SETTING, material_input.validate_reader_mark(mark))
+
+    def reader_support(self, text: str):
+        """Only reuse this exact example's own aids. No nearby translations or inferred senses."""
+        from ..examples.display import build_hint_rows
+        from ..natural_translations import natural_translation_for
+        from ..order_translations import order_translation_for
+        from ..personal_reading import annotation_exclusions
+        from ..sentence_annotations import sentence_annotation_plan
+        from .model import ReaderSupport
+
+        examples = self._examples()
+        if examples is None:
+            return None
+        example = examples.bundled_for_text(text)
+        if (not example or example.get("text") != text or example.get("personal_content_unavailable")
+                or example.get("personal_withdrawal_id")):
+            return None
+        original = example.get("translation") or ""
+        personal = example.get("personal_revision")
+        translation = original if personal else natural_translation_for(text, original)
+        order = None if personal else order_translation_for(text, original, explicit=example.get("order_translation"))
+        refs = examples.references(example["id"])
+        hints = []
+        for ref in sorted(refs, key=lambda r: r.get("familiarity", 0)):
+            target = ref.get("target") or {}
+            if ref.get("personal_withdrawal_id") or target.get("unavailable") or not target.get("title"):
+                continue
+            captions = tuple(h.caption for h in build_hint_rows(ref.get("hints") or [])
+                             if not any(t and t in h.caption for t in (original, translation)))
+            part = (target["title"], captions[:2])
+            if captions and part not in hints:
+                hints.append(part)
+            if len(hints) >= 3:
+                break
+        readings = []
+        if not personal and not example.get("personal_reading"):
+            skip = annotation_exclusions(refs)
+            for seg in sentence_annotation_plan(text)["segments"]:
+                if not seg.get("reading") or seg["reading"] == seg["surface"]:
+                    continue
+                if any(seg["start"] < span["end"] and span["start"] < seg["end"] for span in skip):
+                    continue
+                pair = (seg["surface"], seg["reading"])
+                if pair not in readings:
+                    readings.append(pair)
+                if len(readings) == 4:
+                    break
+        reading = "" if (example.get("personal_reading") or {}).get("pending") else example.get("reading") or ""
+        result = ReaderSupport(tuple(hints), reading, translation, (order or {}).get("text", ""), tuple(readings))
+        return result if hints or readings or reading or translation or result.order else None
+
+    def reader_dictionary(self, term: str) -> tuple[tuple[str, str, str], ...]:
+        term = term.strip()
+        if not term or len(term) > 48 or "\x00" in term:
+            raise ValueError("请填写要查的词，最多 48 字。")
+        if self.repo is None:
+            raise ValueError("本地词库暂不可用。")
+        hits = self.repo.word_list_page(term, limit=4)["words"]
+        return tuple((row["form"], row.get("display_reading") or row["reading"],
+                      row.get("chinese_gloss") or row.get("gloss") or "") for row in hits)
+
     def save_selection(
         self,
         draft_key: str,

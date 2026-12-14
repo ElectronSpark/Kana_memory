@@ -272,7 +272,7 @@ def _bad_crc():
     (_no_manifest(), "这不是内容库文件。", "Library pack has no manifest.json"),
     (pack_bytes("author.n3", extension_namespaces())[:-40], "内容库文件已损坏，请重新获取。", "Damaged library pack ZIP file"),
     (_bad_crc(), "内容库文件已损坏，请重新获取。", "Bad CRC-32"),
-])
+], ids=["not-zip", "missing-manifest", "truncated", "bad-crc"])
 @pytest.mark.parametrize("path", ["picker", "open"])
 def test_no_pack_and_a_damaged_pack_read_differently_and_the_detail_goes_to_diagnostics(
         library_app, monkeypatch, data, sentence, detail, path):

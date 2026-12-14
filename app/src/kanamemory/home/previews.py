@@ -65,8 +65,15 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     # 08 section 8.2: unavailable content (disabled/missing library) is
     # neither previewed nor counted; its rows stay unchanged.
     unavailable = learning_store.availability(projection=projection).unavailable_ids
-    visible_rows = [row for row in store.queries.pending_course_headers(enabled)
-                    if row['content_id'] not in unavailable]
+    from ..course_planning import PassFacts, preview_question_plans
+    from ..answer_input import needs_text
+    facts = PassFacts(store.queries)
+    non_typing = facts.non_typing(learning_store)
+    # The short headers omit the widget and cannot tell a paused draft from a
+    # visible question. A paused draft must not hide another ability's introduction.
+    visible_rows = (list(learning_store.iter_pending_questions(enabled, projection=projection))
+                    if non_typing else [row for row in store.queries.pending_course_headers(enabled)
+                                        if row['content_id'] not in unavailable])
     visible_content = {row['content_id'] for row in visible_rows}
     known_teaching = set()
     for row in visible_rows:
@@ -95,8 +102,6 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
                  else learning_store.content_exposure_times(now=now))
     prerequisites = {}
     from ..intro_batch import ROUTE, ROUTE_KEY
-    from ..course_planning import PassFacts, preview_question_plans
-    facts = PassFacts(store.queries)   # the known set, the opening and the enrolled ids, read once for the preview
     # The plans of the lessons without a question, for this state of the learner records: the next
     # refresh without a write, and the add page's existing-work line, read them instead of planning again.
     plans = costs().plan_preview()
@@ -185,16 +190,17 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
         exact retirements, the cognate rule and the derived twins). The retired set is a fact of the shared
         table, read once (table_fact): the table is keyed by this lesson value and the namespaces the
         retirements come from. A lesson without a table is built by the legacy builders, which retirements do
-        not reach: live."""
+        not reach. In non-typing mode the planner must inspect that legacy question."""
         from ..learning_questions import practice_templates, question_kinds, retired_practice_variants, table_fact
         table = practice_templates(item)
         if not isinstance(table, dict):
-            return True
+            return not non_typing
         retired = table_fact(table, "retired", lambda value: retired_practice_variants(item, value))
         for kind in question_kinds(item, ability=ability, templates=table):
             if kind not in enabled:
                 continue
             if any(isinstance(raw, dict) and (kind, variant) not in retired
+                   and (not non_typing or not needs_text(raw))
                    for variant, raw in enumerate(table.get(kind) or ())):
                 return True
         return False

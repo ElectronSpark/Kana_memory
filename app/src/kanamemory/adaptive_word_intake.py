@@ -1,0 +1,133 @@
+"""A reversible preference for opening fresh words on the native study route."""
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from functools import cached_property
+
+
+SETTING = "adaptive_word_intake_v1"
+OFF, NORMAL, SHORT = "off", "normal", "short"
+CAPACITIES = {NORMAL: 4, SHORT: 2}
+ACTIVE_WINDOW = timedelta(hours=24)
+SHORT_WAIT = timedelta(minutes=2)
+
+
+def setting(store):
+    value = store.get_setting(SETTING, OFF)
+    return value if isinstance(value, str) and value in CAPACITIES else OFF
+
+
+def fresh_word(item):
+    """An unopened first introduction of a word, including no saved placement."""
+    if item.get("family") != "word" or item.get("stage") != "intro" or item.get("read_only"):
+        return False
+    if item.get("instruction_scope") is not None:
+        return False
+    checkpoint = item.get("checkpoint") or {}
+    familiarity = checkpoint.get("initial_familiarity") or {}
+    return (not checkpoint.get("instruction_exposed_at_utc")
+            and familiarity.get("route") not in {"full", "compact"}
+            and not any(unit and unit.get("review_count") for unit in item.get("units", ())))
+
+
+def fresh_word_head(head):
+    return bool(head and head.get("type") == "instruction" and not head.get("read_only")
+                and not head.get("draft") and head.get("result") is None and fresh_word(head["content"]))
+
+
+@dataclass
+class IntakeHistory:
+    last_word: str | None = None
+    deferred: set[str] = field(default_factory=set)
+
+    def taught(self, item):
+        if fresh_word(item):
+            self.last_word = item["id"]
+        else:
+            self.answered(item.get("id"))
+
+    def answered(self, content_id):
+        if self.last_word != content_id:
+            self.last_word = None
+
+    def interrupt(self):
+        self.last_word = None
+
+
+@dataclass
+class Intake:
+    """One dispatch's bounded preference, with queries postponed until a fresh word is considered."""
+
+    mode: str
+    now: datetime
+    scope: frozenset[str] | None
+    active_words: Callable[[], Iterable[str]]
+    manual_words: Callable[[], Iterable[str]]
+    history: IntakeHistory
+    reviews: tuple[tuple[str, tuple], ...]
+    kana_ready: int
+    deferred_here: set[str] = field(default_factory=set)
+    difficult_words: Callable[[tuple[str, ...]], Iterable[str]] | None = None
+    _difficult: dict[frozenset[str], int] = field(default_factory=dict, init=False)
+    difficult_count: int = field(default=0, init=False)
+
+    @cached_property
+    def active(self):
+        return frozenset(self.active_words())
+
+    @cached_property
+    def manual(self):
+        return frozenset(self.manual_words())
+
+    def same_scope(self, member, other):
+        return self.scope is None or (member in self.scope) == (other in self.scope)
+
+    def _pressure(self, member):
+        due = [priority[1] for review, priority in self.reviews
+               if priority[0] == 3 and self.same_scope(member, review)]
+        capacity = CAPACITIES[self.mode]
+        if due:
+            if self.now.timestamp() - min(due) >= ACTIVE_WINDOW.total_seconds() or self.kana_ready >= 8:
+                return 1, True
+            return min(capacity, 2), True
+        return capacity, False
+
+    def prefers_existing(self, head, *, requires_due=False):
+        self.difficult_count = 0
+        if not fresh_word_head(head):
+            return False
+        member = head["content"]["id"]
+        if member in self.manual:
+            return False
+        capacity, due = self._pressure(member)
+        if requires_due and not due:
+            return False
+        previous = self.history.last_word
+        if due and previous is not None and self.same_scope(member, previous):
+            return True
+        active = frozenset(word for word in self.active if self.same_scope(member, word))
+        if len(active) >= capacity:
+            return True
+        # Reserve one extra slot per difficult word, never per missed question.
+        # Only read the last ratings when they can affect this decision (at most three words).
+        if self.difficult_words is None or len(active) * 2 < capacity:
+            return False
+        if active not in self._difficult:
+            self._difficult[active] = len(active.intersection(self.difficult_words(tuple(active))))
+        if len(active) + self._difficult[active] < capacity:
+            return False
+        self.difficult_count = self._difficult[active]
+        return True
+
+    def hold_protected_word(self, head):
+        """Allow one review before an earned introduction, without losing its service slot."""
+        if not fresh_word_head(head):
+            return False
+        member = head["content"]["id"]
+        if member in self.deferred_here:
+            return True
+        if member in self.history.deferred or not self.prefers_existing(head, requires_due=True):
+            return False
+        self.history.deferred.add(member)
+        self.deferred_here.add(member)
+        return True

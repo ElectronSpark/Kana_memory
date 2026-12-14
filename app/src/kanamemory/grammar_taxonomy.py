@@ -14,12 +14,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 
+from .study_lines import GRAMMAR, entry_line
+
 GRAMMAR_CATEGORY_KIND = "grammar_category"
 GRAMMAR_SECTION_KIND = "grammar_section"
 CUSTOM_GRAMMAR_CATEGORY_ID = "custom_grammar"
 CUSTOM_GRAMMAR_CATEGORY_TITLE = "扩展与补充语法"
 
-_WORD_LINE_DOMAINS = frozenset({"pronunciation", "expression"})
 _FALLBACK_CHUNK_SIZE = 5
 
 GRAMMAR_TAXONOMY: tuple[tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ...]], ...] = (
@@ -955,11 +956,7 @@ GRAMMAR_TAXONOMY: tuple[tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], 
 
 
 def _is_grammar_entry(entry: Mapping) -> bool:
-    return (
-        entry.get("kind") == "learning"
-        and entry.get("family") == "grammar"
-        and entry.get("domain") not in _WORD_LINE_DOMAINS
-    )
+    return entry_line(entry) == GRAMMAR
 
 
 def _summarize_entries(entries: list[Mapping]) -> dict[str, int]:
@@ -1090,11 +1087,17 @@ def build_grammar_taxonomy_tree(overview: Mapping) -> list[dict]:
     return categories
 
 
-def grammar_taxonomy_nodes(categories: list[dict]) -> Iterator[tuple[tuple[str, str], Mapping, int]]:
-    """Yield (key, node, depth) over the 3-level grammar taxonomy tree in display order."""
+def grammar_taxonomy_nodes(categories: list[dict], *, expanded=None) -> Iterator[tuple[tuple[str, str], Mapping, int]]:
+    """Yield taxonomy rows in display order, optionally pruning collapsed branches."""
     for category in categories:
-        yield (GRAMMAR_CATEGORY_KIND, category["id"]), category, 0
+        category_key = (GRAMMAR_CATEGORY_KIND, category["id"])
+        yield category_key, category, 0
+        if expanded is not None and category_key not in expanded:
+            continue
         for section in category["sections"]:
-            yield (GRAMMAR_SECTION_KIND, section["id"]), section, 1
+            section_key = (GRAMMAR_SECTION_KIND, section["id"])
+            yield section_key, section, 1
+            if expanded is not None and section_key not in expanded:
+                continue
             for entry in section["entries"]:
                 yield ("entry", entry["id"]), entry, 2

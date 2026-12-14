@@ -30,7 +30,7 @@ from typing import Any
 from .domain import (WORD_SKILLS, LISTENING_SKILLS, HANDWRITING_SKILLS,
                      CONTENT_CONTROLS_SETTING, _BatchQuestionStore, build_questions)
 from .learning_content import get_learning_item
-from .learning_questions import KIND_ABILITIES, question_kinds
+from .learning_questions import KIND_ABILITIES, practice_templates
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,26 @@ def _kana_settings(inputs):
             and (inputs.handwriting_ready or kind not in HANDWRITING_SKILLS)}
 
 
+def _new_course_abilities(item, kinds, settings):
+    """Count a direction once, only if the first review has a usable control.
+
+    A single kind can mix text and choice variants. Use the course planner's
+    eligibility gate, without selecting a task or writing a gap diagnostic.
+    """
+    from .learning_practice_policy import has_practice_candidate
+    by_ability = {}
+    for kind in kinds:
+        ability = KIND_ABILITIES.get(kind)
+        if ability in item["abilities"]:
+            by_ability.setdefault(ability, []).append(kind)
+    if not by_ability:
+        return
+    table = practice_templates(item)
+    for ability, enabled in by_ability.items():
+        if has_practice_candidate(item, ability, enabled, settings, templates=table, shared=True):
+            yield ability
+
+
 def admission_snapshot(ctx, plan, *, overview=None, now=None, read=None):
     """Describe one exact dependency-expanded selection without creating cards.
 
@@ -91,7 +111,10 @@ def admission_snapshot(ctx, plan, *, overview=None, now=None, read=None):
                   ready_unit_count=0, waiting_unit_count=0)
     new_directions, kana_targets = set(), {}
     from .kana_routing import prospective_identities
+    from .answer_input import course_non_typing, system_japanese_enabled
     kana_directions = set()
+    without_practice = set()
+    settings = None
     for identity in targets:
         entry = entries[identity]
         cid = entry["content_id"]
@@ -103,8 +126,16 @@ def admission_snapshot(ctx, plan, *, overview=None, now=None, read=None):
         else:
             item = getattr(service, "items", {}).get(cid) or get_learning_item(cid)
             if item:
-                new_directions.update((cid, KIND_ABILITIES[kind]) for kind in question_kinds(item)
-                                      if kind in enabled and KIND_ABILITIES[kind] in item["abilities"])
+                if settings is None and enabled:
+                    from .course_planning import known_ids
+                    settings = dict(non_typing_only=course_non_typing(ctx.store),
+                                    system_japanese_input=system_japanese_enabled(ctx.store),
+                                    known_background_ids=known_ids(ctx.store.queries))
+                abilities = tuple(_new_course_abilities(item, inputs.course_kinds, settings)) if enabled else ()
+                if abilities:
+                    new_directions.update((cid, ability) for ability in abilities)
+                else:
+                    without_practice.add(cid)
     targets = _KanaTargets(repo, ctx.store, now)
     for (kind, script), content_ids in kana_targets.items():
         candidates = targets(sorted(content_ids), kind, script)
@@ -112,6 +143,8 @@ def admission_snapshot(ctx, plan, *, overview=None, now=None, read=None):
     if kana_directions:
         new_directions.update(prospective_identities(ctx.store, kana_directions).values())
     result["new_direction_count"] = len(new_directions)
+    if without_practice:
+        result["new_lessons_without_practice"] = len(without_practice)
 
     existing = _existing_work(ctx, repo, pending, entries, enabled, kana_kinds, now, read)
     result["pending_intro_count"] = existing["pending_intro_count"]
@@ -184,12 +217,16 @@ def _course_dues(ctx, enabled, now, unavailable=frozenset(), window=None):
     if not units or not enabled:
         return []
     dues, pending_ids = {}, set()
+    from .answer_input import course_non_typing, needs_text
+    non_typing = course_non_typing(ctx.store)
     exposures = learning.content_exposure_times(now=now)
     for row in learning.iter_pending_questions():
         pending_ids.add(row["unit_id"])
         if row["kind"] not in enabled or row["unit_id"] not in units:
             continue
         q = json.loads(row["snapshot_json"])
+        if non_typing and row["result_json"] is None and needs_text(q):
+            continue
         due = learning.effective_question_due(row, q, now=now, exposure_times=exposures)
         if row["result_json"] is not None:
             due = None  # Ungraded feedback can still be continued: ready at any time.
@@ -204,7 +241,7 @@ def _course_dues(ctx, enabled, now, unavailable=frozenset(), window=None):
     for cid in missing_contents:
         # Home has usually planned these lessons a moment ago, from the same records.
         kept = kept_question_plans(plans, cid, enabled_kinds=enabled, system_japanese_input=system_input,
-                                   unavailable_ids=unavailable)
+                                   unavailable_ids=unavailable, non_typing_only=non_typing)
         if kept is None and limit is not None:
             bounds = _bounded_dues(ctx, cid, units, enabled, system_input, unavailable, facts, now, exposures, limit)
             if bounds is not None:
@@ -334,7 +371,11 @@ def admission_text(snapshot):
     """Two quiet lines; no universal quota, guessed study time or forecast."""
     lines = []
     if snapshot["new_item_count"]:
-        lines.append(f"当前题型涉及 {snapshot['new_direction_count']} 个复习方向")
+        gaps = snapshot.get("new_lessons_without_practice", 0)
+        if not gaps or snapshot["new_direction_count"]:
+            lines.append(f"当前题型涉及 {snapshot['new_direction_count']} 个复习方向")
+        if gaps:
+            lines.append(f"有 {gaps} 门课当前没有可练的题，可先看讲解或调整题型。")
     existing = []
     for key, label, unit in (("pending_intro_count", "待初学", "项"),
                              ("ready_unit_count", "到期复习", "个方向"),

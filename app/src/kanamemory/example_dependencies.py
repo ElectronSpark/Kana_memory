@@ -96,6 +96,18 @@ def example_requirements(example_id: str) -> Mapping | None:
         return None
 
 
+def teaching_requirements(text, reviewed_identity=None):
+    """Prefer the original text identity, then a confirmed replacement in the current lesson."""
+    from .example_catalogue import example_identity
+    identity = example_identity(text)
+    requirements = example_requirements(identity)
+    if requirements is None and reviewed_identity is not None:
+        replacement = reviewed_identity(text)
+        if replacement and replacement != identity:
+            return replacement, example_requirements(replacement)
+    return identity, requirements
+
+
 def unlearned_dependencies(
     example_id: str,
     target_id: str,

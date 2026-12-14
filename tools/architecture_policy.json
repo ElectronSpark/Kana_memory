@@ -348,7 +348,8 @@
       "copy",
       "dataclasses",
       "typing",
-      ".grammar_taxonomy"
+      ".grammar_taxonomy",
+      ".study_lines"
     ],
     "app/src/kanamemory/study_path_display.py": [
       "__future__",
@@ -1509,7 +1510,8 @@
     ],
     "app/src/kanamemory/grammar_taxonomy.py": [
       "__future__",
-      "collections.abc"
+      "collections.abc",
+      ".study_lines"
     ]
   },
   "page_coupling": {
@@ -2894,12 +2896,12 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/domain.py",
-      "scope": "StudyStore.remove_study_path_entries",
+      "scope": "StudyStore.change_study_path_entries",
       "shape": "self._db",
       "count": 1,
       "status": "retained",
-      "owner": "domain.StudyStore.remove_study_path_entries",
-      "reason": "StudyStore owns learner persistence and hands its connection to learning_removal.remove_path_entries for atomic per-item study-plan removal and record clearing.",
+      "owner": "domain.StudyStore.change_study_path_entries",
+      "reason": "StudyStore owns the transaction for path plan revalidation, removal, reservation and new enrollment.",
       "evidence": "tests/test_learning_removal.py",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
     },
@@ -3795,82 +3797,10 @@
       "rule": "private_storage",
       "file": "app/src/kanamemory/learning_evidence.py",
       "scope": "LearningEvidenceStore.__init__",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.__init__",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.__init__",
       "shape": "store._db",
       "count": 1,
       "status": "retained",
       "owner": "learning_evidence.LearningEvidenceStore.__init__",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.context",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.context",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.record_attempt",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.record_attempt",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.record_auxiliary",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.record_auxiliary",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/design_current/12_time_share_scheduling.txt section 19 E3, 10 (6) (WP-E: the practice miss owns its own transaction like retract)",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.retract",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.retract",
-      "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
-      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
-    },
-    {
-      "rule": "private_storage",
-      "file": "app/src/kanamemory/learning_evidence.py",
-      "scope": "LearningEvidenceStore.retract_in_transaction",
-      "shape": "self._db",
-      "count": 1,
-      "status": "retained",
-      "owner": "learning_evidence.LearningEvidenceStore.retract_in_transaction",
       "reason": "LearningEvidenceStore owns attempt ledger writes, retractions and same-connection context. Exact scope only; not permission for UI callers to access the connection.",
       "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
@@ -4384,11 +4314,23 @@
       "file": "app/src/kanamemory/learning_store.py",
       "scope": "LearningStore.enroll",
       "shape": "self._db",
-      "count": 7,
+      "count": 1,
       "status": "retained",
       "owner": "learning_store.LearningStore.enroll",
-      "reason": "LearningStore owns course content, abilities, questions, drafts and atomic formal grading. Exact scope only; not permission for UI callers to access the connection.",
-      "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
+      "reason": "LearningStore owns the standalone enrollment transaction.",
+      "evidence": "tests/test_learning_removal.py",
+      "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
+    },
+    {
+      "rule": "private_storage",
+      "file": "app/src/kanamemory/learning_store.py",
+      "scope": "LearningStore._enroll_in_transaction",
+      "shape": "self._db",
+      "count": 1,
+      "status": "retained",
+      "owner": "learning_store.LearningStore._enroll_in_transaction",
+      "reason": "LearningStore writes course content, abilities and confirmed enrollment settings within the enclosing learner transaction.",
+      "evidence": "tests/test_learning_removal.py",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."
     },
     {

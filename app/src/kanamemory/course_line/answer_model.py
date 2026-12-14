@@ -127,6 +127,7 @@ class AnswerActionKind(Enum):
     TUTOR = "tutor"
     DETAIL = "detail"
     BACK = "back"
+    RECHECK_READING = "recheck_reading"
 
 
 @dataclass(frozen=True)
@@ -138,8 +139,9 @@ class AnswerAction:
     TUTOR   open_tutor_question(source="learning", question_id=question_id, after_answer=True)
     DETAIL  learning_feedback_detail()
     BACK    go_back(button)
+    RECHECK_READING  show_learning_reading_recheck(question_id)
     """
 
     kind: AnswerActionKind
     rating: str | None = None        # RATE: "again", "hard", "good" or "easy"
-    question_id: str | None = None   # RATE, TUTOR: the question of the drawing
+    question_id: str | None = None   # the course question of the drawing

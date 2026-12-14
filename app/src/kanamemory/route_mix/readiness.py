@@ -39,9 +39,10 @@ class Readiness:
     kinds of one ability); it is one question, met when any of its rows is met.
     The target itself is never a requirement.
     """
-    __slots__ = ("_table",)
+    __slots__ = ("_table", "_expected")
 
-    def __init__(self, table: Mapping[str, Mapping[str, Iterable[tuple[str, Iterable[str]]]]] = ()):
+    def __init__(self, table: Mapping[str, Mapping[str, Iterable[tuple[str, Iterable[str]]]]] = (), *,
+                 expected: Mapping[str, Iterable[str]] | None = None):
         rows = {}
         for item, abilities in dict(table).items():
             per = {}
@@ -51,6 +52,11 @@ class Readiness:
                     per[ability] = tuple(cleaned)
             rows[item] = per
         self._table = rows
+        self._expected = {cid: frozenset(keys) for cid, keys in (expected or {}).items()}
+
+    def unavailable_abilities(self, item_id) -> frozenset[str]:
+        """Declared abilities absent from the device-filtered estimate, never synthetic templates."""
+        return self._expected.get(item_id, frozenset()).difference(self.abilities(item_id))
 
     def __contains__(self, item_id) -> bool:
         return item_id in self._table

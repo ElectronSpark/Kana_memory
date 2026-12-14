@@ -15,6 +15,7 @@ import unicodedata
 from .question_kinds import REGISTRY
 
 SETTING = "answer_input_preferences_v1"
+COURSE_NON_TYPING = "course_non_typing_v1"
 TEXT_MODES = frozenset({"text", "typing", "free_text"})
 BASIC = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん"
 VOICED = "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔ"
@@ -38,8 +39,18 @@ def system_japanese_enabled(store):
     return isinstance(value, dict) and value.get("system_japanese") is True
 
 
+def course_non_typing(store):
+    """An explicit preference, independent of the installed IME and the enabled kinds."""
+    return store.get_setting(COURSE_NON_TYPING, False) is True
+
+
+def needs_text(question):
+    """Use the actual widget of an individual variant, including older snapshots."""
+    return question.get("input_mode", question.get("response", "choice")) in TEXT_MODES
+
+
 def japanese_text(question):
-    if question.get("input_mode", question.get("response", "choice")) not in TEXT_MODES:
+    if not needs_text(question):
         return False
     from .question_support import learning_text_role
     return learning_text_role(question, "input") == "study"
@@ -72,7 +83,7 @@ def has_latin(value):
     return isinstance(value, str) and LATIN_LETTER.search(value) is not None
 
 
-def reading_input_conversion(question, value):
+def reading_input_conversion(question, value, *, script="hiragana"):
     """Convert the learner's draft, without looking at the expected answer.
 
     Raw input remains the persisted draft so unfinished consonants survive
@@ -94,14 +105,15 @@ def reading_input_conversion(question, value):
                 continue
             output.append(value[end:match.start()])
             result = convert_romaji(match.group(), convention="keyboard", final=True)
-            output.append(result["text"])
+            output.append(katakana(result["text"]) if script == "katakana" else result["text"])
             if not result["complete"]:
                 return {"text": "".join(output),
                         "pending": result["pending"] + value[match.end():], "complete": False}
             end = match.end()
         output.append(value[end:])
         return {"text": "".join(output), "pending": "", "complete": True}
-    return convert_romaji(value, convention="keyboard", final=True)
+    result = convert_romaji(value, convention="keyboard", final=True)
+    return {**result, "text": katakana(result["text"])} if script == "katakana" else result
 
 
 def invalid_romaji_submission(question, value):
@@ -132,11 +144,10 @@ def invalid_romaji_submission(question, value):
 
 def prepare_invalid_romaji_text(question, value, *, script="hiragana"):
     """Render partially converted kana plus the invalid unconverted tail for wrong-answer submission."""
-    result = reading_input_conversion(question, value)
+    result = reading_input_conversion(question, value, script=script)
     if result is None:
         return value
-    converted = katakana(result["text"]) if script == "katakana" else result["text"]
-    return converted + result["pending"]
+    return result["text"] + result["pending"]
 
 
 def public_characters(question):
@@ -144,7 +155,9 @@ def public_characters(question):
     prompt_visible = question.get("prompt_visible") is not False and not any(question.get(k) for k in (
         "audio_text", "audio_only", "has_hidden_transcript"))
     text = (str(question.get("prompt") or "") if prompt_visible else "")
-    text += str(question.get("task") or "")
+    from .question_presentation import reviewed_partial_completion_cue
+    if not reviewed_partial_completion_cue(question):
+        text += str(question.get("task") or "")
     return tuple(dict.fromkeys(c for c in text if "\u3400" <= c <= "\u9fff"
                               or "\uf900" <= c <= "\ufaff" or c in "々〆〇"))[:96]
 

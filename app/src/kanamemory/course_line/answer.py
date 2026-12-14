@@ -18,13 +18,14 @@ import time
 
 from ..answer_result_ui import answer_text, asked_text, known_wrong_note, shown_answer, shown_explanation
 from ..learning_questions import correction_partial_refusal, grade_learning_answer
+from ..multi_cloze import is_cloze_question, specification as cloze_specification
 from ..pitch_practice import answer_label as pitch_answer_label, editor_draft as pitch_editor_draft, is_pitch_question
 from ..question_support import clean_prompt_preferences, learning_text_role, prompt_support
 from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes_parts
 from .answer_display import (ANSWER_COMPARISON, ANSWER_LABEL, ANSWER_PITCH, ANSWER_SEQUENCE, ASK_AI, DETAIL,
                              FEEDBACK_PAGE, FEEDBACK_TITLE, NEED_ANSWER, NEED_AUDIO, NEED_COMPLETE, NEEDS_TEACHING,
                              PROBE_REDUCED_NOTE, RATINGS, SAVE_AND_CONTINUE, SPELLING_UNRESOLVED, STRUCTURE_OTHER,
-                             STRUCTURE_WORD, AnswerButton, FeedbackModel)
+                             RECHECK_SAVED, STRUCTURE_WORD, AnswerButton, FeedbackModel)
 from .answer_model import (AnswerAction, AnswerActionKind, AnswerSession, Busy, EditFailed, EditKept, EditLeft,
                            Edited, Graded, OpenAnswered, OpenAsk, OpenCancelled, Rated, Recorded, Refused)
 
@@ -32,6 +33,61 @@ from .answer_model import (AnswerAction, AnswerActionKind, AnswerSession, Busy, 
 PROMPT_PREFS = "prompt_display_v1"
 # What the store records for each rating button.
 RATING_NUMBERS = {"again": 1, "hard": 2, "good": 3, "easy": 4}
+
+PITCH_PRACTICE_HINTS = {
+    "morae": "先按示范分拍，再核对音高。",
+    "mora_count": "先数清示范里的拍数，再核对音高。",
+    "boundaries": "先对照示范核对分组的边界。",
+    "accent": "听一遍示范，找出音高是否下降、从哪一拍后开始下降。",
+    "levels": "听一遍示范，逐拍对照音高的高低。",
+}
+
+
+def _cloze_practice_hint(question, result):
+    rows = result.get("slot_results")
+    if not isinstance(rows, list) or not rows:
+        return None
+    slots = cloze_specification(question)["slots"]
+    if len(rows) != len(slots) or any(
+            not isinstance(row, dict) or row.get("slot_id") != slot["id"] for row, slot in zip(rows, slots)):
+        return None
+
+    def wrong_slots(role):
+        numbers = [str(i) for i, (row, slot) in enumerate(zip(rows, slots), 1)
+                   if row.get("correct") is False and slot["role"] == role]
+        return f"第 {'、'.join(numbers)} 空" if numbers else None
+
+    target = wrong_slots("primary")
+    background = wrong_slots("background")
+    if target and background:
+        return f"{target}（目标）和{background}（背景）需核对。先看目标空。"
+    if target:
+        return f"{target}是本题要练的空。先对照示范核对这里的用法。"
+    if background and result.get("primary_correct") is True:
+        return f"目标空已填对。对照示范，看看{background}在句中的用法。"
+    if background:
+        return f"{background}需核对。目标空暂不能判断。"
+    if result.get("outcome") == "unresolved":
+        return "这次无法定位到某一空。把整句和示范对照。"
+    return None
+
+
+def _answer_practice_hint(question, result, *, pitch):
+    if is_cloze_question(question):
+        return _cloze_practice_hint(question, result)
+    if pitch:
+        errors = result.get("pitch_errors")
+        if isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], str):
+            return PITCH_PRACTICE_HINTS.get(errors[0])
+        return None
+    from .gap_feedback import scope_feedback
+    if scope := scope_feedback(question, result):
+        return scope
+    if result.get("reading_correct") is True and result.get("spelling_correct") is False:
+        return "对照示范核对这个词的假名写法。"
+    if result.get("reading_correct") is False:
+        return "对照示范核对这个词在本题里的读音。"
+    return None
 
 
 class CourseAnswering:
@@ -125,6 +181,29 @@ class CourseAnswering:
             return {"id": question_id, "status": "pending", "draft": deepcopy(state), "result": None}
         return self.learning_store.save_draft(question_id, state)
 
+    def open_translation(self, session: AnswerSession) -> bool:
+        """Remember an optional translation once, separately from grading and lesson help."""
+        from ..day0_practice import is_day0_question
+        if session.state.get("translation_opened") is True:
+            return True
+        if not is_day0_question(session.question):
+            saved = self.learning_store.save_draft(session.question["id"], {}, translation_opened=True)
+            if saved.get("status") != "pending" or saved.get("result"):
+                return False
+        session.state["translation_opened"] = True
+        return True
+
+    def dispute_transfer(self, session: AnswerSession) -> bool:
+        """Separate the earlier errors without changing the current answer or the scheduler."""
+        if session.question.get("selection_reason") != "grammar_transfer" or session.state.get("transfer_disputed"):
+            return False
+        saved = self.save_draft(session.question["id"], {"transfer_disputed": True})
+        if (not saved or saved.get("status") != "pending" or saved.get("result")
+                or saved.get("draft", {}).get("transfer_disputed") is not True):
+            return False
+        session.state["transfer_disputed"] = True
+        return True
+
     def decline_probe(self, question_id):
         """Record 「还不会」 on a probe question without an answer; the lesson is taught next."""
         return self.learning_store.decline_probe(question_id)
@@ -158,14 +237,111 @@ class CourseAnswering:
         session.state["assisted"] = True
         return session
 
+    def save_assistance(self, session: AnswerSession) -> AnswerSession | None:
+        """A refused write must not make the next independent answer look assisted."""
+        candidate = self.mark_assisted(replace(session, state=deepcopy(session.state)))
+        question_id = session.question["id"]
+        saved = self.save_draft(question_id, candidate.state)
+        if (not saved or saved.get("id") != question_id or saved.get("status") != "pending"
+                or saved.get("result") is not None or saved.get("draft", {}).get("assisted") is not True):
+            return None
+        if is_pitch_question(session.question):
+            return candidate
+        # Text and block controls still hold the same draft and its lists.
+        session.state["assisted"] = True
+        return session
+
     def audio_played(self, session: AnswerSession, question) -> AnswerSession:
         """The audio of ``question`` has played: save the mark, then the session carries it. A failing save
         raises and leaves the session as it was."""
         from ..day0_practice import is_day0_question
+        marks = {"audio_ok": True}
+        # Absence is unknown on older heard drafts. Replaying must not turn it
+        # into evidence that the learner heard the stimulus before the choices.
+        if (question.get("audio_text") and question.get("input_mode", "choice") == "choice"
+                and not session.audio_ok and "options_before_audio" not in session.state):
+            marks["options_before_audio"] = False
         if not is_day0_question(question):
-            self.learning_store.save_draft(question["id"], {**session.state, "audio_ok": True})
-        session.state.update(audio_ok=True)
+            saved = self.learning_store.save_draft(question["id"], {**session.state, **marks})
+            if saved["status"] != "pending" or saved.get("result"):
+                raise ValueError("题目已结束。")
+            if "options_before_audio" in saved["draft"]:
+                marks["options_before_audio"] = saved["draft"]["options_before_audio"]
+            else:
+                marks.pop("options_before_audio", None)
+        session.state.update(marks)
         return replace(session, audio_ok=True)
+
+    def show_options_before_audio(self, session: AnswerSession) -> AnswerSession | None:
+        """Pre-show choice text as recognition context, with no sound or answer credit."""
+        from ..day0_practice import is_day0_question
+        question = session.question
+        if (not question.get("audio_text") or question.get("input_mode", "choice") != "choice"
+                or session.audio_ok):
+            return None
+        if session.state.get("options_before_audio") is True:
+            return session
+        draft = {**session.state, "options_before_audio": True}
+        if not is_day0_question(question):
+            saved = self.learning_store.save_draft(question["id"], draft)
+            if saved["status"] != "pending" or saved.get("result") or saved["draft"].get("audio_ok"):
+                return None
+        return replace(session, state=draft)
+
+    def writing_enabled(self):
+        """Optional checks should respect an explicit choice-only setup."""
+        from ..answer_input import course_non_typing
+        from ..learning_questions import TEXT_KINDS
+        return not course_non_typing(self.store) and (
+            self._enabled_kinds is None or not TEXT_KINDS.isdisjoint(self._enabled_kinds()))
+
+    def reply_prompt(self, session):
+        """Optional only on the first successful playback, before any choices or aid."""
+        from .. import listening_replies
+        from ..day0_practice import is_day0_question
+        if (session.question.get("kind") not in listening_replies.KINDS or not session.audio_ok
+                or session.state.get("options_before_audio") is not False
+                or any(session.state.get(mark) for mark in ("assisted", "hint_used", "answer_revealed"))
+                or "reply_before_choices" in session.state
+                or is_day0_question(session.question)
+                or self._enabled_kinds is None or not self.writing_enabled()):
+            return None
+        return listening_replies.optional_row(session.question)
+
+    def reply_presented(self, session):
+        """Remember that the optional question was visible, even if the learner never types."""
+        self.learning_store.record_listening_prompt(session.question["id"])
+        session.state["reply_prompt_seen"] = True
+
+    def save_reply(self, session, row, text):
+        from ..listening_replies import classify, reply_identity
+        if session.state.get("assisted"):
+            raise ValueError("已看提示，请直接选答案。")
+        if not text.strip() or len(text.strip()) > 64:
+            raise ValueError("请用 1 到 64 个字回答，或直接看选项。")
+        # Settings or the active reviewed content may have changed while typing.
+        try:
+            current = self.reply_prompt(session)
+        except (ValueError, KeyError, TypeError, OSError):
+            current = None
+        if not current or current != row:
+            raise ValueError("这道短答已变化，请直接看选项。")
+        tier = classify(current, text) or "unlisted"
+        self.learning_store.record_listening_reply(session.question["id"], tier, identity=reply_identity(current))
+        session.state["reply_before_choices"] = tier
+
+    def skip_audio(self, session: AnswerSession) -> bool:
+        """Release a saved listening question without a grade or answer exposure."""
+        from ..day0_practice import is_day0_question
+        question = session.question
+        if not question.get("audio_text") or is_day0_question(question):
+            return False
+        saved = self.learning_store.submit(question["id"], "", correct=None, outcome="cancelled",
+                                           **self._early_submit(question["id"]))
+        if saved and saved.get("outcome") == "cancelled":
+            self.learning_store.finalize(question["id"], rating=None)
+            return True
+        return False
 
     def skip(self, session: AnswerSession) -> bool:
         """Release a question this device cannot take an answer for (an old question that needs Japanese
@@ -223,9 +399,15 @@ class CourseAnswering:
         plan = prompt_support(question, self.prompt_preferences(), known if shown is question else None)
         presentation = {"prompt_furigana_visible": plan["furigana_visible"],
                         "prompt_accent_visible": plan["accent_visible"], "audio_used": session.audio_ok}
+        order = session.state.get("options_before_audio")
+        if (question.get("audio_text") and question.get("input_mode", "choice") == "choice"
+                and type(order) is bool and (order or session.audio_ok)):
+            presentation["options_before_audio"] = order
         duration_ms = self._elapsed_ms(session)
         if is_day0_question(question):
             from ..domain import utc_now
+            if session.state.get("translation_opened") is True:
+                presentation["translation_opened"] = True
             now = utc_now()
             saved = {
                 "answered_text": str(answer),
@@ -274,6 +456,7 @@ class CourseAnswering:
         """What the result page of ``result`` shows: (the session, now holding the result as shown; the page's
         model). The lesson is read and the result is settled once more; nothing is written."""
         from ..assessment_policy import settlement_decision
+        from ..listening_replies import feedback_example, report
         from ..day0_practice import is_day0_question
         from ..word_blocks import structure_diagnostic
         question = session.question
@@ -332,15 +515,98 @@ class CourseAnswering:
         if entered and not correct and entered != question["answer"] and not compare_reading:
             shown_entered = pitch_answer_label(question, entered) if pitch else shown_answer(question, entered)
             entered_shown = shown_entered
-        diagnosis = None
-        if pitch and not correct and shown_entered:
-            message = grade_learning_answer(question, entered).get("message", "")
-            if message and message != explanation:
-                diagnosis = message
         note = known_wrong_note(question, result)
+        diagnosis = practice_hint = retry = None
+        checks = ()
+        if (decision["assessment_eligible"] and correct is not True
+                and result.get("outcome") in {"incorrect", "unresolved"}
+                and not assisted and not result.get("revealed")
+                and not result.get("diagnostic_needs_teaching")):
+            practice_hint = _answer_practice_hint(question, result, pitch=pitch)
+            if (not day0 and not pitch and not is_cloze_question(question)
+                    and not originally_unresolved and result.get("outcome") == "incorrect"):
+                from ..question_presentation import reviewed_partial_completion_cue
+                if (partial := reviewed_partial_completion_cue(question)) and not question.get("requires_audio"):
+                    # Authored tasks can quote the complete expression, including the answer.
+                    retry = (partial, question["prompt"])
+                elif note:
+                    from ..question_presentation import sentence_substitution_cue
+                    if cue := sentence_substitution_cue(question):
+                        retry = (cue, question["prompt"])
+                        if correct is False:
+                            from .gap_feedback import substitution_checks
+                            checks = substitution_checks(question, entered)
+                elif (question.get("kind") == "vocab_usage" and correct is False
+                      and not question.get("guided") and not result.get("initial_diagnostic")):
+                    from ..segment_recall import segment_recall
+                    short = segment_recall(self.store, question, entered)
+                    if short:
+                        practice_hint, retry = short
+                if practice_hint and not note and not retry:
+                    from .gap_feedback import recall_prompt
+                    retry = recall_prompt(question)
+            if pitch and practice_hint and shown_entered:
+                detail = grade_learning_answer(question, entered)
+                if detail.get("pitch_errors") == result["pitch_errors"]:
+                    message = detail.get("message")
+                    if message and message != explanation:
+                        diagnosis = message
         known_wrong = shown_explanation(question, note) if note else None
         shown_exp = shown_course_explanation(question, explanation)
         opt_notes, extra_opt_notes = shown_option_notes_parts(question, entered)
+        reading_recheck = None
+        expression_reading = None
+        meaning = None
+        spelling = None
+        if decision["settlement_channel"] == "formal" and not day0:
+            if question.get("kind") == "vocab_meaning":
+                from .gap_feedback import meaning_recheck
+                meaning = meaning_recheck(question, result)
+            if question.get("kind") == "grammar_meaning" and not originally_unresolved:
+                from .gap_feedback import grammar_recheck, judgment_recheck, nuance_recheck
+                meaning = (grammar_recheck(question, result) or judgment_recheck(question, result)
+                           or nuance_recheck(question, result))
+                if meaning and not practice_hint and not diagnosis and not known_wrong:
+                    if meaning.focus == "理由":
+                        practice_hint = "判断相同，理由不同。对照原句再选一次理由。"
+                    elif meaning.focus == "用法":
+                        practice_hint = "判断不同。先看说话的场景，再核对理由。"
+                    elif meaning.focus == "差异":
+                        practice_hint = "按原顺序读两句，比较语气和用法。"
+            if question.get("kind") == "vocab_orthography" and not originally_unresolved:
+                from .gap_feedback import spelling_recheck
+                spelling = spelling_recheck(question, result)
+            if (question.get("kind") == "vocab_recall" and correct is False and not checks
+                    and not originally_unresolved):
+                from ..question_support import course_answer_audio_text
+                from .reading_recheck import recall_segment, spelling_segment
+                standard = course_answer_audio_text(question, lookup_item=self.item)
+                segment = (spelling_segment(question, result, standard) if result.get("error_category") == "spelling"
+                           else recall_segment(question, result, standard))
+                if segment:
+                    checks = (segment,)
+            if (rated and question.get("kind") == "grammar_reorder" and not question.get("guided")
+                    and not result.get("revealed") and not result.get("diagnostic_needs_teaching")
+                    and not result.get("initial_diagnostic") and self._enabled_kinds is not None
+                    and "grammar_meaning" in self._enabled_kinds()):
+                from .expression_reading import after_reorder
+                expression_reading = after_reorder(self.store, question)
+            from .reading_recheck import reason_for, start
+            offer = reason_for(question, result)
+            if offer:
+                # A word may not have a reading unit or a supported check in the current input mode.
+                try:
+                    offer = start(self.store, self.learning_store, question["id"], writing=self.writing_enabled(),
+                                  system_japanese=self.system_japanese())
+                except (KeyError, ValueError):
+                    offer = None
+            if offer:
+                if offer.self_report == "typo" and checks and checks[0].focus == "本课读音":
+                    checks, retry = (), None
+                caption = "再试读音" if result.get("outcome") == "correct" else "短练读音"
+                reading_recheck = AnswerButton(
+                      RECHECK_SAVED if offer.answered is not None else caption,
+                      AnswerAction(AnswerActionKind.RECHECK_READING, question_id=question["id"]))
         unresolved = None
         if result.get("outcome") in {"unresolved", "device_failure", "invalid"}:
             from ..assessment_policy import unresolved_message
@@ -373,6 +639,11 @@ class CourseAnswering:
             asked=asked, asked_role=asked_role,
             needs_teaching=NEEDS_TEACHING if result.get("diagnostic_needs_teaching") else None,
             entered_shown=entered_shown, diagnosis=diagnosis, known_wrong=known_wrong,
+            practice_hint=practice_hint, reading_recheck=reading_recheck,
+            recall_prompt=retry, substitution_checks=checks, expression_reading=expression_reading,
+            meaning_recheck=meaning, spelling_recheck=spelling,
+            reply_label=report(result.get("presentation")),
+            reply_example=feedback_example(question, result.get("presentation")),
             explanation=shown_exp or None, option_notes=opt_notes or None,
             extra_option_notes=extra_opt_notes or None,
             asked_highlights=asked_highlights, explanation_highlights=explanation_highlights,

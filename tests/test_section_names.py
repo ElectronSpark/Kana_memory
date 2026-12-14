@@ -93,7 +93,7 @@ class Paths:
         yield SimpleNamespace(service=self, check_active=lambda: None, overview=self.overview,
                               preview_entries=self.preview_entries, plan_next=self.plan_next)
 
-    def line_readiness(self, content_ids):
+    def line_readiness(self, content_ids, *, kinds=None):
         return self.readiness
 
     def line_readiness_job(self, content_ids):

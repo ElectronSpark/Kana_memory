@@ -29,6 +29,7 @@ from .content_library.model import (
     SOURCE_WARNINGS,
 )
 from .content_library.ui import pages as _pages
+from .content_library_service import PendingRegistryMirrorError
 from .navigation import page_view
 
 __all__ = [
@@ -570,6 +571,13 @@ class ContentLibraryUIMixin:
                 service.abandon_install(prepared)
                 raise ValueError(reason or "应用正在关闭。")
             entry = service.commit_install(prepared)
+        except PendingRegistryMirrorError as error:
+            _rt.set_request_active(self, False)
+            state.end()
+            if not _backup_rt.is_closing(self):
+                self.show_content_libraries()
+                self.alert(str(error))
+            return
         except Exception as error:  # noqa: BLE001 - nothing was registered; the page says why
             _rt.set_request_active(self, False)
             state.end()
@@ -630,6 +638,10 @@ class ContentLibraryUIMixin:
             if not confirmed or self.page != origin or self._page_token != token or self._content_library_blocked():
                 return
             service.remove(library_id)
+        except PendingRegistryMirrorError as error:
+            self.show_content_libraries()
+            self.alert(str(error))
+            return
         except Exception as error:
             self.alert("未能移除内容库：" + _message(error))
             return
@@ -792,6 +804,11 @@ class ContentLibraryUIMixin:
             if not confirmed or self.page != origin or self._page_token != token or self._content_library_blocked():
                 return
             result = app_svc.delete_versions(library_id, keys)
+        except PendingRegistryMirrorError as error:
+            _rt.clear_version_batch(self)
+            self.show_content_libraries()
+            self.alert(str(error))
+            return
         except Exception as error:
             self.alert("未能删除版本：" + _message(error))
             return
@@ -804,5 +821,7 @@ class ContentLibraryUIMixin:
             await self._automatic_library_restart()
         elif result["needs_restart"]:
             self.alert("已删除所选版本，重启应用后生效。进度记录已保留。" + self._restart_hint())
+        elif result.get("cleanup_pending_paths"):
+            self.alert("已移除所选版本记录，剩余文件会在下次启动时重试清理。")
         else:
             self.alert(f"已删除 {len(result['deleted_paths'])} 个非当前版本并释放存储空间，无需重启。")

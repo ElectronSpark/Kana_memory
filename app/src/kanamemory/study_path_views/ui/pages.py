@@ -44,6 +44,10 @@ def build_queue_recompute_controls(
     return controls
 
 
+def recommendation_button(recommendation, on_preview):
+    return u.button("预览推荐语法 · " + recommendation.title, on_preview, compact=True, multiline=True)
+
+
 def build_next_controls(
     model: NextControlsModel,
     *,

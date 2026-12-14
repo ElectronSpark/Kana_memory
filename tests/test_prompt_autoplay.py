@@ -4,7 +4,7 @@ Public test: synthetic kana records and one synthetic word, no course content.
 """
 import asyncio
 from types import MethodType, SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -43,6 +43,112 @@ def show(app, *questions, index=0):
 
 def button(app, caption):
     return next(v for v in descendants(app.body) if v.text == caption and v.on_press)
+
+
+def listening_deck(app, *, kana=False, mode="choice", count=1):
+    from kanamemory.arrangement.model import Credit, DeckAnswerMode, DeckItem, DeckTexts, StateRef, PracticeEffect
+    from kanamemory.arrangement.services.practice_deck import PracticeDeck
+
+    app.speak_text = Mock()
+    refs = [StateRef.kana(str(i), "kana_choice", "hiragana") if kana else StateRef.course(str(i), "listening")
+            for i in range(count)]
+    questions, exposure, sitting, credit = Mock(), Mock(), Mock(), Mock()
+    questions.scheduled.return_value = True
+    questions.judge.return_value = (True, "")
+    questions.mode.return_value = DeckAnswerMode.CHOICE if mode == "choice" else DeckAnswerMode.SELF_CHECK
+    questions.texts.return_value = DeckTexts("原始题面", options=("苹果", "梨"), answer="苹果", audio_text="りんご")
+    credit.classify.return_value = Credit.PRACTICE
+    sitting.record.return_value = PracticeEffect.NONE
+    deck = PracticeDeck([DeckItem(ref, {"audio_text": "りんご"}) for ref in refs], questions=questions,
+                        exposure=exposure, sitting=sitting, credit=credit)
+    assert KanaMemory.show_practice_deck(app, deck)
+    return deck, exposure, sitting
+
+
+def deck_texts(app):
+    return [v.text for v in descendants(app.body) if v.text]
+
+
+def test_required_deck_audio_retries_without_recording_a_miss(preview_app):
+    app = run_loop(preview_app)
+    app.platform.play.side_effect = [ValueError("no voice"), None]
+    deck, exposure, sitting = listening_deck(app)
+    skip = button(app, "跳过听力")
+    assert not {"原始题面", "苹果", "梨", "不会，看答案"} & set(deck_texts(app))
+    drain(app)
+    assert "播放未完成，可重试或跳过听力。" in deck_texts(app)
+    assert "苹果" not in deck_texts(app)
+    replay = button(app, "播放题目")
+    replay.on_press(replay)
+    assert {"苹果", "梨", "不会，看答案"} <= set(deck_texts(app))
+    skip.on_press(skip)
+    assert deck.skipped_audio == 0
+    exposure.record.assert_not_called()
+    sitting.record.assert_not_called()
+    choice = button(app, "苹果")
+    choice.on_press(choice)
+    choice.on_press(choice)
+    replay.on_press(replay)
+    assert app.platform.play.await_count == 2
+    assert deck.correct == 1 and not deck.pending
+    exposure.record.assert_called_once()
+    sitting.record.assert_called_once()
+
+
+def test_skip_unheard_advances_without_exposure_and_ignores_old_autoplay(preview_app):
+    app = run_loop(preview_app)
+    deck, exposure, sitting = listening_deck(app, count=2)
+    skip = button(app, "跳过听力")
+    skip.on_press(skip)
+    skip.on_press(skip)
+    assert deck.served == 2 and deck.skipped_audio == 1
+    assert "苹果" not in deck_texts(app)
+    skip = button(app, "跳过听力")
+    skip.on_press(skip)
+    drain(app)
+    assert "练习 0 题 · 答对 0 题 · 跳过听力 2 题" in deck_texts(app)
+    app.platform.play.assert_not_awaited()
+    assert not deck.pending
+    exposure.record.assert_not_called()
+    sitting.record.assert_not_called()
+
+
+def test_optional_kana_audio_does_not_hide_the_choices(preview_app):
+    app = run_loop(preview_app)
+    deck, _, _ = listening_deck(app, kana=True)
+    assert "苹果" in deck_texts(app) and "跳过听力" not in deck_texts(app)
+    with pytest.raises(ValueError):
+        deck.skip_unheard(deck.current)
+    drain(app)
+
+
+def test_deck_manual_play_supersedes_pending_autoplay_and_self_check_waits(preview_app):
+    app = run_loop(preview_app)
+    deck, exposure, sitting = listening_deck(app, mode="self")
+    assert "原始题面" not in deck_texts(app)
+    replay = button(app, "播放题目")
+    replay.on_press(replay)
+    drain(app)
+    app.platform.play.assert_awaited_once_with("りんご")
+    assert "跳过听力" not in deck_texts(app)
+    assert not deck.skipped_audio
+    exposure.record.assert_not_called()
+    sitting.record.assert_not_called()
+
+
+def test_deck_result_arriving_after_background_does_not_unlock(preview_app, monkeypatch):
+    app = run_loop(preview_app)
+    app.activity_visibility = Mock()
+    monkeypatch.setattr(KanaMemory, "flush_drafts", Mock(return_value=True))
+
+    async def background(_text):
+        KanaMemory._visibility_changed(app, False)
+
+    app.platform.play = background
+    _, exposure, _ = listening_deck(app)
+    drain(app)
+    assert "苹果" not in deck_texts(app)
+    exposure.record.assert_not_called()
 
 
 def test_listening_word_plays_once_with_the_buttons_text_and_records_audio_ok(preview_app):

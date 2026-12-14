@@ -27,6 +27,7 @@ REGISTERED = "registered"
 # "file::name" -> REGISTERED, or why the cache cannot outlive the content it was computed from.
 CACHES = {
     # Derived from the catalogue (learning_content and the namespaces read at import): registered.
+    "browse_bank/service.py::_inventory_generation": REGISTERED,
     "question_readings.py::course_words": REGISTERED,
     "question_readings.py::_lesson_forms": REGISTERED,
     "question_readings.py::_ENTRY_MEMO": REGISTERED,  # its key does not name the lesson it was located in
@@ -66,6 +67,7 @@ CACHES = {
     "content_pack.py::_side_files": "resolved side-file paths of the frozen registry; clear_cache",
     "content_pack.py::_teaching_sha256": "the bundled teaching database's content_sha256, by path and stamp; clear_cache",
     "content_pack.py::_frozen": "the registry this process started with; clear_cache",
+    "content_pack.py::_bundled_directory": "host's bundle path during bundled_resources, restored on exit",
     "content_pack.py::_effective": "the effective catalogue itself; clear_cache",
     "content_pack.py::_built_token": "the token of the last catalogue built; compared, never served",
     "content_pack.py::_merge_reports": "merge diagnostics; clear_cache",

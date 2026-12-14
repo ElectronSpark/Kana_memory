@@ -35,6 +35,7 @@ class HomeActionKind(Enum):
     PRIMARY = "primary"
     CONTINUE = "continue"
     ADD_SECTIONS = "add_sections"
+    PREVIEW_RECOMMENDATION = "preview_recommendation"
     ROUTE_PAGE = "route_page"
     OTHER_ROUTE = "other_route"
     ADD_CONTENT = "add_content"
@@ -78,6 +79,8 @@ class HomeAction:
     no_new_content: bool = False       # PRIMARY: B10's "nothing new to start" of the refresh
     backlog: bool = False              # PRIMARY: the refresh drew the review backlog hint (review_backlog_hint)
     orientation: str | None = None     # CHOOSE_ORIENTATION: the Orientation value to store
+    recommendation_id: str | None = None
+    recommendation: object | None = None  # opaque immutable proposal compared by the admission service
 
 
 OPEN_ORIENTATION = HomeAction(HomeActionKind.ORIENTATION)

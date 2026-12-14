@@ -130,6 +130,62 @@ def test_learning_library_tags_filters_and_separates_unavailable_items(learning_
     assert "内容库" in app.alert.call_args[0][0]
 
 
+def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(learning_app, monkeypatch):
+    from types import MethodType
+    from unittest.mock import Mock
+    from kanamemory.app import KanaMemory
+    from kanamemory.material_input import LOCAL_READER, READER_SETTING
+    from kanamemory.material_runtime import service
+    from support.learning_fixtures import click, use_real_detail_back
+
+    app = use_real_detail_back(learning_app)
+    _library_items(monkeypatch)
+    app.show_local_reading = MethodType(KanaMemory.show_local_reading, app)
+    app.show_material_reader = MethodType(KanaMemory.show_material_reader, app)
+    app.platform.tts_ready = True
+    app.platform.stop = Mock()
+    app.save_ai_form = Mock()
+    app.show_learning_library()
+    assert "先听上次原稿" not in text_of(app.body)
+    source = "これは猫。花が咲く。海です。"
+    service(app).save_local_source("", source)
+    service(app).bookmark_line(LOCAL_READER, source, source.index("花"))
+    saved = app.store.get_setting(READER_SETTING)
+    app.platform.tts_ready = False
+    app.show_learning_library()
+    assert "先听上次原稿" not in text_of(app.body)
+    app.platform.tts_ready = True
+    app.show_learning_library()
+    old = next(n for n in descendants(app.body) if getattr(n, "text", "") == "先听上次原稿")
+    app.show_learning_library()
+    old.on_press(old)
+    assert app.page == "learning_library" and "花が咲く" not in text_of(app.body)
+    service(app).save_local_source(source, "違う原稿。")
+    click(app, "先听上次原稿")
+    assert app.page == "learning_library" and "原稿已变化" in app.alert.call_args.args[0]
+    service(app).save_local_source("違う原稿。", source)
+    app.show_learning_library()
+    click(app, "先听上次原稿")
+    assert app.page == "material_reader" and "第 2 / 3 句" in text_of(app.body)
+    assert "花が咲く" not in text_of(app.body) and "返回学习库" in text_of(app.body)
+    app.speak_text.assert_not_called()
+    click(app, "听这一句")
+    assert "花が咲く" in app.speak_text.call_args.args[0]
+    click(app, "看原文")
+    assert "花が咲く" in text_of(app.body)
+    click(app, "下一句")
+    assert "海です" not in text_of(app.body) and "本地词典" not in text_of(app.body)
+    app.platform.tts_ready = False
+    click(app, "听这一句")
+    assert "暂时无法朗读" in text_of(app.body) and "海です" not in text_of(app.body)
+    click(app, "看原文")
+    assert "海です" in text_of(app.body)
+    assert app.store.get_setting(LOCAL_READER) == source and app.store.get_setting(READER_SETTING) == saved
+    click(app, "返回学习库")
+    assert app.page == "learning_library" and "海です" not in text_of(app.body)
+    app.save_ai_form.assert_not_called()
+
+
 def test_learning_library_without_other_libraries_is_unchanged(learning_app, tmp_path, monkeypatch):
     app = learning_app
     _library_items(monkeypatch)

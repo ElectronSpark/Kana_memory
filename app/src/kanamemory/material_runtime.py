@@ -211,6 +211,36 @@ def service(app) -> MaterialAppService:
     )
 
 
+def reader_active(app, context, reader_service):
+    return (app.page == "material_reader" and selection_context(app) is context
+            and app.store is reader_service.store)
+
+
+def saved_listening_action(app, owner):
+    """Bind a library shortcut to this profile and draft without retaining the text."""
+    from .learning_runtime import library_query_control
+    from .material_input import LOCAL_READER, reader_anchor
+    from .materials.clips import with_notice
+
+    if (not getattr(getattr(app, "platform", None), "tts_ready", False)
+            or not callable(getattr(app, "show_material_reader", None))):
+        return None
+    store = app.store
+    try:
+        text = with_notice(service(app).local_source)()
+    except ValueError:
+        return None
+    if not text.strip():
+        return None
+    anchor = reader_anchor(LOCAL_READER, text)
+
+    def open_reader(_widget):
+        if app.page == "learning_library" and app.store is store and library_query_control(app) is owner():
+            app.show_material_reader(anchor, listen_first=True)
+
+    return open_reader
+
+
 def sync_shared_material_rows(app, *, sync: bool = True) -> list[dict]:
     svc = service(app)
     set_share_sync_error(app, False)

@@ -22,6 +22,7 @@ from support import course_support as course
 from support.app_fixtures import question_app, setup_app  # noqa: F401 (fixtures used by learning_app)
 from support.fake_ui import View
 from support.learning_fixtures import earlier_release_batches, learning_app, use_real_detail_back  # noqa: F401
+from support.learning_fixtures import use_synthetic_batch_examples
 
 KINDS = ["vocab_meaning", "grammar_meaning"]
 W1, W2, W3 = "word:synthetic:w1", "word:synthetic:w2", "word:synthetic:w3"
@@ -60,8 +61,9 @@ def bare_app(learning_app, monkeypatch):
 
 
 @pytest.fixture
-def app(bare_app):
+def app(bare_app, monkeypatch):
     """The course controller able to open earlier-release batches for driving card and quiz pages."""
+    use_synthetic_batch_examples(bare_app, monkeypatch)
     return earlier_release_batches(bare_app)
 
 
@@ -403,6 +405,26 @@ def test_the_card_shows_the_loanword_origin_and_so_does_the_wrong_answer_card(ap
     course.press(app, NEXT)
     course.press(app, wrong(course.batch_quiz_question(app)))
     assert [text for text in course.batch_quiz_result_texts(app) if text.startswith("〈")] == ["〈来源〉", "〈注〉"]
+
+
+@pytest.mark.parametrize("full_catalogue", [False, True], ids=["batch-only", "full-catalogue"])
+def test_batch_example_targets_and_fallback(bare_app, monkeypatch, full_catalogue):
+    """Both paths must render the synthetic lesson's own example without a shared reference."""
+    from kanamemory.learning_content import learning_items
+
+    if not full_catalogue:
+        use_synthetic_batch_examples(bare_app, monkeypatch)
+    app = earlier_release_batches(bare_app)
+    open_batch(app)
+    targets = set(app.example_store().items)
+    if full_catalogue:
+        catalogue = {item["id"] for item in learning_items()}
+        assert catalogue and (catalogue | {W1, W2}) <= targets
+    else:
+        assert targets == {W1, W2}
+    fragment = app.example_cards(word(1), known_ids={W2})._feedback_fragment
+    assert fragment["kind"] == "example_fallback"
+    assert fragment["instruction"]["example"] == "語1です。"
 
 
 def test_the_cards_example_may_use_the_other_words_of_the_batch(app, monkeypatch):

@@ -22,7 +22,15 @@ RECORDS_TABS: tuple[tuple[str, str], ...] = (
     ("kana", "假名记录"),
     ("history", "最近作答"),
 )
-COURSE_STATUS_CHOICES: tuple[str, ...] = ("全部状态", "学习中", "已加入复习", "有暂停", "有待练")
+# Match the latest primary event first. The two use tasks share a schedule.
+WORD_CHECKS = {
+    "读音待确认": ("reading", None), "词义待确认": ("understanding", None), "听词待确认": ("listening", None),
+    "选写法待确认": ("use", "vocab_orthography"), "假名回忆待确认": ("use", "vocab_recall"),
+}
+GRAMMAR_CHECK = "语法选义待确认"
+COURSE_STATUS_CHOICES: tuple[str, ...] = (
+    "全部状态", "学习中", "已加入复习", "有暂停", "有待练", *WORD_CHECKS, GRAMMAR_CHECK,
+)
 KANA_STATUS_CHOICES: tuple[str, ...] = ("全部状态", "已到期", "学习中", "复习中", "已暂停", "今日暂缓")
 HISTORY_SOURCE_CHOICES: tuple[str, ...] = ("全部来源", "课程评分", "假名评分", "未评级作答")
 
@@ -54,7 +62,7 @@ STAGE_LABELS = {
 
 RATING_LABELS = {1: "再学一次", 2: "有些困难", 3: "记住了", 4: "很轻松"}
 
-READ_ONLY_BANK_NOTICE = "只读浏览：查看题库题目、答案与解析，不改变任何学习进度。"
+READ_ONLY_BANK_NOTICE = "只读浏览。实际可练题目取决于题型设置、设备和学习进度。"
 READ_ONLY_RECORDS_NOTICE = "只读浏览：查看课程记录、假名卡片与作答历史，暂不支持在此修改学习进度。"
 
 
@@ -159,6 +167,12 @@ class RecordsBrowseCourseRow:
     subtitle: str
     summary_line: str
     button_text: str
+    kana_recall: tuple[str, str] | None = None  # public prompt and reviewed reading, no learner input
+    spelling_recall: tuple[str, str] | None = None  # marked kana and its exact written form
+    meaning_recall: tuple[str, str] | None = None  # public kana prompt and original meaning
+    listening_recall: tuple[str, str] | None = None  # neutral instruction, answer after successful replay
+    recall_voice: str = ""
+    grammar_recall: tuple[str, str] | None = None  # original marked sentence and reviewed meaning
 
 
 @dataclass(frozen=True)
@@ -208,6 +222,7 @@ class RecordsBrowseAbilityDetail:
     stats_line: str
     schedule_line: str | None
     latest_rating_line: str | None
+    answer_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -223,6 +238,7 @@ class RecordsBrowseItemDetailModel:
     position_line: str | None = None
     previous_content_id: str | None = None
     next_content_id: str | None = None
+    progress_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -2,8 +2,10 @@ from pathlib import Path
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +14,34 @@ import pytest
 def stage(monkeypatch):
     from kanamemory import backup_stage
     return backup_stage
+
+
+@pytest.mark.parametrize("data", [b"PK\x03\x04", b"{}\n"], ids=["zip", "stream"])
+def test_initial_table_failure_immediately_releases_stage_and_connection(tmp_path, monkeypatch, data):
+    from kanamemory import record_transport as transport
+
+    class FullDisk(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.startswith("CREATE TABLE row_data"):
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *args, **kwargs)
+
+    connect = sqlite3.connect
+    connections = []
+
+    def open_stage(*args, **kwargs):
+        db = connect(*args, **kwargs, factory=FullDisk)
+        connections.append(db)
+        return db
+
+    monkeypatch.setattr(transport.sqlite3, "connect", open_stage)
+    with pytest.raises(sqlite3.OperationalError, match="disk is full") as failure:
+        transport.decode(data, SimpleNamespace(data_dir=tmp_path), outer_limit=1024)
+    # The exception's traceback still owns the staging tables. Cleanup must not depend on GC.
+    assert failure.value.__traceback__ is not None and len(connections) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connections[0].execute("SELECT 1")
+    assert not list(tmp_path.glob(".backup-stage-*"))
 
 
 def abandoned(stage, folder):

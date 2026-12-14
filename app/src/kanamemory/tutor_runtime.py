@@ -295,9 +295,21 @@ def ensure_answer_draft_debouncer(app, on_due):
         return None
     from .draft_debounce import DraftDebouncer, loop_scheduler
 
-    draft = DraftDebouncer(loop_scheduler(loop), on_due)
+    draft = DraftDebouncer(loop_scheduler(loop), on_due, preserve_targets=True)
     runtime(app).answer_draft = draft
     return draft
+
+
+def queue_answer_draft(app, row_id, state, on_due):
+    """Without timers, write now but still retain a failed write for the next flush."""
+    draft = ensure_answer_draft_debouncer(app, on_due)
+    if draft is None:
+        from .draft_debounce import DraftDebouncer
+        draft = DraftDebouncer(lambda delay, callback: None, on_due, preserve_targets=True)
+        runtime(app).answer_draft = draft
+    draft.accept(row_id, deepcopy(state))
+    if not callable(getattr(getattr(app, "loop", None), "call_later", None)):
+        return on_due()
 
 
 def peek_chat_draft(app):

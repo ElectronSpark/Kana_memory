@@ -85,7 +85,7 @@ def build_lessons_model(
         dom = str(entry["domain_label"])
         q_count = int(entry["question_count"])
         breakdown = str(entry.get("kind_summary") or "")
-        subtitle = f"{dom} · 共 {q_count} 题" + (f"（{breakdown}）" if breakdown else "")
+        subtitle = f"{dom} · 题库收录 {q_count} 题" + (f"（{breakdown}）" if breakdown else "")
         button_text = f"{title}\n{subtitle}"
         study_len = len(title) if entry.get("study_title") else 0
         rows.append(
@@ -154,11 +154,12 @@ def build_item_questions_model(
             )
         )
     summary = (
-        f"本课共 {all_active_count} 道现行题（跳过已退役模板）"
+        f"本课题库收录 {all_active_count} 题"
         if total == all_active_count
-        else f"筛选命中 {total} / {all_active_count} 道现行题"
+        else f"筛选命中 {total} / {all_active_count} 道题库题目"
     )
     subtitle = domain_label(item) + (f" · {item['meaning']}" if item.get("meaning") else "")
+    empty = "本课暂无可浏览的题目。" if not all_active_count else "没有符合条件的题目。"
     return QuestionBankItemModel(
         notice=READ_ONLY_BANK_NOTICE,
         content_id=str(item["id"]),
@@ -169,7 +170,7 @@ def build_item_questions_model(
         kind_choices=tuple(kind_choices or (ALL_KINDS,)),
         summary_line=summary,
         rows=tuple(rows),
-        empty_text="没有符合条件的题目。" if not rows else None,
+        empty_text=empty if not rows else None,
         offset=offset,
         has_previous=offset > 0,
         has_next=offset + limit < total,
@@ -194,6 +195,8 @@ def build_question_detail_model(
     strict_label = "严格判分" if detail.get("strict") else "宽松/非严格"
     sha_short = str(detail.get("sha") or "")[:12]
     meta_parts = [str(detail.get("kind_label") or detail.get("kind", "")), mode_label, ability_label, strict_label]
+    if detail.get("personal_note"):
+        meta_parts.append(str(detail["personal_note"]))
     if sha_short:
         meta_parts.append(f"sha:{sha_short}")
     raw_task = str(detail.get("raw_task") or "").strip()
@@ -270,6 +273,12 @@ def build_records_browse_model(
                 subtitle=subtitle,
                 summary_line=summary,
                 button_text=btn,
+                kana_recall=item.get("kana_recall"),
+                spelling_recall=item.get("spelling_recall"),
+                meaning_recall=item.get("meaning_recall"),
+                listening_recall=item.get("listening_recall"),
+                recall_voice=item.get("recall_voice", ""),
+                grammar_recall=item.get("grammar_recall"),
             )
         )
 
@@ -328,6 +337,121 @@ def build_records_browse_model(
     )
 
 
+def action_counts(actions):
+    return " · ".join(f"{label} {hits}/{total}" for label, (hits, total) in actions.items())
+
+
+def _reply_lines(counts):
+    """Each pair is the later choice hits and attempts for one earlier reply category."""
+    if not counts:
+        return ()
+    parts = []
+    for key, label in (("accepted", "答到要点"), ("partial", "漏答"), ("wrong", "答错"),
+                       ("indeterminate", "要点未确认"), ("unlisted", "未收录")):
+        if key in counts:
+            parts.append(f"{label} {counts[key][1]} 次")
+    lines = ["选项出现前 · " + " · ".join(parts)]
+    later_correct = sum(counts.get(key, (0, 0))[0] for key in ("partial", "wrong"))
+    if later_correct:
+        lines.append(f"有 {later_correct} 次短答漏答或答错，随后选择答对。")
+    hit, total = counts.get("accepted", (0, 0))
+    if hit < total:
+        lines.append(f"有 {total - hit} 次短答答到要点，随后选错了。")
+    if later_correct or hit < total:
+        lines.append("短答和选择可能考查不同信息。")
+    return tuple(lines)
+
+
+def _answer_lines(stats):
+    if not stats:
+        return ()
+
+    def reflection(field):
+        report = stats.get(field)
+        return f"（自评「{report}」）" if report else ""
+
+    # Built-in task cues and help actively requested during a question are separate.
+    unaided = "未另用提示" if stats.get("built_in_cues") else "无提示"
+    counts = [f"{unaided}答对 {stats['correct']}/{stats['independent']} 次"
+              if stats["independent"] else "还没有无提示作答"]
+    if stats.get("uncertain"):
+        counts.append(f"其中 {stats['uncertain']} 次自评猜对或不确定")
+    if stats.get("guided"):
+        counts.append(f"跟练 {stats['guided']} 次")
+    if stats["hints"]:
+        counts.append(f"用提示 {stats['hints']} 次")
+    if stats.get("translations"):
+        counts.append(f"展开中文提示后答对 {stats['translated_correct']}/{stats['translations']} 次")
+    if stats["reveals"]:
+        counts.append(f"看答案 {stats['reveals']} 次")
+    lines = [" · ".join(counts)]
+    if stats.get("actions"):
+        lines.append(action_counts(stats["actions"]))
+    lines.extend(_reply_lines(stats.get("reply_choices")))
+    if stats.get("partial"):
+        return ("仅统计保留的有效作答", *lines)
+    judgments = [f"{stats[key]} 次{description}" for key, description in (
+        ("same_verdict", "判断相同、理由不同"), ("other_verdict", "判断不同"),
+    ) if stats.get(key)]
+    if judgments:
+        lines.append("用法题错选与本题答案对照 · " + " · ".join(judgments))
+    change = {
+        "same_choice": "最近两次都选了同一个错误答案。",
+        "same_written": "最近两次写的读音相同，和题目要求的读音不同。",
+        "same_recall": "最近两次写的读音相同，和本课读音不同。",
+        "different_misses": "最近两次都没答对，两次答案不同。",
+        "after_miss": "上一次没答对，这次无提示答对了。",
+        "after_supported": "上一次借助了提示或选项，这次无提示答对了。",
+        "after_unsure": "上一次自评猜对或不确定，这次无提示答对了。",
+        "after_revealed": "上一次查看了答案，这次无提示答对了。",
+    }.get(stats.get("recent_change"))
+    if change:
+        operation = stats.get("change_operation")
+        lines.append(f"{operation} · {change}" if operation else change)
+    if not stats.get("unknown_action"):
+        for action, counts in stats.get("word_context", {}).items():
+            if "换句" in counts:
+                lines.append(f"{action}答对后 · 同词形无提示答对 · " + action_counts(counts))
+    if stats.get("kana_recovery") and not stats.get("unknown_action"):
+        lines.append("上次整词读音回访 · " + stats["kana_recovery"])
+    if stats.get("kana_followup") and not stats.get("unknown_action"):
+        days, result = stats["kana_followup"]
+        when = "次日" if days == 1 else f"{days} 天后"
+        lines.append(f"首次独立写对本课读音后 · {when}首道假名回忆 · {result}")
+        if stats.get("kana_revisit"):
+            gap, later = stats["kana_revisit"]
+            when = "次日" if gap == 1 else f"{gap} 天后"
+            lines.append(f"再做假名回忆 · {when}首题 · {later}")
+    if stats.get("meaning_followup") and not stats.get("unknown_action"):
+        days, label, result = stats["meaning_followup"]
+        when = "次日" if days == 1 else f"{days} 天后"
+        lines.append(f"{stats['meaning_anchor'][1]}独立答对后 · {when}首道{label} · {result}")
+        if stats.get("meaning_revisit"):
+            gap, later = stats["meaning_revisit"]
+            when = "次日" if gap == 1 else f"{gap} 天后"
+            lines.append(f"再做{label} · {when}首题 · {later}")
+    if stats["after_reveal"] and stats.get("recent_change") != "after_revealed":
+        lines.append({
+            "pending": ("最近看答案后，还没在不另用提示的情况下再答" if stats.get("built_in_cues")
+                        else "最近看答案后，还没无提示再答"),
+            "correct": f"最近看答案后，首次{unaided}作答正确" + reflection("after_reveal_report"),
+            "incorrect": f"最近看答案后，首次{unaided}作答未答对",
+        }[stats["after_reveal"]])
+    if stats["first_correct"]:
+        followup = {
+            "correct": f"次日首题{unaided}答对" + reflection("next_report"),
+            "incorrect": f"次日首题{unaided}未答对",
+            "guided": "次日首题为跟练",
+            "assisted": "次日首题用过提示或答案",
+            "missed": "次日没有复测记录",
+            "pending": "待次日复测",
+        }[stats["next_result"]]
+        lines.append(f"第 {stats['first_correct']} 题首次{unaided}答对{reflection('first_report')} · {followup}")
+    elif stats["independent"]:
+        lines.append("还没有在不另用提示的情况下答对" if stats.get("built_in_cues") else "还没有无提示答对")
+    return tuple(lines)
+
+
 def build_records_item_detail_model(
     item: Mapping[str, Any],
     *,
@@ -375,6 +499,7 @@ def build_records_item_detail_model(
                 stats_line=" · ".join(stats_parts),
                 schedule_line=schedule_line,
                 latest_rating_line=latest_line,
+                answer_lines=_answer_lines(unit.get("answer_progress")),
             )
         )
     return RecordsBrowseItemDetailModel(
@@ -383,6 +508,7 @@ def build_records_item_detail_model(
         title=str(item.get("title") or item["id"]),
         subtitle=subtitle,
         prerequisite_line=prereq_line,
+        progress_lines=item.get("progress_lines", ()),
         unavailable_note=unavailable_note,
         abilities=tuple(abilities),
         has_question_bank=has_question_bank,

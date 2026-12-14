@@ -29,19 +29,23 @@ import sqlite3
 from typing import Any
 
 from .. import admission_workload
-from ..study_lines import GRAMMAR, LINES, WORD, SectionNames, next_sections, readiness_ids, route_lines
+from ..study_lines import GRAMMAR, LINES, WORD, Recommendation, SectionNames, next_sections, readiness_ids, route_lines
+from ..study_path import SELECTION_CHANGED, selection_change_key
 from ..study_path_display import active_route, closure_text, has_other_routes, route_key, route_kwargs, route_title
 from ..study_path_selection import NodeKey, StudyPathReviewSelection, StudyPathSelection
 from ..study_routes import CORE_ROUTE_ID, CORE_ROUTE_TITLE
 from .display import (LINE_PREVIEW_VISIBLE, OUTSIDE_ROUTE, PREVIEW_VISIBLE, REMOVAL_SAVE_FAILED,
-                      REVIEW_SAVE_FAILED, ROUTE_EMPTY, ROUTE_SAVE_FAILED, SELECTION_SAVE_FAILED, UNTITLED,
-                      AddDelta, AddPageModel, LinePreview, LinesModel, NodeModel, PlanModel, Prerequisites,
-                      RemovalModel, RouteProgressModel, ShortcutPreview, removal_confirm_message, route_switch,
-                      selection_feedback, tree_nodes, visible_rows)
-from .model import AddResult, section_count
+                      REVIEW_REFRESH_FAILED, REVIEW_SAVE_FAILED, ROUTE_EMPTY, ROUTE_SAVE_FAILED, SELECTION_REFRESH_FAILED,
+                      SELECTION_SAVE_FAILED, UNTITLED,
+                      AddDelta, AddPageModel, LinePreview, LinesModel, NodeModel, PendingChanges, PlanModel, Prerequisites,
+                      RemovalModel, RouteProgressModel, ShortcutPreview, removal_confirm_label, removal_confirm_message,
+                      route_switch, selection_feedback, tree_nodes, visible_rows)
+from .model import AddResult, RemovalConfirmation, section_count
 
 # What 加入并继续 turns into a message (the enrollment, the round restart and what the outer layer does next).
 ENROLL_ERRORS = (ValueError, KeyError, sqlite3.Error, OSError)
+RECOMMENDATION_CHANGED = "语法推荐已变化。请重新打开学习路线查看，或手动选择要加入的内容。"
+REMOVAL_CONFIRM_REQUIRED = "请先查看待移出范围并确认，再保存变更。"
 
 
 def enrollment_failure(error: BaseException, model: AddPageModel | None = None, *,
@@ -50,6 +54,13 @@ def enrollment_failure(error: BaseException, model: AddPageModel | None = None, 
     if isinstance(error, (ValueError, KeyError)):
         return AddResult("rejected", str(error), model=model)
     return AddResult("failed", fallback_message, model=model)
+
+
+def _section_choices(sections):
+    """All offered section IDs and their new entries, including the collapsed tail."""
+    return tuple((s, ()) if isinstance(s, str) else
+                 (s["id"], tuple(e["id"] for e in s["entries"] if e.get("state") == "new"))
+                 for s in sections)
 
 
 class AddSession:
@@ -70,10 +81,15 @@ class AddSession:
         self.removal_plan: dict | None = None
         self.cascade_dependents = False
         self.saving_route = False
+        self.show_recommendation = True
+        self.recommendation: Recommendation | None = None
+        self.selected_recommendation: str | None = None
+        self.section_choices = {}
         self.breadth = False   # the learner's orientation is 广度优先 (read at opening and at each rebase)
         self.behind: str | None = None   # the line behind its share of new content (read with ``breadth``)
         self.line_filter: str | None = None   # None (全部), GRAMMAR (语法), or WORD (词汇表达)
         self._shown: dict[NodeKey, NodeModel] = {}   # the rows last drawn; a delta reports on these
+        self._shown_unwindowed = None
 
     @property
     def route_id(self) -> str | None:
@@ -84,20 +100,38 @@ class AddSession:
     def has_pending_removals(self) -> bool:
         return bool(self.selection.removed_count)
 
-    def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
+    def rows(self, expanded: Collection[NodeKey], *, window=None) -> tuple:
         """The visible rows under ``expanded`` (expanding is display only: no read, no plan)."""
-        rows = visible_rows(self.selection, expanded, self.review, line_filter=self.line_filter)
-        self._shown = {row.key: row for row in rows}
+        rows = visible_rows(self.selection, expanded, self.review, line_filter=self.line_filter, window=window)
+        self._shown = {row.key: row for row in rows if isinstance(row, NodeModel)}
+        self._shown_unwindowed = None if window is not None else (frozenset(expanded), self.line_filter)
         return rows
+
+    def shown_rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
+        """Web can serialize the full visible layout while retaining its unaffected row models."""
+        if self._shown_unwindowed == (frozenset(expanded), self.line_filter):
+            return tuple(self._shown.values())
+        return self.rows(expanded)
 
     def route_progress(self) -> RouteProgressModel:
         """Current route-level per-line progress summary (语法 and 词汇表达) with active tree filter."""
         return RouteProgressModel.of(self.selection.overview, active_filter=self.line_filter)
 
-    def changed_rows(self) -> tuple[NodeModel, ...]:
+    def pending_changes(self, *, includes_add: bool = True) -> PendingChanges:
+        selection = self.selection
+        adds = ()
+        if includes_add:
+            adds = self.plan["entry_ids"] if self.plan is not None else selection.selected_entry_ids
+        removals = self.removal_plan["entry_ids"] if self.removal_plan is not None else selection.removed_entry_ids
+        return PendingChanges(len(adds), len(removals), selection.outside_line_count(adds, self.line_filter),
+                              selection.outside_line_count(removals, self.line_filter))
+
+    def changed_rows(self, keys=None) -> tuple[NodeModel, ...]:
         """The drawn rows whose selection or review state changed since they were last handed out."""
         changed = []
-        for key, row in self._shown.items():
+        shown = self._shown
+        rows = shown.items() if keys is None else ((key, shown[key]) for key in keys if key in shown)
+        for key, row in rows:
             status = self.selection.node_status(key, line_filter=self.line_filter)
             review_status = (
                 None if self.review is None else self.review.node_status(key, line_filter=self.line_filter)
@@ -153,6 +187,9 @@ class AddContentService:
     # ------------------------------------------------------------ opening and rebasing
     def open(self, *, route_id: str | None = None,
              selection_key: NodeKey | None = None,
+             additional_sections: tuple[str, ...] = (),
+             recommendation_id: str | None = None,
+             expected_recommendation: Recommendation | None = None,
              path_service=None) -> tuple[AddSession, AddPageModel]:
         """A new session on ``route_id`` (default: the current route; an old link to a route that is gone shows
         the current route) with ``selection_key`` chosen when explicitly requested (nothing preselected by default),
@@ -173,6 +210,19 @@ class AddContentService:
             session = AddSession(selection, review=review)
             self._orient(session)
             expanded = _choose(session.selection, overview, selection_key)
+            if additional_sections:
+                session.selection.select_many(("section", sid) for sid in additional_sections)
+            session.show_recommendation = selection_key is None and not additional_sections
+            session.recommendation = self._recommendation(service, session, overview)
+            recommendation_notice = None
+            if recommendation_id:
+                if (self._matches_recommendation(session, recommendation_id)
+                        and (expected_recommendation is None or expected_recommendation == session.recommendation)):
+                    self._choose_recommendation(session)
+                elif session.recommendation is not None:
+                    recommendation_notice = "推荐已更新，尚未勾选。请查看后再选择。"
+                else:
+                    recommendation_notice = RECOMMENDATION_CHANGED
             nodes = session.rows(expanded)
             plan = self._plan(session, read)
             switch = _route_switch(read.service, shown)
@@ -180,10 +230,11 @@ class AddContentService:
                                      prerequisites=self.prerequisites(session, open=False),
                                      has_review=session.review is not None,
                                      route_progress=session.route_progress(),
-                                     line_filter=session.line_filter)
+                                     line_filter=session.line_filter, recommendation=session.recommendation,
+                                     recommendation_notice=recommendation_notice)
 
     def refresh(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
-                prerequisites_open: bool = False) -> AddPageModel:
+                prerequisites_open: bool = False, window=None) -> AddPageModel:
         """Rebase on what is enrolled now (after Back, around 加入并继续): re-read the route, keep the choices that
         are still new, and redraw everything; ``preview_text``: the section count while 按顺序选多节 is open;
         ``prerequisites_open``: whether the page shows the prerequisite titles (they are read here, with the
@@ -194,14 +245,15 @@ class AddContentService:
             if session.review is not None and self._paused_members is not None:
                 session.review.refresh(session.selection.overview, self._paused_members())
             self._orient(session)
-            nodes = session.rows(expanded)
+            session.recommendation = self._recommendation(read.service, session, session.selection.overview)
+            nodes = session.rows(expanded, window=window)
             preview = None if preview_text is None else self._preview(session, preview_text, read)
             plan = self._plan(session, read)
         return AddPageModel(nodes, frozenset(expanded), plan, bool(route), preview=preview,
                             prerequisites=self.prerequisites(session, open=prerequisites_open),
                             has_review=session.review is not None,
                             route_progress=session.route_progress(),
-                            line_filter=session.line_filter)
+                            line_filter=session.line_filter, recommendation=session.recommendation)
 
     def replan(self, session: AddSession, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]:
         """Recompute only the current selection plan and lines (e.g. after background readiness loads)."""
@@ -215,17 +267,20 @@ class AddContentService:
         line_filter: str | None,
         *,
         expanded: Collection[NodeKey],
-    ) -> tuple[tuple[NodeModel, ...], RouteProgressModel]:
+        window=None,
+    ) -> tuple[tuple, RouteProgressModel]:
         """Switch the visible tree filter (None=全部, GRAMMAR=语法, WORD=词汇表达) without changing selection."""
         normalized = line_filter if line_filter in {GRAMMAR, WORD} else None
         session.line_filter = normalized
-        return session.rows(expanded), session.route_progress()
+        return session.rows(expanded, window=window), session.route_progress()
 
     # ------------------------------------------------------------ changing the selection
     def toggle(self, session: AddSession, key: NodeKey) -> AddDelta:
         """Tick or untick one node (scoped to the active line filter when filtered)."""
         session.selection.toggle(key, line_filter=session.line_filter)
-        return self._replan(session)
+        if session.selected_recommendation not in session.selection.selected_entry_ids:
+            session.selected_recommendation = None
+        return self._replan(session, changed_keys=session.selection.related_selection_keys(key, session.line_filter))
 
     def toggle_review(self, session: AddSession, key: NodeKey) -> AddDelta:
         """Toggle review participation for one node and persist immediately without altering add selection."""
@@ -234,22 +289,42 @@ class AddContentService:
         members, paused = session.review.toggle_plan(key, line_filter=session.line_filter)
         if not members:
             return AddDelta()
+        notice = rejection = ""
         try:
             updated = self._set_review_paused(members, paused)
         except ValueError as exc:
             return AddDelta(rejection=str(exc))
         except (sqlite3.Error, OSError):
-            return AddDelta(rejection=REVIEW_SAVE_FAILED)
-        session.review.set_paused(updated)
-        return AddDelta(session.changed_rows())
+            if self._paused_members is None:
+                return AddDelta(rejection=REVIEW_SAVE_FAILED)
+            try:
+                updated = frozenset(self._paused_members())
+            except (sqlite3.Error, OSError):
+                return AddDelta(rejection=REVIEW_SAVE_FAILED)
+            if all((member in updated) == paused for member in members):
+                notice = REVIEW_REFRESH_FAILED
+            else:
+                rejection = REVIEW_SAVE_FAILED
+        changed = session.review.set_paused(updated)
+        return AddDelta(session.changed_rows(session.selection.related_review_keys(changed)),
+                        rejection=rejection, notice=notice)
 
     def clear(self, session: AddSession, *, replan: bool = True) -> AddDelta | None:
         """清空选择. ``replan`` False: only the selection is emptied and nothing is read (a 清空选择 kept from
         a page that was left; step A pinned that it still empties the selection)."""
         session.selection.clear()
+        session.selected_recommendation = None
         session.cascade_dependents = False
         session.removal_plan = None
         return self._replan(session) if replan else None
+
+    def undo_removals(self, session: AddSession) -> AddDelta:
+        """Undo staged removals across all filters and retain the new additions."""
+        keys = session.selection.related_keys(session.selection.removed_entry_ids)
+        session.selection.clear_removals()
+        session.cascade_dependents = False
+        session.removal_plan = None
+        return self._replan(session, changed_keys=keys)
 
     def set_cascade_dependents(self, session: AddSession, enabled: bool) -> AddDelta:
         """Toggle whether removing enrolled items also removes enrolled downstream dependents."""
@@ -266,15 +341,59 @@ class AddContentService:
         route = route_kwargs(session.route_id)
         with self._paths().read_operation() as read:
             sections = read.plan_next(count, **route) if line is None else read.plan_next(count, line=line, **route)
-            for section in sections:
-                session.selection.select(("section", section if isinstance(section, str) else section["id"]))
-            return self._replan(session, read)
+            if session.section_choices and session.section_choices.get((count, line)) != _section_choices(sections):
+                return AddDelta(rejection="可选小节已变化，这次没有勾选。请核对更新后的预览。", refresh_preview=True)
+            changed = session.selection.select_many(
+                ("section", section if isinstance(section, str) else section["id"]) for section in sections)
+            return self._replan(session, read, changed_keys=session.selection.related_keys(changed))
 
     def select_entries(self, session: AddSession, entry_ids) -> AddDelta:
         """一并加入: tick these entries (the lessons a line's next section misses; nothing is enrolled)."""
-        for entry_id in entry_ids:
-            session.selection.select(("entry", entry_id))
-        return self._replan(session)
+        changed = session.selection.select_many(("entry", entry_id) for entry_id in entry_ids)
+        return self._replan(session, changed_keys=session.selection.related_keys(changed))
+
+    def select_optional_word(self, session: AddSession, entry_id: str) -> AddDelta:
+        """Only tick an optional word still offered for the displayed recommendation."""
+        shown = session.recommendation
+        if not shown or session.line_filter is not None or not any(w.entry_id == entry_id for w in shown.optional_words):
+            return AddDelta(rejection=RECOMMENDATION_CHANGED)
+        with self._paths().read_operation() as read:
+            overview = read.overview(**route_kwargs(session.route_id))
+            if self._recommendation(read.service, session, overview) != shown:
+                return AddDelta(rejection=RECOMMENDATION_CHANGED)
+            changed = session.selection.select_many((("entry", entry_id),))
+            return self._replan(session, read, changed_keys=session.selection.related_keys(changed))
+
+    def select_recommendation(self, session: AddSession, entry_id: str) -> AddDelta:
+        """Select the displayed lesson only. The normal submit control still asks for consent."""
+        if session.line_filter is not None or not self._matches_recommendation(session, entry_id):
+            return AddDelta(rejection=RECOMMENDATION_CHANGED)
+        with self._paths().read_operation() as read:
+            overview = read.overview(**route_kwargs(session.route_id))
+            recommendation = self._recommendation(read.service, session, overview)
+            if recommendation != session.recommendation:
+                return AddDelta(rejection=RECOMMENDATION_CHANGED)
+            session.selection.refresh(overview)
+            session.recommendation = recommendation
+            self._choose_recommendation(session)
+            return self._replan(session, read)
+
+    def _recommendation(self, paths, session, overview):
+        method = getattr(paths, "recommend_new", None)
+        if not session.show_recommendation or not callable(method):
+            return None
+        return method(overview, route_id=session.route_id, kinds=lambda: self._workload.inputs(None).course_kinds,
+                      paused_members=self._paused_members)
+
+    @staticmethod
+    def _matches_recommendation(session, entry_id):
+        return session.recommendation is not None and session.recommendation.entry_id == entry_id
+
+    @staticmethod
+    def _choose_recommendation(session):
+        entry_id = session.recommendation.entry_id
+        session.selection.select(("entry", entry_id))
+        session.selected_recommendation = entry_id
 
     def readiness_job(self, session: AddSession):
         """A worker-thread callable that reads the readiness the session's lines lack (the outer layer runs it
@@ -322,20 +441,23 @@ class AddContentService:
                 cascade_dependents=bool(rem.get("cascade_dependents")),
                 open=False,
             )
-        tree_titles: dict[str, str] = {}
-        for key, value, _ in tree_nodes(session.selection.overview):
-            if key[0] == "entry":
-                tree_titles[key[1]] = value.get("title", UNTITLED)
-        catalogue = getattr(self._paths(), "entries", {}) or {}
+        paths = self._paths()
+        catalogue = getattr(paths, "entries", {}) or {}
 
         def title_of(eid: str) -> str:
-            if eid in tree_titles:
-                return tree_titles[eid]
+            title = session.selection.entry_title(eid)
+            if title is not None:
+                return title
             base = catalogue.get(eid, {}).get("title", UNTITLED)
             return base + OUTSIDE_ROUTE if session.route_id else base
 
         direct_titles = tuple(title_of(eid) for eid in rem.get("direct_entry_ids", ()))
         dep_titles = tuple(title_of(eid) for eid in rem.get("dependent_entry_ids", ()))
+        counter = getattr(paths, "removal_record_count", None)
+        try:
+            count = counter(rem["entry_ids"], **route_kwargs(session.route_id)) if callable(counter) else None
+        except (sqlite3.Error, OSError):
+            count = None
         return RemovalModel(
             direct_count=rem["direct_count"],
             dependent_count=rem["dependent_count"],
@@ -344,76 +466,124 @@ class AddContentService:
             open=True,
             titles=direct_titles,
             dependent_titles=dep_titles,
+            record_count=count,
         )
 
     def removal_confirm_message(self, session: AddSession, *, destination: str = "home") -> str | None:
         """Confirmation dialog body for staged removals, or None when nothing is staged for removal."""
-        details = self.removal_details(session, open=False)
+        confirmation = self.removal_confirmation(session, destination=destination)
+        return confirmation.message if confirmation else None
+
+    def removal_confirmation(self, session: AddSession, *, destination: str) -> RemovalConfirmation | None:
+        """Capture the destructive scope when constructing the confirmation dialog."""
+        includes_add = destination == "apply"
+        if includes_add and session.plan is None:
+            return None
+        details = self.removal_details(session, open=True)
         if details is None or not details.active:
             return None
-        return removal_confirm_message(
+        addition = session.plan if includes_add else None
+        message = removal_confirm_message(
             details,
             selected_count=session.selection.selected_count,
+            prerequisite_count=(addition or {}).get("prerequisite_count", 0),
             destination=destination,
+            outside_filter_text=session.pending_changes(includes_add=includes_add).outside_filter_text,
         )
+        action = removal_confirm_label(destination, adds=bool(addition and addition["selected_entry_ids"]))
+        return RemovalConfirmation(message, selection_change_key(addition, session.removal_plan), action,
+                                   details.record_count)
 
     # ------------------------------------------------------------ writing
+    def _finish_selection(self, session, model, shown, *, added, removed):
+        if added and session.selected_recommendation is not None:
+            session.selected_recommendation = None
+            session.recommendation = None
+        if removed:
+            session.selection.clear_removals()
+            session.cascade_dependents = False
+            session.removal_plan = None
+        message = ""
+        try:
+            self._restart()
+        except ENROLL_ERRORS:
+            message = SELECTION_REFRESH_FAILED
+        if removed:
+            try:
+                model = self.refresh(session, **shown)
+            except ENROLL_ERRORS:
+                model = None
+                message = SELECTION_REFRESH_FAILED
+        return AddResult("ok", message, model=model, added=added, removed=removed)
+
     def apply_removals(self, session: AddSession, *, expanded: Collection[NodeKey],
-                       preview_text: str | None = None, prerequisites_open: bool = False) -> AddResult:
+                       preview_text: str | None = None, prerequisites_open: bool = False,
+                       confirmation: RemovalConfirmation | None = None) -> AddResult:
         """Apply only staged removals (used when confirming removal while returning to main screen)."""
         shown = dict(expanded=expanded, preview_text=preview_text, prerequisites_open=prerequisites_open)
+        expected = confirmation.expected if confirmation else selection_change_key(None, session.removal_plan)
         model = self.refresh(session, **shown)
         removed_ids = list(session.selection.removed_entry_ids)
         if not removed_ids:
             return AddResult("ignored", model=model)
+        if confirmation is None:
+            return AddResult("rejected", REMOVAL_CONFIRM_REQUIRED, model=model)
         cascade = session.cascade_dependents
+        record_options = ({"expected_record_count": confirmation.record_count}
+                          if confirmation.record_count is not None else {})
         try:
-            self._paths().remove_entries(
-                removed_ids,
-                cascade_dependents=cascade,
-                **route_kwargs(session.route_id),
+            _, removal = self._paths().change_entries(
+                (), removed_ids, expected=expected, cascade_dependents=cascade, **route_kwargs(session.route_id),
+                **record_options,
             )
-            session.selection.clear_removals()
-            session.cascade_dependents = False
-            session.removal_plan = None
-            self._restart()
         except ENROLL_ERRORS as exc:
             return enrollment_failure(exc, self.refresh(session, **shown), fallback_message=REMOVAL_SAVE_FAILED)
-        return AddResult("ok", model=self.refresh(session, **shown), removed=True)
+        if not removal["removed_entry_ids"]:
+            return AddResult("ignored", model=model)
+        return self._finish_selection(session, model, shown, added=False, removed=True)
 
     def submit(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
-               prerequisites_open: bool = False) -> AddResult:
-        """加入并继续 / 确认移出 / 保存变更并继续: rebase, remove unchecked enrolled items, enroll new items, restart.
-
-        ignored when the rebase leaves nothing to add or remove; rejected or failed when
-        the write or restart raises, with the page rebased again.
-        """
+               prerequisites_open: bool = False, confirmation: RemovalConfirmation | None = None) -> AddResult:
+        """Rebase and save the selection, then refresh the practice round."""
         shown = dict(expanded=expanded, preview_text=preview_text, prerequisites_open=prerequisites_open)
+        shown_recommendation = session.recommendation
+        expected = confirmation.expected if confirmation else selection_change_key(session.plan, session.removal_plan)
         model = self.refresh(session, **shown)
         removed_ids = list(session.selection.removed_entry_ids)
         selected_ids = list(session.selection.selected_entry_ids)
-        if not removed_ids and not model.plan.can_submit:
+        if not model.plan.valid:
+            return AddResult("rejected", model.plan.summary, model=model)
+        if removed_ids and confirmation is None:
+            return AddResult("rejected", REMOVAL_CONFIRM_REQUIRED, model=model)
+        recommendation_id = session.selected_recommendation
+        if recommendation_id is not None:
+            current = session.recommendation
+            if (current is None or current.entry_id != recommendation_id or current != shown_recommendation
+                    or selection_change_key(session.plan, session.removal_plan) != expected):
+                return AddResult("rejected", RECOMMENDATION_CHANGED, model=model)
+        if not model.plan.can_submit:
             return AddResult("ignored", model=model)
+        if selection_change_key(session.plan, session.removal_plan) != expected:
+            return AddResult("rejected", SELECTION_CHANGED, model=model)
         route = route_kwargs(session.route_id)
-        cascade = session.cascade_dependents
-        did_remove = False
-        did_add = False
+        record_options = ({"expected_record_count": confirmation.record_count}
+                          if confirmation is not None and confirmation.record_count is not None else {})
         try:
-            if removed_ids:
-                self._paths().remove_entries(removed_ids, cascade_dependents=cascade, **route)
-                session.selection.clear_removals()
-                session.cascade_dependents = False
-                session.removal_plan = None
-                did_remove = True
-            if selected_ids:
-                self._paths().add_entries(selected_ids, start_learning=True, **route)
-                did_add = True
-            self._restart()
+            # Even an add-only preview can gain a prerequisite between the rebase
+            # above and the write. Compare the same identities under the write lock.
+            addition, removal = self._paths().change_entries(
+                selected_ids, removed_ids, expected=expected,
+                cascade_dependents=bool(removed_ids) and session.cascade_dependents,
+                **route, **record_options,
+            )
+            added = bool(addition and addition["entry_ids"])
+            removed = bool(removal["removed_entry_ids"])
         except ENROLL_ERRORS as exc:
-            fallback = REMOVAL_SAVE_FAILED if (removed_ids and not did_remove) else SELECTION_SAVE_FAILED
+            fallback = REMOVAL_SAVE_FAILED if removed_ids and not selected_ids else SELECTION_SAVE_FAILED
             return enrollment_failure(exc, self.refresh(session, **shown), fallback_message=fallback)
-        out_model = self.refresh(session, **shown) if did_remove and not did_add else model
-        return AddResult("ok", model=out_model, added=did_add, removed=did_remove)
+        if not (added or removed):
+            return AddResult("ignored", model=model)
+        return self._finish_selection(session, model, shown, added=added, removed=removed)
 
     def save_route(self, session: AddSession, title: str) -> AddResult:
         """创建路线: save the selection as a personal route (nothing is enrolled); ok carries its route_id."""
@@ -434,11 +604,11 @@ class AddContentService:
         return AddResult("ok", route_id=route_id)
 
     # ------------------------------------------------------------ inside
-    def _replan(self, session: AddSession, read=None) -> AddDelta:
+    def _replan(self, session: AddSession, read=None, *, changed_keys=None) -> AddDelta:
         if read is None:
             with self._paths().read_operation() as read:
-                return self._replan(session, read)
-        nodes = session.changed_rows()
+                return self._replan(session, read, changed_keys=changed_keys)
+        nodes = session.changed_rows(changed_keys)
         return AddDelta(nodes, self._plan(session, read))
 
     def _plan(self, session: AddSession, read) -> PlanModel:
@@ -449,7 +619,9 @@ class AddContentService:
         can_save_route = bool(selection.selected_entry_ids)
         removal_model = self._preview_removal(session, read, route)
         try:
-            plan = read.preview_entries(selection.selected_entry_ids, **route)
+            removing = (session.removal_plan or {}).get("entry_ids", ())
+            addition_options = {"removing": removing} if removing and selection.selected_entry_ids else {}
+            plan = read.preview_entries(selection.selected_entry_ids, **route, **addition_options)
         except (ValueError, KeyError) as exc:
             session.plan = None
             return PlanModel.failed(str(exc), selection.selected_entry_ids,
@@ -501,10 +673,11 @@ class AddContentService:
         """The two lines of the shown route: the selection and its prerequisites count as known."""
         overview = session.selection.overview
         known = getattr(service, "line_readiness", None)
-        readiness = known(readiness_ids(overview)) if callable(known) else None
+        readiness = (known(readiness_ids(overview), kinds=lambda: self._workload.inputs(None).course_kinds)
+                     if callable(known) else None)
         ticked = (*session.selection.selected_entry_ids, *plan.get("prerequisite_entry_ids", ()))
-        return LinesModel.of(route_lines(overview, readiness=readiness, ticked=ticked, breadth=session.breadth,
-                                         behind=session.behind))
+        lines = route_lines(overview, readiness=readiness, ticked=ticked, breadth=session.breadth, behind=session.behind)
+        return LinesModel.of(lines, show_suggestion=session.recommendation is None or session.line_filter is not None)
 
     def _orientation(self) -> bool:
         return bool(self._breadth()) if self._breadth is not None else False
@@ -515,6 +688,7 @@ class AddContentService:
         session.behind = self._behind() if session.breadth and self._behind is not None else None
 
     def _preview(self, session: AddSession, count_text: str, read) -> ShortcutPreview:
+        session.section_choices = {}
         try:
             count = section_count(count_text)
         except ValueError:
@@ -527,6 +701,7 @@ class AddContentService:
         # Sections that share a title are named apart (study_lines.section_name), in both parts of the preview.
         names = SectionNames(overview)
         sections = next_sections(overview, count)
+        session.section_choices[count, None] = _section_choices(sections)
         visible = sections[:PREVIEW_VISIBLE]
         complete = None
         if not sections:
@@ -534,6 +709,7 @@ class AddContentService:
         lines = []
         for line in LINES:
             planned = next_sections(overview, count, line)
+            session.section_choices[count, line] = _section_choices(planned)
             lines.append(LinePreview.of(line, [section["id"] for section in planned],
                                         [names(section) for section in planned[:LINE_PREVIEW_VISIBLE]]))
         return ShortcutPreview.planned(count_text, count, sections, visible, complete, lines, names=names)
@@ -556,13 +732,17 @@ class AddOperations:
     def rows(self, expanded: Collection[NodeKey]) -> tuple[NodeModel, ...]:
         return self.session.rows(expanded)
 
+    def window_rows(self, expanded: Collection[NodeKey], window) -> tuple:
+        return self.session.rows(expanded, window=window)
+
     def set_line_filter(
         self,
         line_filter: str | None,
         *,
         expanded: Collection[NodeKey],
-    ) -> tuple[tuple[NodeModel, ...], RouteProgressModel]:
-        return self._service.set_line_filter(self.session, line_filter, expanded=expanded)
+        window=None,
+    ) -> tuple[tuple, RouteProgressModel]:
+        return self._service.set_line_filter(self.session, line_filter, expanded=expanded, window=window)
 
     def toggle(self, key: NodeKey) -> AddDelta:
         return self._service.toggle(self.session, key)
@@ -573,6 +753,12 @@ class AddOperations:
     def clear(self, *, replan: bool = True) -> AddDelta | None:
         return self._service.clear(self.session, replan=replan)
 
+    def undo_removals(self) -> AddDelta:
+        return self._service.undo_removals(self.session)
+
+    def pending_changes(self) -> PendingChanges:
+        return self.session.pending_changes()
+
     def set_cascade_dependents(self, enabled: bool) -> AddDelta:
         return self._service.set_cascade_dependents(self.session, enabled)
 
@@ -581,6 +767,12 @@ class AddOperations:
 
     def select_entries(self, entry_ids) -> AddDelta:
         return self._service.select_entries(self.session, entry_ids)
+
+    def select_optional_word(self, entry_id: str) -> AddDelta:
+        return self._service.select_optional_word(self.session, entry_id)
+
+    def select_recommendation(self, entry_id: str) -> AddDelta:
+        return self._service.select_recommendation(self.session, entry_id)
 
     def readiness_job(self):
         return self._service.readiness_job(self.session)
@@ -597,30 +789,30 @@ class AddOperations:
     def has_pending_removals(self) -> bool:
         return self.session.has_pending_removals
 
-    def removal_confirm_message(self, *, destination: str = "home") -> str | None:
-        return self._service.removal_confirm_message(self.session, destination=destination)
+    def removal_confirmation(self, *, destination: str) -> RemovalConfirmation | None:
+        return self._service.removal_confirmation(self.session, destination=destination)
 
     def selection_feedback(self) -> dict | None:
         return self.session.selection_feedback()
 
     def refresh(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,
-                prerequisites_open: bool = False) -> AddPageModel:
+                prerequisites_open: bool = False, window=None) -> AddPageModel:
         return self._service.refresh(self.session, expanded=expanded, preview_text=preview_text,
-                                     prerequisites_open=prerequisites_open)
+                                     prerequisites_open=prerequisites_open, window=window)
 
     def replan(self, *, prerequisites_open: bool = False) -> tuple[PlanModel, Prerequisites | None]:
         return self._service.replan(self.session, prerequisites_open=prerequisites_open)
 
     # ------------------------------------------------------------ the outer layer's
     def apply_removals(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,
-                       prerequisites_open: bool = False) -> AddResult:
+                       prerequisites_open: bool = False, confirmation: RemovalConfirmation | None = None) -> AddResult:
         return self._service.apply_removals(self.session, expanded=expanded, preview_text=preview_text,
-                                            prerequisites_open=prerequisites_open)
+                                            prerequisites_open=prerequisites_open, confirmation=confirmation)
 
     def submit(self, *, expanded: Collection[NodeKey], preview_text: str | None = None,
-               prerequisites_open: bool = False) -> AddResult:
+               prerequisites_open: bool = False, confirmation: RemovalConfirmation | None = None) -> AddResult:
         return self._service.submit(self.session, expanded=expanded, preview_text=preview_text,
-                                    prerequisites_open=prerequisites_open)
+                                    prerequisites_open=prerequisites_open, confirmation=confirmation)
 
     def save_route(self, title: str) -> AddResult:
         return self._service.save_route(self.session, title)

@@ -757,12 +757,27 @@ class StudyStore:
 
     def remove_study_path_entries(self, path_service, entries) -> dict:
         """Atomically remove chosen study-path entries and clear their progress/review records."""
-        from .learning_removal import remove_path_entries
-        from .practice_round import reset as reset_round
+        _, removed = self.change_study_path_entries(path_service, lambda: (entries, None), enroll=None)
+        return removed
 
-        result = remove_path_entries(self._db, path_service, entries)
+    def change_study_path_entries(self, path_service, prepare, enroll):
+        """Check the confirmed change and write both sides under one learner transaction."""
+        from .learning_removal import remove_path_entries
+        db = self._db
+        self._transaction()
+        with db:
+            entries, addition = prepare()
+            removed = remove_path_entries(db, path_service, entries)
+            added = enroll(addition) if addition is not None else None
+        return added, self._after_study_path_removal(db, removed)
+
+    def _after_study_path_removal(self, db, result):
+        from .practice_round import reset as reset_round
+        from .read_only_lessons import invalidate_enrolment
+
         data_version = result.pop("_data_version", None)
         if data_version is not None:
+            invalidate_enrolment(db)
             self._snapshot_cache = None
             if hasattr(self, "_snapshot_reader"):
                 self._snapshot_reader.clear()

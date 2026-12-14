@@ -85,7 +85,8 @@ class CourseDeckLane:
             kind = question.get("kind")
             if kind:
                 shown.add((kind, question.get("variant")))
-                if row.get("outcome") == "correct" and not row.get("assisted"):
+                if (row.get("outcome") == "correct" and not row.get("assisted")
+                        and row.get("translation_opened") is not True):
                     correct_kinds.add(kind)
         for row in self._store.teaching_queries.recent_practice_exposures(ref.content_id, ref.ability, since):
             kind = row["kind"]
@@ -152,7 +153,7 @@ class CourseDeckLane:
         from ...course_planning import known_ids
         from ...question_support import course_answer_audio_text, option_labels
         from ...result_explanations import shown_course_explanation, shown_option_notes
-        from ...word_blocks import reorder_cue_index, reorder_filled_prompt
+        from ...word_blocks import reorder_cue_index, reorder_filled_prompt, reorder_labels
         shown_dict = dict(question)
         answer = answer_text(shown_dict)
         card_mode = self.mode(ref, question)
@@ -160,7 +161,8 @@ class CourseDeckLane:
                    if card_mode in (DeckAnswerMode.CHOICE, DeckAnswerMode.REORDER) else ())
         queries = getattr(getattr(self, "_store", None), "queries", None)
         known = known_ids(queries) if queries is not None else None
-        labels_map = option_labels(shown_dict, known) if card_mode is DeckAnswerMode.REORDER else {}
+        labels_map = (reorder_labels(options, option_labels(shown_dict, known))
+                      if card_mode is DeckAnswerMode.REORDER else {})
         cue_idx = reorder_cue_index(shown_dict) if card_mode is DeckAnswerMode.REORDER else None
         reorder_prompt = (
             (lambda parts, shown=dict(shown_dict), lm=dict(labels_map):

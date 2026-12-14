@@ -84,13 +84,21 @@ def record(target, *names):
     return log
 
 
+def test_a_replaced_introduction_cannot_be_started_from_an_older_copy(stores):
+    service, lesson = introduced(stores)
+    with pytest.raises(ValueError, match="学习范围已经更新"):
+        service.start_guide(dict(lesson, introduction_id="older-registration"))
+    assert stores[1].instruction_item(CID) == lesson
+
+
 def test_the_guide_is_started_from_the_introduction(stores):
     service, lesson = introduced(stores)
     assert lesson["stage"] == "intro"
     calls = record(stores[1], "advance_instruction")
     started = service.start_guide(lesson)
     assert calls == [("advance_instruction", (CID, "bridge"),
-                      {"fair_new": False, "instruction_scope": None, "skip_guide": True})]
+                      {"fair_new": False, "instruction_scope": None, "skip_guide": True,
+                       "expected_introduction_id": lesson["introduction_id"]})]
     assert started["stage"] == "bridge" and started == stores[1].instruction_item(CID) == service.lesson(lesson)
 
 

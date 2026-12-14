@@ -4,6 +4,7 @@ Toga's TextView rehint measures without a width constraint. A wrapped label
 therefore expands its parent horizontally and reports only its unwrapped height.
 Measure at Pack's allocated width instead, without rewriting text or link spans.
 """
+from contextlib import contextmanager
 from decimal import ROUND_UP
 import time
 from types import MethodType
@@ -172,6 +173,16 @@ def _install_android_editor_action(control) -> None:
     native.setOnEditorActionListener(listener)
 
 
+@contextmanager
+def keyboard_effect():
+    """Only guard optional Android IME operations, never an actual submit callback."""
+    try:
+        yield
+    except Exception as exc:
+        from .diagnostic_events import record_error
+        record_error("platform_keyboard", "request", exc)
+
+
 def configure_enter_submit(
     control,
     handler,
@@ -205,7 +216,8 @@ def configure_enter_submit(
     if android_check():
         if callable(use_done_key):
             use_done_key(control)
-        _install_android_editor_action(control)
+        with keyboard_effect():
+            _install_android_editor_action(control)
 
 
 def _native_view(widget):
@@ -238,7 +250,8 @@ def configure_keyboard_companion(control, *companions, is_android=None) -> None:
     for companion in companions:
         native_companion = _native_view(companion)
         if native_companion is not None:
-            bridge.registerCompanion(native_control, native_companion)
+            with keyboard_effect():
+                bridge.registerCompanion(native_control, native_companion)
 
 
 def request_keyboard_visible(control, *, is_android=None) -> None:
@@ -252,4 +265,5 @@ def request_keyboard_visible(control, *, is_android=None) -> None:
     bridge = _keyboard_insets_bridge()
     if bridge is None or not hasattr(bridge, "ensureVisible"):
         return
-    bridge.ensureVisible(native_control)
+    with keyboard_effect():
+        bridge.ensureVisible(native_control)

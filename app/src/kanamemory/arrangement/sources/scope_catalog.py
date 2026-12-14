@@ -104,6 +104,10 @@ class StoreScopeCatalog:
             return None
         return self._cached("node_kind", scope, lambda reads: KINDS["node"].node_kind(scope.id, reads))
 
+    def preserves_node_members(self, scope: FocusScope) -> bool:
+        return scope.kind == "node" and self._cached(
+            "preserves_node_members", scope, lambda reads: KINDS["node"].preserves_members(scope.id, reads))
+
     def live_route_members(self, route_id: str) -> frozenset[str] | None:
         """All members on an enabled route tree plus enrolled lessons; None when the route is unusable."""
         reads = self._state()
@@ -113,7 +117,7 @@ class StoreScopeCatalog:
         return _node_members(tree) | frozenset(reads.lessons())
 
     def match_node(self, route_id: str, old_kind: str, old_members: Collection[str]) -> tuple[str, dict] | None:
-        """(new_node_id, {kind, title, members}) for a unique strong overlap match on ``route_id``, else None."""
+        """(new_node_id, snapshot) for a unique exact member match on ``route_id``, else None."""
         reads = self._state()
         tree = RouteScope.tree(route_id, reads)
         if tree is None:

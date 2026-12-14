@@ -3,7 +3,29 @@ from copy import deepcopy
 
 import pytest
 
-from kanamemory.word_blocks import SENTENCE_END_ERROR, structure_diagnostic
+from kanamemory.word_blocks import SENTENCE_END_ERROR, reorder_blanks_left, reorder_filled_prompt, reorder_labels, structure_diagnostic
+
+
+def test_public_blank_count_uses_indices_including_old_prefilled_drafts():
+    q = {"input_mode": "reorder", "choices": ["です。", "はい、", "はい、"], "prompt": "はい、 ＿＿ ＿＿"}
+    assert reorder_blanks_left(q, []) == 2
+    assert reorder_blanks_left(q, [1]) == 2
+    assert reorder_blanks_left(q, [2]) == 1
+    assert reorder_blanks_left(q, [1, 2, 0]) == reorder_blanks_left(q, [2, 0]) == 0
+    for used in (None, [1, 1], [3], [False], ["0"]):
+        assert reorder_blanks_left(q, used) is None
+    assert reorder_blanks_left(dict(q, prompt="排成一句话。"), [1]) is None
+
+
+def test_reorder_hides_no_chip_for_an_unavailable_stimulus_and_never_renders_its_text():
+    for change in (dict(prompt_visible=False), dict(has_hidden_transcript=True), dict(audio_text="ねこ")):
+        q = dict(input_mode="reorder", choices=["猫", "です。"], prompt="猫 ＿＿", **change)
+        assert reorder_blanks_left(q, []) is None
+        assert reorder_filled_prompt(q, []) == ""
+    labels = {"猫": "猫（ねこ）"}
+    shown = reorder_labels(["猫", "　", "\n", "です。"], labels)
+    assert shown == {"猫": "猫（ねこ）", "　": "〔空格〕", "\n": "〔换行〕"}
+    assert labels == {"猫": "猫（ねこ）"}
 
 
 def question(blocks=None):

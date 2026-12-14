@@ -61,8 +61,9 @@ FOCUS_HEADING = "学习重点"
 TILT_HEADING = "新内容与复习"
 KANA_TILT_HEADING = "复习里的假名"
 SCOPE_HEADING = "范围"
-TILT_TITLES = {Tilt.ONLY_NEW: "只学新的", Tilt.NEW: "多学新的", Tilt.EVEN: "不偏", Tilt.REVIEW: "多复习",
-               Tilt.ONLY_REVIEW: "只复习"}
+TILT_TITLES = {Tilt.ONLY_NEW: "新内容优先", Tilt.NEW: "多学新的", Tilt.EVEN: "不偏", Tilt.REVIEW: "多复习",
+               Tilt.ONLY_REVIEW: "复习优先"}
+TILT_FALLBACK_TEXT = "只剩一类可练时会接着练。只想复习，可在「今日」选「加练已学内容」。"
 KANA_TILT_TITLES = {KanaTilt.LESS: "假名少", KanaTilt.NORMAL: "正常", KanaTilt.MORE: "假名多"}
 TILT_THOROUGH_TEXT = "偏重只在广度优先时起作用；深度优先是先把到期的复习做完再学新的，没有份额可调。"
 KANA_SHARE_TEXT = "假名只占自己的那一份；课程复习用不完的时间留给新内容。"
@@ -109,7 +110,7 @@ SCOPE_DONE_HINT = "只做范围内：范围外的到期照常累计，不出题�
 PAUSED_LINE = "暂不复习 {parts} 个部分，其中到期 {count} 题"
 PAUSED_ITEMS_LINE = "暂不复习 {items} 项，其中到期 {count} 题"
 PAUSED_BOTH_LINE = "暂不复习 {parts} 个部分、{items} 项，其中到期 {count} 题"
-EXTRA_ENTRY = "加练…"
+EXTRA_ENTRY = "加练已学内容…"
 DROP_SCOPE = "改为不设范围"
 SET_FOCUS = "设为重点"
 FOCUS_SET_TEXT = "这是现在的学习重点。"
@@ -392,6 +393,7 @@ class FocusModel:
     line_tilts: tuple[LineTiltOption, ...] = ()  # the third group (LS4), offered with the two tilts
     line_heading: str = LINE_TILT_HEADING
     line_note: str = LINE_SHARE_TEXT
+    tilt_fallback: str = TILT_FALLBACK_TEXT
 
     @staticmethod
     def offers_tilts(mode: Orientation) -> bool:
@@ -623,11 +625,11 @@ class DeckEndModel:
 # page before the first start, and the deck's header and leave button while the mode is on.
 EXTRA_BUTTON = "继续加练"
 EXTRA_HEADER = "加练"
-EXTRA_INTRO_TEXT = "这些题还没到期。24 小时内评过分的只算练习；同一题连着答错两次，它的下次复习会提前一点。"
+EXTRA_INTRO_TEXT = "这轮不学新内容。提前练习时，24 小时内评过分的题只算练习。同一题连错两次会提前复习。"
 # With course questions answerable now (the home page's 现在可答 count of the course), the page says first that the
 # dispatch serves them first, scored as usual; the sentences about practice follow, naming their own questions.
-EXTRA_DUE_FIRST = "现在有 {count} 题到期：先出这些题，照常评分；之后才是加练。"
-EXTRA_INTRO_AFTER_DUE = "加练的题还没到期。24 小时内评过分的只算练习；同一题连着答错两次，它的下次复习会提前一点。"
+EXTRA_DUE_FIRST = "今日有 {count} 题现在可答。先做本轮可复习的到期题，照常评分。"
+EXTRA_INTRO_AFTER_DUE = EXTRA_INTRO_TEXT
 # The header of a question extra practice asks before its due (an early kana batch, an early course question):
 # the lane's own header behind 加练, so it is told apart from a due check, which keeps the lane's header.
 EXTRA_EARLY_HEADER = EXTRA_HEADER + " · {title}"

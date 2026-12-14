@@ -7,7 +7,160 @@ from kanamemory.question_presentation import gap_sentence_task, question_present
 from kanamemory.question_support import gloss_reveals, learning_text_role
 
 
+@pytest.mark.parametrize(("prompt", "prefix", "cue"), [
+    ("くる", "", "选本课词义"),
+    ("先生がくる。", "句中", "选本课词义 ·「くる」"),
+])
+def test_kana_meaning_cue_keeps_the_target_only_when_needed(prompt, prefix, cue):
+    from kanamemory.question_instruction_ui import instruction_view
+    start = prompt.index("くる")
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
+                target_spans=[dict(start=start, end=start + 2, quote="くる")])
+    q = dict(kind="vocab_meaning", input_mode="choice", prompt=prompt, task=f"{prefix}「くる」在本课中的意思是？",
+             choices=["来", "去"], practice=meta)
+    assert instruction_view(q) == (cue, "ui", "", False)
+    assert instruction_view(dict(q, answer="去")) == instruction_view(q)
+    for other in [dict(q, audio_only=True), dict(q, practice=dict(meta, reviewed=False)),
+                  dict(q, practice=dict(meta, target_spans=[])), dict(q, task=q["task"] + "注意语气。")]:
+        assert instruction_view(other)[0] != cue
+
+
+@pytest.mark.parametrize("task,scope", [
+    ("句中「くる」对应本课的哪个意思？", "本课"),
+    ("句中「くる」在本课的意思是？", "本课"),
+    ("选出标记词在本课中的意思。", "本课"),
+    ("句中假名词在本课中的意思是？", "本课"),
+    ("句中画线部分在本课中的意思是？", "本课"),
+    ("句中画线部分在本句中的意思是？", "句中"),
+    ("句中「くる」的意思是？", "句中"),
+    ("句中「くる」是什么意思？", "句中"),
+    ("句中「くる」对应哪个意思？", "句中"),
+    ("句中「くる」在这里的意思是？", "句中"),
+    ("「くる」在本课中的意思是？", "本课"),
+    ("句中标出的词在本课中的意思是？", "本课"),
+    ("标记部分在这里是什么意思？", "句中"),
+])
+def test_legacy_kana_meaning_stays_in_the_authored_scope(task, scope):
+    from kanamemory.question_instruction_ui import instruction_view
+    from kanamemory.course_line.gap_feedback import meaning_recheck
+
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
+                target_spans=[dict(start=3, end=5, quote="くる")])
+    q = dict(kind="vocab_meaning", input_mode="choice", prompt="先生がくる。", task=task,
+             choices=["来", "去"], answer="来", strict=True, practice=meta)
+    cue = f"选{scope}词义 ·「くる」"
+    assert instruction_view(q) == (cue, "ui", "", False)
+    result = dict(answered_text="去", correct=False, outcome="incorrect")
+    assert meaning_recheck(q, result).title == cue
+    word = dict(q, family="word")
+    assert question_support.meaning_recall_audio(word, "くる") == "くる"
+    for audio in ("クル", "来る", "くる。", "きた", ""):
+        assert not question_support.meaning_recall_audio(word, audio)
+    for change in (dict(prompt_visible=False), dict(audio_text="くる"), dict(family="grammar"),
+                   dict(practice=dict(meta, reviewed=False))):
+        assert not question_support.meaning_recall_audio(dict(word, **change), "くる")
+    repeated = dict(q, prompt="先生がくる。母もくる。")
+    if "「くる」" not in task:
+        assert instruction_view(repeated)[0] != cue
+        assert meaning_recheck(repeated, result) is None
+    else:
+        assert meaning_recheck(repeated, result).sentence == "先生が【くる】。母もくる。"
+    for other in (dict(q, task=task + "注意时间。"), dict(q, prompt_visible=False), dict(q, audio_only=True)):
+        assert instruction_view(other)[0] != cue
+        assert meaning_recheck(other, result) is None
+
+
+@pytest.mark.parametrize("prompt,word,task,cue", [
+    ("いい", "いい", "选出「いい」的意思。", "选本课词义"),
+    ("二まい。", "まい", "句中假名量词对应本课的哪个意思？", "选本课量词义 ·「まい」"),
+    ("本をうけました。", "うけました", "句中「うけました」原形在本课的意思是？", "选原形的本课词义 ·「うけました」"),
+    ("本をうけます。", "うけます", "句中「うけます」的原形在本课中的意思是？", "选原形的本课词义 ·「うけます」"),
+])
+def test_kana_meaning_replay_keeps_the_counter_and_base_form_scope(prompt, word, task, cue):
+    from kanamemory.question_presentation import kana_meaning_prompt
+    start = prompt.index(word)
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
+                target_spans=[dict(start=start, end=start + len(word), quote=word)])
+    q = dict(kind="vocab_meaning", input_mode="choice", prompt=prompt, task=task,
+             choices=["一", "二"], practice=meta)
+    assert kana_meaning_prompt(q) == (cue, prompt, word)
+    assert kana_meaning_prompt(dict(q, task=task + "注意语体。")) is None
+    assert kana_meaning_prompt(dict(q, prompt_visible=False)) is None
+
+
+def test_ambiguous_kana_recheck_marks_only_the_reviewed_occurrence_without_changing_the_question():
+    from kanamemory.course_line.gap_feedback import meaning_recheck
+
+    meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
+                target_spans=[dict(start=0, end=2, quote="はは")])
+    q = dict(kind="vocab_meaning", input_mode="choice", prompt="ははは先生です。", task="句中「はは」在本课中的意思是？",
+             choices=["母亲", "父亲"], answer="母亲", strict=True, practice=meta)
+    result = dict(answered_text="父亲", correct=False, outcome="incorrect")
+    assert meaning_recheck(q, result).sentence == "【はは】は先生です。"
+    assert q["prompt"] == "ははは先生です。"
+    assert meaning_recheck(dict(q, prompt="ははは【先生】です。"), result) is None
+    last = dict(q, prompt="ははとはは", practice=dict(meta, target_spans=[dict(start=3, end=5, quote="はは")]))
+    assert meaning_recheck(last, result).sentence == "ははと【はは】"
+    particle = dict(q, prompt="子供ははが痛い。", task="句中「は」在本课中的意思是？",
+                    practice=dict(meta, target_spans=[dict(start=2, end=3, quote="は")]),
+                    choices=["牙齿", "眼睛"], answer="牙齿")
+    wrong = dict(result, answered_text="眼睛")
+    assert meaning_recheck(particle, wrong) is None
+    unique = dict(particle, prompt="白いはが見える。")
+    assert meaning_recheck(unique, wrong).sentence == unique["prompt"]
+
+
+def test_single_gap_hiragana_requirement_moves_only_from_visible_authored_instructions():
+    from kanamemory.question_presentation import typed_gap_instruction
+    task = "根据对话填入本课名词（只用平假名作答）。"
+    q = dict(kind="vocab_usage", prompt="（　）です。", task=task, input_mode="text",
+             practice=dict(task_family="contextual_completion", schema_version=1, reviewed=True))
+    view = ("补一处", "ui", task, False)
+    assert typed_gap_instruction(q, view) == ("补一处 · 只写平假名", "ui", "根据对话填入本课名词。", False)
+    for unchanged in [(*view[:3], True), ("补一处", "ui", "其他", False)]:
+        assert typed_gap_instruction(q, unchanged) == unchanged
+    for other in [dict(q, practice={}), dict(q, audio_only=True), dict(q, choices=["う", "む"])]:
+        assert typed_gap_instruction(other, view) == view
+
+
 # R9
+
+
+@pytest.mark.parametrize(("task", "cue", "detail"), [
+    ("用本课表示“（风）吹”的动词て形补全，用假名作答。", "补一处 · 假名 · て形", "本课动词 · （风）吹"),
+    ("用本课表示“喝”的单词的礼貌形补全，用假名作答。", "补一处 · 假名 · 礼貌形", "本课词 · 喝"),
+    ("用本课表示“黄油”的片假名单词补全。", "补一处 · 片假名", "本课词 · 黄油"),
+    ("用本课表示“一只（鸟）”的词语补全，用假名作答。", "补一处 · 假名", "本课词 · 一只（鸟）"),
+    ("用基本形补全“保护”，填假名。", "补一处 · 假名 · 基本形", "保护"),
+    ("朋友问你是不是要当老师，你回答：嗯，要当。填入表示“成为”的本课动词（假名）（用词典形）。",
+     "补一处 · 假名 · 词典形", "本课动词 · 成为\n朋友问你是不是要当老师，你回答：嗯，要当。"),
+    ("拿着照片问田中：要看这个吗？填入表示“看”的本课动词（ます形，汉字或假名）。",
+     "补一处 · 汉字或假名 · ます形", "本课动词 · 看\n拿着照片问田中：要看这个吗？"),
+])
+def test_native_single_gap_preserves_authored_form_and_meaning(task, cue, detail):
+    from kanamemory.question_presentation import typed_gap_instruction, typed_gap_parts
+    question = dict(kind="vocab_usage", prompt="ここで（　）。", task=task, input_mode="text",
+                    practice=dict(reviewed=True, schema_version=1, task_family="vocab_usage"))
+    assert typed_gap_parts(question) == ("ここで", "（　）", "。")
+    view = (task, "ui", "", False)
+    assert typed_gap_instruction(question, view) == (cue, "ui", detail, False)
+    assert typed_gap_instruction(dict(question, practice={}), view) == view
+    for unchanged in ((task, "ui", "已有提示", True), (task, "ui", "已有提示", False)):
+        assert typed_gap_instruction(question, unchanged) == unchanged
+
+
+@pytest.mark.parametrize("task", [
+    "用本课表示“情况”的词补全（不用「とき」）。",
+    "用本课表示“（风吹”的动词て形补全，用假名作答。",
+    "用本课表示“吃”的单词的礼貌形补全，用假名作答。（不能用过去形）",
+    "用本课表示“喝”的动词て形补全，用假名作答。然后重写整句。",
+])
+def test_unknown_gap_qualifications_stay_in_the_original_direction(task):
+    from kanamemory.question_presentation import typed_gap_instruction
+    q = dict(kind="vocab_usage", prompt="（　）です。", input_mode="text", task=task,
+             practice=dict(reviewed=True, schema_version=1, task_family="vocab_usage"))
+    view = (task, "ui", "", False)
+    assert typed_gap_instruction(q, view) == view
 
 @pytest.mark.parametrize("task,choice,expected", [
     ("用本课表示“车票”的单词补全，用假名作答。", False, ("かなで穴埋め", "车票")),

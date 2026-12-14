@@ -86,7 +86,8 @@ class CourseTeaching:
             self.learning_store.mark_instruction_exposed(item['id'],
                 expected_introduction_id=item['introduction_id'], instruction_scope=item.get('instruction_scope'))
             item = self.learning_store.advance_instruction(item['id'], 'bridge', fair_new=self._fair_new(),
-                instruction_scope=item.get('instruction_scope'), skip_guide=True)
+                instruction_scope=item.get('instruction_scope'), skip_guide=True,
+                expected_introduction_id=item["introduction_id"])
             keep(item=item)
             return GuideSkipped(item)
         if stage == "guide":
@@ -96,7 +97,8 @@ class CourseTeaching:
                     item["id"], item.get("instruction_scope"))["blocked"]:
                 item = self.learning_store.advance_instruction(
                     item["id"], "bridge", fair_new=self._fair_new(),
-                    instruction_scope=item.get("instruction_scope"), skip_guide=True)
+                    instruction_scope=item.get("instruction_scope"), skip_guide=True,
+                    expected_introduction_id=item["introduction_id"])
                 keep(item=item)
                 return GuideSkipped(item)
             return Introduce(item, familiarity, enrolled)
@@ -135,6 +137,27 @@ class CourseTeaching:
         already practised)."""
         return self.learning_store.get_unit(item['id'], 'understanding')
 
+    def recovery_lesson(self, content_id):
+        """Read a saved explanation without advancing its introduction or logging exposure."""
+        from ..assessment_policy import teaching_allowed
+
+        item = self.learning_store.get_item(content_id)
+        if item and item.get("instruction") and teaching_allowed(item, store=self.store):
+            availability = self.learning_store.availability()
+            if not availability.refusal(content_id, {"dictionary_only": item.get("dictionary_only") is True}):
+                return item
+        return None
+
+    def recovery_reference(self, current):
+        """Offer the current explanation or the first unfinished course by its saved identity."""
+        if current and current.get("stage") in {"intro", "guide", "bridge", "check"}:
+            lesson = self.recovery_lesson(current["id"])
+            if lesson:
+                return lesson["id"], lesson["title"]
+        row = self.store.queries.first_unfinished_course()
+        lesson = self.recovery_lesson(row["content_id"]) if row else None
+        return (lesson["id"], lesson["title"]) if lesson else None
+
     # --- the page 引导例题暂不可用 ---------------------------------------------------------------------------------
 
     def bridge_without_guide(self, content_id, instruction_scope):
@@ -154,6 +177,7 @@ class CourseTeaching:
         self.learning_store.advance_instruction(
             item["id"], "bridge", fair_new=self._fair_new(),
             instruction_scope=item.get("instruction_scope"), skip_guide=True,
+            expected_introduction_id=item["introduction_id"],
         )
         return self.learning_store.instruction_item(item["id"], item.get("instruction_scope"))
 

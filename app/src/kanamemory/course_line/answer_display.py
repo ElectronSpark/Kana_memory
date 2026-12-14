@@ -14,8 +14,61 @@ from .answer_model import AnswerAction, AnswerActionKind
 
 FEEDBACK_PAGE = "learning_feedback"
 FEEDBACK_TITLE = "作答结果"
+RECHECK_SAVED = "查看读音短练"
 DETAIL_PAGE = "learning_feedback_detail"
 DETAIL_TITLE = "详细"
+TRANSFER_REASON = "两个练过的词出现了相似的变形错误。这次换个词再试。"
+TRANSFER_DISPUTED = "已分开看待这两次错误。原评分和复习时间不变。"
+
+
+def practice_reason(current, *, day0=False, early=False, started=False):
+    """Explain an observed dispatch decision without quoting content or diagnosing a weakness."""
+    if day0:
+        return "这是今天学过的内容。再练一次，看看离开讲解后还能否认出来。"
+    if early:
+        return "你开启了加练，这次在通常的复习时间前练习。"
+    if current.get("service_reason") == "first_ability_check" and current.get("protected_unassessed_ability"):
+        return "这节课已经学过，这个方向还没有正式评分。先做一次，看看能否独立完成。"
+    reason = (current.get("question") or {}).get("selection_reason")
+    if reason == "grammar_transfer":
+        return TRANSFER_DISPUTED if (current.get("draft") or {}).get("transfer_disputed") else TRANSFER_REASON
+    if reason == "segment_followup":
+        return "这次只补上次写法不同的那一段，先把这一处练熟。"
+    if reason == "kana_recovery":
+        return "上次写的假名和本课的整词读音不同。中间两题已答对，再试一次。"
+    if reason == "word_sentence_change":
+        return "上次答对了这个词。这次保留同一词形，换个句子再试一次。"
+    if reason == "cued_step":
+        return "这次题面会给一点提示，试着自己写出来。"
+    if reason == "after_cue":
+        return "你已经借助题面提示答对过。这次试试独立回想。"
+    if reason == "context_retrieval":
+        return "这次换个句子，试试换了语境还能不能想起来。"
+    if reason == "meaning_in_context":
+        return "之前单独看假名答对了。这次放进句子里，再认一次词义。"
+    if reason == "meaning_alone":
+        return "之前在句子里认对了这个词。这次单独看词，试试还能不能想起意思。"
+    priority = current.get("dispatch_priority")
+    if not isinstance(priority, (tuple, list)) or not priority or type(priority[0]) is not int:
+        return None
+    if priority[0] == 1 and started and current.get("result") is None:
+        return "上次的输入已保留。接着做完这道题，提交后再评分。"
+    if priority[0] == 2:
+        return "今天的短间隔复习已到时间。隔一会儿再试，看看还能否想起来。"
+    if priority[0] == 3:
+        if current.get("recent_review") is True:
+            return "这项内容最近才开始复习，下一次练习已经到期。"
+        anchor = current.get("operation_group_anchor_id")
+        question_id = (current.get("question") or {}).get("id")
+        if anchor and question_id:
+            if current.get("operation_group_resume") is True:
+                return "这道复习题上次已经打开，继续完成它。"
+            if anchor != question_id and current.get("operation_group_resume") is False:
+                return "这道题已到期，和上一题的操作相同。放在一起练，少切换一次。"
+        return "已到复习时间。即使上次答对，也会隔一段时间再练。"
+    return None
+
+
 # What a submit is refused with, under the answer controls
 NEED_AUDIO = "请先成功播放题目。"
 NEED_ANSWER = "请先作答。"
@@ -50,6 +103,19 @@ class AnswerButton:
 
 
 @dataclass(frozen=True)
+class LocalChoice:
+    """One local contrast, never submitted as a course answer."""
+
+    title: str
+    sentence: str
+    answer: str
+    options: tuple[str, ...]
+    solution: str
+    focus: str = ""
+    contrast_note: str = ""
+
+
+@dataclass(frozen=True)
 class FeedbackModel:
     """The page 作答结果 of one answer. A text that is None is not shown."""
 
@@ -78,8 +144,17 @@ class FeedbackModel:
     reduced: bool = False           # probe-first reduced word result page: verdict, own answer, note and ratings
     reduced_note: str | None = None  # why the full explanation is withheld while another probe remains
     extra_option_notes: str | None = None  # non-selected/non-correct option notes, collapsed behind a toggle button
+    practice_hint: str | None = None  # suggested check from this answer's saved component evidence
+    reading_recheck: AnswerButton | None = None   # optional, separate reading recognition check
     asked_highlights: tuple[dict, ...] = ()        # proper sub-span target_spans mapped onto ``asked``
     explanation_highlights: tuple[dict, ...] = ()  # proper sub-span target_spans mapped onto line 0 of ``explanation``
+    reply_label: str | None = None
+    reply_example: tuple[str, str] | None = None
+    recall_prompt: tuple[str, str] | None = None  # public task and stimulus only, no second submission
+    substitution_checks: tuple[LocalChoice, ...] = ()
+    expression_reading: LocalChoice | None = None
+    meaning_recheck: LocalChoice | None = None
+    spelling_recheck: LocalChoice | None = None
 
 
 @dataclass(frozen=True)

@@ -58,6 +58,15 @@ python -X utf8 tools/check_python.py
 
 This runs ruff, the architecture boundary check, the build-environment check and a bounded set of pytest contract tests. It needs no private corpus, API or emulator, and it is what GitHub Actions runs.
 
+Use `--tests` for individual files or pytest node IDs during development. Use `--full` for all tests, including large backups and multi-year scheduling. The second command assumes the integration repository has assembled the public resources.
+
+```powershell
+python -X utf8 tools/check_python.py --tests tests/test_study_path_selection.py tests/test_architecture.py
+python -X utf8 tools/check_python.py --full --content-root ../kana_memory_build/build/resources
+```
+
+An explicit `--content-root` runs in an isolated copy and preserves the local demo. For Windows path limits, pass an existing short parent directory via `--temp-root`. Reports stay in `.test_runs/`. Both modes run pytest only. Keep the default engineering check before committing.
+
 | Path | Contents |
 |---|---|
 | `app/src/kanamemory/` | App engine (Toga UI, scheduling, questions, storage, AI interfaces) |

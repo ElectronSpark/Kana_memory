@@ -15,12 +15,15 @@ from .materials.display import (
 from .materials.model import BUSY_STATUS, LessonRevisionModel
 from .materials.service import classify_selection_lock, record_material_input_error
 from .materials.ui.pages import (
+    ClipActions,
     build_admission_page,
     build_candidate_facts_page,
     build_enrollment_action_widgets,
     build_enrollment_page,
     build_lesson_revision_page,
     build_material_actions_widgets,
+    build_reader_page,
+    local_reading_form,
     build_selection_page,
     build_study_done_page,
     build_study_lesson_page,
@@ -50,6 +53,119 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             text,
             draft_key=form_context["key"],
         )
+
+    @page_view()
+    def show_local_reading(self, widget=None, **kwargs):
+        from .materials.clips import with_notice
+        svc = _mat_rt.service(self)
+        try:
+            source = with_notice(svc.local_source)()
+        except ValueError as exc:
+            self.alert(str(exc))
+            return
+        owner = _mat_rt.begin_selection_page(self)
+
+        def active():
+            return self.page == "material_local" and _mat_rt.selection_context(self) is owner
+
+        def open_reader(text, review, message):
+            self.show_material_reader(owner, review=review, local=(text, message))
+
+        children = local_reading_form(source, active=active, on_save=with_notice(svc.save_local_source),
+                                      on_open=open_reader)
+        self.screen("material_local", "本地阅读与摘录", *children)
+
+    @page_view()
+    def show_material_reader(self, expected, *, review=False, local=None, listen_first=False):
+        """Open the local text without modifying the outgoing AI selection."""
+        from .materials.clips import other_contexts, with_notice
+        if listen_first:
+            from .material_input import LOCAL_READER, reader_anchor
+            if self.page != "learning_library" or review or local is not None:
+                return
+            if not getattr(self.platform, "tts_ready", False):
+                self.alert("暂时无法朗读。可以从本地阅读与摘录打开原稿。")
+                return
+            key = LOCAL_READER
+            try:
+                text = with_notice(_mat_rt.service(self).local_source)()
+            except ValueError as exc:
+                self.alert(str(exc))
+                return
+            if not text.strip() or reader_anchor(key, text) != expected:
+                self.alert("本地原稿已变化，请重新打开学习库。")
+                return
+        elif local is not None:
+            if self.page != "material_local" or _mat_rt.selection_context(self) is not expected:
+                return
+            from .material_input import LOCAL_READER
+            key = LOCAL_READER
+            text, status = local
+        else:
+            if (self.page != "ai_form" or _ai_rt.form_context(self) is not expected
+                    or expected["mode"] != "analyze" or _mat_rt.file_busy(self) or _ai_rt.has_active_request(self)):
+                return
+            key = expected["key"]
+            status = _ai_rt.form_status(self)
+            text = str(_ai_rt.form_fields(self)["source_text"].value or "")
+        svc = _mat_rt.service(self)
+        from .materials.model import ReaderPage
+        deck = svc.clip_deck()
+        try:
+            model = (ReaderPage((), 0) if review and not text.strip()
+                     else with_notice(svc.local_reader)(text, key))
+        except ValueError as exc:
+            if listen_first:
+                self.alert(str(exc))
+            else:
+                status.text = str(exc)
+            return
+        if not listen_first and local is None and self.save_ai_form() is False:
+            return
+
+        def active():
+            return _mat_rt.reader_active(self, context, svc)
+
+        def save(start):
+            try:
+                svc.bookmark_line(key, text, start)
+            except Exception as exc:
+                if not _locked(exc):
+                    raise
+                raise ValueError(BUSY_STATUS) from exc
+
+        def speak(value):
+            if active():
+                if not getattr(self.platform, "tts_ready", False):
+                    raise ValueError("暂时无法朗读，请查看原文或稍后再试。")
+                self.speak_text(value)
+
+        def stop():
+            if active():
+                from .course_answer_runtime import advance_audio_serial
+                advance_audio_serial(self)
+                self.platform.stop()
+
+        actions = ClipActions(
+            with_notice(lambda: deck.cards(key, text, model.lines)),
+            with_notice(lambda line, word: deck.add(key, text, line, word)),
+            with_notice(deck.change), with_notice(deck.undo),
+            lambda card, cards: other_contexts(card, model.lines, cards))
+        try:
+            children = build_reader_page(model, active=active, on_back=self.go_back, on_mark=save,
+                                         on_speak=speak if getattr(self.platform, "tts_ready", False) else None,
+                                         on_lookup=with_notice(svc.reader_dictionary), clips=actions, review=review,
+                                         on_support=with_notice(svc.reader_support),
+                                         listen_first=listen_first, on_stop=stop)
+        except ValueError as exc:
+            if listen_first:
+                self.alert(str(exc))
+            else:
+                status.text = str(exc)
+            return
+        context = _mat_rt.begin_selection_page(self)
+        title = "先听原稿" if listen_first else "摘录复习" if review else "本地逐句读"
+        self.screen("material_reader", title, *children)
 
     @page_view()
     def show_material_selection(self, widget=None, **kwargs):

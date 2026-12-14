@@ -110,12 +110,64 @@ class LearningViewService:
             LEARNING_PREFS,
             {"enabled": list(enabled), SOUND_PREFERENCE_VERSION: PREFERENCE_VERSION},
         )
+        practice_round.interrupt_operations(self._store)
 
     def system_japanese(self) -> bool:
         return bool(system_japanese_enabled(self._store))
 
     def set_system_japanese(self, enabled: bool) -> None:
         self._store.set_setting(ANSWER_INPUT_SETTING, {"system_japanese": enabled is True})
+        practice_round.interrupt_operations(self._store)
+
+    def non_typing_only(self) -> bool:
+        from ..answer_input import course_non_typing
+        return course_non_typing(self._store)
+
+    def set_non_typing_only(self, enabled: bool) -> None:
+        from ..answer_input import COURSE_NON_TYPING
+        if type(enabled) is bool and enabled != self.non_typing_only():
+            self._store.set_setting(COURSE_NON_TYPING, enabled)
+            practice_round.interrupt_operations(self._store)
+
+    def group_course_operations(self) -> bool:
+        from ..course_operation_group import enabled
+        return enabled(self._store)
+
+    def operation_counts(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.counts) if sample else {}
+
+    def operation_responses(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.responses) if sample else {}
+
+    def operation_instructions(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.instructions) if sample else {}
+
+    def set_group_course_operations(self, enabled: bool) -> None:
+        from ..course_operation_group import SETTING
+        if type(enabled) is bool and enabled != self.group_course_operations():
+            self._store.set_setting(SETTING, enabled)
+            # Changing the preference ends the streak, not the unfinished answer.
+            practice_round.interrupt_operations(self._store, keep_pending=True)
+
+    def grammar_first(self) -> bool:
+        from ..arrangement.services.preferences import ArrangementPreferences
+        return ArrangementPreferences(self._store).grammar_first()
+
+    def set_grammar_first(self, enabled: bool) -> None:
+        from ..arrangement.services.preferences import ArrangementPreferences
+        ArrangementPreferences(self._store).set_grammar_first(enabled)
+
+    def word_intake_mode(self) -> str:
+        from ..adaptive_word_intake import setting
+        return setting(self._store)
+
+    def set_word_intake_mode(self, mode: str) -> None:
+        from ..adaptive_word_intake import CAPACITIES, OFF, SETTING
+        self._store.set_setting(SETTING, mode if mode in CAPACITIES else OFF)
+        practice_round.interrupt_operations(self._store)
 
     def learning_steps_preset(self) -> str:
         return self._store.learning_steps_preset()
