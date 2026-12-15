@@ -145,6 +145,16 @@ def round_end_review_line(app) -> str | None:
     return None if moment is None else app._learning_due_label(moment)
 
 
+def feedback_progress_subtitle(app, question):
+    """A submitted course question stays pending until rated. Refresh on the next dispatch."""
+    from .day0_practice import is_day0_question
+    subtitle = getattr(app, "subtitle_label", None)
+    if (getattr(app, "page", None) == "learning_question" and not is_day0_question(question)
+            and getattr(subtitle, "_explicit", False) is True and subtitle.text):
+        return subtitle.text
+    return practice_progress_subtitle(app)
+
+
 def practice_progress_subtitle(app, *, main_lane_only: bool = False) -> str | None:
     """Compact header subtitle for active practice screens, using the home page's counts.
 

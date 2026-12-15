@@ -543,6 +543,33 @@ def _reading_groups(positions: list[int]) -> list[list[int]]:
     return result
 
 
+def reading_choice_template_count(item: Mapping, pool) -> int:
+    """Count rotations without ranking or materializing the reading distractors."""
+    if not item.get("meaning"):
+        return 0
+    pool = pool if isinstance(pool, tuple) else tuple(pool)
+    sound = _sound_key(normal_reading(item["reading"]))
+    # For a spelling with multiple sounds, ambiguity depends on the actual
+    # ranked choices. Hand-built pools need not have normalized readings.
+    if not isinstance(pool, _WordPool) or _spelling_sounds(pool).get(item["title"], frozenset()) - {sound}:
+        return sum(not ambiguous_sound_choices(READING_CHOICE, raw, pool)
+                   for raw in reading_choice_templates(item, pool))
+    usable = _usable_reading(item)
+    seen = set(_invented_readings(item, usable))
+    needed = READING_VARIANTS * (OPTION_COUNT - 1)
+    if len(seen) < needed:
+        attested = word_readings(item)
+        for _, identity, title, reading, others, other_sound, _, _ in _pool_meta(bank_pool(item, pool)):
+            if (reading not in seen and usable(reading)
+                    and _eligible_sound_row(item["id"], item["title"], attested, sound,
+                                            identity, title, others, other_sound)):
+                seen.add(reading)
+                if len(seen) >= needed:
+                    break
+    # Beyond this point no rotation can wrap, so the order cannot affect the count.
+    return len(_reading_groups(list(range(min(len(seen), needed))))) if seen else 0
+
+
 def reading_choice_templates(item: Mapping, pool) -> list[dict]:
     """See the word, then pick its reading from sound-alike kana (bank variants, bank_pool)."""
     options, _ = _reading_options(item, bank_pool(item, pool))

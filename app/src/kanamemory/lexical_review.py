@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path
 import sqlite3
@@ -34,6 +35,24 @@ def reading_key(value):
     """Script/width variants are equivalent; different pronunciations are not."""
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c
                    for c in unicodedata.normalize("NFKC", value))
+
+
+def _batches(values, size=96):
+    """Keep target parameters, joined rows and source payloads bounded independently."""
+    it = iter(values)
+    while batch := list(islice(it, size)):
+        yield batch
+
+
+def _shared_targets(items, target_id):
+    for item in items.values() if isinstance(items, dict) else items:
+        if target_id is not None and item["id"] != target_id:
+            continue
+        word_id, sense_id = item.get("word_id"), item.get("sense_id")
+        if item["id"] == "word:tegami:letter" and item.get("reading") == "てがみ":
+            word_id, sense_id = "jmdict:1327720", "jmdict:1327720:sense:1"
+        if word_id and sense_id and item.get("family") == "word":
+            yield item, word_id, sense_id, reading_key(item.get("reading", ""))
 
 
 class LexicalReview:
@@ -95,7 +114,9 @@ class LexicalReview:
         return self._valid_words[identity]
 
     def _decision(self, row):
-        decision = json.loads(row["payload"])
+        return self._check_links(json.loads(row["payload"]))
+
+    def _check_links(self, decision):
         for link in decision["associations"]:
             if not self._word_matches(link["entry_id"]):
                 link.update(active=False, resolved_reading="", status="uncertain",
@@ -183,51 +204,86 @@ class LexicalReview:
         result["matched_sense_id"] = next(iter(result["matched_sense_ids"]), "")
         return result
 
-    def _shared_rows(self, items, *, target_id=None, example_id=None):
-        """Read only the relevant reviewed links, never all 8,823 at startup."""
-        values = items.values() if isinstance(items, dict) else items
-        for item in values:
-            if target_id is not None and item["id"] != target_id:
-                continue
-            word_id, sense_id = item.get("word_id"), item.get("sense_id")
-            if item["id"] == "word:tegami:letter" and item.get("reading") == "てがみ":
-                word_id, sense_id = "jmdict:1327720", "jmdict:1327720:sense:1"
-            if not word_id or not sense_id or item.get("family") != "word":
-                continue
-            # Reviewed foundation mappings are explicit, not title matching.
-            rows = self.db.execute("""SELECT DISTINCT r.* FROM review r JOIN association a ON a.example_id=r.id
-                WHERE a.entry_id=? AND a.sense_id=? AND a.reading=? AND a.active=1 ORDER BY r.id""",
-                (word_id, sense_id, reading_key(item.get("reading", ""))))
+    def _shared_reviews(self, targets):
+        # The ordinal preserves course order, including multiple courses for a
+        # single sense. DISTINCT only collapses duplicate links within a course.
+        for batch in _batches(targets):
+            params = [(n, word, sense, reading) for n, (_, word, sense, reading) in enumerate(batch)]
+            slots = ",".join(["(?,?,?,?)"] * len(params))
+            rows = self.db.execute(f"""
+                WITH t(pos, word, sense, reading) AS (VALUES {slots})
+                SELECT DISTINCT t.pos, r.* FROM t
+                JOIN association a ON a.entry_id=t.word AND a.sense_id=t.sense
+                                  AND a.reading=t.reading AND a.active=1
+                JOIN review r ON r.id=a.example_id ORDER BY t.pos,r.id
+            """, [v for row in params for v in row])
             for row in rows:
-                if not self._matches(row):
-                    continue
-                review = self._decision(row)
-                from .example_store import example_id_for, reference_id_for
-                eid = example_id_for(review["text"])
-                if example_id is not None and eid != example_id:
-                    continue
-                example = {"id": eid, "revision": "1", "text": review["text"],
-                    "translation": review["chinese_translation"]["text"], "reading": "",
-                    "source_ids": [review["id"], "kanamemory-lexical-review-v1"],
-                    "lexical_review_ids": [review["id"]],
-                    "lexical_provenance": [self._source_snapshot(review)]}
-                for link in review["associations"]:
-                    if (not link.get("active") or link["entry_id"] != word_id or sense_id not in link["sense_ids"]
-                            or reading_key(link.get("resolved_reading", "")) != reading_key(item.get("reading", ""))):
-                        continue
-                    ref = {"example_id": eid, "example_revision": "1", "target_id": item["id"],
-                        "spans": deepcopy(link["spans"]), "hint": {"meaning": item.get("meaning", ""),
-                            "reading": item["reading"]}, "reading_scope": "lemma",
-                        "explanation": "", "weight": 1.0}
-                    ref["id"] = reference_id_for(ref)
-                    yield example, ref
+                yield batch[row["pos"]], row
 
-    def _source_snapshot(self, review):
+    def _prime_word_checks(self, identities):
+        for ids in _batches(identity for identity in identities if identity not in self._valid_words):
+            slots = ",".join("?" for _ in ids)
+            expected = dict(self.db.execute(f"SELECT id,fingerprint FROM reviewed_word WHERE id IN ({slots})", ids))
+            words = dict(self.source_db.execute(f"SELECT id,payload FROM word WHERE id IN ({slots})", ids))
+            for identity in ids:
+                self._valid_words[identity] = (identity in words and identity in expected
+                    and word_fingerprint(json.loads(words[identity])) == expected[identity])
+
+    def _verified_rows(self, rows):
+        for batch in _batches(rows):
+            needed = {row["id"] for _, row in batch
+                      if row["id"] not in self._valid or (self._valid[row["id"]] and row["id"] not in self._provenance)}
+            sources = {}
+            if needed:
+                slots = ",".join("?" for _ in needed)
+                for key, text, payload in self.source_db.execute(
+                        f"SELECT id,text,payload FROM example WHERE id IN ({slots})", tuple(needed)):
+                    sources[key] = (text, json.loads(payload))
+            verified = []
+            words = set()
+            for target, row in batch:
+                identity = row["id"]
+                source = sources.get(identity)
+                if identity not in self._valid:
+                    self._valid[identity] = bool(source and fingerprint(identity, *source) == row["fingerprint"])
+                if not self._valid[identity]:
+                    continue
+                decision = json.loads(row["payload"])
+                words.update(link["entry_id"] for link in decision["associations"])
+                verified.append((target, decision, source))
+            self._prime_word_checks(words)
+            for target, decision, source in verified:
+                yield target, self._check_links(decision), source
+
+    def _shared_rows(self, items, *, target_id=None, example_id=None):
+        """Read only the relevant reviewed links, without one query per link."""
+        from .example_store import example_id_for, reference_id_for
+        rows = self._shared_reviews(_shared_targets(items, target_id))
+        for (item, word_id, sense_id, reading), review, source in self._verified_rows(rows):
+            eid = example_id_for(review["text"])
+            if example_id is not None and eid != example_id:
+                continue
+            example = {"id": eid, "revision": "1", "text": review["text"],
+                "translation": review["chinese_translation"]["text"], "reading": "",
+                "source_ids": [review["id"], "kanamemory-lexical-review-v1"],
+                "lexical_review_ids": [review["id"]],
+                "lexical_provenance": [self._source_snapshot(review, source)]}
+            for link in review["associations"]:
+                if (not link.get("active") or link["entry_id"] != word_id or sense_id not in link["sense_ids"]
+                        or reading_key(link.get("resolved_reading", "")) != reading):
+                    continue
+                ref = {"example_id": eid, "example_revision": "1", "target_id": item["id"],
+                    "spans": deepcopy(link["spans"]), "hint": {"meaning": item.get("meaning", ""),
+                        "reading": item["reading"]}, "reading_scope": "lemma",
+                    "explanation": "", "weight": 1.0}
+                ref["id"] = reference_id_for(ref)
+                yield example, ref
+
+    def _source_snapshot(self, review, source):
         """Attribution travels with exported text, independently of this database."""
         identity = review["id"]
         if identity not in self._provenance:
-            row = self.source_db.execute("SELECT payload FROM example WHERE id=?", (identity,)).fetchone()
-            original = json.loads(row[0])
+            original = source[1]
             fields = ("text", "language", "example_id", "attribution", "attribution_url", "license",
                       "license_url", "owner_at_export", "source_modified", "content_origin", "source_ids")
             def credit(source):

@@ -73,6 +73,8 @@ def test_large_route_creates_models_only_for_the_open_window_and_touches_related
     assert bounded[-1] == (stage, 30, 240, 1)
     assert tuple(row.key for row in bounded[:-1]) == tuple(row.key for row in complete[:33])
 
+    again = session.rows(expanded, window=(limits, 30))
+    assert all(a is b for a, b in zip(bounded[:-1], again[:-1]))
     target = ("entry", "word:window:0")
     selection.toggle(target)
     calls.clear()
@@ -81,7 +83,15 @@ def test_large_route_creates_models_only_for_the_open_window_and_touches_related
     assert len(calls) == 4
 
     expanded.add(("unit", "unit:45"))
-    assert session.rows(expanded, window=(limits, 30))[-1] == (stage, 46, 240, 1)
+    window = session.rows(expanded, window=(limits, 30))
+    assert window[-1] == (stage, 46, 240, 1)
+    assert window[0].status.selected_count == 1
+    assert window[4] is bounded[4]
+    reference = display.window_items(session.rows(expanded), expanded=expanded, limits={}, page_size=30,
+                                     outline=lambda row: (row.key, row.depth))
+    assert list(window) == reference
+    selection.refresh({"stages": [{"id": "stage:window", "title": "更新", "units": units}]})
+    assert session.rows(expanded, window=(limits, 30))[0].title == "更新"
 
 
 def test_android_large_type_tree_keeps_roles_targets_and_failed_pause_state(fake_ui, monkeypatch):

@@ -25,7 +25,7 @@ def enabled(store):
 
 
 def operation_totals(sample, *, grouped):
-    """Only completed pairs for one mode. No question identifiers, text or timings."""
+    """Aggregate completed pairs only. Never persist individual questions or timestamps."""
     if not sample or grouped not in sample.counts:
         return None
     total, pairs, changes = sample.counts[grouped]
@@ -36,7 +36,8 @@ def operation_totals(sample, *, grouped):
         same, changed = (values.get((grouped, switched), (0,) * size) for switched in (False, True))
         return [a + b for a, b in zip(same, changed)]
 
-    return {"counts": [total, pairs, changes], "instructions": combine(sample.instructions, 2),
+    return {**({"waits": list(sample.wait_summary())} if grouped else {}),
+            "counts": [total, pairs, changes], "instructions": combine(sample.instructions, 2),
             "checks": combine(sample.input_checks, 2), "responses": combine(sample.responses, 4),
             "experiences": [sum(sample.experiences.get((grouped, switched, tag), 0) for switched in (False, True))
                             for tag in EXPERIENCES]}
@@ -45,6 +46,21 @@ def operation_totals(sample, *, grouped):
 def validate_baseline(value):
     if value is None:
         return
+    if isinstance(value, dict) and "trial" in value:
+        trial = value["trial"]
+        if not isinstance(trial, dict) or "waits" not in trial:
+            raise ValueError("分组试用记录格式不正确。")
+        waits = trial["waits"]
+        if (not isinstance(waits, list) or len(waits) != 3
+                or any(type(n) is not int or not 0 <= n <= 2**53 - 1 for n in waits)
+                or (not waits[0] and waits[1])):
+            raise ValueError("分组等待记录格式不正确。")
+        _validate_totals({k: v for k, v in trial.items() if k != "waits"})
+        value = {k: v for k, v in value.items() if k != "trial"}
+    _validate_totals(value)
+
+
+def _validate_totals(value):
     lengths = {"counts": 3, "instructions": 2, "checks": 2, "responses": 4, "experiences": 4}
     if (not isinstance(value, dict) or value.keys() != lengths.keys()
             or any(not isinstance(value[k], list) or len(value[k]) != n

@@ -42,8 +42,8 @@ function Assert-SafeGeneratedPath {
     }
     # AppRoot is the explicitly selected generated checkout boundary. Check it
     # and every relative component for reparse points, never following a link
-    # out of that root. Its already-selected ancestors may include OneDrive's
-    # normal Documents junction; they are not relative cleanup targets.
+    # out of that root. Its ancestors may include a Documents junction
+    # outside the relative cleanup targets.
     $cursorPath = $fullPath
     while ($cursorPath) {
         $entry = Get-Item -LiteralPath $cursorPath -Force -ErrorAction SilentlyContinue
@@ -596,6 +596,17 @@ try {
             Set-KanaAndroidManifest -Manifest $manifest
             $manifest.Save($manifestFile)
         }
+        function Install-QuestionInventory {
+            if (-not $PersonalOverlay) { return }
+            # Work only on the generated full build. Leave the ContentRoot, demo and library untouched.
+            $generator = Join-Path $projectRoot 'tools/build_question_inventory.py'
+            & $projectPython -I -B -X utf8 $generator $buildResources
+            if ($LASTEXITCODE -ne 0) { throw 'Question inventory generation failed.' }
+            $stagedResources = Join-Path $appBuild 'build/kanamemory/android/gradle/app/src/main/python/kanamemory/resources'
+            foreach ($index in @('question_inventory.idx', 'route_readiness.idx')) {
+                Copy-Item -LiteralPath (Join-Path $buildResources $index) -Destination $stagedResources -Force -ErrorAction Stop
+            }
+        }
         switch ($Stage) {
             'desktop' { & $projectPython -X utf8 -m briefcase dev --no-input }
             'create' {
@@ -625,10 +636,12 @@ try {
                 [void](Remove-PublicBuildPersonalAudio -AppBuildRoot $appBuild -PersonalAudioIncluded $personalAudioIncluded)
                 Copy-NativeBridge
                 Assert-AndroidEnvironment -Tools
+                Install-QuestionInventory
                 & $projectPython -X utf8 -m briefcase build android --no-input --log
             }
             'package' {
                 Assert-AndroidEnvironment -Tools
+                Install-QuestionInventory
                 & $projectPython -X utf8 -m briefcase package android -p debug-apk --no-input --log
                 if ($LASTEXITCODE -ne 0) { throw 'Briefcase packaging failed.' }
                 $artifacts = Join-Path $PSScriptRoot 'artifacts'

@@ -509,6 +509,27 @@ def test_the_typed_draft_is_saved_before_the_submit(app, monkeypatch):
         ("save_draft", (q["id"], {"presented": True, "answer": "正在读书"})), ("submit", (q["id"], "正在读书"))]
 
 
+@pytest.mark.parametrize("paused", [True, False])
+def test_review_becoming_unavailable_before_submit_keeps_the_pending_answer(app, paused):
+    q = typed_course(app)
+    ask(app)
+    field = course_line.answer_field(app)
+    course_line.type_into(field, "正在读书")
+    later = (app._test_clock[0] + timedelta(days=2)).isoformat()
+    with app.store._db:
+        if paused:
+            app.store._db.execute("UPDATE learning_unit SET suspended=1 WHERE content_id=?", (q["target_id"],))
+        else:
+            app.store._db.execute("UPDATE learning_question SET not_before_utc=? WHERE question_id=?", (later, q["id"]))
+    before = app.learning_store.history()
+    course_line.press(app, "提交")
+    assert ("已暂停" if paused else "还没到复习时间") in course_line.status_text(app)
+    assert course_line.answer_field(app).value == "正在读书"
+    row = app.learning_store.get_question(q["id"])
+    assert row["result"] is None and row["draft"]["answer"] == "正在读书"
+    assert app.learning_store.history() == before
+
+
 def test_leaving_forces_out_the_draft_once(app, monkeypatch):
     """The app's shared flush (what every page change, Back, exit and backgrounding call first) writes the
     waiting draft once; a second flush finds nothing."""
@@ -3880,3 +3901,15 @@ def test_a_pitch_question_page(app, monkeypatch):
                                         *HELP_MADE[1:]]
     assert course_line.texts(app)[-7:] == ["▔", "▁", "⌫", "提交", *HELP]
     assert reads(log) == {"prompt_preferences": 0, "known_ids": 1, "enabled_kinds": 1}
+
+
+@pytest.mark.parametrize("position", range(4))
+def test_phone_choice_order_is_independent_of_correct_position(app, monkeypatch, position):
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    choices = ["第一项", "第二项", "第三项", "第四项"]
+    q = course(app, "fixed-order", choices=choices, answer=choices[position])
+    ask(app)
+    assert [label for label in course_line.captions(app) if label in choices] == choices
+    assert app.learning_store.get_question(q["id"])["choices"] == choices

@@ -747,3 +747,70 @@ def test_read_readiness_reads_its_shards_inside_one_shard_reads_context(monkeypa
                          "question_templates": {}}}
     sources.read_readiness(list(items), items, chunk=1, load=lambda name, default: default)
     assert entered == [threading.get_ident()]
+
+
+def test_bundled_readiness_keeps_preview_and_switches_independent(monkeypatch, tmp_path):
+    from kanamemory.route_mix import index
+    items = {cid: {"id": cid, "family": "word", "abilities": ["understanding", "use"],
+                   "question_templates": {}} for cid in ("word:a", "word:b", "word:c")}
+    tap, typed = ("a" * 64, ["word:x"]), ("b" * 64, ["word:y"])
+    raw = Readiness({"word:a": {"vocab_meaning": [tap, typed], choice_key("vocab_meaning"): [tap],
+                                "vocab_recall": [typed]}, "word:b": {}, "word:c": {}})
+    path = tmp_path / index.NAME
+    monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: (tmp_path / "question_inventory.idx", "ok"))
+    index.write_index(path, "ok", items, raw)
+    reads = []
+
+    def read_missing(ids, *_):
+        reads.extend(ids)
+        return dict.fromkeys(ids, {})
+
+    monkeypatch.setattr(sources, "_read_chunk", read_missing)
+    preview = sources.read_readiness(items, items, by_kind=True, chunk=1)
+    assert preview.item_ids() == tuple(items)
+    assert preview.abilities("word:a") == raw.abilities("word:a")
+    for kind, ability in (("vocab_recall", "use"), ("vocab_meaning", "understanding")):
+        rows = sources.read_readiness(items, items, kinds=[kind]).abilities("word:a")
+        assert rows[choice_key(ability)] == rows[ability] == raw.abilities("word:a")[kind]
+        assert len(rows) == 3
+    assert not reads
+    # One changed course should not invalidate its neighbours, even empty ones.
+    items["word:b"]["revision"] = "new"
+    assert sources.read_readiness(items, items).item_ids() == tuple(items)
+    assert reads == ["word:b"]
+    reads.clear()
+    sources.read_readiness(items, items, load=content_pack.load_namespace)
+    assert reads == list(items)
+    stop = iter([False, True])
+    with pytest.raises(MixCancelled):
+        sources.read_readiness(items, items, chunk=1, cancelled=lambda: next(stop))
+
+
+def test_bundled_readiness_falls_back_for_damaged_or_stale_data(monkeypatch, tmp_path):
+    from kanamemory.route_mix import index
+    items = {"word:x": {"id": "word:x", "family": "word", "question_templates": {}}}
+    path = tmp_path / index.NAME
+    monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: (tmp_path / "question_inventory.idx", "ok"))
+    called = []
+
+    def read_missing(ids, *_):
+        called.extend(ids)
+        return {"word:x": {"vocab_meaning": [("a" * 64, [])]}}
+
+    monkeypatch.setattr(sources, "_read_chunk", read_missing)
+
+    def assert_dynamic():
+        called.clear()
+        assert sources.read_readiness(items, items).abilities("word:x") == {"understanding": (("a" * 64, ()),)}
+        assert called == ["word:x"]
+
+    assert_dynamic()
+    index.write_index(path, "old", items, Readiness({"word:x": {}}))
+    assert_dynamic()
+    index.write_index(path, "ok", items, Readiness({"word:x": {"unknown": [("b" * 64, [])]}}))
+    assert_dynamic()
+    path.write_bytes(path.read_bytes()[:-25])
+    assert_dynamic()
+    index.write_index(path, "ok", items, Readiness({"word:x": {}}))
+    monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: None)
+    assert_dynamic()

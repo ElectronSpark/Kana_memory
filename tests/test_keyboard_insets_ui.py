@@ -74,6 +74,34 @@ def test_answer_controls_places_kana_preview_directly_below_input_above_keypad_t
     assert controls[typed_index].children == []
 
 
+def test_narrow_answer_controls_keep_input_and_distinct_touch_targets(setup_app, monkeypatch):
+    from kanamemory import text_layout
+
+    monkeypatch.setattr(text_layout, "narrow_controls", lambda: True)
+    question = _synthetic_cloze_question()
+    field, controls = answer_controls(ui_components, question, "pa-th", lambda w: None, lambda: True)
+    assert controls[0] is field
+    for caption in ("あいう", "清音", "浊音", "小字", "符号", "罗马音", "⌫", "清空"):
+        toolbar = next(row for row in controls if any(child.text == caption for child in row.children))
+        assert 1 <= len(toolbar.children) <= 2
+    body = ui_components.col(*controls)
+    for caption in ("清音", "罗马音"):
+        key = next(n for n in descendants(body) if n.text == caption and n.on_press)
+        key.on_press(key)
+        assert field.value == "pa-th"
+    assert not field.readonly
+
+
+def test_narrow_audio_comparison_keeps_the_two_playback_actions(setup_app, monkeypatch):
+    monkeypatch.setattr(ui_components, "narrow_controls", lambda: True)
+    events = []
+    panel = ui_components.reading_comparison(lambda w: events.append("one"), lambda w: events.append("both"))
+    assert [b.text for b in panel.children] == ["听我的读音", "连听输入和标准"]
+    for button in panel.children:
+        button.on_press(button)
+    assert events == ["one", "both"]
+
+
 def test_system_japanese_answer_controls_groups_kana_preview_directly_below_input(setup_app, monkeypatch):
     q = _synthetic_cloze_question()
     live = True
@@ -608,3 +636,68 @@ def test_native_kana_keyboard_insets_scrolls_input_and_multiline_preview_above_i
     )
     assert checked.returncode == 0, checked.stdout + checked.stderr
     assert "KanaKeyboardInsets native tests passed" in checked.stdout
+
+
+def test_answer_focus_waits_for_mount_and_does_not_overwrite_or_steal(monkeypatch):
+    import asyncio
+
+    queued = []
+    loop = SimpleNamespace(call_soon=lambda fn, n: queued.append((fn, n)),
+                           call_later=lambda delay, fn, n: queued.append((fn, n)))
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: loop)
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+    monkeypatch.setattr(ui_components, "keep_above_keyboard", Mock())
+    view = Mock()
+    view.isAttachedToWindow.side_effect = [False, True]
+    manager = view.getContext.return_value.getSystemService.return_value
+    field = SimpleNamespace(enabled=True, readonly=False, value="pa-th", _impl=SimpleNamespace(native=view))
+
+    def tick():
+        fn, count = queued.pop()
+        fn(count)
+
+    ui_components.focus_answer(field, lambda: True)
+    tick()
+    view.requestFocus.assert_not_called()
+    tick()
+    manager.showSoftInput.assert_called_once_with(view, 1)
+    assert field.value == "pa-th" and not queued
+    ui_components.focus_answer(field, lambda: False)
+    tick()
+    ui_components.focus_answer(field, lambda: True)
+    field.readonly = True
+    tick()
+    ui_components.focus_answer(field, lambda: True)
+    assert not queued
+    view.requestFocus.assert_called_once()
+
+
+def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
+    from kanamemory import text_layout
+    from kanamemory.course_line.listening import ListeningActions, ListeningView
+    from kanamemory.course_line.ui.listening_pages import listening_panel
+
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: True)
+    assert ui_components.answer_dock(ui_components.col())._answer_dock
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: False)
+    assert not ui_components.answer_dock(ui_components.col())._answer_dock
+    values = ["乙", "甲", "丙", "丁"]
+    published = []
+    sync = ui_components.sync_children
+
+    def publish(slot, rows):
+        sync(slot, rows)
+        published.append([w.text for w in slot.children if w.text in values])
+
+    monkeypatch.setattr(ui_components, "sync_children", publish)
+    actions = Mock(spec=list(ListeningActions.__annotations__))
+    children, render = listening_panel([(v, v) for v in values], text_role="study", cue=lambda: "",
+                                       skip_label="跳过", actions=actions,
+                                       initial=ListeningView.restore({}, heard=False))
+    render(ListeningView.restore({"audio_ok": True}, heard=True))
+    assert published == [[], values]
+    for btn in children[0].children:
+        if btn.text in values:
+            btn.on_press(btn)
+    assert [call.args[0] for call in actions.submit.call_args_list] == values

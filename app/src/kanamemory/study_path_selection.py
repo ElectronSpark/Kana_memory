@@ -251,6 +251,7 @@ class StudyPathSelection:
         self._separate = separate
         self._order, self._new, self._enrolled = tuple(order), new, enrolled
         self._entry_lines = entry_lines
+        self._line_members = {}
         related: dict[str, list[NodeKey]] = {}
         for key, entry_ids in descendants.items():
             for eid in entry_ids:
@@ -317,7 +318,13 @@ class StudyPathSelection:
         """Whether ``key`` contains at least one descendant matching ``line_filter``."""
         if line_filter is None:
             return key in self._descendants
-        return any(self._entry_lines.get(eid) == line_filter for eid in self._descendants.get(key, ()))
+        if key not in self._descendants:
+            return False
+        if key[0] == "entry":
+            return self._entry_lines.get(key[1]) == line_filter
+        if key not in self._line_members:
+            self._line_members[key] = frozenset(self._entry_lines.get(eid) for eid in self._descendants[key])
+        return line_filter in self._line_members[key]
 
     def node_status(self, key: NodeKey, *, line_filter: str | None = None) -> NodeSelectionStatus:
         entries = self._filtered_descendants(key, line_filter)

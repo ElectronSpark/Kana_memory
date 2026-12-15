@@ -49,6 +49,17 @@ def pack(tmp_path, monkeypatch):
     clear_cache()
 
 
+def test_inventory_scan_does_not_pin_unused_lessons(pack):
+    content = load_namespace("varied_practice")
+    assert isinstance(content, ShardedNamespace)
+    assert content.read_item_once("absent") is None
+    assert content.read_item_once("word:b") == PRACTICE["items"]["word:b"]
+    assert not content.loaded_keys()
+    resident = content["items"]["word:a"]
+    assert content.read_item_once("word:a") is resident
+    assert content.loaded_keys() == {"items/word:a"}
+
+
 @pytest.mark.parametrize("layout", ["legacy", "sharded"])
 def test_optional_audio_namespaces_round_trip_and_remain_per_lesson(tmp_path, monkeypatch, layout):
     from kanamemory import listening_replies, reviewed_audio

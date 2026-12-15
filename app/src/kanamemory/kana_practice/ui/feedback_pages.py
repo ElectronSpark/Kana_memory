@@ -48,8 +48,8 @@ def feedback_page(
     children.extend(rule_widgets)
     rows = list(practice_rows)
     if rows:
-        children.extend(rows)
-        return children
+        return [*children, *u.answer_space(), *rows]
+    actions = []
     for action in model.actions:
         button = u.button(
             action.label,
@@ -57,5 +57,7 @@ def feedback_page(
             primary=action.primary,
         )
         button.enabled = action.enabled
-        children.append(button)
-    return children
+        actions.append(button)
+    if u.current_platform == "android" and actions:
+        return [*children, *u.answer_space(), u.answer_dock(*actions)]
+    return [*children, *actions]

@@ -7,6 +7,7 @@ from concurrent.futures import CancelledError
 from datetime import datetime
 from functools import lru_cache
 import hashlib
+import json
 import pickle
 from threading import Lock
 from typing import Any
@@ -17,7 +18,7 @@ from ..answer_result_ui import answer_text
 from ..card_management import CardManager
 from ..content_availability import AVAILABLE, state_text
 from ..content_caches import content_cache
-from ..content_library_index import LazyMapping, SharedMapping
+from ..content_library_index import LazyMapping, SharedMapping, inventory_signature
 from ..content_pack import shard_reads
 from ..domain import _utc
 from ..learning_store import pending_review_state
@@ -371,6 +372,50 @@ def _inventory_item_key(item):
         return None
 
 
+def inventory_payload(rows, digest):
+    """Only the catalogue identity and display counts belong in this derived resource."""
+    from ..build_info import VERSION
+    data = json.dumps([1, VERSION, digest, rows], ensure_ascii=False, separators=(",", ":")).encode("utf8")
+    return hashlib.sha256(data).hexdigest().encode("ascii") + b"\n" + data
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def _bundled_inventory():
+    from ..build_info import VERSION
+    from ..content_pack import bundled_inventory_source
+
+    source = bundled_inventory_source()
+    if not source:
+        return {}
+    path, digest = source
+    try:
+        if path.stat().st_size > 8 * 1024 * 1024:
+            return {}
+        checksum, raw = path.read_bytes().split(b"\n", 1)
+        if hashlib.sha256(raw).hexdigest().encode("ascii") != checksum:
+            return {}
+        schema, version, content, rows = json.loads(raw)
+        if (schema, version, content) != (1, VERSION, digest) or not isinstance(rows, dict):
+            return {}
+        for row in rows.values():
+            if (not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
+                    or not isinstance(row[1], dict)
+                    or any(k not in learning_questions.KIND_LABELS or type(n) is not int or n <= 0
+                           for k, n in row[1].items())):
+                return {}
+        return rows
+    except (OSError, ValueError, TypeError, RecursionError):
+        return {}
+
+
+def _indexed_counts(index, item):
+    row = index.get(item.get("id"))
+    if row is not None and row[0] == inventory_signature(item):
+        return row[1]
+    return None
+
+
 class QuestionBankService:
     """Strictly read-only browser over the installed learning question bank."""
 
@@ -403,7 +448,11 @@ class QuestionBankService:
                     return counts[kind]
                 if None in counts:
                     return {kind: counts[None][kind]} if kind in counts[None] else {}
-        result = _question_counts(item, kind=kind)
+        related = learning_questions.related_inventory_counts(item, kind) if kind is not None else None
+        if related is None:
+            result = _question_counts(item, kind=kind)
+        else:
+            result = {kind: related[kind]} if related[kind] else {}
         if kind is None or kind in learning_questions.KIND_LABELS:
             with self._inventory_lock:
                 if self._generation is generation:
@@ -411,7 +460,11 @@ class QuestionBankService:
                     if kind is None:
                         counts.clear()
                     if None not in counts:
-                        counts[kind] = result
+                        if related is not None:
+                            counts.update({name: {name: count} if count else {}
+                                           for name, count in related.items()})
+                        else:
+                            counts[kind] = result
                     if len(self._inventory) > 8192:
                         self._inventory.popitem(last=False)
         return result
@@ -460,18 +513,34 @@ class QuestionBankService:
             for item in (self.snapshot_items() if items is None else items)
             if _matches_lesson_family(item, family) and _matches_lesson_query(item, needle)
         ]
+        # Android supplies a merged snapshot. Only byte-equivalent bundled lessons
+        # can reuse counts, even when local or edited lessons share their ids.
+        index = _bundled_inventory()
         if target_kind is not None:
             check_request()
-            if target_kind == learning_questions.AUDIO_WORD_KIND:
-                learning_questions.prefetch_audio_word_inventory(filtered)
             matched: list[dict[str, Any]] = []
             matched_counts: dict[str, int] = {}
-            for item in filtered:
+            spec = learning_questions.KIND_REGISTRY.get(target_kind)
+            if spec is not None and index:
+                filtered = [item for item in filtered if
+                            ("pronunciation" if item.get("domain") == "pronunciation" else item.get("family"))
+                            == spec.family]
+            for start in range(0, len(filtered), 128):
                 check_request()
-                count = self._counts(item, target_kind).get(target_kind, 0)
-                if count:
-                    matched.append(item)
-                    matched_counts[item["id"]] = count
+                chunk = filtered[start:start + 128]
+                known = [_indexed_counts(index, item) for item in chunk]
+                if target_kind in learning_questions.SOUND_KINDS:
+                    missing = [item for item, counts in zip(chunk, known) if counts is None]
+                    if missing:
+                        learning_questions.prefetch_sound_inventory(missing, target_kind)
+                for item, counts in zip(chunk, known):
+                    check_request()
+                    if counts is None:
+                        counts = self._counts(item, target_kind)
+                    count = counts.get(target_kind, 0)
+                    if count:
+                        matched.append(item)
+                        matched_counts[item["id"]] = count
             filtered = matched
 
         total = len(filtered)
@@ -481,8 +550,12 @@ class QuestionBankService:
         entries: list[dict[str, Any]] = []
         for item in page_items:
             check_request()
-            counts = (self._counts(item) if target_kind is None
-                      else {target_kind: matched_counts[item["id"]]})
+            if target_kind is None:
+                counts = _indexed_counts(index, item)
+                if counts is None:
+                    counts = self._counts(item)
+            else:
+                counts = {target_kind: matched_counts[item["id"]]}
             shown_total = sum(counts.values())
             summary_parts = [f"{_kind_label(k)} {c}" for k, c in list(counts.items())[:3]]
             if len(counts) > 3:

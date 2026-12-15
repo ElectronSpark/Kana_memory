@@ -31,6 +31,36 @@ def _lesson(content_id, title, *prompts):
     return _word(content_id, title, question_templates={"vocab_meaning": [_choice(p) for p in prompts]})
 
 
+@pytest.mark.parametrize("size", [0, 1, 2, 3, 4, 6, 7, 9, 12, 20])
+def test_reading_inventory_skips_ranking_but_counts_exact_rotations(monkeypatch, size):
+    sound = word_sound_questions
+    target = _word("word:test:dog", "犬", abilities=["reading"], question_templates={})
+    others = [_word(f"other:{i}", str(i), reading="ね" + chr(0x3042 + i)) for i in range(size)]
+    pool = sound.word_pool([target, *others, *others, _word("same", "狗")])
+    monkeypatch.setattr(sound, "near_miss_readings", lambda text: [])
+    sound._reading_options_of.cache_clear()
+    expected = len(sound.reading_choice_templates(target, pool))
+    monkeypatch.setattr(sound, "_sound_rows", lambda *_: pytest.fail("unexpected catalogue ranking"))
+    assert sound.reading_choice_template_count(target, pool) == expected
+    sound._reading_options_of.cache_clear()
+
+
+def test_reading_count_respects_ambiguous_spelling_and_old_overrides(monkeypatch):
+    sound = word_sound_questions
+    kind = questions.READING_CHOICE_KIND
+    item = _word("word:dog", "犬", abilities=["reading"], question_templates={})
+    pool = sound.word_pool([item, _word("alt", "犬", reading="けん"),
+                            _word("sword", "剣", reading="けん"), _word("cat", "猫", reading="ねこ")])
+    raw = sound.reading_choice_templates(item, pool)
+    expected = sum(not sound.ambiguous_sound_choices(kind, row, pool) for row in raw)
+    assert sound.reading_choice_template_count(item, pool) == expected
+    monkeypatch.setattr(questions, "_word_pool", lambda: pool)
+    entry = {"history": {"old": {"templates": {kind: []}}}}
+    monkeypatch.setattr(questions, "_PRACTICE", {"schema_version": 1, "items": {item["id"]: entry}})
+    monkeypatch.setattr(sound, "reading_choice_template_count", lambda *_: pytest.fail("history skipped"))
+    assert questions.active_practice_counts(item, kind=kind).get(kind, 0) == expected
+
+
 def test_inventory_reuses_counts_across_filter_and_page_changes(monkeypatch):
     past = [_lesson("local:dog-1", "犬", "犬"), _lesson("local:dog-2", "子犬", "子犬", "犬")]
     bank = QuestionBankService(items_provider=lambda: past)
@@ -447,3 +477,48 @@ def test_bank_filter_rechecks_its_inputs_and_keeps_last_good_page(monkeypatch, c
         assert len(calls) == (3 if change == "repeated" else 2)
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.usefixtures("demo_if_unbundled")
+def test_bundled_index_reuses_only_identical_catalogue_rows(monkeypatch, tmp_path):
+    from kanamemory import content_pack
+    from kanamemory.browse_bank import service
+
+    lesson = _lesson("word:dog", "犬", "犬")
+    changed = _lesson("word:dog", "犬", "犬", "いぬ")
+    extra = _lesson("local:extra", "狗", "犬")
+    path = tmp_path / "questions.idx"
+    payload = service.inventory_payload({lesson["id"]: [service.inventory_signature(lesson), {"vocab_meaning": 1}]},
+                                        "current")
+    path.write_bytes(payload)
+    monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: (path, "current"))
+    label = questions.KIND_LABELS["vocab_meaning"]
+    bank = QuestionBankService(items_provider=lambda: [lesson, extra])
+    calls = []
+    count = bank._counts
+
+    def compute(item, kind=None):
+        calls.append(item["id"])
+        return count(item, kind)
+
+    monkeypatch.setattr(bank, "_counts", compute)
+    service._bundled_inventory.cache_clear()
+    try:
+        assert bank.list_lessons(selected_kind=label).matched_ids == ("word:dog", "local:extra")
+        assert calls == ["local:extra"]
+        assert service._indexed_counts(service._bundled_inventory(), changed) is None
+        assert service._indexed_counts(service._bundled_inventory(), dict(lesson, personal_revision=1)) is None
+        bank.list_lessons(items=[changed], selected_kind=label)
+        assert calls == ["local:extra", "word:dog"]
+        for bad in (payload[:-4], b"invalid", service.inventory_payload({"x": ["k", {}]}, "old"),
+                    service.inventory_payload({"word:dog": ["k", {"vocab_meaning": -1}]}, "current")):
+            path.write_bytes(bad)
+            service._bundled_inventory.cache_clear()
+            assert not service._bundled_inventory()
+            assert bank.list_lessons(items=[lesson], selected_kind=label).matched_ids == ("word:dog",)
+        path.write_bytes(payload)
+        monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: (path, "installed"))
+        content_caches.clear_all()
+        assert not service._bundled_inventory()
+    finally:
+        service._bundled_inventory.cache_clear()

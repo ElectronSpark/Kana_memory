@@ -115,8 +115,11 @@ def operation_baseline_text(value, experience_labels, trial=None):
         return ""
     total, pairs, changes = value["counts"]
     lines = [f"已存对照 · 关闭分组时完成 {total} 题，{pairs} 对相邻题中切换 {changes} 次。"]
+    archived = value.get("trial")
+    trial = archived or trial
     if trial:
-        lines.append("关闭分组（已存） → 开启分组（本轮）")
+        phase = "已存" if archived else "本轮"
+        lines.append(f"关闭分组（已存） → 开启分组（{phase}）")
 
         def compare(label, before, after):
             def fraction(n, count):
@@ -126,6 +129,11 @@ def operation_baseline_text(value, experience_labels, trial=None):
 
         _, trial_pairs, trial_changes = trial["counts"]
         compare("切换次数／相邻题对", (changes, pairs), (trial_changes, trial_pairs))
+        if pairs and trial_pairs:
+            old_share, new_share = changes / pairs, trial_changes / trial_pairs
+            lines.append(f"切换占比 · {old_share:.1%} → {new_share:.1%}")
+        else:
+            lines.append("两轮都要有相邻题，才能比较操作切换占比。")
         compare("展开「怎么答」", value["instructions"], trial["instructions"])
         compare("键入需修改", value["checks"], trial["checks"])
         before, after = value["responses"], trial["responses"]
@@ -137,6 +145,16 @@ def operation_baseline_text(value, experience_labels, trial=None):
         for i, label in enumerate(experience_labels):
             if old[i] or new[i]:
                 compare(f"自评「{label}」", (old[i], sum(old)), (new[i], sum(new)))
+        if "waits" in trial:
+            finished, longest_ms, interrupted = trial["waits"]
+            if finished:
+                lines.append(f"分组推迟后已出题 {finished} 次，最长等了 {longest_ms / 1000:.1f} 秒（含答题时间）。")
+            elif not interrupted:
+                lines.append("开启分组期间未观察到推迟。")
+            if interrupted:
+                lines.append(f"另有 {interrupted} 次未出题或中断，不计入等待时长。")
+        if pairs and trial_pairs and trial_changes * pairs < changes * trial_pairs:
+            lines.append("这轮切换较少。再对照独答、误触和最长等待，看看是否更顺手。")
         lines.append("每对只看后一题。自评只算主动填写的题，没填不代表没误触。题目难度可能不同。")
         return "\n".join(lines)
     right, wrong, helped, revealed = value["responses"]

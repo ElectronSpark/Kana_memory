@@ -242,3 +242,44 @@ class _NullRead:
 
     def __exit__(self, *args):
         return False
+
+
+def test_feedback_keeps_course_count_until_rating_without_another_scan(monkeypatch):
+    from types import SimpleNamespace
+    from kanamemory import home_runtime
+
+    app = SimpleNamespace(page="learning_question", subtitle_label=SimpleNamespace(_explicit=True, text="可答剩 2 题"))
+    calls = []
+    monkeypatch.setattr(home_runtime, "practice_progress_subtitle", lambda app: calls.append(app) or "new")
+    question = {"kind": "vocab_reading", "id": "q"}
+    assert home_runtime.feedback_progress_subtitle(app, question) == "可答剩 2 题"
+    assert not calls
+    app.page = "learning_wait"
+    assert home_runtime.feedback_progress_subtitle(app, question) == "new"
+    app.page = "learning_question"
+    app.subtitle_label._explicit = False
+    assert home_runtime.feedback_progress_subtitle(app, question) == "new"
+    assert calls == [app, app]
+
+
+def test_android_rating_stays_outside_feedback_scroll_and_reopens_with_page(chrome, monkeypatch):
+    from kanamemory import text_layout, ui_components as ui
+    from kanamemory.extra_practice_runtime import practice_page_guard
+
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: True)
+    chrome.store = Mock()
+    dock = ui.answer_dock(View(text="记住了"), View(text="很轻松"))
+    details = View(text="讲解")
+    body = chrome.screen("learning_feedback", "作答结果", details, dock)
+    assert chrome.content_slot.children == [body]
+    assert body.children[0] is chrome._page_scroll
+    assert body.children[1].children == [dock]
+    assert chrome._page_scroll.children[0].children == [details]
+    active = practice_page_guard(chrome, "learning_feedback", body)
+    assert active()
+    chrome.screen("learning_question", "下一题", View(text="新题面"))
+    assert not active()
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: False)
+    inline = ui.answer_dock(View(text="记住了"))
+    small = chrome.screen("learning_feedback", "作答结果", View(text="反馈"), inline)
+    assert small.children[-1] is inline and chrome.content_slot.children == [chrome._page_scroll]

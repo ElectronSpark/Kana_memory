@@ -663,7 +663,7 @@ class RetryPauseUnavailable(ValueError):
 
 
 class CourseInputPaused(ValueError):
-    """The saved input settings changed while a pending question was on screen."""
+    """A pending answer is blocked by the current settings or review schedule."""
 
     def __init__(self, notice, *, reason=None):
         super().__init__(reason or notice)
@@ -3506,7 +3506,9 @@ class LearningStore:
         if unit["suspended"] or not diagnostic and due and datetime.fromisoformat(due) > now and not (
                 early and not transferred
                 and self.early_ready({**dict(unit), **dict(row)}, snapshot, row["not_before_utc"], now)):
-            raise ValueError("This ability is not currently due")
+            notice = ("这项练习已暂停，请返回学习页。" if unit["suspended"] else
+                      "这道题还没到复习时间，请返回学习页继续其他练习。")
+            raise CourseInputPaused(notice, reason="This ability is not currently due")
         draft = _load(row["draft_json"])
         # Eligibility, timing and the stored draft have been checked under this transaction.
         from .learning.submission import prepare_result, evidence

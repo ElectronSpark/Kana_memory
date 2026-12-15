@@ -58,10 +58,10 @@ def reading_instead_page(check, *, active, on_record, on_continue):
         options.add(u.label("选对了" if value == check.answer else "再看一下正确选项", size=15),
                     u.label(check.answer, size=19, text_role="study"))
 
-    for value in check.options:
-        options.add(u.button(value, lambda w, v=value: choose(v), multiline=True, text_role="study"))
+    options.add(*(u.button(value, lambda w, v=value: choose(v), multiline=True, text_role="study")
+                  for value in check.options))
     rows = [u.label("本题听力已跳过。阅读自测不计分，不改变复习时间。", size=13, color=u.MUTED),
-            u.label(check.sentence, size=20, text_role="study"), u.label(check.title, size=16), options,
+            u.label(check.sentence, size=20, text_role="study"), u.label(check.title, size=16), *u.answer_space(), options,
             notice, u.button("继续学习", resume, primary=True)]
     return rows, observe
 
@@ -470,7 +470,7 @@ def _feedback_explanation(model, children, more, *, has_correction):
 def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction,
                   near_miss=None, entered_speaker=None, replays=(), chunks=None, listen_recall=None,
                   on_cover=None, on_recheck=None) -> list:
-    """作答结果. On Android, optional panels follow the save or rating controls.
+    """作答结果. On Android, keep save and rating controls separate from optional panels.
 
     The reduced probe result never builds any supplementary content.
     """
@@ -484,10 +484,11 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             children.append(u.row(speaker))
         if model.reduced_note:
             children.append(u.label(model.reduced_note, size=13, color=u.MUTED))
-        children.extend([
-            u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[:2]]),
-            u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[2:]])])
-        return children
+        ratings = [u.row(*[_button(button, on_action, flex=1, multiline=True) for button in row])
+                   for row in (model.ratings[:2], model.ratings[2:])]
+        if u.current_platform == "android":
+            return [*children, *u.answer_space(), u.answer_dock(*ratings)]
+        return [*children, *ratings]
     children = [build_answer_feedback(model.result, structure_error=model.structure_error, distinguish_reveal=True)]
     phone = u.current_platform == "android"
     more = [] if phone else children
@@ -589,6 +590,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
                       _button(model.detail, on_action, compact=True, width=72, font_size=12)))
     if model.unresolved is not None:
         children.append(u.label(model.unresolved, size=13, color=u.MUTED))
+    start = len(children)
     if model.ratings is not None:
         children.extend([u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[:2]]),
                          u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[2:]])])
@@ -596,16 +598,29 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         children.append(_button(model.save, on_action, primary=True))
         if model.pause_retry is not None:
             children.append(_button(model.pause_retry, on_action, compact=True, multiline=True))
+    dock = []
+    cover = on_cover
     if phone:
+        actions = children[start:]
+        del children[start:]
         after_hint = len(children)
         children.extend(more)
+        holder = u.answer_dock(*actions)
+        dock = [*u.answer_space(), holder]
+
+        def cover(value):
+            # A covered recall must never offer the underlying rating action.
+            u.sync_children(holder, [] if value else actions)
+            if on_cover:
+                on_cover(value)
+
     local_reading = model.question.get("kind") in ("vocab_recall", "vocab_reading") and model.substitution_checks
     optional = model.recall_prompt or model.expression_reading or model.meaning_recheck or model.spelling_recheck
     if (local_reading or groups or (model.substitution_checks and model.substitution_checks[0].focus in {"多空", "音高"})
             or ((optional or model.correction_recall or model.order_recall) and near_miss is None)):
-        recall = _recall_panel(model, children, after_hint, listen_recall, on_cover, groups)
-        return [recall]
-    return children
+        recall = _recall_panel(model, children, after_hint, listen_recall, cover, groups)
+        return [recall, *dock]
+    return [*children, *dock]
 
 
 def feedback_detail_page(model: DetailModel, *, rows: Sequence, on_action: OnAction) -> list:
@@ -705,12 +720,15 @@ def reading_recheck_page(check, *, compose, on_submit, on_recognition, on_return
             if visible():
                 on_compare(result, visible)
 
-        buttons = [u.button("听标准读音", lambda _w: play(False), flex=1, compact=True)]
+        narrow = u.narrow_controls()
+        style = {} if narrow else {"flex": 1}
+        buttons = [u.button("听标准读音", lambda _w: play(False), compact=True, **style)]
         entered = result.entered_audio
         selected = result.question.get("input_mode") == "choice"
         if entered:
-            buttons.append(u.button("听所选读音" if selected else "听输入读音", lambda _w: play(True), flex=1, compact=True))
-        controls.add(u.row(*buttons))
+            buttons.append(u.button("听所选读音" if selected else "听输入读音", lambda _w: play(True),
+                                    compact=True, **style))
+        controls.add(u.col(*buttons) if narrow else u.row(*buttons))
         if entered and on_compare is not None:
             controls.add(u.button("连听所选和标准" if selected else "连听输入和标准", compare, compact=True, font_size=13))
 
@@ -875,6 +893,7 @@ def reading_recheck_page(check, *, compose, on_submit, on_recognition, on_return
             field, keys, confirm = compose(public, status, editing, lambda answer: submit(question, answer),
                                            system_japanese=system_japanese, **options)
             controls.add(*keys, u.button("核对读音", confirm, primary=True))
+            u.focus_answer(field, editing)
 
     def leave(widget=None):
         if active():
@@ -889,5 +908,5 @@ def reading_recheck_page(check, *, compose, on_submit, on_recognition, on_return
         status.text = "已恢复上次的短练草稿。"
     return [u.label(check.reason, size=13, color=u.MUTED),
             u.label(check.question["prompt"], size=30, bold=True, text_role="study"),
-            reflection, status, retry, controls,
+            reflection, status, retry, *u.answer_space(), controls,
             u.button("返回答题结果", leave)]

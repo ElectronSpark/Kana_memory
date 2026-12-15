@@ -569,6 +569,21 @@ def bundled_teaching():
     return _resources(), _resources() / "teaching_content.sqlite3"
 
 
+def bundled_inventory_source():
+    """Location and content identity for an optional, build-time-only bank index."""
+    if library_layers():
+        return None
+    folder, teaching = bundled_teaching()
+    try:
+        stat = teaching.stat()
+    except OSError:
+        return None
+    digest = _teaching_sha256(str(teaching), stat.st_mtime_ns, stat.st_size)
+    if digest:
+        return folder / "question_inventory.idx", digest
+    return None
+
+
 def bundled_stamp(resources=None):
     """The valid stamp of the bundled content (content_library_rules.bundled_stamp), or None.
 
@@ -1186,6 +1201,15 @@ class _LazyMapping(Mapping):
         """Keys decoded so far (diagnostics and tests)."""
         return frozenset(self._values)
 
+    def read_once(self, key):
+        """Reuse a resident entry or decode it for a scan without pinning it."""
+        if key not in self:
+            return None
+        if key in self._values:
+            return self._values[key]
+        shard = self._prefix + key
+        return _read_shard(self._source, self._name, shard, *self._table[shard])
+
     def projection(self, key, project):
         if key in self._values:
             return None
@@ -1254,6 +1278,10 @@ class ShardedNamespace(_LazyMapping):
 
     def prefetch_items(self, ids, *, include=None, project=None):
         self._items.prefetch(ids, include=include, project=project)
+
+    def read_item_once(self, identity):
+        """Read a verified item without growing the shared decoded catalogue."""
+        return self._items.read_once(identity)
 
     def item_projection(self, identity, project):
         return self._items.projection(identity, project)

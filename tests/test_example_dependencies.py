@@ -76,6 +76,30 @@ def test_grammar_intro_limits_short_examples_and_preserves_unmapped_or_personal_
     assert item == before
 
 
+def test_intro_shows_ready_pair_without_losing_the_primary_or_explicit_dependencies(monkeypatch):
+    from kanamemory.example_catalogue import example_identity
+    from kanamemory.structured_lessons import grammar_intro_selection
+
+    main, one, two, third = "学校へ行きます。", "ここへ。", "そこへ。", "あそこへ。"
+    item = {"id": "grammar:direction", "instruction": {"example": main},
+            "examples": [{"text": text} for text in (one, two, third)]}
+    deps = {example_identity(text): {} for text in (main, one, two, third)}
+    deps[example_identity(main)] = {"words": ["word:school"]}
+    deps[example_identity(one)] = {"words": ["word:here"]}
+    monkeypatch.setattr(ed, "example_requirements", deps.get)
+
+    def pick(known, **kwargs):
+        shown, rest, note = grammar_intro_selection(item, known_ids=known, authored=True, **kwargs)
+        return [x["example"] for x in shown], [x["example"] for x in rest], note
+
+    assert pick([]) == ([two, third], [main, one], "")
+    assert pick(["word:here"], word_answers=lambda ids: {}) == ([two, third], [main, one], "")
+    assert pick(["word:school"]) == ([main, two], [one, third], "")
+    assert pick([], reference_targets=lambda _, text: ["word:late"] if text == third else [])[0] == [two, main]
+    del deps[example_identity(main)]
+    assert pick([]) == ([main], [one, two, third], "")
+
+
 def test_available_word_is_still_optional_help_until_independent_in_both_directions(monkeypatch):
     from kanamemory import learning_content
     from kanamemory.question_support import grammar_example_words

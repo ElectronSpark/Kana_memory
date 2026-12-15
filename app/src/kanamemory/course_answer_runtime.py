@@ -492,10 +492,10 @@ def show_feedback(app, result):
     (on probe-first reduced pages, only when audio cannot spoil a pending reading probe)."""
     from .course_line.ui import answer_pages
     from .extra_practice_runtime import practice_page_guard
-    from .home_runtime import practice_progress_subtitle
+    from .home_runtime import feedback_progress_subtitle
     session, model = service(app).feedback(answer_session(app), result)
     set_session(app, session)
-    progress = practice_progress_subtitle(app)
+    progress = feedback_progress_subtitle(app, session.question)
     mounted = None
     covered = False
 

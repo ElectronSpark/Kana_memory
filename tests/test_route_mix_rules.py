@@ -821,7 +821,9 @@ ROUTE_MIX_IMPORTS = {
                 ".plan", ".store", ".sources", ".", ".readiness"},   # .readiness: the two-line design's lesson readiness
     "sources": {"__future__", "collections.abc", "contextlib", "pathlib", "re", "sqlite3", ".placement",
                 ".readiness", "..study_path_catalog", "..content_availability", "..", "..material_review",
-                "..build_info", "..answer_input"},
+                "..build_info", "..answer_input", ".index"},
+    "index": {"__future__", "contextlib", "json", "zipfile", "zlib", "..build_info",
+              "..content_library_index", "..content_pack", ".params", ".readiness"},
 }
 
 

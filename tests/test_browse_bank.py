@@ -3100,6 +3100,7 @@ def test_reading_week_keeps_mixed_directions_and_excludes_help_or_uncertain_repl
     from kanamemory.browse_bank.progress import reading_window
     assert reading_window(rows, datetime.date, START + timedelta(days=8)) == (lines, {"f": "q"})
     assert "选 → 写 · 次日首题独立答对 1/2 词" in lines
+    assert any("其中 1 个词前一天读对" in line for line in lines)
     assert "未见次日记录 1 词" in lines[0] and "另有 3 词" in lines[2]
     for row, _ in rows:
         row["recorded_attempt"] = row["current_evidence"]

@@ -105,6 +105,8 @@ class AddSession:
         self.line_filter: str | None = None   # None (全部), GRAMMAR (语法), or WORD (词汇表达)
         self._shown: dict[NodeKey, NodeModel] = {}   # the rows last drawn; a delta reports on these
         self._shown_unwindowed = None
+        self._window_source = None
+        self._window_filter = None
 
     @property
     def route_id(self) -> str | None:
@@ -117,7 +119,12 @@ class AddSession:
 
     def rows(self, expanded: Collection[NodeKey], *, window=None) -> tuple:
         """The visible rows under ``expanded`` (expanding is display only: no read, no plan)."""
-        rows = visible_rows(self.selection, expanded, self.review, line_filter=self.line_filter, window=window)
+        overview = self.selection.overview
+        reuse = window is not None and self._window_source is overview and self._window_filter == self.line_filter
+        rows = visible_rows(self.selection, expanded, self.review, line_filter=self.line_filter, window=window,
+                            previous=self._shown if reuse else None)
+        self._window_source = overview if window is not None else None
+        self._window_filter = self.line_filter
         self._shown = {row.key: row for row in rows if isinstance(row, NodeModel)}
         self._shown_unwindowed = None if window is not None else (frozenset(expanded), self.line_filter)
         return rows

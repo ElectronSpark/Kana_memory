@@ -36,7 +36,7 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
 
         buttons = u.row(u.button("记下短答", lambda w: open_choices(w, save=True), flex=1),
                         u.button("直接看选项", open_choices, flex=1, compact=True))
-        panel.add(u.label(prompt, size=17), u.row(field), note, buttons)
+        u.sync_children(panel, [u.label(prompt, size=17), u.row(field), note, buttons])
         u.bind_keyboard_companion(field, note, buttons)
         u.bind_enter_submit(field, lambda w: open_choices(w, save=True, confirmed=True),
                             active=actions.accepting_reply)
@@ -53,19 +53,21 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
                                          compact=True, multiline=True))
         if old is not None and old.stage == view.stage:
             return
-        panel.clear()
         if view.stage is Stage.HIDDEN:
-            panel.add(u.button("显示选项", lambda w: actions.preview(), compact=True))
+            u.sync_children(panel, [u.button("显示选项", lambda w: actions.preview(), compact=True)])
         elif view.stage is Stage.REPLY:
             short_reply(view.prompt)
         elif view.stage in (Stage.PREVIEW, Stage.CHOICE):
             for control in controls:
                 control.enabled = view.stage is Stage.CHOICE
+            rows = []
             if view.stage is Stage.PREVIEW:
-                panel.add(u.label("播放成功后可作答。", size=13, color=u.MUTED))
+                rows.append(u.label("播放成功后可作答。", size=13, color=u.MUTED))
             elif view.cue:
-                panel.add(u.label(cue(), size=14))
-            panel.add(*controls)
+                rows.append(u.label(cue(), size=14))
+            u.sync_children(panel, [*rows, *controls])
+        else:
+            panel.clear()
 
     render(initial)
     return (panel, alternative, u.button(skip_label, lambda w: actions.skip(), compact=True)), render

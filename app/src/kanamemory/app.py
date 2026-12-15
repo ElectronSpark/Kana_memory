@@ -435,13 +435,20 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self._practice_context = True
         elif name == "home":
             self._practice_context = False
-        self.subtitle_label.text = PAGE_SUBTITLES.get(name, DEFAULT_SUBTITLE) if subtitle is None else subtitle
+        caption = PAGE_SUBTITLES.get(name, DEFAULT_SUBTITLE) if subtitle is None else subtitle
+        if self.subtitle_label.text != caption:
+            self.subtitle_label.text = caption
         self.subtitle_label._explicit = subtitle is not None
         KanaMemory._update_chrome(self)
         self._page_token += 1
         _ink_rt.clear_active_stroke(self)
-        self.title_label.text = title
-        self.content_slot.clear()
+        if self.title_label.text != title:
+            self.title_label.text = title
+        # Keep the old page intact while building the next question off screen.
+        batch = scroll and ui.current_platform == "android" and name in {
+            "learning_question", "learning_feedback", "question", "feedback", "learning_guide", "practice_deck"}
+        if not batch:
+            self.content_slot.clear()
         if name in PRACTICE_PAGES:
             self.practice_preview_slot = ui.col()
             position = 2 if name == "feedback" else 0
@@ -455,16 +462,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             banner = ui.label(KanaMemory._unsaved_notice(self), size=13, color=INK, bold=True)
             children = (banner, *children)
         bind_banner(self, banner)
+        dock = next((w for w in children if getattr(w, "_answer_dock", False) is True), None) if batch else None
+        if dock is not None:
+            children = tuple(w for w in children if w is not dock)
         body = ui.col(*children, padding=16, background_color=PAPER, **({} if scroll else {"flex": 1}))
         if scroll:
             container = toga.ScrollContainer(content=body, horizontal=False, style=Pack(flex=1))
         else:
             container = body
         self._page_scroll = container if scroll else None
-        self.content_slot.add(container)
+        if dock is not None:
+            container = ui.col(container, ui.col(dock, padding=(0, 16, 8, 16)), flex=1, background_color=PAPER)
+        if batch:
+            ui.sync_children(self.content_slot, [container])
+        else:
+            self.content_slot.add(container)
         _swipe_rt.sync(self)
         self._checkpoint()
-        return body
+        return container if dock is not None else body
 
     def _capture_page(self):
         # Before any builder reads the store or rebinds this page's widgets.
@@ -505,18 +520,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.root.remove(self.navigation)
         elif not hide_navigation and not attached:
             self.root.add(self.navigation)
-        self.header_back_slot.clear()
+        back_visible = self.header_back_button in self.header_back_slot.children
         if focused or detail:
-            self.header_back_slot.add(self.header_back_button)
+            if not back_visible:
+                self.header_back_slot.add(self.header_back_button)
             if current_platform == "android":
                 self.header_back_button._impl.native.setContentDescription("返回首页" if focused else "返回上一页")
+        elif back_visible:
+            self.header_back_slot.clear()
         if hasattr(self, "header"):
             word_drill = (self.page == "word_drill_setup" or
                           self.page in PRACTICE_PAGES and getattr(getattr(self, "store", None), "practice_lane", "main") == "word_romaji")
             compact_header = detail or self.page in LEARNING_PAGES | AI_PRACTICE_PAGES | TUTOR_PAGES | DIAGNOSTIC_PAGES or self.page in {"home", "practice_hub", "learning_library", "settings_hub", "feedback"} or word_drill or (self.page == "kana" and ui.font_scale() > 1.2)
-            self.header.style.padding = (4, 8) if compact_header else 16
-            self.title_label.style.font_size = 18 if compact_header else 24
-            self.title_label.style.margin_bottom = 0 if compact_header else 2
+            # Reapplying the same Pack properties relays out the active Android tree.
+            if getattr(self.header, "_compact_header", None) is not compact_header:
+                self.header.style.padding = (4, 8) if compact_header else 16
+                self.title_label.style.font_size = 18 if compact_header else 24
+                self.title_label.style.margin_bottom = 0 if compact_header else 2
+                self.header._compact_header = compact_header
             show_subtitle = bool(self.subtitle_label.text) and (
                 not compact_header or bool(getattr(self.subtitle_label, "_explicit", False))
             )
@@ -2719,13 +2740,15 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             from .home_runtime import practice_progress_subtitle
             self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
-                        answer_hint(self), romaji_field,
+                        answer_hint(self), *ui.answer_space(), romaji_field,
                         ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None, primary=True),
                         subtitle=practice_progress_subtitle(self, main_lane_only=True))
+            ui.focus_answer(romaji_field, lambda: self.page == "question"
+                            and _kana_rt.kana_session(self).question is question)
             return
         reverse = question.kind == "romaji_kana"
         prompt = ui.label(question.metadata["romaji"], size=44, color=GREEN, bold=True, wrap=False) if reverse else self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study")
-        choices = [notice, prompt, answer_hint(self)]
+        choices = [notice, prompt, answer_hint(self), *ui.answer_space()]
         for option in question.options:
             choices.append(ui.button(option, lambda w, answer=option, question=question, **kw: self.choose_practice_answer(answer, question), height=54, font_size=22, text_role="study" if reverse else "ui"))
         from .home_runtime import practice_progress_subtitle
@@ -2881,11 +2904,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             prompts.append(KanaMemory._pitch_slot(self, word, reading=question.metadata["kana_answer"],
                 size=16, masked=True, compact=True))
         prompts.extend([answer_hint(self), binding.parts_label, binding.answer_label,
-            binding.position, binding.current, binding.choices,
+            binding.position, binding.current, *ui.answer_space(), binding.choices,
             ui.row(binding.delete_button, binding.submit_button)])
         from .home_runtime import practice_progress_subtitle
-        self.screen("question", title, *prompts, subtitle=practice_progress_subtitle(self, main_lane_only=True))
         KanaMemory._refresh_word_romaji_units(self)
+        self.screen("question", title, *prompts, subtitle=practice_progress_subtitle(self, main_lane_only=True))
 
     def _refresh_word_romaji_units(self):
         session = _kana_rt.kana_session(self)
@@ -2894,10 +2917,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         units, index = plan["units"], len(parts)
         binding.parts_label.text = " · ".join(parts)
         binding.answer_label.text = compose_romaji_parts(plan, list(parts)) or "＿"
-        binding.choices.clear()
         binding.delete_button.enabled = bool(index)
         binding.submit_button.enabled = bool(index)
         if index >= len(units):
+            binding.choices.clear()
             binding.position.text = f"{len(units)} / {len(units)}"
             binding.current.text = ""
             return
@@ -2910,8 +2933,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 self.choose_word_romaji_unit(answer, question, step),
             flex=1, margin_right=6 if position % 2 == 0 else 0, font_size=20, multiline=True)
             for position, option in enumerate(unit["options"])]
-        for start in range(0, len(choices), 2):
-            binding.choices.add(ui.row(*choices[start:start + 2]))
+        rows = [ui.row(*choices[start:start + 2]) for start in range(0, len(choices), 2)]
+        ui.sync_children(binding.choices, rows)
 
     def choose_word_romaji_unit(self, answer, question, unit_index):
         session = _kana_rt.kana_session(self)
@@ -3241,6 +3264,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if isinstance(outcome, GradeRefused):
             self.alert(outcome.message)
             return
+        if question.kind == "kana_romaji" and current_platform == "android":
+            field = _kana_rt.romaji_input(self)
+            if field is not None:
+                ui.dismiss_keyboard(field)
         model = outcome.model
         attempt = self._attempt_key()
         comparison = build_spelling_comparison(

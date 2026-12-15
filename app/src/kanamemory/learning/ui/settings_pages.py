@@ -88,16 +88,30 @@ def _last_exit_panel(selected, save):
     return panel
 
 
-def _baseline_panel(saved, candidate, update):
+def _baseline_panel(saved, candidate, update, paired="", *, archived=False):
     panel = u.col()
 
-    def draw(text):
+    def draw(text, *, complete=False):
         panel.clear()
         if text:
             panel.add(u.label(text, size=14))
         if text or candidate:
             label = "清除已存对照" if text else "保存本轮关闭分组的对照"
-            note = u.label("只保存关闭分组时的汇总数字，随学习记录备份。", size=12, color=u.MUTED)
+            if complete:
+                tip = "两组数据已保存，换轮后仍可查看。清除会同时移除两组。"
+            elif text:
+                tip = "分组数据尚未保存。" if paired else "下一轮开启分组后，回到这里看两轮对照。"
+            else:
+                tip = "保存后，下一轮只改分组开关，其他练习设置保持一致。"
+            note = u.label(f"{tip}只保存汇总数字，随学习记录备份。", size=12, color=u.MUTED)
+
+            def save_pair(widget):
+                if widget not in panel.children:
+                    return
+                if update(True, include_trial=True):
+                    draw(paired, complete=True)
+                else:
+                    note.text = "未更改对照，请重新打开设置后再试。"
 
             def change(widget):
                 if widget not in panel.children:
@@ -107,11 +121,14 @@ def _baseline_panel(saved, candidate, update):
                 else:
                     note.text = "未更改对照，请重新打开设置后再试。"
 
-            panel.add(note, u.button(label, change, compact=True, multiline=True, height=48))
+            panel.add(note)
+            if text and paired and not complete:
+                panel.add(u.button("保存分组结果与对照", save_pair, compact=True, multiline=True, height=48))
+            panel.add(u.button(label, change, compact=True, multiline=True, height=48))
         else:
             panel.add(u.label("已清除对照。", size=13))
 
-    draw(saved)
+    draw(saved, complete=archived)
     return panel
 
 
@@ -130,7 +147,9 @@ def build_learning_settings_page(
     on_toggle_operation_groups: Callable[[bool], Any] | None = None,
     saved_baseline: str = "",
     candidate_baseline: str = "",
-    on_baseline: Callable[[bool], bool] | None = None,
+    paired_baseline: str = "",
+    archived_baseline: bool = False,
+    on_baseline: Callable[..., bool] | None = None,
     on_change_word_intake: Callable[[str], Any] | None = None,
     short_intake: bool | None = None,
     on_short_intake: Callable[[bool], bool] | None = None,
@@ -197,7 +216,8 @@ def build_learning_settings_page(
         )
         if model.operation_comparison or saved_baseline:
             details = u.col()
-            baseline = (_baseline_panel(saved_baseline, candidate_baseline, on_baseline)
+            baseline = (_baseline_panel(saved_baseline, candidate_baseline, on_baseline, paired_baseline,
+                                        archived=archived_baseline)
                         if on_baseline and (saved_baseline or candidate_baseline) else None)
             caption = "本轮操作切换" if model.operation_comparison else "已存操作对照"
 
@@ -230,7 +250,7 @@ def build_learning_settings_page(
             u.label(picker.heading, bold=True),
             u.selection(items=list(picker.items), value=picker.selected,
                         on_change=lambda w: on_change_word_intake(w.value)),
-            u.label("在继续学习里分次引入新词，到期复习多时少开新词。只想复习可选「加练已学内容」。",
+            u.label("这里调整同时初学的新词数，不限制每天学几个。到期复习多时会少开新词。只想复习可选「加练已学内容」。",
                     size=12, color=u.MUTED),
         )
         if short_intake is not None and on_short_intake is not None:

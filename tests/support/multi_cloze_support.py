@@ -43,7 +43,10 @@ class Node:
 
 
 def ui(scale=1):
-    return SimpleNamespace(col=lambda *nodes, **kw: Node(*nodes, **kw),
+    def sync_children(container, rows):
+        container.children[:] = rows
+
+    return SimpleNamespace(sync_children=sync_children, col=lambda *nodes, **kw: Node(*nodes, **kw),
         row=lambda *nodes, **kw: Node(*nodes, **kw),
         label=lambda text, **kw: Node(text=text, **kw),
         button=lambda text, handler, **kw: Node(text=text, handler=handler, **kw),

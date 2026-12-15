@@ -145,15 +145,24 @@ class LearningViewService:
         saved = self._store.get_setting(BASELINE)
         validate_baseline(saved)
 
-        def update(keep):
+        def update(keep, *, include_trial=False):
             nonlocal saved
             if saved != self._store.get_setting(BASELINE):
                 return False
-            if keep and (not candidate or sample is not practice_round.operation_sample(self._store)
+            if keep and (sample is not practice_round.operation_sample(self._store)
                          or candidate != operation_totals(sample, grouped=False)
                          or trial != operation_totals(sample, grouped=True)):
                 return False
-            value = candidate if keep else None
+            if include_trial:
+                if not keep or not saved or not trial or "trial" in saved:
+                    return False
+                value = dict(saved, trial=trial)
+            elif keep:
+                if not candidate or saved:
+                    return False
+                value = candidate
+            else:
+                value = None
             validate_baseline(value)
             try:
                 self._store.set_setting(BASELINE, value)

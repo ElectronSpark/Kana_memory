@@ -566,3 +566,18 @@ def isolated_copy(value):
     if isinstance(value, (SharedMapping, LazyTable)):
         return value
     return deepcopy(value)
+
+
+def inventory_signature(item):
+    """Portable across build and device. Never materialize a deferred extension."""
+    templates = item.get("question_templates")
+    if (isinstance(templates, LazyMapping) or item.get("personal_revision") or item.get("ai_generated")
+            or str(item.get("id", "")).startswith("local:")):
+        return None
+    if isinstance(templates, SharedMapping):
+        item = dict(item, question_templates=dict(templates))
+    try:
+        raw = json.dumps(item, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        return hashlib.sha256(raw.encode("utf8")).hexdigest()
+    except (TypeError, ValueError, OverflowError):
+        return None

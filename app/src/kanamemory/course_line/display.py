@@ -209,6 +209,8 @@ def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool =
     if adaptive_intake:
         mode = {"normal": "普通", "short": "时间紧"}.get(intake_mode)
         prefix = f"新词穿插 · {mode}\n" if mode else ""
+        if mode and active_count and (difficult_count or due_first):
+            prefix += f"有 {active_count} 个新词正在初学。"
         if difficult_count:
             reason = f"有 {difficult_count} 个新词最近评为「再学一次」或「有些困难」。"
         elif due_first:

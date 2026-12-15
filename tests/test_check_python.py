@@ -81,6 +81,10 @@ def test_staging_never_replaces_bundled_data_or_silently_omits_a_test(tmp_path):
     assert (project / "tests/test_new.py").is_file()
     assert (project / checks.RESOURCES / "data").read_bytes() == b"full"
     assert (root / checks.RESOURCES / "data").read_bytes() == b"demo"
+    manifest.write_text("tests/test_new.py\n../unreviewed.py\n", "utf8")
+    with pytest.raises(ValueError, match="Invalid public project file"):
+        checks.stage_project(root, source, tmp_path / "invalid")
+    assert not (tmp_path / "invalid" / checks.RESOURCES / "data").exists()
 
 
 def test_selected_mode_propagates_failures_and_owns_only_its_scratch(tmp_path, monkeypatch):

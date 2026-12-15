@@ -773,7 +773,7 @@ def test_a_recent_hard_word_can_hold_a_short_intake_until_review_or_manual_overr
     unit = app.learning_store.get_unit(hard["id"], "understanding")
     app.continue_study_path()
     assert app.page == "learning_wait"
-    assert "1 个新词" in text_of(app.body) and "有些困难" in text_of(app.body)
+    assert "1 个新词正在初学" in text_of(app.body) and "有些困难" in text_of(app.body)
     assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
     _press(app, "先学一个新词")
     assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)

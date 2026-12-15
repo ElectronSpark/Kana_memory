@@ -16,6 +16,24 @@ from toga.style.pack import NONE
 from travertino.size import at_least
 
 
+def has_dock_space():
+    """Keep all controls scrollable in landscape, split windows and large type."""
+    if current_platform != "android":
+        return False
+    from org.beeware.android import MainActivity
+    config = MainActivity.singletonThis.getResources().getConfiguration()
+    return int(config.screenHeightDp) >= 580 and float(config.fontScale) <= 1.5
+
+
+def narrow_controls():
+    """Whether a horizontal row of short captions needs more space on Android."""
+    if current_platform != "android":
+        return False
+    from org.beeware.android import MainActivity
+    config = MainActivity.singletonThis.getResources().getConfiguration()
+    return int(config.screenWidthDp) < 380 or float(config.fontScale) >= 1.2
+
+
 def font_scale():
     if current_platform != "android":
         return 1.0
@@ -252,6 +270,35 @@ def configure_keyboard_companion(control, *companions, is_android=None) -> None:
         if native_companion is not None:
             with keyboard_effect():
                 bridge.registerCompanion(native_control, native_companion)
+
+
+def request_answer_focus(field, active, reveal):
+    """Wait for an attached and visible Android editor without modifying its text."""
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # Android native callbacks can run between asyncio ticks.
+        loop = getattr(getattr(field, "app", None), "loop", None)
+        if loop is None or loop.is_closed():
+            return
+
+    def request(left):
+        if not active() or not field.enabled or getattr(field, "readonly", False):
+            return
+        with keyboard_effect():
+            view = field._impl.native
+            if not view.isAttachedToWindow() or not view.hasWindowFocus() or not view.isShown():
+                if left:
+                    loop.call_later(.04, request, left - 1)
+                return
+            if view.requestFocus():
+                manager = view.getContext().getSystemService("input_method")
+                if manager is not None:
+                    manager.showSoftInput(view, 1)  # SHOW_IMPLICIT, respect hardware keyboards
+                reveal(field)
+
+    loop.call_soon(request, 6)
 
 
 def request_keyboard_visible(control, *, is_android=None) -> None:

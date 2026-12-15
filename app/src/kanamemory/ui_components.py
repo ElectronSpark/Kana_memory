@@ -20,6 +20,7 @@ from .text_layout import (
     configure_keyboard_companion,
     configure_text,
     keyboard_effect,
+    narrow_controls,
     font_scale,
     request_keyboard_visible,
     text_style,
@@ -103,6 +104,27 @@ def activity_indicator(**style: Any) -> toga.Widget:
 
 def switch(*args: Any, style: Any = None, **kwargs: Any) -> toga.Switch:
     return configure_text(toga.Switch(*args, style=text_style(**dict(style or {})), **kwargs), minimum_height=48)
+
+
+def answer_space():
+    """Push a short answer group down, yielding all the space on a long scrolling page."""
+    return [col(flex=1)] if current_platform == "android" else []
+
+
+def answer_dock(*rows):
+    """A marker consumed by the shell. Keep one scrolling surface on short displays."""
+    dock = col(*rows)
+    from .text_layout import has_dock_space
+    dock._answer_dock = has_dock_space()
+    return dock
+
+
+def focus_answer(field, active):
+    """Request the IME once after mount. Never edit a draft or reopen a dismissed keyboard."""
+    if current_platform != "android" or field is None or getattr(field, "readonly", False):
+        return
+    from .text_layout import request_answer_focus
+    request_answer_focus(field, active, keep_above_keyboard)
 
 
 def dismiss_keyboard(control: toga.Widget) -> None:
@@ -232,6 +254,20 @@ def button(text: str, handler: Callable[..., Any], *, primary: bool = False, sel
         widget._impl.set_text(str(text))
         widget.refresh()
     return widget
+
+
+def reading_comparison(play, compare, *, selected=False, lesson_reading=False):
+    """Keep both replay actions reachable at large type without shrinking the text."""
+    narrow = narrow_controls()
+    caption = "连听所选和标准" if selected else "连听输入和本课读音" if lesson_reading else "连听输入和标准"
+    style = {} if narrow else {"flex": 1}
+    single = button("听所选读音" if selected else "听我的读音", play, compact=True, font_size=13, **style)
+    both = button(caption, compare, compact=True, font_size=13, multiline=narrow or lesson_reading, **style)
+    if current_platform == "android":
+        first = "所选读音" if selected else "输入的读音"
+        last = "本课读音" if lesson_reading and not selected else "标准读音"
+        both._impl.native.setContentDescription(f"先听{first}，停顿后再听{last}")
+    return col(single, both) if narrow else row(single, both)
 
 
 def speaker_button(handler: Callable[..., Any], description: str = "播放读音") -> toga.Button:

@@ -158,7 +158,7 @@ def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None
     """Choose from this lesson's own examples. Return visible, folded and an optional support note.
 
     Only compare examples with explicit dependency entries, by exact Japanese text.
-    Keep the primary when its background is unknown. Never substitute catalogue
+    Keep an unmapped primary and prefer pairs with verified prerequisites. Never substitute catalogue
     text, infer familiarity from missing metadata or alter the stored lesson.
     """
     examples = grammar_intro_examples(item)
@@ -187,29 +187,29 @@ def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None
         ranked.append((len(missing) + len(outside), index))
     if not ranked or ranked[0][1] != 0:
         return original
-    # A lesson may contrast two senses or forms. Do not silently replace
-    # its main example with a different branch to reduce vocabulary.
+    # Keep the original order in the expandable list. Only move the main
+    # example off the first screen when two reviewed alternatives are ready.
     need = ranked[0][0]
     visible = [0]
-    if len(examples[0]["example"]) <= 24:
-        ready = [i for count, i in ranked[1:] if count == 0 and len(examples[i]["example"]) <= 24]
-        if ready:
-            # Keep the author's primary example. Among eligible companions prefer the lowest
-            # number of reading and meaning checks still lacking independent evidence.
-            costs = {}
-            compare = ready if need else [0, *ready]
-            if len(compare) > 1 and word_answers is not None:
-                words = set().union(*(background[i] for i in compare))
-                answers = word_answers(words) if words else {}
-                # Even without any formal scores, fewer linked words mean
-                # fewer unconfirmed readings and meanings to handle at once.
-                costs = {i: sum(ability not in answers.get(cid, ()) for cid in background[i]
-                                for ability in ("reading", "understanding")) for i in compare}
-            index = min(ready, key=lambda i: costs.get(i, 0))
-            lead = need or costs.get(index, 0) < costs.get(0, 0)
-            visible = [index, 0] if lead else [0, index]
+    short_primary = len(examples[0]["example"]) <= 24
+    ready = [i for count, i in ranked[1:] if count == 0 and len(examples[i]["example"]) <= 24]
+    pair = len(ready) >= 2 and (need or not short_primary)
+    if ready and (short_primary or pair):
+        costs = {}
+        compare = ready if need or pair else [0, *ready]
+        if len(compare) > 1 and word_answers is not None:
+            words = set().union(*(background[i] for i in compare))
+            answers = word_answers(words) if words else {}
+            costs = {i: sum(ability not in answers.get(cid, ()) for cid in background[i]
+                            for ability in ("reading", "understanding")) for i in compare}
+        ready.sort(key=lambda i: costs.get(i, 0))
+        if pair:
+            visible = ready[:2]
+        else:
+            lead = need or costs.get(ready[0], 0) < costs.get(0, 0)
+            visible = [ready[0], 0] if lead else [0, ready[0]]
     note = ""
-    if need:
+    if need and 0 in visible:
         note = ("这句含未学内容，可以对照译文读。" if examples[0].get("translation")
                 else "这句含未学内容，先看本课用法即可。")
     return (tuple(examples[i] for i in visible),

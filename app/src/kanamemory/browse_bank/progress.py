@@ -478,6 +478,10 @@ def reading_window(rows, study_day, now):
         lines.append(f"{pair} · 次日首题独立答对 {right}/{total} 词")
     if other:
         lines.append(f"另有 {other} 词的次日首题用过帮助、读音不同或证据不足，不计入比例。")
+    if misses:
+        lines.append(f"其中 {len(misses)} 个词前一天读对，次日首题没读对。可以在读音复查里先回想，再听标准音。")
+    elif not scores:
+        lines.append("还没有可直接比较的次日独答，未复测的词不算错。")
     lines.append("看前天及之前 6 天内每个词首次独立答对后，第二天第一道读音题的表现。没有记录也可能是还没到期。")
     return tuple(lines) + _reading_cost_lines(costs), misses
 

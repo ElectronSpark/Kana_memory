@@ -281,12 +281,15 @@ def _checked_practice(raw, value, target_id):
     return value
 
 
-def _practice_binding(item, source=None):
+def _practice_binding(item, source=None, *, transient=False):
     from .material_review import item_fingerprint
     source = _PRACTICE if source is None else source
     if item.get("ai_generated") or source.get("schema_version") != 1:
         return None
-    extension = source.get("items", {}).get(item.get("id"), {})
+    if transient and isinstance(source, ShardedNamespace):
+        extension = source.read_item_once(item.get("id"))
+    else:
+        extension = source.get("items", {}).get(item.get("id"), {})
     if not isinstance(extension, dict) or not extension:
         return None
     identity = item_fingerprint(item)
@@ -1676,7 +1679,7 @@ def _reviewed_templates(item, *, kinds=None, copy_templates=True):
     remain owners. Missing packs and stale/custom lessons keep legacy behavior.
     """
     base = item.get("question_templates")
-    extension = _practice_binding(item)
+    extension = _practice_binding(item) if copy_templates else _practice_binding(item, transient=True)
     if extension is not None and base is None:
         base = _CONTENT.get("GRAMMAR_QUESTIONS", {}).get(item.get("id"))
     if (extension is not None and base is None and item.get("family") == "word"
@@ -1721,10 +1724,10 @@ def _reviewed_templates(item, *, kinds=None, copy_templates=True):
     return result
 
 
-def _plain_audio_word_base(item):
-    """A base table whose audio inventory may come from the generated bank."""
+def _plain_sound_base(item, kind):
+    """A base table whose sound inventory may come from the generated bank."""
     base = item.get("question_templates")
-    if (not isinstance(base, Mapping) or AUDIO_WORD_KIND in base or item.get("personal_revision")
+    if (not isinstance(base, Mapping) or kind in base or item.get("personal_revision")
             or _PRACTICE.get("schema_version", 1) != 1):
         return False
     content_id = item.get("id")
@@ -1733,51 +1736,54 @@ def _plain_audio_word_base(item):
         return False
     versions = retirements.get(content_id, {})
     if (not isinstance(versions, Mapping) or any(
-            not isinstance(version, Mapping) or AUDIO_WORD_KIND in version or any(
+            not isinstance(version, Mapping) or kind in version or any(
                 not _valid_retired_fingerprints(values) for values in version.values())
             for version in versions.values())):
         return False
     return True
 
 
-def prefetch_audio_word_inventory(items):
-    """Batch the ordinary word lookups on sharded packs without changing their checks."""
-    if isinstance(_PRACTICE, ShardedNamespace):
+def _authored_sound_kinds(current):
+    """One small shared projection for both sound filters, including old revisions."""
+    if not isinstance(current, Mapping):
+        return SOUND_KINDS
+    history = current.get("history", {})
+    if not isinstance(history, Mapping):
+        return SOUND_KINDS
+    found = set()
+    for version in (current, *history.values()):
+        if not isinstance(version, Mapping):
+            return SOUND_KINDS
+        authored = version.get("templates", {})
+        if not isinstance(authored, Mapping):
+            return SOUND_KINDS
+        found.update(kind for kind in SOUND_KINDS if kind in authored)
+    return frozenset(found)
+
+
+def prefetch_sound_inventory(items, kind):
+    """Keep only the presence of overrides, never the entire bank of templates."""
+    if isinstance(_PRACTICE, ShardedNamespace) and kind in SOUND_KINDS:
         words = {item["id"]: item for item in items
                  if item.get("family") == "word" and item.get("domain") != "pronunciation"
                  and isinstance(item.get("id"), str)}
-        _PRACTICE.prefetch_items(words, include=lambda identity: _plain_audio_word_base(words[identity]),
-                                 project=_plain_audio_word_record)
+        _PRACTICE.prefetch_items(words, include=lambda identity: _plain_sound_base(words[identity], kind),
+                                 project=_authored_sound_kinds)
 
 
-def _plain_audio_word_bank(item):
-    """A present base table with no authored or retired audio-word variants in any version."""
-    if not _plain_audio_word_base(item):
+def _plain_sound_bank(item, kind):
+    if not _plain_sound_base(item, kind):
         return False
     items = _PRACTICE.get("items", {})
     if not isinstance(items, Mapping):
         return False
     identity = item.get("id")
     if isinstance(_PRACTICE, ShardedNamespace):
-        ready = _PRACTICE.item_projection(identity, _plain_audio_word_record)
+        ready = _PRACTICE.item_projection(identity, _authored_sound_kinds)
         if ready is not None:
-            return ready
-    return _plain_audio_word_record(items.get(identity, {}))
-
-
-def _plain_audio_word_record(current):
-    if not isinstance(current, Mapping):
-        return False
-    history = current.get("history", {})
-    if not isinstance(history, Mapping):
-        return False
-    for version in (current, *history.values()):
-        if not isinstance(version, Mapping):
-            return False
-        authored = version.get("templates", {})
-        if not isinstance(authored, Mapping) or AUDIO_WORD_KIND in authored:
-            return False
-    return True
+            return kind not in ready
+        return kind not in _authored_sound_kinds(_PRACTICE.read_item_once(identity) or {})
+    return kind not in _authored_sound_kinds(items.get(identity, {}))
 
 
 def active_practice_counts(item, *, kind=None):
@@ -1786,12 +1792,49 @@ def active_practice_counts(item, *, kind=None):
     None identifies a lesson with no template table. A present table with no
     active entries yields an empty dict and must not use the legacy builders.
     """
-    if kind == AUDIO_WORD_KIND and _plain_audio_word_bank(item):
+    if kind in SOUND_KINDS and _plain_sound_bank(item, kind):
         if not _vocab_sound.eligible(item, KIND_ABILITIES[kind]):
             return {}
-        count = sound_questions.audio_word_template_count(item, _word_pool())
+        count_fn = (sound_questions.audio_word_template_count if kind == AUDIO_WORD_KIND
+                    else sound_questions.reading_choice_template_count)
+        count = count_fn(item, _word_pool())
         return {kind: count} if count else {}
     templates = _template_view(item, kinds=None if kind is None else {kind}, copy_templates=False)
+    return _active_template_counts(item, templates, kind)
+
+
+def related_inventory_counts(item, kind):
+    """Share one shard decode across the non-sound filters of an ordinary lesson.
+
+    Return explicit zeros for other applicable filters. Unbundled, legacy
+    and edited lessons continue through the single-filter path.
+    """
+    if (not isinstance(_PRACTICE, ShardedNamespace) or kind in SOUND_KINDS
+            or str(item.get("id", "")).startswith("local:") or item.get("id") not in _PRACTICE.get("items", {})
+            or item.get("personal_revision") or item.get("ai_generated")
+            or item.get("instruction_status") == "instruction_missing"
+            or not isinstance(item.get("question_templates"), Mapping)):
+        return None
+    allowed = (PRONUNCIATION_KINDS if item.get("domain") == "pronunciation" else
+               WORD_KINDS if item.get("family") == "word" else GRAMMAR_KINDS)
+    # Context choices live in their own large namespace. Loading them here
+    # would make an unrelated filter read and retain every context shard.
+    if kind not in allowed or kind == CONTEXT_CHOICE_KIND:
+        return None
+    kinds = set(allowed).difference(SOUND_KINDS, (CONTEXT_CHOICE_KIND,))
+    try:
+        templates = _template_view(item, kinds=kinds, copy_templates=False)
+        counts = _active_template_counts(item, templates, None)
+        if counts is None:
+            return None
+        active = set(question_kinds(item, templates=counts))
+        return {name: counts[name] if name in active else 0 for name in kinds}
+    except (ValueError, KeyError, TypeError):
+        # A bad unrelated template must not disable the requested filter.
+        return None
+
+
+def _active_template_counts(item, templates, kind):
     if templates is None:
         return None
     retired = retired_practice_variants(item, templates)

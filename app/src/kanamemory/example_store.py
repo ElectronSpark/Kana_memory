@@ -10,9 +10,9 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import re
 import threading
 from typing import NamedTuple
-import unicodedata
 
 FORMAT = "kanamemory-example-pack"
 VERSION = 1
@@ -65,17 +65,22 @@ def _encoded(value, limits=LEARNER_LIMITS):
     return encoded
 
 
+# Unicode Cc except LF/TAB, plus Cs. Keep the same rules for imports and bundled data.
+_INVALID_TEXT = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+_WHITESPACE = re.compile(r"\s")
+
+
 def _string(value, name, limit, *, blank=False):
     if not isinstance(value, str) or len(value) > limit or (not blank and not value.strip()):
         raise ValueError("例句字段不正确：" + name)
-    if any(unicodedata.category(c) in {"Cc", "Cs"} and c not in "\n\t" for c in value):
+    if _INVALID_TEXT.search(value):
         raise ValueError("例句字段包含不支持的控制字符：" + name)
     return value
 
 
 def _identity(value, name="id", limit=256):
     result = _string(value, name, limit)
-    if any(c.isspace() for c in result):
+    if _WHITESPACE.search(result):
         raise ValueError("标识不可包含空白：" + name)
     return result
 
@@ -262,6 +267,52 @@ _CATALOGUE_CACHE_SIZE = 4
 _CATALOGUE_LOCK = threading.Lock()
 
 
+def _array_blocks(values, encoder, *, batch=128):
+    """Yield the same compact JSON as encoder.encode(values), one slice at a time."""
+    yield "["
+    for offset in range(0, len(values), batch):
+        if offset:
+            yield ","
+        yield encoder.encode(values[offset:offset + batch])[1:-1]
+    yield "]"
+
+
+def _pack_blocks(pack):
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    if not isinstance(pack, dict) or not all(isinstance(k, str) for k in pack):
+        yield encoder.encode(pack)
+        return
+    yield "{"
+    for position, key in enumerate(sorted(pack)):
+        if position:
+            yield ","
+        yield encoder.encode(key) + ":"
+        value = pack[key]
+        if isinstance(value, list):
+            yield from _array_blocks(value, encoder)
+        else:
+            yield encoder.encode(value)
+    yield "}"
+
+
+def _catalogue_fingerprint(pack, limits):
+    """Apply the same byte limit and fingerprint without holding a pack-sized string."""
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        for block in _pack_blocks(pack):
+            raw = block.encode("utf-8")
+            size += len(raw)
+            digest.update(raw)
+            if size > limits.max_bytes:
+                break
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ValueError("例句材料必须是有效的 JSON。") from exc
+    if size > limits.max_bytes:
+        raise ValueError(limits.size_message)
+    return digest.digest()
+
+
 def _validated_catalogue(pack):
     """Validate the catalogue ExampleStore just built from installed content.
 
@@ -270,8 +321,7 @@ def _validated_catalogue(pack):
     canonical encoding the size limit measures); any change to the catalogue
     is a new fingerprint and is checked in full. Learner packs never come here.
     """
-    encoded = _encoded(pack, BUNDLED_LIMITS)
-    fingerprint = hashlib.sha256(encoded.encode("utf-8")).digest()
+    fingerprint = _catalogue_fingerprint(pack, BUNDLED_LIMITS)
     with _CATALOGUE_LOCK:
         known = fingerprint in _CATALOGUE_FINGERPRINTS
     if not known:
@@ -281,8 +331,7 @@ def _validated_catalogue(pack):
             _CATALOGUE_FINGERPRINTS[fingerprint] = None
             while len(_CATALOGUE_FINGERPRINTS) > _CATALOGUE_CACHE_SIZE:
                 del _CATALOGUE_FINGERPRINTS[next(iter(_CATALOGUE_FINGERPRINTS))]
-    pack.setdefault("status", "reviewed")
-    return pack
+    return pack if "status" in pack else dict(pack, status="reviewed")
 
 
 # The validated catalogue for the latest input, shared read-only by every
@@ -304,8 +353,11 @@ def _catalogue_key(items):
     # digest_default: catalogue views hash like the plain items they stand for; templates an extension
     # library reads on demand enter by their checksum, without being read (design 08 section 6.5).
     from .content_library_index import digest_default
-    encoded = json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=digest_default)
-    return builders, content, hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).digest()
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=digest_default)
+    digest = hashlib.sha256()
+    for block in _array_blocks(items, encoder, batch=32):
+        digest.update(block.encode("utf-8", "surrogatepass"))
+    return builders, content, digest.digest()
 
 
 def bundled_catalogue(store, items):
@@ -332,7 +384,11 @@ def bundled_catalogue(store, items):
         pending.wait()
     try:
         from . import example_catalogue
-        pack = _validated_catalogue(example_catalogue.bundled_example_pack(originals))
+        # The installed catalogue is shared read-only. Its source items are already
+        # isolated and every learner-facing accessor still returns detached values.
+        build = example_catalogue.bundled_example_pack
+        raw = build(originals, copies=False) if build is example_catalogue.BUNDLED_EXAMPLE_PACK else build(originals)
+        pack = _validated_catalogue(raw)
         with _MEMO_LOCK:
             _MEMO.clear()  # one catalogue at a time: a new input replaces the old
             _MEMO[key] = pack

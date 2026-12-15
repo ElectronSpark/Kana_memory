@@ -213,7 +213,10 @@ def test_only_an_intake_wait_offers_the_single_new_word_override():
     assert narrowed.open_word == intake.open_word and narrowed.home == intake.home
     assert wait_model("soon", difficult_count=2) == wait_model("soon")
     due = wait_model("soon", adaptive_intake=True, intake_mode="normal", active_count=1, due_first=True)
-    assert "新词穿插 · 普通" in due.note and "到期复习" in due.note and "正在初学" not in due.note
+    assert "新词穿插 · 普通" in due.note and "到期复习" in due.note and "1 个新词正在初学" in due.note
+    assert "先巩固一下" not in due.note and due.open_word == intake.open_word
+    empty = wait_model("soon", adaptive_intake=True, intake_mode="normal", due_first=True)
+    assert "到期复习" in empty.note and "正在初学" not in empty.note
     assert wait_model("soon", intake_mode="short", active_count=4, due_first=True) == wait_model("soon")
 
 

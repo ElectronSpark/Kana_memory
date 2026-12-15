@@ -822,6 +822,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_toggle_operation_groups=while_bound(svc.set_group_course_operations),
             saved_baseline=_learning_display.operation_baseline_text(saved, EXPERIENCES, trial),
             candidate_baseline=_learning_display.operation_baseline_text(candidate, EXPERIENCES, trial),
+            archived_baseline=bool(saved and "trial" in saved),
+            paired_baseline=_learning_display.operation_baseline_text(
+                dict(saved or candidate, trial=trial), EXPERIENCES,
+            ) if trial and (saved or candidate) and not (saved and "trial" in saved) else "",
             on_baseline=while_bound(update_baseline),
             exit_reason=last_exit[1] if last_exit else None,
             on_exit_reason=while_bound(lambda value: svc.set_exit_reason(last_exit[0], value)) if last_exit else None,
@@ -1373,6 +1377,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             context["submit"] = u.button("提交", submit, primary=True)
             controls.append(context["submit"])
             context["buttons"] = [context["input"], context["submit"]]
+            if can_submit and not context["draft"].get("demonstration_open"):
+                u.focus_answer(context["input"], active)
             if not can_submit:
                 def demonstrate(widget=None):
                     if active():
@@ -1473,14 +1479,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.screen("learning_guide", "跟着做", *stimulus, *([guide_prompt] if guide_prompt is not None else []),
                 *task,
                 *(self._learning_context_support(q, known) if public_prompt else []),
-                demonstration, *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
+                demonstration, *u.answer_space(), *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         else:
             self.screen("learning_guide", "跟着做",
                 *([] if shared_intro else [teaching_block(u, item, compact=True, question=q, **card)]), *task,
                 *stimulus,
                 *([] if is_pitch_question(q) or guide_prompt is None else [guide_prompt]),
-                *reference, *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
+                *reference, *u.answer_space(), *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         if checkpoint.get("guide_answer") is not None:
             self.render_learning_guide_result(bool(checkpoint.get("guide_correct")),
@@ -1895,6 +1901,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return False
 
         script = state.get("kana_script")
+        answer_input = None
         can_submit = True
         if gap_parts is not None or (mode not in ("choice", "reorder", "multi_cloze") and not is_pitch_question(q)):
             from .answer_input import available
@@ -1973,6 +1980,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(self._learning_context_support(q, known, probe=False))
             if gap_parts is not None and can_submit:
                 optional_words("回看背景词", "收起背景词")
+        children.extend(u.answer_space())
         if is_pitch_question(q):
             children.append(self.learning_pitch_controls(q, state))
         elif mode == 'multi_cloze':
@@ -2071,6 +2079,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     subtitle=practice_progress_subtitle(self))
         # The learner has seen the question once its page is drawn (never before).
         answering.presented(answer_session(self))
+        if can_submit and answer_input is not None:
+            u.focus_answer(answer_input, current_page)
         LearningUIMixin._autoplay_learning_prompt(self, q)
         if u.current_platform == "android" and current_page() and public_prompt:
             course_answer_runtime.observe_reading(self, q, shown=True)
@@ -2520,6 +2530,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         create_task_awake(self.loop, reveal())  # Started from a native button callback.
 
     def show_learning_feedback(self, result):
+        if u.current_platform == "android" and self.page == "learning_question":
+            field = course_answer_runtime.input_control(self)
+            if field is not None and getattr(field, "kana_question", None) is answer_session(self).question:
+                u.dismiss_keyboard(field)
         course_answer_runtime.show_feedback(self, result)
 
     @page_view()
@@ -2598,9 +2612,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         return u.speaker_button(play, "朗读答案对应的日语")
 
     def _learning_entered_reading_speaker(self, play, compare, *, selected=False, lesson_reading=False):
-        caption = "连听所选和标准" if selected else "连听输入和本课读音" if lesson_reading else "连听输入和标准"
-        return u.row(u.button("听所选读音" if selected else "听我的读音", play, compact=True, font_size=13, flex=1),
-                     u.button(caption, compare, compact=True, font_size=13, flex=1, multiline=lesson_reading))
+        return u.reading_comparison(play, compare, selected=selected, lesson_reading=lesson_reading)
 
     def _learning_answer_audio_text(self, question):
         """Speak the Japanese content, not a Chinese meaning or a pitch chart.

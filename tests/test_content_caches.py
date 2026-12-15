@@ -27,6 +27,7 @@ REGISTERED = "registered"
 # "file::name" -> REGISTERED, or why the cache cannot outlive the content it was computed from.
 CACHES = {
     # Derived from the catalogue (learning_content and the namespaces read at import): registered.
+    "browse_bank/service.py::_bundled_inventory": REGISTERED,
     "browse_bank/service.py::_inventory_generation": REGISTERED,
     "question_readings.py::course_words": REGISTERED,
     "question_readings.py::_lesson_forms": REGISTERED,

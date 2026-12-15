@@ -388,6 +388,39 @@ def tree_nodes(overview: Mapping, *, expanded=None) -> Iterator[tuple[NodeKey, M
                     yield ("entry", entry["id"]), entry, 3
 
 
+def _windowed_route(stages, expanded, limits, page_size):
+    """Slice sibling lists before walking the visible tree, preserving deep links."""
+    levels = (("stage", "units"), ("unit", "sections"), ("section", "entries"), ("entry", None))
+    open_ids = {}
+    for kind, identity in expanded:
+        open_ids.setdefault(kind, set()).add(identity)
+
+    def visit(children, parent, depth):
+        kind, field = levels[depth]
+        count = len(children)
+        end = count
+        if parent is not None and count > page_size:
+            end = min(count, max(0, limits.get(parent, page_size)))
+            if kind in open_ids:
+                # A restored expansion below the fold must remain reachable.
+                for pos in range(count - 1, end - 1, -1):
+                    if children[pos]["id"] in open_ids[kind]:
+                        end = pos + 1
+                        break
+            if end < count:
+                limits[parent] = end
+        for index in range(end):
+            value = children[index]
+            key = (kind, value["id"])
+            yield key, value, depth
+            if field and key in expanded:
+                yield from visit(value[field], key, depth + 1)
+        if end < count:
+            yield parent, end, count, depth
+
+    yield from visit(stages, None, 0)
+
+
 def visible_rows(
     selection,
     expanded,
@@ -395,6 +428,7 @@ def visible_rows(
     *,
     line_filter: str | None = None,
     window=None,
+    previous=None,
 ) -> tuple:
     """The rows whose ancestors are all expanded, in tree order (``selection``: a StudyPathSelection)."""
     rows = []
@@ -406,7 +440,9 @@ def visible_rows(
     else:
         source = tree_nodes(selection.overview, expanded=expanded)
     source = (row for row in source if line_filter is None or selection.has_line(row[0], line_filter))
-    if window is not None:
+    if window is not None and window[1] > 0 and line_filter is None and expanded is not None:
+        source = _windowed_route(selection.overview["stages"], expanded, *window)
+    elif window is not None:
         limits, page_size = window
         source = window_items(list(source), expanded=expanded, limits=limits, page_size=page_size,
                               outline=lambda row: (row[0], row[2]))
@@ -417,6 +453,10 @@ def visible_rows(
         key, value, depth = row
         review_status = None if review is None else review.node_status(key, line_filter=line_filter)
         status = selection.node_status(key, line_filter=line_filter)
+        old = previous.get(key) if previous else None
+        if old is not None and old.status == status and old.review_status == review_status:
+            rows.append(old)
+            continue
         rows.append(
             NodeModel.of(
                 key,

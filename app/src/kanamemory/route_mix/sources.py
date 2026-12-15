@@ -19,7 +19,7 @@ import re
 import sqlite3
 
 from .placement import GIVEN_ORDER, RULE, WORD, MixCancelled, section_of
-from .readiness import Readiness, choice_key
+from .readiness import Readiness, choice_key, is_choice_key
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -138,26 +138,51 @@ def read_readiness(item_ids: Iterable[str], items: Mapping[str, Mapping], *, chu
     """
     from .. import content_pack
     from .. import learning_questions as questions
+    from .index import bundled_index, lookup
+    use_index = load is None
     load = content_pack.load_namespace if load is None else load
     sound = frozenset(questions.SOUND_KINDS)
     providers = _providers(questions)
     ids = [cid for cid in dict.fromkeys(item_ids) if isinstance(items.get(cid), Mapping)]
     table, strings = {}, {}
     switched = frozenset(kinds)
-    with content_pack.shard_reads():
+    with content_pack.shard_reads(), bundled_index(use_index and bool(ids)) as archive:
         for start in range(0, len(ids), max(1, chunk)):
             if cancelled is not None and cancelled():
                 raise MixCancelled()
-            dependencies = load(content_pack.QUESTION_DEPENDENCIES, {})
-            declared = dependencies.get("items", {}) if dependencies.get("schema_version") == 1 else {}
-            varied = load("varied_practice", {})
-            provided = {spec.template_source: load(spec.template_source, {}) for spec in providers}
-            for cid in ids[start:start + chunk]:
-                table[cid] = _item_readiness(items[cid], declared, varied, provided, providers, questions, sound,
-                                             content_pack.DEPENDENCY_ID_FIELDS, strings.setdefault,
-                                             switched=switched, by_kind=by_kind)
-            del dependencies, declared, varied, provided  # this chunk's decoded shards go with them
+            batch = ids[start:start + chunk]
+            cached = {cid: lookup(archive, items[cid], questions.KIND_ABILITIES) for cid in batch}
+            missing = [cid for cid, rows in cached.items() if rows is None]
+            if missing:
+                cached.update(_read_chunk(missing, items, load, providers, questions, sound, strings, by_kind))
+            for cid, rows in cached.items():
+                table[cid] = rows if by_kind else _by_ability(rows, questions.KIND_ABILITIES, switched)
     return Readiness(table)
+
+
+def _read_chunk(ids, items, load, providers, questions, sound, strings, by_kind):
+    """Release each batch's decoded shards before opening the next."""
+    from .. import content_pack
+    dependencies = load(content_pack.QUESTION_DEPENDENCIES, {})
+    declared = dependencies.get("items", {}) if dependencies.get("schema_version") == 1 else {}
+    varied = load("varied_practice", {})
+    provided = {spec.template_source: load(spec.template_source, {}) for spec in providers}
+    return {cid: _item_readiness(items[cid], declared, varied, provided, providers, questions, sound,
+                                 content_pack.DEPENDENCY_ID_FIELDS, strings.setdefault, by_kind=by_kind)
+            for cid in ids}
+
+
+def _by_ability(rows, abilities, switched):
+    """The choice floor uses all variants of enabled kinds, independent of the tap-only preview."""
+    grouped = {}
+    for kind, variants in rows.items():
+        if is_choice_key(kind):
+            continue
+        ability = abilities[kind]
+        grouped.setdefault(ability, []).extend(variants)
+        if kind in switched:
+            grouped.setdefault(choice_key(ability), []).extend(variants)
+    return grouped
 
 
 def _providers(questions):
@@ -211,10 +236,8 @@ def _item_templates(item, varied, provided, providers, identity) -> dict:
 
 
 def _item_readiness(item, declared, varied, provided, providers, questions, sound, id_fields, shared, *,
-                    switched=frozenset(), by_kind=False):
-    """key -> [(fingerprint, requirement ids)] of one item's declared templates that can be met, each under
-    its ability and, when its kind is switched on (``switched``: the learner's kinds), under
-    choice_key(ability) too."""
+                    by_kind=False):
+    """Return eligible templates by kind. Include tap-only keys for previews and index generation."""
     from ..material_review import item_fingerprint
     cid = item["id"]
     memo = []
@@ -255,9 +278,6 @@ def _item_readiness(item, declared, varied, provided, providers, questions, soun
         gone = retired.get(kind, set()) | {fingerprint(raw, kind) for raw in templates.get(kind, ())
                                            if _opens_later(raw)}
         never, merged = set(), {}
-        # M5 over the switched-on kinds of the ability. Device variants (no system keyboard, speech not
-        # ready) would add their own choice keys here, per template; not done (design 11 section 16.10).
-        choices = (choice_key(ability),) if kind in switched else ()
         # A derived kind has no entry of its own: its twins are declared by their sources (only those
         # whose twin the lesson has), and share the source's fingerprint, so an ability counts them once.
         source = questions.DERIVED_KINDS.get(kind)
@@ -288,14 +308,9 @@ def _item_readiness(item, declared, varied, provided, providers, questions, soun
                    if isinstance(raw, Mapping) and not needs_text(raw)}
         for sha, needed in merged.items():
             needed.discard(cid)
-            if by_kind:
-                rows.setdefault(kind, []).append((sha, needed))
-                if sha in tap:
-                    rows.setdefault(choice_key(kind), []).append((sha, needed))
-                continue
-            rows.setdefault(ability, []).append((sha, needed))
-            for key in choices:
-                rows.setdefault(key, []).append((sha, needed))
+            rows.setdefault(kind, []).append((sha, needed))
+            if by_kind and sha in tap:
+                rows.setdefault(choice_key(kind), []).append((sha, needed))
     return rows
 
 

@@ -1089,6 +1089,76 @@ def test_operation_baseline_is_opt_in_round_safe_and_only_carries_off_mode_total
     assert app.store.get_setting(BASELINE) is None
 
 
+def test_saved_operation_pair_waits_restore_and_stale_panel(learning_app, tmp_path):
+    from kanamemory.course_operation_group import BASELINE, Review, validate_baseline
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+
+    def panel(label):
+        return next(w for w in descendants(app.body) if w.text == label)
+
+    def hit(label):
+        control = panel(label)
+        control.on_press(control)
+        return control
+
+    def texts():
+        return "\n".join(w.text for w in descendants(app.body) if w.text)
+
+    def run(grouped, operations):
+        sample = rounds.operation_sample(app.store, create=True)
+        for i, op in enumerate(operations):
+            key = f"{grouped}-{i}"
+            sample.show(Review(key, key, op, "grammar", 0), grouped)
+            sample.complete(key)
+        return sample
+
+    run(False, ["choice", "reorder"])
+    app.show_learning_settings()
+    hit("本轮操作切换")
+    hit("保存本轮关闭分组的对照")
+    original = app.store.get_setting(BASELINE)
+    rounds.mark_finished(app.store)
+    rounds.begin(app.store, restart_finished=True)
+    trial = run(True, ["choice", "choice", "choice"])
+    trial.waits, trial.longest_wait_ms = 2, 7521
+    app.show_learning_settings()
+    hit("本轮操作切换")
+    trial.incomplete_waits += 1
+    hit("保存分组结果与对照")
+    assert "未更改对照" in texts() and app.store.get_setting(BASELINE) == original
+    app.show_learning_settings()
+    hit("本轮操作切换")
+    button = hit("保存分组结果与对照")
+    saved = app.store.get_setting(BASELINE)
+    assert saved["trial"]["waits"] == [2, 7521, 1]
+    assert saved["trial"]["counts"] == [3, 2, 0]
+    assert dict(original, trial=saved["trial"]) == saved
+    assert "开启分组（已存）" in texts()
+    for bad in (None, [], {}, dict(saved["trial"], waits=[0, 8, 1]),
+                dict(saved["trial"], waits=[True, 8, 0]), dict(saved["trial"], trial=original),
+                dict(saved["trial"], question_id="text"), dict(saved["trial"], counts=[2, 2, 3])):
+        with pytest.raises(ValueError):
+            validate_baseline(dict(original, trial=bad))
+    with StudyStore(tmp_path / "restore-pair", time_zone="UTC") as target:
+        target.import_backup(export_backup(app.store))
+        assert target.get_setting(BASELINE) == saved
+    hit("清除已存对照")
+    button.on_press(button)
+    assert app.store.get_setting(BASELINE) is None
+    app.store.set_setting(BASELINE, saved)
+    rounds.mark_finished(app.store)
+    rounds.begin(app.store, restart_finished=True)
+    app.show_learning_settings()
+    hit("已存操作对照")
+    assert "最长等了 7.5 秒" in texts() and "另有 1 次未出题或中断" in texts()
+    assert "切换占比 · 100.0% → 0.0%" in texts()
+    assert "保存分组结果与对照" not in texts()
+
+
 def test_group_trial_uses_distinct_denominators_for_independent_and_assisted_work():
     from kanamemory.course_operation_group import EXPERIENCES
     from kanamemory.learning.display import operation_baseline_text
@@ -1098,6 +1168,9 @@ def test_group_trial_uses_distinct_denominators_for_independent_and_assisted_wor
     trial = dict(saved, counts=[9, 6, 1], responses=[0, 0, 3, 1], experiences=[1, 0, 0, 0])
     text = operation_baseline_text(saved, EXPERIENCES, trial)
     assert "未用提示答对 · 2/3 → 暂无样本" in text
+    assert "切换占比 · 25.0% → 16.7%" in text and "这轮切换较少" in text
+    empty = operation_baseline_text(saved, EXPERIENCES, dict(trial, counts=[1, 0, 0]))
+    assert "两轮都要有相邻题" in empty and "这轮切换较少" not in empty
     assert "用提示 · 1/6 → 3/4" in text and "看答案 · 2/6 → 1/4" in text
     assert "自评「误触了」 · 2/3 → 0/1" in text
     assert "键入需修改" not in text

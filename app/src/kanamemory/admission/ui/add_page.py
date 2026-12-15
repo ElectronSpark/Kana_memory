@@ -600,12 +600,14 @@ class AddPage:
                 if has_review:
                     self.review_controls[key] = old_reviews[key]
                 now_expanded = key in self.expanded
+                old_expanded = bool(getattr(block, "_feedback_fragment", {}).get("expanded"))
+                changed = item is not old_row and item != old_row
                 heading = old_headings.get(key)
                 if heading is not None:
                     self._row_headings[key] = heading
-                    self._update_row_heading(heading, item)
-                old_expanded = bool(getattr(block, "_feedback_fragment", {}).get("expanded"))
-                if item != old_row:
+                    if not changed and (item is not old_row or old_expanded != now_expanded):
+                        self._update_row_heading(heading, item)
+                if changed:
                     self._draw_row(key, item)
                 elif old_expanded != now_expanded:
                     block._feedback_fragment = item.feedback(now_expanded)

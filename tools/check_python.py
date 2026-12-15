@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 import shutil
@@ -89,14 +90,21 @@ def stage_project(root, content, destination):
             if path.relative_to(root).as_posix() not in names:
                 raise ValueError(f"Unlisted Python file: {path.relative_to(root)}")
     destination.mkdir()
-    for name in sorted(names | {"clean-source-manifest.json", ".gitignore", "README.txt"}):
-        path = root / name
-        if (Path(name).anchor or ".." in Path(name).parts
+    def copy_source(name):
+        relative = Path(name)
+        path = root / relative
+        if (relative.anchor or ".." in relative.parts
                 or not path.resolve().is_relative_to(root) or not path.is_file()):
             raise ValueError(f"Invalid public project file: {name}")
-        target = destination / name
+        target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
+
+    # Independent files only. Keep the full input scan, fail on worker errors
+    # and finish all writes before overlaying or validating the content.
+    sources = sorted(names | {"clean-source-manifest.json", ".gitignore", "README.txt"})
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(copy_source, sources))
 
     def reject_links(folder, entries):
         for entry in entries:

@@ -176,8 +176,8 @@ def _short_gap(gap):
         return False
     if getattr(prompt, "text", None) != "".join(parts):
         return False
-    from .text_layout import font_scale
-    return font_scale() <= 1.3
+    from .text_layout import font_scale, narrow_controls
+    return font_scale() <= 1.3 and not narrow_controls()
 
 
 def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
@@ -390,16 +390,31 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             render()
             if field.readonly:
                 dismiss_keyboard(field)  # It would cover the keys just opened.
+            else:
+                u.focus_answer(field, active)
 
-    toolbar = u.row(script, *[u.button(group, lambda w, g=group: select(g), compact=True, flex=1)
-                             for group in ("清音", "浊音", "小字")])
+    from .text_layout import narrow_controls
+    tabs = [script, *[u.button(group, lambda w, g=group: select(g), compact=True, flex=1)
+                      for group in ("清音", "浊音", "小字")]]
     extra = [u.button("符号", lambda w: select("符号"), compact=True, flex=1),
              u.button("罗马音" if romaji else "ABC", lambda w: select("罗马音" if romaji else "ABC"), compact=True, flex=1)]
     if visible_keys:
         extra.append(u.button("题干用字", lambda w: select("题干用字"), compact=True, flex=1))
     backspace = u.button("⌫", lambda w: edit((field.value or "")[:-1]), compact=True, flex=1)
     _describe_key(u, backspace, "删除最后一个字符")
-    extra.extend([backspace, u.button("清空", lambda w: edit(""), compact=True, flex=1)])
+    clear = u.button("清空", lambda w: edit(""), compact=True, flex=1)
+    _describe_key(u, clear, "清空本题输入")
+    _describe_key(u, extra[1], "切换到系统键盘输入罗马音" if romaji else "切换到系统键盘直接输入")
+    extra.extend([backspace, clear])
+    if narrow_controls():
+        # Keep each control in a single row of at most two buttons. A long
+        # prompt-character caption gets its own row ahead of the edit keys.
+        toolbars = [u.row(*tabs[:2]), u.row(*tabs[2:]), u.row(*extra[:2])]
+        if visible_keys:
+            toolbars.append(u.row(extra[2]))
+        toolbars.append(u.row(backspace, clear))
+    else:
+        toolbars = [u.row(*tabs), u.row(*extra)]
     # Horizontal-only, sized to the whole key table (as the word keypad): a
     # fixed-height inner vertical scroller lost its drags to the scrolling page
     # on Android and showed only the first four rows of 清音.
@@ -408,4 +423,4 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     render()
     # Keep the live kana preview directly under the input field (above the keypad
     # tab rows) so typing with the Android soft keyboard never hides the preview.
-    return field, [*answer_widgets, note_slot, typed, *actions, toolbar, u.row(*extra), key_slot]
+    return field, [*answer_widgets, note_slot, typed, *actions, *toolbars, key_slot]

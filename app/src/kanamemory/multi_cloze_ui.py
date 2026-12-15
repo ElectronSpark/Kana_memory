@@ -180,7 +180,6 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
                    background_color=u.GREEN if selected else "#E4EEE8",
                    color=u.WHITE if selected else u.GREEN)
             button.enabled = not context["locked"]
-        choices_box.clear()
         choices = []
         captions = [caption for _, caption in bank[identity]]
         for raw, caption in bank[identity]:
@@ -190,8 +189,8 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
             choices.append(button)
         context["choices"] = choices
         count = _columns(app, u, captions)
-        for start in range(0, len(choices), count):
-            choices_box.add(u.row(*choices[start:start + count]))
+        rows = [u.row(*choices[start:start + count]) for start in range(0, len(choices), count)]
+        u.sync_children(choices_box, rows)
         undo = cloze.undo_target(spec["slots"], draft_state)
         context["clear"].text = f"撤销 {numbers[undo]}" if undo else "撤销"
         context["clear"].enabled = bool(undo) and not context["locked"]

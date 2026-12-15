@@ -452,6 +452,7 @@ tools/package_library_pack.py
 tools/build_answer_overlay.py
 tools/typed_answer_check.py
 tools/stamp_bundled_library.py
+tools/build_question_inventory.py
 tools/probe_readiness.py
 tools/public_source_files.txt
 
@@ -1114,6 +1115,7 @@ app/src/kanamemory/route_mix/readiness.py
 app/src/kanamemory/route_mix/sections.py
 app/src/kanamemory/route_mix/placement.py
 app/src/kanamemory/route_mix/plan.py
+app/src/kanamemory/route_mix/index.py
 app/src/kanamemory/route_mix/sources.py
 app/src/kanamemory/route_mix/store.py
 app/src/kanamemory/route_mix/service.py
