@@ -130,6 +130,65 @@ def test_learning_library_tags_filters_and_separates_unavailable_items(learning_
     assert "内容库" in app.alert.call_args[0][0]
 
 
+def test_optional_short_readings_do_not_replace_personal_source_or_position(learning_app, monkeypatch):
+    from types import MethodType
+    from unittest.mock import Mock
+    from kanamemory.app import KanaMemory
+    from kanamemory.material_input import LOCAL_READER, READER_SETTING
+    from kanamemory.material_runtime import service
+    from kanamemory.materials import guides
+    from kanamemory import ui_components as ui
+    from support.fake_ui import View
+    from support.learning_fixtures import click, use_real_detail_back
+
+    app = use_real_detail_back(learning_app)
+    monkeypatch.setattr(ui.toga, "MultilineTextInput", View)
+    app.show_local_reading = MethodType(KanaMemory.show_local_reading, app)
+    app.show_material_reader = MethodType(KanaMemory.show_material_reader, app)
+    app.platform.tts_ready = False
+    app.save_ai_form = Mock()
+    source = "海です。山です。"
+    service(app).save_local_source("", source)
+    service(app).bookmark_line(LOCAL_READER, source, source.index("山"))
+    bookmark = app.store.get_setting(READER_SETTING)
+    raw = dict(schema_version=1, lesson_id="lesson", text="雨です。", reading="あめです。",
+               translation="下雨了。", main_clause="雨です", modifiers=[], omitted_elements=[],
+               obstacle_content_ids=[], transfer_retest_sentence="雪です。", source_attribution="作者", license="CC0")
+    guide = guides.guide_for(dict(id="lesson", title="天气", reading_guide=raw), {}.get)
+    available = [guide]
+    monkeypatch.setattr(guides, "available_guides", lambda: tuple(available))
+    _library_items(monkeypatch)
+    app._view_key = None
+    app.show_learning_library()
+    click(app, "本地阅读与摘录")
+    editor, = [node for node in descendants(app.body) if getattr(node, "value", None) == source]
+    editor.value = "编辑到一半"
+    available.clear()
+    click(app, "开始精读")
+    assert app.page == "material_local" and "已变化" in app.alert.call_args.args[0]
+    available.append(guide)
+    click(app, "开始精读")
+    assert app.page == "material_reader" and "雨です。" in text_of(app.body)
+    click(app, "换一句试试")
+    assert "雪です。" in text_of(app.body)
+    click(app, "返回选读")
+    assert app.page == "material_local"
+    assert editor in descendants(app.body) and editor.value == "编辑到一半"
+    assert "先听再读" not in text_of(app.body)
+    app.platform.tts_ready = True
+    app.platform.stop = Mock()
+    app.show_local_reading()
+    click(app, "先听再读")
+    assert "雨です。" not in text_of(app.body) and "下雨了。" not in text_of(app.body)
+    click(app, "听这一句")
+    assert "雨です" in app.speak_text.call_args.args[0]
+    click(app, "返回短篇")
+    assert "雨です。" in text_of(app.body)
+    click(app, "返回选读")
+    assert app.store.get_setting(LOCAL_READER) == source and app.store.get_setting(READER_SETTING) == bookmark
+    app.save_ai_form.assert_not_called()
+
+
 def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(learning_app, monkeypatch):
     from types import MethodType
     from unittest.mock import Mock

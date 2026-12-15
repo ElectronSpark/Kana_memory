@@ -21,6 +21,7 @@ from ..model import (
     MaterialActionsModel,
     ReaderLookups,
     ReaderPage,
+    ReadingGuide,
     ReferenceClaimFormModel,
     ReferenceSourceFormModel,
     ReferencesPageModel,
@@ -84,7 +85,7 @@ def reader_shortcuts(actions):
                     for caption, action in actions)),)
 
 
-def local_reading_form(text, *, active, on_save, on_open):
+def local_reading_form(text, *, active, on_save, on_open, guides=(), on_guide=None, can_listen=False):
     source = u.toga.MultilineTextInput(value=text, placeholder="粘贴有权使用的日文对白、漫画台词或带时间码的字幕，最多 4000 字",
                                        style=u.Pack(height=190, margin_bottom=8))
     message = u.label("", size=13, color=u.MUTED)
@@ -147,7 +148,24 @@ def local_reading_form(text, *, active, on_save, on_open):
         except ValueError as exc:
             message.text = str(exc)
 
-    return [source, u.button("保存并逐句读", lambda _w: open_page(False), primary=True),
+    chooser = []
+    if guides and on_guide:
+        options = {f"{i}　{g.title}": g for i, g in enumerate(guides, 1)}
+        picker = u.selection(items=list(options), value=next(iter(options)))
+
+        def read(_widget, listen=False):
+            if active() and picker.value in options:
+                on_guide(options[picker.value], listen)
+
+        buttons = [("开始精读", read)]
+        if can_listen:
+            buttons.append(("先听再读", lambda widget: read(widget, True)))
+        narrow = u.narrow_controls()
+        layout, style = (u.col, {}) if narrow else (u.row, {"flex": 1})
+        chooser = [u.label("选读短篇", size=16, bold=True), picker,
+                   layout(*(u.button(label, fn, **style) for label, fn in buttons)),
+                   u.label("只在本次练习自评，不会替换下方原稿。", size=13, color=u.MUTED)]
+    return [*chooser, source, u.button("保存并逐句读", lambda _w: open_page(False), primary=True),
             u.label("保留最近一篇原稿，随个人记录备份。不会发送给 AI。", size=13, color=u.MUTED),
             u.button("摘录复习", lambda _w: open_page(True)),
             u.label("复习使用上次保存的原稿。", size=12, color=u.MUTED),
@@ -260,15 +278,158 @@ def _reader_word_hints(extra, groups, button, speak, add, record):
                            text_role="study"))
 
 
+def _reading_panel():
+    # The nested reader shares the viewport with its return action.
+    return u.answer_body(flex=1) if u.current_platform == "android" else u.col()
+
+
+def build_guide_page(guide: ReadingGuide, *, active, on_back, on_lookup, on_speak, on_stop, listen_first=False):
+    """A separate visit. Keep the local editor, saved position, and assessment queue untouched."""
+    panel = _reading_panel()
+    serial = 0
+    outcomes = {}
+    helped = set()
+    playing = False
+
+    def speak(value):
+        nonlocal playing
+        on_speak(value)
+        playing = True
+
+    def stop():
+        nonlocal playing
+        if playing:
+            on_stop()
+            playing = False
+
+    def reset():
+        nonlocal serial
+        stop()
+        serial += 1
+        panel.clear()
+        current = serial
+        return lambda: current == serial and active()
+
+    def drill(new, listen=False):
+        live = reset()
+
+        def lookup(value):
+            helped.add(new)
+            return on_lookup(value)
+
+        panel.add(*build_reader_page(
+            guide.transfer if new else guide.passage, active=live, on_back=lambda _: show(new), listen_first=listen,
+            on_mark=None, on_lookup=lookup, on_speak=speak if on_speak else None,
+            on_stop=stop, return_caption="返回短篇"))
+
+    def show(new=False):
+        live = reset()
+        page = guide.transfer if new else guide.passage
+        status = u.label("", size=13, color=u.MUTED)
+        u.announce_changes(status)
+
+        def button(text, action, **style):
+            def press(_widget):
+                if live():
+                    try:
+                        action()
+                    except ValueError as exc:
+                        status.text = str(exc)
+            return u.button(text, press, **style)
+
+        def report(clear):
+            outcomes[new] = (clear, new in helped)
+            render_outcome()
+
+        def leave():
+            reset()
+            on_back(None)
+
+        heading = u.label("换句自测" if new else guide.title, size=18, bold=True)
+        u.announce_changes(heading, heading=True)
+        panel.add(heading, u.label("先想一想，谁做了什么？", size=14, color=u.MUTED))
+        for line in page.lines:
+            panel.add(u.label(line.text, size=21, text_role="study"))
+
+        def actions(pairs):
+            controls = {}
+            for offset in range(0, len(pairs), 2):
+                pair = pairs[offset:offset + 2]
+                vertical = len(pair) == 1 or u.narrow_controls()
+                for label, action in pair:
+                    controls[label] = button(label, action, compact=True, **({} if vertical else {"flex": 1}))
+                widgets = [controls[label] for label, _ in pair]
+                if vertical:
+                    panel.add(*widgets)
+                else:
+                    panel.add(u.row(*widgets))
+            return controls
+
+        for space in u.answer_space(tail=True):
+            panel.add(space)
+        tools = [("逐句读与查词", lambda: drill(new))]
+        if on_speak and all(line.speech for line in page.lines):
+            spoken = " ".join(line.speech for line in page.lines)
+            tools.append(("听全文", lambda: speak(spoken)))
+        actions(tools)
+        if not new:
+            groups = [
+                ("看主句", (guide.main_clause,)),
+                ("修饰与省略", (*guide.modifiers, *guide.omissions)),
+                ("看读音", (guide.reading,)),
+                ("看译文", (guide.translation,)),
+                ("相关语法", tuple(f"{title}　{meaning}" for title, meaning in guide.related)),
+                ("出处与许可", (guide.attribution, guide.license)),
+            ]
+            detail = u.col()
+            opened = None
+
+            def toggle(key):
+                nonlocal opened
+                if opened:
+                    triggers[opened].text = opened
+                detail.clear()
+                opened = None if opened == key else key
+                if opened:
+                    if key != "出处与许可":
+                        helped.add(False)
+                    triggers[key].text = "收起" + key
+                    for row in dict(groups)[key]:
+                        detail.add(u.label(row, size=16, text_role="study"))
+
+            triggers = actions([(title, lambda key=title: toggle(key)) for title, rows in groups if rows])
+            panel.add(detail)
+        assessment = u.label("只作自评，不计入课程成绩。", size=13, color=u.MUTED)
+        u.announce_changes(assessment)
+
+        def render_outcome():
+            clear, assisted = outcomes[new]
+            result = "理解了" if clear else "还没读懂"
+            assessment.text = f"本次自评 · {result}" + ("（用过提示）" if assisted else "")
+
+        if new in outcomes:
+            render_outcome()
+        panel.add(assessment)
+        actions([("还没读懂", lambda: report(False)), ("理解了", lambda: report(True))])
+        panel.add(button("回看原文" if new else "换一句试试", lambda: show(not new), primary=True),
+                  status, button("返回选读", leave, compact=True))
+
+    if listen_first:
+        drill(False, listen=True)
+    else:
+        show()
+    return [panel]
+
+
 def build_reader_page(
-    model: ReaderPage, *, active: Callable, on_back: Callable, on_mark: Callable,
+    model: ReaderPage, *, active: Callable, on_back: Callable, on_mark: Callable | None,
     on_speak: Callable | None, on_lookup: Callable, clips: ClipActions | None = None, review=False,
     on_support: Callable | None = None, listen_first=False, on_stop: Callable | None = None,
     on_word_hints: Callable | None = None, return_caption: str | None = None,
     on_matching_lines: Callable | None = None, on_grammar_hints: Callable | None = None,
 ) -> list[Any]:
     """One anchored sentence, with optional audio and dictionary help off the main path."""
-    panel = u.col()
+    panel = _reading_panel()
     generation = 0
     skipped = set()
     review_origin = None
@@ -1038,6 +1199,9 @@ def build_reader_page(
         panel.add(u.label(position, size=13, color=u.MUTED))
         if not hidden:
             panel.add(u.label(line.text, size=22, text_role="study"))
+        if hidden:
+            for space in u.answer_space(tail=True):
+                panel.add(space)
         if can_speak:
             panel.add(u.row(button("听这一句", lambda: speak(line.speech), flex=1),
                             button("看原文" if hidden else "隐藏原文", lambda: draw(index, not hidden), flex=1)))
@@ -1121,7 +1285,9 @@ def build_reader_page(
         show_lookups()
         if recall_later and not hidden:
             panel.add(button(f"回想查过的词 · {len(recall_later)} 处", lambda: revisit_words(index), compact=True))
-        panel.add(button("记住位置", mark, compact=True), status, notice, summary)
+        if on_mark:
+            panel.add(button("记住位置", mark, compact=True))
+        panel.add(status, notice, summary)
 
     def leave(widget):
         nonlocal generation

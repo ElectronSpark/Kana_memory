@@ -28,6 +28,30 @@ from kanamemory.materials.service import (
 from kanamemory.domain import StudyStore
 
 
+def test_guided_reader_uses_active_exact_rows_and_ignores_broken_supplements(monkeypatch):
+    from kanamemory import learning_content as lc
+    from kanamemory.materials.guides import available_guides
+    row = dict(schema_version=1, lesson_id="grammar:a", text="春です。\n夏です。", reading="はるです。なつです。",
+               translation="是春天。是夏天。", main_clause="春です", modifiers=[], omitted_elements=[],
+               obstacle_content_ids=["grammar:b", "grammar:b", "missing", "other"],
+               transfer_retest_sentence="秋です。", source_attribution="作者", license="CC0")
+    source = dict(id="grammar:a", title="季节", reading_guide=row)
+    related = dict(id="grammar:b", title="です", meaning="判断")
+    items = {source["id"]: source, related["id"]: related, "other": dict(related, id="alias")}
+    monkeypatch.setattr(lc, "_ITEMS", items)
+    monkeypatch.setattr(lc, "learning_item_view", items.get)
+    for i, change in enumerate((dict(lesson_id="wrong"), dict(schema_version=True), dict(text=""),
+                                dict(text="あ" * 2000), dict(modifiers=[None]), dict(omitted_elements="invalid"))):
+        ident = f"other:{i}"
+        items[ident] = dict(source, id=ident, reading_guide={**row, "lesson_id": ident, **change})
+    guide, = available_guides()
+    assert guide.related == (("です", "判断"),)
+    assert [line.text for line in guide.passage.lines] == ["春です。", "夏です。"]
+    assert guide.transfer.lines[0].text == "秋です。"
+    del items[source["id"]]
+    assert not available_guides()
+
+
 def test_share_inbox_display_model_and_pagination():
     rows = [
         {"id": f"id-{i}", "text": f"段落 {i} " + ("あ" * 120), "status": "opened" if i == 0 else "pending"}

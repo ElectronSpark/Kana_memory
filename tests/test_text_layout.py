@@ -105,6 +105,30 @@ def test_save_or_submit_stays_at_thumb_height_and_empty_dock_reserves_no_gap(pho
             assert scroll.layout.content_height == 714 - 8
 
 
+@pytest.mark.parametrize("rows", [4, 6])
+def test_nested_reading_actions_leave_room_for_return_and_collapse_for_long_text(phone, rows):
+    from kanamemory.materials.ui.pages import _reading_panel
+    for text_height in (45, 680):
+        reader = _reading_panel()
+        spacer, = phone.answer_space(tail=True)
+        controls = [phone.col(height=54) for _ in range(rows)]
+        for child in (phone.col(height=text_height), spacer, *controls):
+            reader.add(child)
+        back = phone.col(height=54)
+        guide = phone.answer_body(reader, back, flex=1)
+        body = phone.col(guide, margin=16)
+        body.style._layout_node(410, 760, True, True)
+        bottom = controls[-1].layout.content_top + 54
+        assert bottom <= back.layout.content_top
+        if text_height == 45:
+            assert 0.60 < (controls[0].layout.content_top + bottom) / 2 / 760 < 0.78
+            assert back.layout.content_top + 54 <= 760
+        else:
+            assert spacer.layout.content_height == 0
+            assert controls[0].layout.content_top == text_height
+            assert body.layout.content_height > 760
+
+
 def test_inline_options_borrow_only_empty_space_and_keep_order_for_long_questions(phone):
     choices = [phone.col(height=48, margin_bottom=6) for _ in range(4)]
     for prompt_height in (90, 650):

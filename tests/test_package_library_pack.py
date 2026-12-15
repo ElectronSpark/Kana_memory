@@ -45,6 +45,26 @@ def _package(tmp_path, **options):
     return result, rules.validate_library_pack(tmp_path / "pack.zip").manifest
 
 
+def test_extension_reading_guides_are_bound_before_hashing_and_do_not_change_lesson_identity(tmp_path):
+    cid = "grammar:demo:desu"
+    row = dict(lesson_id=cid, text="水です。", reading="みずです。", translation="是水。",
+               main_clause="水です", modifiers=[], omitted_elements=[], obstacle_content_ids=["word:demo:mizu"],
+               transfer_retest_sentence="雨です。", source_attribution="Example", license="CC0", extra="ignored")
+    opts = dict(library_id="author.guide", extension=True, namespaces=["lesson"])
+    _, plain = _package(tmp_path / "plain", **opts)
+    _, guided = _package(tmp_path / "guide", reading_guides=dict(schema_version=1, excerpts=[row]), **opts)
+    assert plain["fingerprints"] == guided["fingerprints"]
+    assert plain["content_sha256"] != guided["content_sha256"]
+    with zipfile.ZipFile(tmp_path / "guide" / "pack.zip") as z:
+        guide = json.loads(z.read("teaching/lesson.json"))["payload"]["_ITEMS"][cid]["reading_guide"]
+        assert guide["reading"] == "みずです。" and guide["schema_version"] == 1 and "extra" not in guide
+    for i, rows in enumerate(([row, row], [dict(row, lesson_id="other")], [dict(row, license=None)],
+                              [dict(row, transfer_retest_sentence=row["text"])])):
+        with pytest.raises(ValueError):
+            _package(tmp_path / str(i), reading_guides=dict(schema_version=1, excerpts=rows), **opts)
+        assert not (tmp_path / str(i) / "pack.zip").exists()
+
+
 def test_side_tables_do_not_claim_the_lessons_they_annotate(tmp_path):
     result, manifest = _package(tmp_path, library_id="author.readings", extension=True,
                                 namespaces=["question_readings", "question_dependencies", "a_practice"])

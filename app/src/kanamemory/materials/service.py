@@ -177,12 +177,9 @@ class MaterialAppService:
         self.store.set_setting(material_input.LOCAL_READER, material_input.validate_local_source(text))
 
     def local_reader(self, text: str, draft_key: str):
-        from .clips import reader_speech
-        from .model import ReaderLine, ReaderPage
-        spans = material_input.reader_passages(text, subtitles=draft_key == material_input.LOCAL_READER)
-        lines = tuple(ReaderLine(a, b, text[a:b], reader_speech(text[a:b]), material_input.reader_terms(text[a:b]),
-                                 material_input.reader_units(text[a:b]), timestamp)
-                      for a, b, timestamp in spans)
+        from .guides import passage
+        from .model import ReaderPage
+        lines = passage(text, subtitles=draft_key == material_input.LOCAL_READER)
         initial = 0
         saved = self.store.get_setting(material_input.READER_SETTING, None)
         if saved is not None:

@@ -1248,6 +1248,7 @@ tests/test_examples_service.py
 tests/test_examples_pages.py
 app/src/kanamemory/materials/__init__.py
 app/src/kanamemory/materials/model.py
+app/src/kanamemory/materials/guides.py
 app/src/kanamemory/materials/display.py
 app/src/kanamemory/materials/service.py
 app/src/kanamemory/materials/ui/__init__.py

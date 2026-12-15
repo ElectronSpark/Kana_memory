@@ -97,6 +97,49 @@ def _click_in(widgets: list, caption: str) -> None:
     raise AssertionError(f"button {caption!r} not found in {text_of(root)!r}")
 
 
+@pytest.mark.parametrize("narrow", [True, False])
+def test_guided_passage_disclosure_transfer_and_disarmed_actions(fake_ui, monkeypatch, narrow):
+    from kanamemory.materials.model import ReaderLine, ReaderPage, ReadingGuide
+    monkeypatch.setattr(u, "narrow_controls", lambda: narrow)
+    def story(value):
+        return ReaderPage((ReaderLine(0, len(value), value, value, ()),), 0)
+    guide = ReadingGuide("lesson", "试读", story("本です。"), story("雨です。"), "ほんです", "是书。",
+                         "本です", ("修饰说明",), ("省略说明",), (("です", "礼貌说法"),), "作者", "许可")
+    calls = []
+    widgets = pages.build_guide_page(guide, active=lambda: True, on_back=lambda _: calls.append("back"),
+                                     on_speak=calls.append, on_stop=lambda: calls.append("stop"), on_lookup=lambda _: ())
+    def press(text):
+        _click_in(widgets, text)
+    panel, = widgets
+    assert "本です。" in text_of(panel) and "是书。" not in text_of(panel)
+    old = next(n for n in descendants(panel) if getattr(n, "text", "") == "听全文")
+    press("听全文")
+    press("看主句")
+    assert old in descendants(panel)
+    press("修饰与省略")
+    assert "省略说明" in text_of(panel) and "修饰说明" in text_of(panel)
+    press("相关语法")
+    assert "礼貌说法" in text_of(panel) and "省略说明" not in text_of(panel)
+    press("看译文")
+    assert "是书。" in text_of(panel) and "雨です。" not in text_of(panel)
+    press("理解了")
+    assert "用过提示" in text_of(panel)
+    press("换一句试试")
+    old.on_press(old)
+    assert calls == ["本です。", "stop"]
+    assert "雨です。" in text_of(panel) and "本です。" not in text_of(panel)
+    assert "看译文" not in text_of(panel) and "用过提示" not in text_of(panel)
+    press("理解了")
+    assert "用过提示" not in text_of(panel)
+    press("逐句读与查词")
+    assert "记住位置" not in text_of(panel) and "摘录原句" not in text_of(panel)
+    press("返回短篇")
+    press("回看原文")
+    assert "用过提示" in text_of(panel) and "是书。" not in text_of(panel)
+    press("返回选读")
+    assert calls[-1] == "back"
+
+
 def test_local_reader_keeps_help_optional_hides_context_and_disarms_old_actions(fake_ui):
     from kanamemory.materials.model import ReaderLine, ReaderPage
 

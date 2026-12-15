@@ -24,6 +24,14 @@ MAX_FILE_BYTES, MAX_TEACHING_BYTES); a pack over one stops with a breakdown of
 the bytes by kind. Nothing executable or learner-related enters the archive;
 tools/package_content_bundle.py is unchanged.
 
+For a lesson-based extension, --reading-guides accepts a JSON object with schema_version 1 and an
+excerpts array. Each row names one lesson_id in the selected catalogue and supplies text, reading,
+translation, main_clause, transfer_retest_sentence, source_attribution and license as strings. Use
+arrays of strings for modifiers, omitted_elements and obstacle_content_ids. The last are optional
+lookups at reading time, so missing courses are skipped. A guide belongs to its lesson and is
+included in the archive digest. Adding one requires a new library_version and preserves grading
+fingerprints. Do not combine with --rewrite-ids.
+
 Phase 3/4: every manifest carries provides/references/retires/aliases/overrides
 and item revisions (conflict rule c). references are derived: depends_on ids
 of provided items that the pack itself does not define (required unless named
@@ -422,12 +430,41 @@ def size_problem(files):
     return "\n".join(lines)
 
 
+def _attach_reading_guides(values, document):
+    """Bind supplements to the exact lessons provided by this extension before hashing the archive."""
+    from kanamemory.materials.guides import guide_for
+    if (not isinstance(document, dict) or type(document.get("schema_version")) is not int
+            or document["schema_version"] != 1 or not isinstance(document.get("excerpts"), list)
+            or not document["excerpts"]):
+        raise ValueError("Expected a version 1 reading guide document with excerpts")
+    lessons = {}
+    for payload in values.values():
+        for cid, item in _items(payload):
+            if cid in lessons:
+                raise ValueError("Ambiguous reading guide target: " + cid)
+            lessons[cid] = item
+    allowed = {"lesson_id", "text", "reading", "translation", "main_clause", "modifiers",
+               "omitted_elements", "obstacle_content_ids", "transfer_retest_sentence", "source_attribution",
+               "license"}
+    additions = {}
+    for row in document["excerpts"]:
+        cid = row.get("lesson_id") if isinstance(row, dict) else None
+        if not isinstance(cid, str) or cid not in lessons or cid in additions or "reading_guide" in lessons[cid]:
+            raise ValueError("Unknown or duplicate reading guide target")
+        guide = {key: row[key] for key in sorted(allowed) if key in row}
+        guide["schema_version"] = 1
+        guide_for(dict(lessons[cid], reading_guide=guide), lessons.get)
+        additions[cid] = guide
+    for cid, guide in additions.items():
+        lessons[cid]["reading_guide"] = guide
+
+
 def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_version=None, title=None,
             extension=False, namespaces=None, include_media=True, description="", rewrite_ids=False,
             depend_on_source=False, optional_references=(), retires=(), aliases=None, overrides=(),
             sign_seed=None, key_id=None, routes=(), with_sample_route=False, app_min_version=None, edition=None,
             short=None, refuse_typed_without_kana=False, typed_check=None, report=None, stamp_resources=None,
-            side_files_source=None, sync_side_files=False, skip_side_files_check=False):
+            side_files_source=None, sync_side_files=False, skip_side_files_check=False, reading_guides=None):
     """Write the pack (see the module text). typed_check(teaching_db, content_ids) -> rows replaces the
     typed-answer check (tests); report(text) receives the warning (default: standard error).
     stamp_resources: a runtime resources folder that gets bundled_library.json for this (core) pack after it
@@ -471,6 +508,10 @@ def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_vers
     if with_sample_route and not rewrite_ids:
         raise ValueError("--sample-route needs --rewrite-ids")
     values = {name: value for name, value in read_pack_namespaces(teaching_db) if not selected or name in selected}
+    if reading_guides is not None:
+        if not extension or rewrite_ids:
+            raise ValueError("Reading guides require an extension with stable lesson IDs")
+        _attach_reading_guides(values, reading_guides)
     mapping = {}
     if rewrite_ids:
         values, mapping = _derive(values, library_id, depend_on_source)
@@ -646,6 +687,8 @@ def main():
                         help="Core only: after writing the pack, write bundled_library.json for it into this runtime "
                         "resources folder (as tools/stamp_bundled_library.py does); refused when that folder's "
                         "teaching database is not the one packed")
+    parser.add_argument("--reading-guides", type=Path,
+                        help="Version 1 JSON excerpts for the extension's own lessons (preserves question identities)")
     parser.add_argument("--refuse-typed-without-kana", action="store_true",
                         help="Refuse the pack when a typed template has no kana answer (default: a warning list)")
     parser.add_argument("--side-files-source", type=Path,
@@ -673,6 +716,8 @@ def main():
                      edition=args.edition, short=args.short_id,
                      refuse_typed_without_kana=args.refuse_typed_without_kana,
                      stamp_resources=args.stamp_resources,
+                     reading_guides=(json.loads(args.reading_guides.read_text(encoding="utf-8"))
+                                     if args.reading_guides else None),
                      side_files_source=args.side_files_source,
                      sync_side_files=args.sync_side_files,
                      skip_side_files_check=args.skip_side_files_check)

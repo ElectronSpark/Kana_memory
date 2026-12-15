@@ -69,6 +69,22 @@ class ReaderPage:
     initial: int
 
 
+@dataclass(frozen=True)
+class ReadingGuide:
+    lesson_id: str
+    title: str
+    passage: ReaderPage
+    transfer: ReaderPage
+    reading: str
+    translation: str
+    main_clause: str
+    modifiers: tuple[str, ...]
+    omissions: tuple[str, ...]
+    related: tuple[tuple[str, str], ...]
+    attribution: str
+    license: str
+
+
 @dataclass
 class ReaderLookups:
     """One open reader. Count completed searches by line, never their terms or results."""

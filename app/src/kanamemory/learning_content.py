@@ -89,6 +89,11 @@ def learning_item_view(content_id: str) -> dict | None:
     return _view(value) if value else None
 
 
+def guided_reading_ids() -> tuple[str, ...]:
+    """Only active catalogue rows. Do not decode any question templates."""
+    return tuple(cid for cid, item in _ITEMS.items() if "reading_guide" in item)
+
+
 def catalogue_abilities(content_id: str) -> tuple | None:
     """The abilities the effective catalogue lists for a lesson now (raw names), or None: not a catalogue lesson.
 

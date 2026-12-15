@@ -20,6 +20,7 @@ from .materials.ui.pages import (
     build_candidate_facts_page,
     build_enrollment_action_widgets,
     build_enrollment_page,
+    build_guide_page,
     build_lesson_revision_page,
     build_material_actions_widgets,
     build_reader_page,
@@ -57,6 +58,7 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
     @page_view()
     def show_local_reading(self, widget=None, **kwargs):
         from .materials.clips import with_notice
+        from .materials.guides import available_guides
         svc = _mat_rt.service(self)
         try:
             source = with_notice(svc.local_source)()
@@ -72,15 +74,29 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             self.show_material_reader(owner, review=review, local=(text, message))
 
         children = local_reading_form(source, active=active, on_save=with_notice(svc.save_local_source),
-                                      on_open=open_reader)
+                                      on_open=open_reader, guides=available_guides(),
+                                      can_listen=getattr(self.platform, "tts_ready", False),
+                                      on_guide=lambda guide, listen: self.show_material_reader(
+                                          owner, guide=guide, listen_first=listen))
         self.screen("material_local", "本地阅读与摘录", *children)
 
     @page_view()
-    def show_material_reader(self, expected, *, review=False, local=None, listen_first=False, from_wait=False):
+    def show_material_reader(self, expected, *, review=False, local=None, listen_first=False, from_wait=False, guide=None):
         """Open the local text without modifying the outgoing AI selection."""
         from .materials.clips import listening_sources, matching_lines, original_context, other_contexts, with_notice
-        saved_reader = listen_first or from_wait
-        if saved_reader:
+        saved_reader = (listen_first and guide is None) or from_wait
+        if guide is not None:
+            from .materials.guides import available_guides
+            if (self.page != "material_local" or _mat_rt.selection_context(self) is not expected
+                    or saved_reader or review or local is not None):
+                return
+            if guide not in available_guides():
+                self.alert("精读内容已变化，请重新打开选读。")
+                return
+            if listen_first and not getattr(self.platform, "tts_ready", False):
+                self.alert("暂时无法朗读。可以选择开始精读。")
+                return
+        elif saved_reader:
             from .material_input import LOCAL_READER, reader_anchor
             if self.page != ("learning_wait" if from_wait else "learning_library") or review or local is not None:
                 return
@@ -110,6 +126,31 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             status = _ai_rt.form_status(self)
             text = str(_ai_rt.form_fields(self)["source_text"].value or "")
         svc = _mat_rt.service(self)
+
+        def active():
+            return _mat_rt.reader_active(self, context, svc)
+
+        def speak(value):
+            if active():
+                if not getattr(self.platform, "tts_ready", False):
+                    raise ValueError("暂时无法朗读，请查看原文或稍后再试。")
+                self.speak_text(value)
+
+        def stop():
+            if active():
+                from .course_answer_runtime import advance_audio_serial
+                advance_audio_serial(self)
+                self.platform.stop()
+
+        speaker = speak if getattr(self.platform, "tts_ready", False) else None
+        if guide is not None:
+            context = _mat_rt.begin_selection_page(self)
+            children = build_guide_page(guide, active=active, on_back=self.go_back,
+                                        on_lookup=with_notice(svc.reader_dictionary), on_speak=speaker, on_stop=stop,
+                                        listen_first=listen_first)
+            self.screen("material_reader", "短篇精读", *children)
+            return
+
         from .materials.model import ReaderPage
         deck = svc.clip_deck()
         try:
@@ -124,9 +165,6 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
         if not saved_reader and local is None and self.save_ai_form() is False:
             return
 
-        def active():
-            return _mat_rt.reader_active(self, context, svc)
-
         def save(start):
             try:
                 svc.bookmark_line(key, text, start)
@@ -134,18 +172,6 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                 if not _locked(exc):
                     raise
                 raise ValueError(BUSY_STATUS) from exc
-
-        def speak(value):
-            if active():
-                if not getattr(self.platform, "tts_ready", False):
-                    raise ValueError("暂时无法朗读，请查看原文或稍后再试。")
-                self.speak_text(value)
-
-        def stop():
-            if active():
-                from .course_answer_runtime import advance_audio_serial
-                advance_audio_serial(self)
-                self.platform.stop()
 
         actions = ClipActions(
             with_notice(lambda: deck.cards(key, text, model.lines)),
@@ -156,7 +182,7 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             lambda cards: listening_sources(cards, model.lines))
         try:
             children = build_reader_page(model, active=active, on_back=self.go_back, on_mark=save,
-                                         on_speak=speak if getattr(self.platform, "tts_ready", False) else None,
+                                         on_speak=speaker,
                                          on_lookup=with_notice(svc.reader_dictionary), clips=actions, review=review,
                                          on_support=with_notice(svc.reader_support),
                                          on_word_hints=with_notice(svc.reader_word_hints),
