@@ -142,12 +142,18 @@ def _reading_sense_cue(task):
     return READING + " · " + match[1] if match else None
 
 
+def recall_base_constraint(task):
+    """An empty constraint is a known free-script task. None is a different instruction."""
+    match = re.fullmatch(
+        r"写出本课所学的单词基本形(?P<note>（[^（）\r\n]+）)?，可用本课汉字写法或假名。", task)
+    return (match["note"] or "") if match else None
+
+
 def _recall_base_cue(task):
     # Keep disambiguating parenthetical constraints while folding the boilerplate frame.
-    match = re.fullmatch(
-        r"写出本课所学的单词基本形（(?P<note>[^（）\n]+)），可用本课汉字写法或假名。", task)
-    if match:
-        return f"{BASE_FORM} · 漢字 / かな（{match['note']}）"
+    note = recall_base_constraint(task)
+    if note is not None:
+        return f"{BASE_FORM} · 漢字 / かな{note}"
     match = re.fullmatch(r"写出本课所学的单词基本形（(?P<note>[^（）\n]+)）。", task)
     if match:
         return f"{BASE_FORM}（{match['note']}）"

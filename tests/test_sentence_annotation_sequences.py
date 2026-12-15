@@ -150,10 +150,27 @@ def test_authored_context_reading_clears_incompatible_phrase_chain(lookup):
     assert q == before
 
 
+def test_hidden_prompt_cannot_create_a_curve_or_accessible_transcript(app, monkeypatch, lookup):
+    from kanamemory import prosody_cue_ui
+    draw = Mock()
+    monkeypatch.setattr(prosody_cue_ui, 'cue_widget', draw)
+    q = dict(question(), has_hidden_transcript=True, task=TEXT, prosody_cue={'units': []})
+    block = build_prompt_block(app, q, known_ids=set())
+    draw.assert_not_called()
+    lookup.assert_not_called()
+    assert all(TEXT not in str(node.text) for node in labels(block))
+    assert TEXT not in str(block._feedback_fragment)
+
+
 def test_sequence_does_not_use_answers_or_hidden_fields_as_reading_material(lookup):
     q = question(); expected = prompt_support(q)
-    q.update(answer='新しい答え', choices=['隠された選択肢'], audio_text='別の録音', feedback='秘密の読み方')
+    q.update(answer='新しい答え', choices=['隠された選択肢'], feedback='秘密の読み方')
     assert prompt_support(q) == expected
+    # The native page hides the entire prompt once an audio stimulus is present.
+    # Neither the new recording nor the written transcript should reach lookup.
+    q.update(audio_text='別の録音')
+    hidden = prompt_support(q)
+    assert not hidden['prompt'] and not hidden['segments'] and hidden['audio_text'] is None
     assert [call.args for call in lookup.call_args_list] == [(TEXT,), (TEXT,)]
 
 

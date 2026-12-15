@@ -66,6 +66,51 @@ def test_non_typing_filters_mixed_templates_before_retrieval_and_background_rela
     assert not guided_practice_sequence(item, kinds, non_typing_only=True)
 
 
+@pytest.mark.parametrize("change", [dict(rating=1), dict(rating=3, retracted=True)])
+def test_again_and_withdrawal_break_the_progression_but_keep_seen_questions(change):
+    item = lesson()
+    history = [observed(item, "grammar_cloze", 0), dict(observed(item, "grammar_cloze", 1), **change)]
+    state = dict(attempt_count=2, explain_selection=True, due_at_utc="2031-01-01T00:00:00+00:00")
+    before = deepcopy((history, state))
+    expected = {"kind": "grammar_cloze", "variant": 2, "input_mode": "choice"}
+    if change["rating"] == 1:
+        expected["selection_reason"] = "requested_again"
+    assert choose(item, history, state) == expected
+    assert choose(item, history, dict(state, non_typing_only=True))["input_mode"] == "choice"
+    assert before == (history, state)
+    history.append(observed(item, "grammar_cloze", 2))
+    assert choose(item, history, state)["selection_reason"] == "cued_step"
+    history.append(observed(item, "grammar_transform", 0))
+    assert choose(item, history, state)["selection_reason"] == "after_cue"
+
+
+@pytest.mark.parametrize("rating", [1, 2, 3, 4])
+def test_only_again_on_a_correct_cue_blocks_advancement(rating):
+    item = lesson()
+    history = [observed(item, "grammar_cloze", 0), dict(observed(item, "grammar_transform", 0), rating=rating)]
+    plan = choose(item, history, dict(attempt_count=3, explain_selection=True))
+    if rating == 1:
+        assert plan["kind"] == "grammar_cloze" and plan["selection_reason"] == "requested_again"
+    else:
+        assert plan["kind"] == "grammar_transform" and plan["selection_reason"] == "after_cue"
+
+
+def test_again_reason_requires_the_latest_independent_voluntary_choice():
+    item = lesson()
+    prior = dict(observed(item, "grammar_cloze", 0), rating=1)
+    state = dict(attempt_count=1, explain_selection=True)
+    assert choose(item, [prior], state)["selection_reason"] == "requested_again"
+    for changes in (dict(rating=True), dict(assisted=True), dict(translation_opened=True), dict(assisted=None),
+                    dict(correct=False, outcome="incorrect"), dict(outcome="revealed"), dict(scheduled=False),
+                    dict(retracted=True), dict(role="exposure"), dict(question=dict(prior["question"], guided=True))):
+        assert choose(item, [{**prior, **changes}], state).get("selection_reason") != "requested_again"
+    for later in (dict(prior, role="exposure"), dict(prior, question=dict(prior["question"], revision="old"))):
+        assert choose(item, [prior, later], state).get("selection_reason") != "requested_again"
+    assert "selection_reason" not in choose(item, [prior], dict(state, explain_selection=False))
+    plan = select_practice_plan(item, "application", ["grammar_cloze"], state, [prior], avoid=("grammar_cloze", 0))
+    assert "selection_reason" not in plan
+
+
 def test_two_recognition_successes_require_enabled_actual_retrieval():
     item = lesson()
     history = [observed(item, "grammar_cloze", n) for n in (0, 1)]
@@ -268,6 +313,53 @@ def test_explaining_a_cued_step_and_its_followup_does_not_change_the_plan():
     assert "selection_reason" not in choose(item, history, state)
 
 
+@pytest.mark.parametrize("kind,ability", [("vocab_meaning", "understanding"), ("vocab_orthography", "use")])
+def test_two_recent_word_choices_do_not_repeat_the_last_one_after_a_clean_success(kind, ability):
+    item = dict(id="word:small", revision="r1", family="word", title="窓", reading="まど",
+                question_templates={kind: [raw("room"), raw("street")]})
+    history = []
+    for i in range(2):
+        row = observed(item, kind, i)
+        row["question"]["ability"] = ability
+        history.append(dict(row, rating=3, occurred_at_utc=f"2031-02-02T08:{10*i:02d}:00+00:00"))
+    state = dict(due_at_utc="2031-02-02T08:40:00+00:00", due_on_later_day=lambda *_: False,
+                 attempt_count=2, known_background_ids=set())
+    def pick(**changes):
+        return select_practice_plan(item, ability, [kind], dict(state, **changes), history)["variant"]
+    assert pick() == 0
+    assert pick(non_typing_only=True) == 0
+    assert pick(due_on_later_day=lambda *_: True) == 1
+    item["question_templates"][kind][0]["practice"]["background_ids"] = ["word:future"]
+    assert pick() == 1
+
+
+def test_tiny_word_pool_rotates_after_free_success_only_on_same_study_day():
+    item = dict(id="word:small", revision="r1", family="word", title="窓", reading="まど",
+                question_templates={"vocab_usage": [raw("gap", mode="text", scaffold="cued")],
+                                    "vocab_recall": [raw("bare", mode="text", scaffold="retrieval")]})
+    def passed(kind, minute):
+        row = observed(item, kind, 0)
+        row["question"]["ability"] = "use"
+        return dict(row, rating=3, occurred_at_utc=f"2031-02-02T08:{minute:02d}:00+00:00")
+
+    cue, free = passed("vocab_usage", 0), passed("vocab_recall", 10)
+    state = dict(due_at_utc="2031-02-02T08:20:00+00:00", due_on_later_day=lambda start, due: False,
+                 known_background_ids=set(), system_japanese_input=True)
+    def pick(*history, enabled=None, **changes):
+        return select_practice_plan(item, "use", enabled or list(item["question_templates"]),
+                                    dict(state, **changes), history)["kind"]
+
+    assert pick(cue) == "vocab_recall"
+    assert pick(cue, free) == "vocab_usage"
+    assert pick(cue, free, passed("vocab_usage", 15)) == "vocab_recall"
+    assert pick(cue, free, due_on_later_day=lambda *_: True) == "vocab_recall"
+    assert pick(cue, free, due_at_utc="bad") == "vocab_recall"
+    assert pick(cue, free, enabled=["vocab_recall"]) == "vocab_recall"
+    assert pick(cue, free, non_typing_only=False, due_on_later_day=None) == "vocab_recall"
+    item["question_templates"]["vocab_recall"].append(raw("alternate", mode="text", scaffold="retrieval"))
+    assert pick(cue, free) == "vocab_recall"
+
+
 def test_cued_step_gets_its_own_turn_after_recognition_and_then_a_fresh_context():
     item = lesson()
     item["question_templates"]["grammar_transform"][0]["practice"]["task_family"] = "partial_segment_completion"
@@ -404,6 +496,38 @@ def test_one_success_after_interruption_gets_a_cued_variation_before_independent
     assert state["due_at_utc"] == before["due_at_utc"]
 
 
+def test_reported_guess_rechecks_a_fresh_reading_choice_without_changing_the_score(monkeypatch):
+    from kanamemory import learning_practice_policy as policy
+    word = dict(id="word:letter", family="word", revision="1")
+    first = dict(kind="vocab_reading_choice", target_id=word["id"], ability="reading", revision="1",
+                 input_mode="choice", prompt="手紙", task="読み方", answer="てがみ", choices=["てがみ", "てかみ"])
+    other = dict(first, choices=["てがみ", "でがみ"])
+    typed = dict(first, kind="vocab_reading", input_mode="text", choices=[])
+    bank = [first, other, typed]
+
+    def candidates(*args, **kwargs):
+        for i, q in enumerate(bank):
+            yield dict(policy._descriptor(q), kind=q["kind"], input_mode=q["input_mode"], variant=i)
+    monkeypatch.setattr(policy, "_candidate_questions", candidates)
+    answer = dict(question=first, correct=True, outcome="correct", scheduled=True, assisted=False,
+                  rating=3, role="primary", reading_uncertain=True)
+    before = deepcopy(answer)
+
+    def plan(history):
+        return select_practice_plan(word, "reading", [], {"explain_selection": True}, history)
+    again = plan([answer])
+    assert again["kind"] == "vocab_reading_choice" and again["variant"] == 1
+    assert again["selection_reason"] == "reading_uncertain"
+    assert answer == before
+    assert plan([dict(answer, retracted=True)]).get("selection_reason") != "reading_uncertain"
+    clean = dict(answer, question=other, reading_uncertain=False)
+    assert plan([answer, clean])["kind"] == "vocab_reading"
+    bank.remove(other)
+    assert plan([answer])["kind"] == "vocab_reading"
+    bank.remove(typed)
+    assert plan([answer]).get("selection_reason") is None
+
+
 def test_assisted_success_does_not_promote_scaffolding():
     item = lesson()
     history = [observed(item, "grammar_cloze", 0, assisted=True)]
@@ -444,6 +568,20 @@ def test_same_kind_changes_actual_context_and_not_only_choice_order():
     assert result["variant"] == 2
 
 
+def test_first_grammar_prefers_less_vocabulary_even_before_the_first_word_score():
+    item = lesson()
+    item["question_templates"] = {"grammar_cloze": [
+        raw("first", background=["word:a", "word:b"]), raw("second", background=["word:b"]),
+        raw("third", background=["word:c"])]}
+    state = {"known_background_ids": {"word:a", "word:b"}, "word_answers": lambda: {},
+             "explain_selection": True}
+    plan = choose(item, state=state)
+    assert (plan["variant"], plan["selection_reason"]) == (1, "background_word")
+    assert choose(item, state=dict(state, review_count=1))["variant"] == 0
+    assert choose(item, state=dict(state, word_answers=lambda: {
+        "word:a": {"understanding", "reading"}}))["variant"] == 0
+
+
 def test_reading_breaks_a_first_grammar_tie_without_changing_reviews_or_prompting_a_new_word():
     item = lesson()
     item["question_templates"] = {"grammar_cloze": [
@@ -453,6 +591,14 @@ def test_reading_breaks_a_first_grammar_tie_without_changing_reviews_or_promptin
              "word_answers": lambda: {"word:a": {"understanding"}, "word:b": {"reading"},
                                       "word:c": {"reading", "understanding"}}}
     assert choose(item, state=state)["variant"] == 1
+    explained = dict(state, explain_selection=True)
+    assert choose(item, state=explained)["selection_reason"] == "background_reading"
+    more = dict(explained, word_answers=lambda: {"word:b": {"reading", "understanding"}})
+    assert choose(item, state=more)["selection_reason"] == "background_word"
+    # The usual order would already have chosen the first template.
+    same = dict(explained, word_answers=lambda: {"word:a": {"reading", "understanding"}})
+    assert "selection_reason" not in choose(item, state=same)
+    assert "selection_reason" not in choose(item, state=dict(explained, word_answers=lambda: {}))
     def forbidden():
         pytest.fail("a review read first-contact evidence")
     assert choose(item, state=dict(state, review_count=1, word_answers=forbidden))["variant"] == 0
@@ -470,6 +616,37 @@ def test_unknown_background_is_not_silently_assumed_from_enrollment():
     assert [c["relaxed"] for c in practice_candidates(item, ["grammar_cloze"])] == [1]
     assert choose(item, state={"known_background_ids": ["word:unknown"]})["variant"] == 0
     assert "relaxed" not in next(practice_candidates(item, ["grammar_cloze"], known_background_ids=["word:unknown"]))
+
+
+@pytest.mark.parametrize("missing", ["word:old", "grammar:prior"])
+def test_listening_reserve_waits_for_its_actual_background_without_blocking_other_practice(missing):
+    from kanamemory.learning_practice_policy import has_practice_candidate
+    kind = "listening_comprehension"
+    required = {"word:old", "grammar:prior"}
+    target = dict(id="word:synthetic", title="昨日", family="word", revision="1", abilities=["listening"])
+    hold = raw("market", family="unseen_short_sentence_listening", background=sorted(required))
+    hold.update(audio_text="昨日買いました。", requires_audio=True)
+    hold["practice"]["opens_after_reviews"] = 3
+    table = {kind: [hold]}
+    options = dict(templates=table, shared=True)
+    state = dict(review_count=3, known_background_ids=required - {missing}, non_typing_only=True,
+                 early_allowance=True, gloss_allowance=True, enrolled_ids=lambda: required)
+
+    def choose_at(settings):
+        offered = has_practice_candidate(target, "listening", [kind], settings, **options)
+        plan = select_practice_plan(target, "listening", [kind], settings, [], **options)
+        assert offered == bool(plan)
+        return plan
+
+    assert not choose_at(state)
+    ready = dict(state, known_background_ids=required)
+    assert not choose_at(dict(ready, review_count=2))
+    assert choose_at(ready)["variant"] == 0
+    other = deepcopy(hold)
+    other["practice"]["opens_after_reviews"] = 0
+    other["audio_text"] = "昨日は休みでした。"
+    table[kind].append(other)
+    assert choose_at(state)["variant"] == 1
 
 
 def test_malformed_metadata_is_not_a_legacy_escape_hatch():
@@ -689,8 +866,32 @@ def test_competing_listening_sentences_use_whole_matches_only_after_gates(no_wor
     assert not calls
     assert select_practice_plan(item, "listening", [kind], state, [])["variant"] == 1
     assert calls == [1]
+    state["explain_selection"] = True
+    plan = select_practice_plan(item, "listening", [kind], state, [])
+    assert plan["selection_reason"] == "listening_sentence_change"
+    assert calls == [1, 1]
+    state["exposed_audio"] = lambda: {"スパへ行きます"}
+    assert "selection_reason" not in select_practice_plan(item, "listening", [kind], state, [])
     state["exposed_audio"] = lambda: {"スーパーへ行きます", "スパへ行きます"}
     assert select_practice_plan(item, "listening", [kind], state, [])["variant"] == 0
+    assert "selection_reason" not in select_practice_plan(item, "listening", [kind], state, [])
+
+
+def test_listening_segment_match_never_beats_a_whole_repeat_or_changes_the_task(no_word_pool):
+    kind = "listening_comprehension"
+    item = heard_lesson("駅まで歩きます。行きますか。", "バスで帰ります。", kind=kind)
+    state = dict(met_sentences=lambda: {}, exposed_audio=lambda: set(), explain_selection=True)
+
+    def choose_audio(parts, **kwargs):
+        return select_practice_plan(item, "listening", [kind], dict(state, exposed_segments=lambda: parts), [], **kwargs)
+
+    assert choose_audio({"駅まで歩きます"})["selection_reason"] == "listening_part_change"
+    assert choose_audio({"行きますか"})["variant"] == 1
+    assert choose_audio({"行きます"})["variant"] == 0
+    assert choose_audio({"駅まで歩きます"}, avoid=(kind, 1))["variant"] == 0
+    assert "selection_reason" not in choose_audio({"駅まで歩きます", "バスで帰ります"})
+    state["exposed_audio"] = lambda: {"バスで帰ります"}
+    assert choose_audio({"駅まで歩きます"})["variant"] == 0
 
 
 def test_support_rotates_to_fresh_lower_stage_before_repeating_recent_cued_task():

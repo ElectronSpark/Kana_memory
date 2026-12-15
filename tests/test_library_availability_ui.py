@@ -169,12 +169,19 @@ def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(lear
     assert app.page == "material_reader" and "第 2 / 3 句" in text_of(app.body)
     assert "花が咲く" not in text_of(app.body) and "返回学习库" in text_of(app.body)
     app.speak_text.assert_not_called()
+    for action, part in (("听前一句", "これは猫"), ("听后一句", "海です")):
+        click(app, action)
+        assert part in app.speak_text.call_args.args[0]
+        assert "第 2 / 3 句" in text_of(app.body)
+        assert not any(s in text_of(app.body) for s in ("これは猫", "花が咲く", "海です"))
+        assert app.store.get_setting(READER_SETTING) == saved
     click(app, "听这一句")
     assert "花が咲く" in app.speak_text.call_args.args[0]
     click(app, "看原文")
     assert "花が咲く" in text_of(app.body)
     click(app, "下一句")
     assert "海です" not in text_of(app.body) and "本地词典" not in text_of(app.body)
+    assert "听后一句" not in text_of(app.body) and "听前一句" in text_of(app.body)
     app.platform.tts_ready = False
     click(app, "听这一句")
     assert "暂时无法朗读" in text_of(app.body) and "海です" not in text_of(app.body)

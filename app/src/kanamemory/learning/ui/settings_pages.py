@@ -50,6 +50,71 @@ def build_practice_hub_page(
     )
 
 
+def _last_exit_panel(selected, save):
+    panel = u.col()
+    tips = {
+        "有事先停": "下次可从首页继续学习。",
+        "想休息一下": "可以先休息，记录原因不会改变复习安排。",
+        "看不懂怎么答": "下次遇到不熟悉的操作，可先展开「怎么答」。",
+        "内容太难": "可以先回看讲解，再继续练习。",
+        "输入不方便": "可在本页开启「课程练习免键入（试用）」。",
+    }
+
+    def draw(opened=False):
+        panel.clear()
+
+        def choose(widget, value):
+            nonlocal selected
+            if widget in panel.children and save(value):
+                selected = value
+                draw()
+
+        def toggle(widget):
+            if widget in panel.children:
+                draw(not opened)
+
+        caption = f"上次离开 · {selected}（可改）" if selected else "上次为什么离开学习？（可选）"
+        panel.add(u.button("收起离开原因" if opened else caption, toggle, compact=True))
+        if opened:
+            panel.add(u.label("只保留本轮最近一次主动离开的选择。换轮后清空，不影响评分。", size=13, color=u.MUTED))
+            for value in tips:
+                panel.add(u.button(value, lambda w, v=value: choose(w, v), compact=True))
+            if selected:
+                panel.add(u.button("清除离开原因", lambda w: choose(w, None), compact=True))
+        elif selected in tips:
+            panel.add(u.label(tips[selected], size=13, color=u.MUTED))
+
+    draw()
+    return panel
+
+
+def _baseline_panel(saved, candidate, update):
+    panel = u.col()
+
+    def draw(text):
+        panel.clear()
+        if text:
+            panel.add(u.label(text, size=14))
+        if text or candidate:
+            label = "清除已存对照" if text else "保存本轮关闭分组的对照"
+            note = u.label("只保存关闭分组时的汇总数字，随学习记录备份。", size=12, color=u.MUTED)
+
+            def change(widget):
+                if widget not in panel.children:
+                    return
+                if update(not text):
+                    draw("" if text else candidate)
+                else:
+                    note.text = "未更改对照，请重新打开设置后再试。"
+
+            panel.add(note, u.button(label, change, compact=True, multiline=True, height=48))
+        else:
+            panel.add(u.label("已清除对照。", size=13))
+
+    draw(saved)
+    return panel
+
+
 def build_learning_settings_page(
     model: LearningSettingsPageModel,
     *,
@@ -63,9 +128,16 @@ def build_learning_settings_page(
     on_orientation: Callable[[Any], Any],
     on_change_learning_steps: Callable[[Any], Any] | None = None,
     on_toggle_operation_groups: Callable[[bool], Any] | None = None,
+    saved_baseline: str = "",
+    candidate_baseline: str = "",
+    on_baseline: Callable[[bool], bool] | None = None,
     on_change_word_intake: Callable[[str], Any] | None = None,
+    short_intake: bool | None = None,
+    on_short_intake: Callable[[bool], bool] | None = None,
     on_toggle_grammar_first: Callable[[bool], Any] | None = None,
     on_toggle_non_typing: Callable[[bool], Any] | None = None,
+    exit_reason: str | None = None,
+    on_exit_reason: Callable[[str | None], bool] | None = None,
 ) -> LearningSettingsHandles:
     group_switches: dict[str, Any] = {}
     controls: list[Any] = []
@@ -123,20 +195,26 @@ def build_learning_settings_page(
                      on_change=lambda w: on_toggle_operation_groups(w.value)),
             u.label("主线有多道相近的普通到期复习时，会尽量用相同操作练不同内容。", size=12, color=u.MUTED),
         )
-        if model.operation_comparison:
+        if model.operation_comparison or saved_baseline:
             details = u.col()
+            baseline = (_baseline_panel(saved_baseline, candidate_baseline, on_baseline)
+                        if on_baseline and (saved_baseline or candidate_baseline) else None)
+            caption = "本轮操作切换" if model.operation_comparison else "已存操作对照"
 
             def toggle_comparison(widget):
                 if details.children:
                     details.clear()
-                    widget.text = "本轮操作切换"
+                    widget.text = caption
                 else:
                     details.add(*(u.label(line, size=14) for line in model.operation_comparison),
                                 u.label("只看本轮连续完成的普通到期复习。从选择改为打字，算切换一次。"
-                                        "续答不计，中断前后分开算，换轮后清空。题目难度可能不同。", size=12, color=u.MUTED))
+                                        "续答不计，中断前后分开算。换轮后清空未保存的统计。题目难度可能不同。",
+                                        size=12, color=u.MUTED))
+                    if baseline is not None:
+                        details.add(baseline)
                     widget.text = "收起本轮统计"
 
-            operation_groups += (u.button("本轮操作切换", toggle_comparison, compact=True), details)
+            operation_groups += (u.button(caption, toggle_comparison, compact=True), details)
     recommendation_controls = ()
     if on_toggle_grammar_first is not None:
         recommendation_controls = (
@@ -155,12 +233,29 @@ def build_learning_settings_page(
             u.label("在继续学习里分次引入新词，到期复习多时少开新词。只想复习可选「加练已学内容」。",
                     size=12, color=u.MUTED),
         )
+        if short_intake is not None and on_short_intake is not None:
+            local = u.col()
+
+            def show_override(enabled):
+                def change(w):
+                    if w in local.children and on_short_intake(enabled):
+                        show_override(not enabled)
+
+                local.clear()
+                if enabled:
+                    local.add(u.label("本轮用「时间紧」，尽量只让约 2 个新词同时处于初学阶段。"
+                                      "下一轮恢复上方设置。", size=13, color=u.MUTED))
+                local.add(u.button("本轮恢复上方设置" if enabled else "仅本轮用「时间紧」", change, compact=True))
+
+            show_override(short_intake)
+            intake_controls = (*intake_controls, local)
     children = (
         heading_builder("学习题型"),
         *input_controls,
         *controls,
         system_input,
         *operation_groups,
+        *((_last_exit_panel(exit_reason, on_exit_reason),) if on_exit_reason else ()),
         *recommendation_controls,
         *intake_controls,
         u.label(model.word_picker.heading, bold=True),

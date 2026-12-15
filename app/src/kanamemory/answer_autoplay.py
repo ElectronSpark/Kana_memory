@@ -14,6 +14,45 @@ ANSWER_PAGES = frozenset({"feedback", "learning_feedback", "learning_guide", "ai
 PROMPT_PAGES = frozenset({"word_question", "ink_question", "learning_question", "tutor_question",
                           "diagnostic_question", "practice_deck"})
 MAX_RECENT_ANSWERS = 64
+AUDIO_FOCUS_RETRY = "系统暂时不允许播放。请回到本题，点喇叭重试。本题尚未评分。"
+
+
+def interrupt_listening(app):
+    """Invalidate pending starts and late completions even if the same page survives ON_STOP."""
+    page = getattr(app, "page", None)
+    if (page not in PROMPT_PAGES and page not in ANSWER_PAGES
+            and page not in {"records_browse", "learning_feedback_detail"}):
+        return
+    stop_playback(app)
+
+
+def stop_playback(app):
+    """Invalidate late callbacks before asking the device to stop playing."""
+    app._audio_serial = getattr(app, "_audio_serial", 0) + 1
+    stop = getattr(getattr(app, "platform", None), "stop", None)
+    if callable(stop):
+        try:
+            stop()
+        except Exception as exc:
+            # A device failure must not prevent the background draft flush.
+            record_error("platform_tts", "cleanup", exc)
+
+
+def schedule_manual_audio(app, coroutine, *, failed=None, operation="learning_audio"):
+    """Wake the Android loop after a native press. A failed wake must not trigger a later play."""
+    from . import diagnostic_events
+    from .draft_debounce import create_task_awake
+    serial, token = app._audio_serial, app._page_token
+    try:
+        create_task_awake(app.loop, coroutine)
+    except Exception as exc:
+        diagnostic_events.record_error(operation, "schedule", exc)
+        if app._page_token == token and app._audio_serial == serial:
+            app._audio_serial += 1
+            if failed is not None:
+                failed()
+            else:
+                app.alert("未能开始播放，请重试。")
 
 
 def autoplay_answer(app, text, key):
@@ -63,13 +102,7 @@ def play_deck_listening(app, text, key, finished):
             finished(False)
         return
     serial = app._audio_serial = getattr(app, "_audio_serial", 0) + 1
-    coroutine = play()
-    try:
-        app.loop.create_task(coroutine)
-    except Exception as exc:
-        coroutine.close()
-        record_error("prompt_autoplay", "schedule", exc)
-        finished(False)
+    schedule_manual_audio(app, play(), failed=lambda: finished(False), operation="prompt_autoplay")
 
 
 def autoplay_prompt(app, key, play, *, heard):

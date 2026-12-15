@@ -97,6 +97,29 @@ def test_tutor_reentry_keeps_raw_script_and_two_pending_inputs_until_unlock(app)
     assert app.db_tutor.submit.call_args.args[:2] == ("one", "カメラ")
 
 
+def test_tutor_never_uses_a_stored_gloss_to_give_away_a_public_gap(app):
+    current = row(gloss="相机（カメラ）")
+    show(app, current)
+    assert all("相机" not in line and "カメラ" not in line for line in texts(app))
+    assert current["question"]["gloss"] == "相机（カメラ）"
+    assert "提交" in buttons(app)
+
+
+def test_tutor_keeps_choices_hidden_until_replay_after_focus_denial(app):
+    from kanamemory.platform_android import AudioFocusDenied
+
+    current = row(kind="vocab_audio_word", input_mode="choice", prompt="非公开", audio_text="ほん",
+                  choices=["本", "日"], answer="本")
+    show(app, current)
+    app.platform.play.side_effect = [AudioFocusDenied("denied"), None]
+    click(app, "🔊")
+    assert "点喇叭重试" in rt.status(app).text and "本" not in buttons(app)
+    assert not current["draft"].get("audio_ok")
+    click(app, "🔊")
+    assert current["draft"]["audio_ok"] and not rt.status(app).text and "本" in buttons(app)
+    app.db_tutor.submit.assert_not_called()
+
+
 def test_tutor_uses_only_successfully_saved_audio_and_skips_hidden_transcript(app):
     current = row(kind="vocab_audio_word", input_mode="choice", prompt="非公开", audio_text="ほん",
                   gloss="隐藏解释", choices=["本", "日"], answer="本")
@@ -125,6 +148,33 @@ def test_tutor_uses_only_successfully_saved_audio_and_skips_hidden_transcript(ap
     assert app.db_tutor.submit.call_args.args[:2] == ("one", "本")
 
 
+@pytest.mark.parametrize("flag", [{"prompt_visible": False}, {"has_hidden_transcript": True}, {"audio_only": True}])
+def test_tutor_preserves_hidden_stimulus_without_reconstructing_audio(app, flag):
+    current = row(kind="listening_comprehension", input_mode="choice", prompt="本を買った。",
+                  task="听句子回答：谁说了「本を買った」？", gloss="隐藏解释", choices=["小明", "小王"], **flag)
+    show(app, current)
+    assert "这道题缺少录音，本题不计分。" in texts(app)
+    assert not any("本を" in line or "隐藏解释" in line for line in texts(app))
+    assert "🔊" not in buttons(app)
+    app.play_tutor_prompt(row_id="one")
+    app.platform.play.assert_not_awaited()
+    app.submit_tutor_answer("小明", row_id="one")
+    app.db_tutor.submit.assert_not_called()
+    assert not {"小明", "小王", "显示答案"} & set(buttons(app))
+    app.continue_tutor = Mock()
+    stale = buttons(app)["跳过听力"]
+    show(app, current)
+    stale.on_press(stale)
+    app.db_tutor.skip_unavailable_input.assert_not_called()
+    app.db_tutor.skip_unavailable_input.side_effect = [sqlite3.OperationalError("database is locked"), None]
+    click(app, "跳过听力")
+    assert "暂未跳过" in rt.status(app).text
+    app.continue_tutor.assert_not_called()
+    click(app, "跳过听力")
+    app.db_tutor.skip_unavailable_input.assert_called_with("one")
+    app.continue_tutor.assert_called_once_with()
+
+
 def test_tutor_interrupted_playback_never_unlocks_new_page(app):
     current = row(kind="vocab_audio_word", input_mode="choice", audio_text="ほん", choices=["本", "日"], answer="本")
     show(app, current)
@@ -149,6 +199,7 @@ def test_tutor_reorder_hides_one_fixed_position_recovers_from_lock_and_guards_ol
     assert texts(app).count("はい、") == 1
     assert not buttons(app)["提交（还差 2 块）"].enabled
     old = buttons(app)["撤回末项"]
+    assert not old.enabled
     app.locked.add("one")
     click(app, "はい、")
     assert "尚未保存" in rt.status(app).text and buttons(app)["はい、"].enabled
@@ -163,6 +214,22 @@ def test_tutor_reorder_hides_one_fixed_position_recovers_from_lock_and_guards_ol
     click(app, "どうぞ。")
     click(app, "提交")
     assert app.db_tutor.submit.call_args.args[1] == ("はい、はい、どうぞ。" if legacy else "はい、どうぞ。")
+
+
+def test_tutor_swapped_prefix_only_changes_after_successful_undo(app):
+    current = row(kind="grammar_reorder", input_mode="reorder", prompt="はい、 ＿＿ ＿＿",
+                  choices=["はい、", "はい、", "どうぞ。"], answer="はい、はい、どうぞ。")
+    current["draft"]["parts"] = [1, 0]
+    show(app, current)
+    app.locked.add("one")
+    click(app, "撤回末项")
+    assert current["draft"]["parts"] == [1, 0]
+    app.locked.clear()
+    click(app, "撤回末项")
+    assert current["draft"]["parts"] == [0]
+    assert not buttons(app)["撤回末项"].enabled
+    assert buttons(app)["はい、"].enabled
+    assert not buttons(app)["提交（还差 2 块）"].enabled
 
 
 @pytest.mark.parametrize("bad", ["あ" * 4001, "な\u200bに", "かな\x00"])

@@ -571,6 +571,9 @@ class AITutorStore:
             if row["result"] is not None:
                 return row["result"]
             q = row["question"]
+            from .learning_questions import missing_listening_audio
+            if missing_listening_audio(q):
+                raise ValueError("题目缺少录音，无法评分。")
             if not self._available(q, scope, enabled_kinds):
                 raise ValueError("题目已不符合当前学习范围或题型设置。")
             if not revealed and not answer.strip():
@@ -622,11 +625,13 @@ class AITutorStore:
     def skip_unavailable_input(self, row_id, *, now=None):
         """An explicit tool barrier is not an error, exposure or auxiliary review."""
         from .answer_input import available, system_japanese_enabled
+        from .learning_questions import missing_listening_audio
         def operation(state):
             row = self._row(state, row_id)
             if row["result"] is not None:
                 return row["result"]
-            if available(row["question"], system_japanese=system_japanese_enabled(self.store)):
+            if (not missing_listening_audio(row["question"])
+                    and available(row["question"], system_japanese=system_japanese_enabled(self.store))):
                 raise ValueError("这道题可以用当前输入方式作答。")
             stamp = _stamp(now, row["created_at_utc"])
             row["result"] = _result(row["question"], row["draft"], row["draft"].get("answer", ""),

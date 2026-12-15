@@ -48,6 +48,24 @@ def _aligned_question(*, strict: bool = True, prompt: str = "昨日、公園で�
     }
 
 
+def test_correction_recall_keeps_dialogue_and_refuses_unproven_or_hidden_content():
+    from kanamemory.course_line.gap_feedback import correction_recall
+    q = _aligned_question(prompt="A：いつですか。\nB：昨日、公園で友達に会います。")
+    check = correction_recall(q)
+    assert check.original == "A：いつですか。\nB：昨日、公園で友達に【会います】。"
+    assert check.example == "A：いつですか。\nB：昨日、公園で友達に【会いました】。"
+    assert correction_recall(dict(q, answer="昨日公園で友達に会いました")) == check
+    punctuation = _aligned_question(prompt="このかばんは、値段わりに、すぐ壊れました。", span_text="値段わりに",
+                                     answer="このかばんは値段のわりにすぐ壊れました")
+    assert correction_recall(punctuation).example == "このかばんは、【値段のわりに】、すぐ壊れました。"
+    for change in (dict(guided=True), dict(prompt_visible=False), dict(audio_text="hidden"),
+                   dict(answer="昨日、友達に会いました"), dict(answer="昨日、公園で友達に会います"),
+                   dict(practice=dict(q["practice"], reviewed=False)),
+                   dict(practice=dict(q["practice"], target_spans=q["practice"]["target_spans"] * 2))):
+        assert correction_recall(dict(q, **change)) is None
+    assert correction_recall(_non_aligned_question()) is None
+
+
 def _non_aligned_question(*, strict: bool = False, prompt: str = "公園を本を読みます。",
                           answer: str = "公園で本を読みます"):
     return {
@@ -118,6 +136,21 @@ def test_standard_correction_instruction_follows_local_grading_and_keeps_unknown
     assert "高亮部分或" not in _input_placeholder(unaligned, native=True)
     extra = task + "必须保留称呼。"
     assert instruction_view(dict(q, task=extra))[0] == extra
+
+
+def test_correction_verb_scope_is_preserved_with_and_without_a_local_slot():
+    from kanamemory.question_control_help import control_help, instruction_view
+
+    q = _aligned_question(task="只修正标出的动词，写完整句子。")
+    assert instruction_view(dict(q, practice={}))[0] == q["task"]
+    unaligned = dict(q, answer="昨日は友人と話しました", accepted_answers=["昨日は友人と話しました"])
+    for form, expected in ((q, CORRECTION_LOCAL_CUE), (unaligned, CORRECTION_CUE)):
+        cue = instruction_view(form)[0]
+        assert cue == expected + "（只改动词）"
+        assert instruction_view(form)[1] == "ui"
+        assert control_help(form, cue)
+    assert grade_learning_answer(q, "会いました")["correct"]
+    assert grade_learning_answer(q, q["answer"])["correct"]
 
 
 def test_c2_dialogue_line_and_punctuation_differences_align_and_grade():

@@ -218,6 +218,45 @@ def test_failed_registry_save_releases_only_the_unpublished_version(world, monke
     assert _install(service, _v2())["library_version"] == "20260201"
 
 
+@pytest.mark.parametrize("callback", ["commit", "cancel"])
+def test_late_callback_cannot_register_or_discard_a_new_import_reusing_the_path(world, callback):
+    entry, registry, tree = _installed_v1(world)
+    service = world.service
+    mirror = (world.root / rules.MIRROR_FILE).read_bytes()
+    data = _v2()
+    first = service.prepare_install(service.precheck_staged(_stage(service, data)))
+    # Simulate an interrupted cleanup before the worker's callback reaches the store thread.
+    first.target.rename(world.tmp / "interrupted")
+    second = service.prepare_install(service.precheck_staged(_stage(service, data)))
+    assert first.target == second.target
+    second_tree = _tree(second.target)
+    if callback == "commit":
+        with pytest.raises(ValueError, match="目录已失效"):
+            service.commit_install(first)
+    else:
+        service.abandon_install(first)
+    assert not first.inspection.staging.exists()
+    assert service.registry() == registry and (world.root / rules.MIRROR_FILE).read_bytes() == mirror
+    assert _tree(world.root / entry["path"]) == tree and _tree(second.target) == second_tree
+    assert service.commit_install(second)["path"] == second.entry["path"]
+    assert _tree(second.target) == second_tree and not _incoming(world.root)
+
+
+def test_replaced_manifest_invalidates_a_pending_install_without_removing_the_other_files(world):
+    entry, registry, tree = _installed_v1(world)
+    service = world.service
+    prepared = service.prepare_install(service.precheck_staged(_stage(service, _v2())))
+    manifest = prepared.target / rules.MANIFEST_FILE
+    original = world.tmp / "saved-manifest"
+    manifest.rename(original)
+    manifest.write_bytes(original.read_bytes())
+    with pytest.raises(ValueError, match="目录已失效"):
+        service.commit_install(prepared)
+    assert manifest.read_bytes() == original.read_bytes()
+    assert service.registry() == registry and _tree(world.root / entry["path"]) == tree
+    assert _install(service, _v2())["path"] != prepared.entry["path"]
+
+
 def test_late_commit_and_cancel_cannot_delete_registered_files(world):
     service = world.service
     _installed_v1(world)

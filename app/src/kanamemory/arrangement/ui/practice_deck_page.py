@@ -186,7 +186,7 @@ class _QuestionForm:
             button.enabled = index not in self._used
         if self._undo_button is not None:
             self._undo_button.enabled = bool(self._used)
-        if callable(model.reorder_prompt) and model.reorder_cue_index is not None:
+        if model.reorder_all_required or (callable(model.reorder_prompt) and model.reorder_cue_index is not None):
             remaining = len(self._block_buttons) - len(self._used)
             self._submit_button.enabled = not remaining
             self._submit_button.text = (f"{model.submit_caption}（还差 {remaining} 块）"

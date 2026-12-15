@@ -292,12 +292,17 @@ def request_learning_exit(app: Any, *, dialog_builder: Any) -> None:
         return
     app._leave_confirmation_active = True
     token = app._page_token
+    from . import practice_round
+    store = app.store
+    departing_round = practice_round.round_id(store)
 
     async def confirm():
         try:
             confirmed = await app.main_window.dialog(dialog_builder())
             if confirmed and token == app._page_token:
                 app.leave_learning()
+                if app.store is store:
+                    practice_round.confirmed_exit(store, departing_round)
         finally:
             app._leave_confirmation_active = False
 

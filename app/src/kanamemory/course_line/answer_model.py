@@ -135,7 +135,7 @@ class AnswerAction:
     """What one button of the result pages does, with the values of its drawing.
 
     The outer layer makes the call when the button is pressed; "button" is the pressed control:
-    RATE    finish_learning_question(rating, question_id=question_id)
+    RATE    finish_learning_question(rating, question_id=question_id, pause_retry=pause_retry)
     TUTOR   open_tutor_question(source="learning", question_id=question_id, after_answer=True)
     DETAIL  learning_feedback_detail()
     BACK    go_back(button)
@@ -145,3 +145,4 @@ class AnswerAction:
     kind: AnswerActionKind
     rating: str | None = None        # RATE: "again", "hard", "good" or "easy"
     question_id: str | None = None   # the course question of the drawing
+    pause_retry: bool = False

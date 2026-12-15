@@ -186,6 +186,28 @@ class TutorUIMixin:
             return (self.page == "tutor_question" and _tutor_rt.status(self) is status_label
                     and (_tutor_rt.current(self) or {}).get("id") == row_id)
 
+        from .learning_questions import missing_listening_audio
+        if missing_listening_audio(q):
+            def skip_missing(widget):
+                if not active() or TutorUIMixin.flush_tutor_answer_draft(self) is False:
+                    return
+                from .draft_debounce import is_database_locked
+                try:
+                    self.tutor_store().skip_unavailable_input(row_id)
+                except (KeyError, ValueError):
+                    status_label.text = "题目已变化，请返回后继续。"
+                    return
+                except Exception as exc:
+                    if not is_database_locked(exc):
+                        raise
+                    status_label.text = "数据库正忙，暂未跳过。请再试一次。"
+                    return
+                self.continue_tutor()
+
+            self.screen("tutor_question", "针对性练习", u.label("这道题缺少录音，本题不计分。"),
+                        u.button("跳过听力", skip_missing, primary=True), status_label)
+            return
+
         def submit(answer, *, revealed=False):
             if active():
                 self.submit_tutor_answer(answer, revealed=revealed, row_id=row_id)
@@ -210,8 +232,9 @@ class TutorUIMixin:
                      compact=True, font_size=12, flex=1),
         ]
         actions[0].enabled = not q.get("audio_text") or bool(draft.get("audio_ok"))
-        public_audio = prompt_audio_text(q)
-        if public_audio and not q.get("audio_text"):
+        from .question_presentation import has_public_prompt
+        public_prompt = has_public_prompt(q)
+        if public_prompt and prompt_audio_text(q):
             actions.append(u.speaker_button(play_prompt, "朗读题干"))
         children = []
         prompt = None
@@ -219,7 +242,7 @@ class TutorUIMixin:
         course_known = svc.known_word_ids()
         if q.get("audio_text"):
             children.append(u.speaker_button(play_prompt, "播放题目"))
-        elif q.get("input_mode") not in {"pitch_fill", "pitch_identify"}:
+        elif public_prompt and q.get("input_mode") not in {"pitch_fill", "pitch_identify"}:
             prefs = svc.prompt_preferences()
             if q.get("input_mode") == "multi_cloze":
                 from .multi_cloze_ui import prompt_view
@@ -236,12 +259,11 @@ class TutorUIMixin:
             children.append(prompt)
         children.extend(instruction_widgets(u, q, course_known, active=active))
         children.append(u.row(*actions))
-        if q.get("gloss") and not q.get("audio_text"):
-            children.append(u.label(q["gloss"], size=12, color=u.MUTED))
-        display_info = learning_question_display(q)
-        if display_info.get("context_hint") and not q.get("audio_text"):
+        # As on the course page, never show an unbound snapshot gloss before grading.
+        display_info = learning_question_display(q) if public_prompt else {}
+        if display_info.get("context_hint"):
             children.append(u.label(display_info["context_hint"], size=13, color=u.MUTED))
-        if display_info.get("background_glosses") and not q.get("audio_text"):
+        if display_info.get("background_glosses"):
             known = svc.independent_ready_ids()
             gloss_model = build_background_gloss_model(display_info["background_glosses"], known)
             if gloss_model is not None:
@@ -308,7 +330,8 @@ class TutorUIMixin:
             else:
                 children.extend(options)
         elif mode == "reorder":
-            from .word_blocks import reorder_blanks_left, reorder_cue_index, reorder_filled_prompt, reorder_labels
+            from .word_blocks import (reorder_blanks_left, reorder_cue_index, reorder_filled_prompt,
+                                      reorder_labels, reorder_undo_notice)
             choices = q.get("choices", [])
             used = draft.get("parts", [])
             labels = reorder_labels(choices, option_labels(q, course_known))
@@ -318,6 +341,7 @@ class TutorUIMixin:
                 composed = reorder_filled_prompt(q, [choices[i] for i in used], labels=labels, used=used)
             reorder_model = build_reorder_model(
                 choices, used, labels, fixed=fixed, remaining=reorder_blanks_left(q, used), prompt=composed,
+                undo_notice=reorder_undo_notice(q, used),
             )
             widgets = build_reorder_controls(
                 reorder_model,
@@ -469,7 +493,7 @@ class TutorUIMixin:
         if index is not None and index == reorder_cue_index(question):
             return
         used = _tutor_rt.answer_state(self).get("parts", [])
-        proposal = proposed_blocks(question["choices"], {"used": used}, index)
+        proposal = proposed_blocks(question["choices"], {"used": used}, index, fixed=reorder_cue_index(question))
         if proposal is None:
             return
         # Tutor snapshots store positions under "parts", unlike a course draft.
@@ -488,7 +512,11 @@ class TutorUIMixin:
         if self.page != "tutor_question" or not current or current["id"] != row_id:
             return
         q = current["question"]
-        text = q.get("audio_text") or prompt_audio_text(q)
+        from .learning_questions import missing_listening_audio
+        if missing_listening_audio(q):
+            return
+        from .question_presentation import has_public_prompt
+        text = q.get("audio_text") or (prompt_audio_text(q) if has_public_prompt(q) else None)
         if not text:
             return
         token = self._page_token
@@ -496,6 +524,7 @@ class TutorUIMixin:
             from .course_answer_runtime import advance_audio_serial
             advance_audio_serial(self)
         serial = getattr(self, "_audio_serial", 0)
+        from .answer_autoplay import AUDIO_FOCUS_RETRY
         failed = "播放失败，本题尚未评分。请检查日语语音后重试。"
         unsaved = "语音已播放，但播放状态未保存。请重试；本题尚未评分。"
 
@@ -513,7 +542,7 @@ class TutorUIMixin:
             except Exception as exc:
                 if active() and not getattr(exc, "app_stopped", False):
                     record_error("tutor_audio", "play", exc)
-                    _tutor_rt.status(self).text = failed
+                    _tutor_rt.status(self).text = AUDIO_FOCUS_RETRY if getattr(exc, "audio_focus_denied", False) else failed
                 return
             if active():
                 state = _tutor_rt.answer_state(self)
@@ -524,7 +553,7 @@ class TutorUIMixin:
                     _tutor_rt.status(self).text = unsaved
                     return
                 state.update(audio_ok=True)
-                if _tutor_rt.status(self).text in (failed, unsaved, "请先成功播放题目。"):
+                if _tutor_rt.status(self).text in (failed, AUDIO_FOCUS_RETRY, unsaved, "请先成功播放题目。"):
                     _tutor_rt.status(self).text = ""
                 if on_heard:
                     on_heard()
@@ -542,6 +571,10 @@ class TutorUIMixin:
             return
         q = current["question"]
         status = _tutor_rt.status(self)
+        from .learning_questions import missing_listening_audio
+        if missing_listening_audio(q):
+            status.text = "题目缺少录音，无法评分。"
+            return
         if not revealed and not _tutor_rt.service(self).valid_answer_text(answer or ""):
             status.text = INVALID_ANSWER
             return
@@ -683,10 +716,26 @@ class TutorUIMixin:
             "ai": {"ai_question", "ai_feedback"},
             "tutor": {"tutor_question", "tutor_feedback"},
         }
-        if self.page not in expected[source]:
+        if self.page not in expected[source] or _tutor_rt.current_question_ids(self).get(source) != question_id:
             return
         # Help reads/updates the origin's stored draft: persist typing first.
-        TutorUIMixin.flush_tutor_drafts(self)
+        if source == "learning" and self.page == "learning_question" and self.flush_learning_draft() is False:
+            return
+        if source == "ai" and self.page == "ai_question" and self.flush_ai_answer_draft() is False:
+            return
+        if TutorUIMixin.flush_tutor_drafts(self) is False:
+            if self.page != "tutor_question":
+                self.alert("提问草稿尚未保存，请重试。")
+            return
+        from .draft_debounce import is_database_locked
+        try:
+            self._open_tutor_origin(source, question_id, after_answer)
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            self.alert("数据库正忙，暂时无法打开提问。请重试。")
+
+    def _open_tutor_origin(self, source, question_id, after_answer):
         origin = {"source": source, "question_id": question_id, "target_id": "", "after_answer": bool(after_answer)}
         row = self._tutor_origin_row(origin)
         if row is None:
@@ -749,6 +798,20 @@ class TutorUIMixin:
 
     @page_view()
     def show_tutor_chat(self, widget=None, *, general=False, **kwargs):
+        # A repaint can otherwise replace unsaved text with the last stored value.
+        if TutorUIMixin.flush_tutor_chat_draft(self) is False:
+            if self.page != "tutor_chat":
+                self.alert("提问草稿尚未保存，请重试。")
+            return
+        from .draft_debounce import is_database_locked
+        try:
+            self._draw_tutor_chat(general)
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            self.alert("数据库正忙，暂时无法打开提问。请重试。")
+
+    def _draw_tutor_chat(self, general):
         self.tutor_store().start()
         state = self.tutor_store().snapshot()
         if general:
@@ -775,14 +838,20 @@ class TutorUIMixin:
             has_previous_history=bool(previous),
             memory_notice=_tutor_rt.memory_notice(self),
         )
+        def here(callback):
+            def guarded(widget=None, **kwargs):
+                if self.page == "tutor_chat" and _tutor_rt.chat_input(self) is controls.chat_input:
+                    return callback(widget, **kwargs)
+            return guarded
+
         widgets, controls = build_chat_page(
             model,
             on_change=self.save_tutor_chat_input,
-            on_send=self.send_tutor_message,
-            on_diagnostic=self.diagnostic_from_tutor,
-            on_continue_after=self.continue_after_tutor_explanation,
-            on_back=self.tutor_chat_back,
-            on_toggle_history=self.toggle_tutor_chat_history,
+            on_send=here(self.send_tutor_message),
+            on_diagnostic=here(self.diagnostic_from_tutor),
+            on_continue_after=here(self.continue_after_tutor_explanation),
+            on_back=here(self.tutor_chat_back),
+            on_toggle_history=here(self.toggle_tutor_chat_history),
         )
         _tutor_rt.set_chat_page_state(
             self,
@@ -840,8 +909,13 @@ class TutorUIMixin:
                 _tutor_rt.put_cached_suggestions(self, key, suggestions)
             if self.page != "tutor_chat" or self._page_token != token or box is not _tutor_rt.suggestions_box(self):
                 return
+
+            def use(text):
+                if self.page == "tutor_chat" and box is _tutor_rt.suggestions_box(self):
+                    self.use_tutor_suggestion(text)
+
             for text in suggestions:
-                box.add(build_suggestion_button(text, self.use_tutor_suggestion))
+                box.add(build_suggestion_button(text, use))
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -883,7 +957,8 @@ class TutorUIMixin:
                 draft.accept(deepcopy(origin), text)
                 return True
         elif draft is not None and draft.pending is not None and draft.pending[0] != origin:
-            TutorUIMixin.flush_tutor_chat_draft(self)  # Another origin's text: never drop it.
+            if TutorUIMixin.flush_tutor_chat_draft(self) is False:
+                return False
         elif draft is not None:
             draft.flush_now()  # Superseded by the current text written below.
         return TutorUIMixin._persist_tutor_chat(self, text, origin)
@@ -954,7 +1029,17 @@ class TutorUIMixin:
             return
         if not self.save_tutor_chat_input():
             return
-        self._mark_tutor_origin_assisted(_tutor_rt.chat_origin(self))
+        from .draft_debounce import is_database_locked
+        try:
+            self._mark_tutor_origin_assisted(_tutor_rt.chat_origin(self))
+        except (KeyError, ValueError):
+            chat_status.text = "题目已变化，问题尚未发送。请返回题目后重试。"
+            return
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            chat_status.text = "数据库正忙，问题尚未发送。请重试。"
+            return
         self.start_tutor_request("ask", message=message)
 
     def tutor_chat_back(self, widget=None, **kwargs):

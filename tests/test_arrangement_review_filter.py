@@ -399,7 +399,8 @@ def test_the_parts_count_what_can_be_practised_now_inside_each_part():
     parts = ExtraParts(lambda now: pool, lambda: firsts, study_day=lambda at: at.date().isoformat(),
                        scope=lambda: scope[0])
     assert parts.counts(NOW) == (PartCount(Part.TODAY, 2), PartCount(Part.RECENT, 3), PartCount(Part.SCOPE, 2),
-                                 PartCount(Part.ALL, 5))
+                                 PartCount(Part.ALL, 5, has_future=True))
+    assert not parts.counts(NOW + timedelta(days=4))[-1].has_future
     assert parts.members(Part.TODAY, NOW) == {"lesson:today"}
     assert parts.members(Part.ALL, NOW) is None
     scope[0] = None

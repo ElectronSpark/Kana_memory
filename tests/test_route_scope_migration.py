@@ -79,6 +79,12 @@ def test_reused_node_backup_restore_retains_focus_pause_and_existing_work(tmp_pa
         assert migrated.reconcile_scopes() == {"focus": "preserved_members", "paused_expanded": 0}
         assert migrated.preferences.scope_snapshots() == raw_snapshots
         assert migrated.catalog.members(FOCUS) == {BASE}
+        rev = store.read_revision()
+        display = migrated.presenter.focus_model()
+        assert "原重点共 2 项，目前可用 1 项" in display.scope_line
+        assert "新版分组新增的 1 项未自动纳入重点" in display.scope_line
+        assert "原重点共" not in migrated.presenter.focus_model().scopes[1].title
+        assert store.read_revision() == rev
         assert migrated.catalog.next_section(FOCUS) is None
         assert migrated.review_filter.paused_members() == {PAUSED_WORD}
         serve = migrated.review_filter.current(NOW)
@@ -103,6 +109,7 @@ def test_reused_node_backup_restore_retains_focus_pause_and_existing_work(tmp_pa
         reverted = arrangement(store, previous)
         reverted.reconcile_scopes()
         assert reverted.catalog.members(FOCUS) == {BASE, MORE}
+        assert "原重点共" not in reverted.presenter.focus_model().scope_line
         assert writable_state(store, learning) == expected
         reverted.review_filter.restore(PAUSE)
         assert not reverted.review_filter.paused_members()
@@ -125,6 +132,7 @@ def test_vanished_node_requires_a_unique_exact_replacement(tmp_path, units, rema
         assert migrated.preferences.focus() == Focus(scope=expected)
         assert migrated.catalog.members(expected) == {BASE, MORE}
         assert result["focus"] == ("remapped" if remapped else "preserved_members")
+        assert ("新版路线已没有原来的分组" in migrated.presenter.focus_model().scope_line) is not remapped
 
 
 def test_legacy_frozen_members_precede_reused_node_and_materialize_volatile_pause(tmp_path, monkeypatch):
@@ -159,9 +167,115 @@ def test_reused_node_without_surviving_members_leaves_only_scope_empty(tmp_path)
         migrated = arrangement(store, layout(("unit:migration", (NEW,))))
         migrated.reconcile_scopes()
         assert migrated.catalog.members(FOCUS) == frozenset()
+        display = migrated.presenter.focus_model()
+        assert display.scope_resolves and display.only_switch.on
+        assert "目前可用 0 项" in display.scope_line and "改为先做范围内" in display.scope_line
+        assert "改为先做范围内" not in display.scopes[1].title
         serve = migrated.review_filter.current(NOW)
         assert serve.limits_to_scope and not serve.allows(NEW)
         assert set(migrated.preferences.scope_snapshots()[FOCUS.id]["members"]) == {BASE, MORE}
+
+
+def test_cross_stage_update_keeps_mixed_work_and_previews_scope_differences(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from kanamemory.arrangement.ui.focus_part import FocusPart, u
+    from support.fake_ui import View, descendants, text_of
+    from support.study_path_service_support import lesson
+
+    for control in ("col", "row", "selection"):
+        monkeypatch.setattr(u, control, View)
+    monkeypatch.setattr(u, "label", lambda text, **kw: View(text=text, **kw))
+    monkeypatch.setattr(u, "button", lambda text, action, **kw: View(text=text, on_press=action, **kw))
+    missing = "word:previous:unavailable"
+    additions = tuple(f"word:added:{n}" for n in range(7))
+    original = layout(("unit:migration", (BASE, MORE, missing)), paused=(PAUSED_WORD,))
+    revised = layout(("unit:migration", (BASE, *additions)), paused=(PAUSED_WORD, EXTRA))
+    moved = layout(("unit:later", (MORE,)))["stages"][0]
+    moved.update(id="stage:later", title="进阶")
+    revised["stages"].append(moved)
+    for stage in revised["stages"]:
+        for unit in stage["units"]:
+            for section in unit["sections"]:
+                for entry in section["entries"]:
+                    cid = entry["content_id"]
+                    if cid in additions:
+                        entry["title"] = f"新增词{additions.index(cid)}"
+                    elif cid == MORE:
+                        entry["title"] = "移到进阶的课"
+
+    def state(store, learning):
+        return (writable_state(store, learning), learning.get_question("path-unrated"),
+                learning.get_unit(BASE, "application"), learning.get_unit(MORE, "understanding"),
+                learning.get_unit(MORE, "application"), learning.history(BASE), learning.history(MORE))
+
+    with StudyStore(tmp_path / "before", time_zone="UTC") as store:
+        learning = LearningStore(store)
+        old_learning_draft(learning)
+        learning.set_suspended(BASE, "application", True)
+        learning.enroll(lesson(MORE), now=NOW)
+        learning.advance_instruction(MORE, "intro_done", now=NOW)
+        learning.advance_instruction(MORE, "guide_correct", now=NOW)
+        q = dict(id="path-unrated", target_id=MORE, ability="understanding", kind="grammar_meaning",
+                 prompt="雨が降っています。", answer="正在下雨", input_mode="choice", revision="test-v1")
+        learning.append_questions(q, now=NOW)
+        learning.submit(q["id"], q["answer"], True, now=NOW + timedelta(minutes=2))
+        question = Question("kana:migration", "kana_choice", "hiragana", "あ", "a", ["a", "i", "u", "e"])
+        store.save_session_progress(store.start_session([question], now=NOW), 0, 0)
+        before = arrangement(store, original)
+        before.focus.with_scope(FOCUS)
+        before.review_filter.pause(PAUSE)
+        before.preferences.set_review_filter(replace(before.preferences.review_filter(), only=True))
+        snapshots = before.preferences.scope_snapshots()
+        expected = state(store, learning)
+        backup = store.export_backup()
+
+    for index, tree in enumerate((revised, original, revised)):
+        with StudyStore(tmp_path / f"replay-{index}", time_zone="UTC") as store:
+            learning = LearningStore(store)
+            store.import_backup(backup)
+            view = arrangement(store, tree)
+            view.reconcile_scopes()
+            rev = store.read_revision()
+            view.reconcile_scopes()
+            assert view.preferences.scope_snapshots() == snapshots
+            assert state(store, learning) == expected
+            assert view.review_filter.paused_members() == {PAUSED_WORD}
+            model = view.presenter.focus_model()
+            if tree is revised:
+                assert view.catalog.members(FOCUS) == {BASE, MORE}
+                assert view.catalog.preserved_counts(FOCUS) == (3, 2, 7)
+                assert not any(view.review_filter.current(NOW).allows(cid) for cid in additions)
+                root = FocusPart(model, Orientation.THOROUGH).box()
+
+                def press(label):
+                    button = next(w for w in descendants(root) if getattr(w, "text", "") == label)
+                    button.on_press(button)
+                    return button
+
+                assert "移到进阶的课" not in text_of(root)
+                press("核对路线更新后的重点")
+                assert "仍在原重点，已不在当前分组 · 移到进阶的课" in text_of(root)
+                assert "分组新增，未纳入重点 · 新增词0" in text_of(root)
+                assert "新增词6" not in text_of(root)
+                old = press("看下一组变化")
+                assert "新增词6" in text_of(root) and "1 项暂无名称" in text_of(root)
+                assert missing not in text_of(root)
+                press("看上一组变化")
+                old.on_press(old)
+                assert "新增词6" not in text_of(root)
+                press("收起重点变化")
+                assert "新增词0" not in text_of(root)
+            else:
+                assert not model.scope_changes
+                assert view.catalog.members(FOCUS) == {BASE, MORE, missing}
+            assert store.read_revision() == rev
+            assert state(store, learning) == expected
+            backup = store.export_backup()
+            if index == 2:
+                at = NOW + timedelta(minutes=3)
+                learning.finalize(q["id"], 3, now=at)
+                assert len(learning.history(MORE)) == 1
+                assert writable_state(store, learning) == expected[0]
 
 
 def test_interrupted_exact_relocation_can_replay_from_either_snapshot(tmp_path, monkeypatch):

@@ -821,7 +821,7 @@ ROUTE_MIX_IMPORTS = {
                 ".plan", ".store", ".sources", ".", ".readiness"},   # .readiness: the two-line design's lesson readiness
     "sources": {"__future__", "collections.abc", "contextlib", "pathlib", "re", "sqlite3", ".placement",
                 ".readiness", "..study_path_catalog", "..content_availability", "..", "..material_review",
-                "..build_info"},
+                "..build_info", "..answer_input"},
 }
 
 
@@ -836,5 +836,8 @@ def test_route_mix_modules_import_nothing_new():
             if isinstance(node, ast.Import):
                 found.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
+                if node.level == 2 and node.module == "answer_input":
+                    # Mixed typing/tap kinds need the concrete template's input mode only.
+                    assert name == "sources" and [alias.name for alias in node.names] == ["needs_text"]
                 found.add("." * node.level + (node.module or ""))
         assert found == expected, name

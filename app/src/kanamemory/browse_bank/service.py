@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import CancelledError
 from datetime import datetime
 from functools import lru_cache
 import hashlib
@@ -21,11 +22,12 @@ from ..content_pack import shard_reads
 from ..domain import _utc
 from ..learning_store import pending_review_state
 from ..practice_archive import archived_attempts
+from ..records.service import archive_answer_text, course_history_question, course_history_response
 from ..practice_preferences import PRACTICE_KINDS, WORD_PRACTICE_KINDS
 from ..question_presentation import question_presentation
-from ..reading_reflection import REPORTS, valid_report
-from .progress import (action_snapshot, grammar_check_reason, lesson_progress, record_action, record_kana_followup,
-                       record_kana_recovery, record_word_change, record_word_context, word_attempt)
+from .progress import action_snapshot, grammar_check_reason, history_attempt_details, lesson_progress
+from . import answer_progress
+from . import recall_cards
 from ..result_explanations import course_explanation, shown_option_notes
 from ..swipe_navigation import adjacent_ids
 from ..word_blocks import reorder_cue_index
@@ -42,7 +44,12 @@ from .model import (
     ABILITY_LABELS,
     ALL_FAMILIES,
     ALL_KINDS,
+    COURSE_HISTORY_CHOICES,
+    COURSE_HISTORY_LIMIT,
     COURSE_STATUS_CHOICES,
+    EARLY_WORDS,
+    NEXT_DAY_CHECK,
+    FACT_CHECK,
     GRAMMAR_CHECK,
     HISTORY_PAGE_SIZE,
     HISTORY_SOURCE_CHOICES,
@@ -51,6 +58,7 @@ from .model import (
     QUESTIONS_PAGE_SIZE,
     RATING_LABELS,
     RECORDS_PAGE_SIZE,
+    SENTENCE_CHECK,
     WORD_CHECKS,
     QuestionBankDetailModel,
     QuestionBankItemModel,
@@ -60,9 +68,138 @@ from .model import (
     RecordsBrowseModel,
 )
 
+# Preserve existing imports of the headless record helpers.
+_formal_answer_progress = answer_progress.formal_answer_progress
+_reading_reports = answer_progress.reading_reports
+_word_suggestion = answer_progress.word_suggestion
+_grammar_recall_card = recall_cards.grammar_recall_card
+_kana_recall_card = recall_cards.kana_recall_card
+_last_word_check = recall_cards.last_word_check
+_listening_recall_card = recall_cards.listening_recall_card
+_meaning_recall_card = recall_cards.meaning_recall_card
+_recall_voice = recall_cards.recall_voice
+_safe_recall_prompt = recall_cards.safe_recall_prompt
+_sentence_recall_card = recall_cards.sentence_recall_card
+_visual_replay = recall_cards.visual_replay
+_visual_word_card = recall_cards.visual_word_card
+
 
 def _kind_label(kind: str) -> str:
     return learning_questions.KIND_LABELS.get(kind, kind)
+
+
+def _heard_before_choice(row):
+    """A prompt exposure, a short response tier and the final graded choice are separate observations."""
+    from ..listening_replies import KINDS, report
+    if (row["kind"] not in KINDS or row["retracted"] or row["choice_preview"] != "false"
+            or row["outcome"] not in {"correct", "incorrect", "unresolved"}
+            or not isinstance(row["answered_text"], str) or not row["answered_text"].strip()):
+        return "", False
+    presentation = action_snapshot(row, "presentation_json")
+    if presentation.get("audio_used") is not True or presentation.get("options_before_audio") is not False:
+        return "", False
+    label = report(presentation)
+    if label:
+        return "选项前短答 · " + label, True
+    if presentation.get("reply_prompt_seen") is True:
+        return "看过短答提问", False
+    return "", False
+
+
+def _history_evidence(row, rated, before_choice):
+    if row["retracted"]:
+        return ("作答证据已撤回",)
+    outcome = row["outcome"]
+    status = {
+        "correct": "答对", "incorrect": "未答对", "revealed": "已看答案",
+        "device_failure": "设备异常", "invalid": "题目无效", "cancelled": "已取消",
+    }.get(outcome, "仅记录")
+    if outcome in {"device_failure", "invalid", "cancelled"}:
+        return (status,)
+    rating = RATING_LABELS.get(row["rating"], "") if rated else ""
+    if rated and row["rating"] == 1:
+        rating = ("选择再学一次" if outcome == "correct" and not row["assisted"]
+                  else "自动记为再学一次")
+    order = {"true": "先看选项", "false": "先听再看选项"}.get(row["choice_preview"], "")
+    if before_choice:
+        order = before_choice
+        status = {"correct": "随后选对", "incorrect": "随后选错"}.get(outcome, "随后选择未计分")
+    return (
+        order,
+        status,
+        "用过提示" if row["assisted"] and outcome != "revealed" else "",
+        "看过译文" if row["translated"] else "",
+        rating,
+    )
+
+
+def _history_choice_comparison(question, selected):
+    """Only the submitted pair, from inline notes or the matching reviewed template."""
+    from ..learning_questions import DERIVED_KINDS, SOUND_KINDS, reviewed_option_notes
+    from ..result_explanations import option_notes_parts
+    if not question or question.get("input_mode") != "choice" or question.get("ai_generated"):
+        return ""
+    choices = question.get("choices")
+    answer = question.get("answer")
+    if (not isinstance(choices, list) or not all(isinstance(c, str) and c.strip() for c in choices)
+            or len(set(choices)) != len(choices) or not isinstance(answer, str)
+            or answer not in choices or selected not in choices or selected == answer):
+        return ""
+    if not isinstance(question.get("option_notes"), dict):
+        if (not isinstance(question.get("practice_source"), dict)
+                or question.get("kind") in DERIVED_KINDS or question.get("kind") in SOUND_KINDS):
+            return ""
+    notes = reviewed_option_notes(question)
+    if answer not in notes or selected not in notes:
+        return ""
+    primary, _ = option_notes_parts({**question, "option_notes": notes}, selected)
+    return primary
+
+
+def _course_history_entry(row, chosen, *, include_response):
+    rated = row["role"] == "primary" and row["rating"] is not None
+    outcome = row["outcome"]
+    source = "课程评分" if rated else "课程未计分"
+    before_choice, replied = _heard_before_choice(row)
+    if row["retracted"] and chosen in {"课程错答", "课程提示或揭晓"}:
+        return None
+    if chosen == "课程错答":
+        if not rated or outcome != "incorrect":
+            return None
+    elif chosen == "课程提示或揭晓":
+        if not rated or not (row["assisted"] or row["translated"] or outcome == "revealed"):
+            return None
+    elif chosen == "短答后选择":
+        if not replied:
+            return None
+    elif chosen not in {"全部来源", source}:
+        return None
+    cid = str(row["content_id"])
+    item = learning_content.get_learning_item(cid)
+    parts = (
+        ABILITY_LABELS.get(row["ability"], row["ability"]),
+        _kind_label(row["kind"]) if row["kind"] else "",
+        *_history_evidence(row, rated, before_choice),
+    )
+    response = course_history_response(row) if include_response and not row["retracted"] else ""
+    filled_sentence = False
+    comparison = ""
+    if response and rated and outcome == "incorrect":
+        from ..course_line.gap_feedback import whole_gap_response
+        question = course_history_question(row)
+        comparison = _history_choice_comparison(question, row["answered_text"])
+        if not row["assisted"] and not row["translated"]:
+            filled_sentence = whole_gap_response(question, row["answered_text"])
+    return {
+        "source_label": source,
+        "title": str(item.get("title") if item else cid),
+        "detail_line": " · ".join(p for p in parts if p),
+        "at_utc": str(row["occurred_at_utc"] or ""),
+        "response": response,
+        "filled_sentence": filled_sentence,
+        "choice_comparison": comparison,
+        "final_choice": bool(before_choice),
+    }
 
 
 def _position_nav(
@@ -279,6 +416,11 @@ class QuestionBankService:
                         self._inventory.popitem(last=False)
         return result
 
+    @staticmethod
+    def catalogue_generation():
+        """An opaque identity invalidated with the installed content caches."""
+        return _inventory_generation()
+
     def snapshot_items(self) -> list[dict[str, Any]]:
         """Read the provider on its owning thread before passing rows to a bank worker."""
         return [dict(item) for item in self._items_provider()]
@@ -304,7 +446,13 @@ class QuestionBankService:
         offset: int = 0,
         limit: int = LESSONS_PAGE_SIZE,
         items: Sequence[dict[str, Any]] | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> QuestionBankLessonsModel:
+        def check_request():
+            if cancelled is not None and cancelled():
+                raise CancelledError()
+
+        check_request()
         needle = (query or "").strip().lower()
         target_kind = _label_to_kind(selected_kind)
         filtered = [
@@ -313,11 +461,13 @@ class QuestionBankService:
             if _matches_lesson_family(item, family) and _matches_lesson_query(item, needle)
         ]
         if target_kind is not None:
+            check_request()
             if target_kind == learning_questions.AUDIO_WORD_KIND:
                 learning_questions.prefetch_audio_word_inventory(filtered)
             matched: list[dict[str, Any]] = []
             matched_counts: dict[str, int] = {}
             for item in filtered:
+                check_request()
                 count = self._counts(item, target_kind).get(target_kind, 0)
                 if count:
                     matched.append(item)
@@ -330,6 +480,7 @@ class QuestionBankService:
 
         entries: list[dict[str, Any]] = []
         for item in page_items:
+            check_request()
             counts = (self._counts(item) if target_kind is None
                       else {target_kind: matched_counts[item["id"]]})
             shown_total = sum(counts.values())
@@ -538,402 +689,104 @@ def _pending_kana_checks(queries, successful, now):
             break
 
 
-def _grammar_recall_card(row):
-    """The same reviewed contrast as the original feedback, without the learner's answer."""
-    from ..course_line.gap_feedback import grammar_recheck
-    if row["outcome"] != "incorrect" or row["assisted"] or row["translated"]:
+def _rule_review(item, now):
+    """Return only the short explanation of a lesson the learner has already opened."""
+    if (item.get("family") != "grammar" or item.get("domain") in ("pronunciation", "expression")
+            or item.get("ai_generated") or item.get("personal_revision") or item.get("read_only")
+            or not any(u.get("ability") == "understanding" and not u.get("suspended")
+                       for u in item.get("units") or ())):
+        return ()
+    checkpoint, instruction = item.get("checkpoint"), item.get("instruction")
+    if not isinstance(checkpoint, dict) or not isinstance(instruction, dict):
+        return ()
+    try:
+        if datetime.fromisoformat(checkpoint.get("instruction_exposed_at_utc")) > now:
+            return ()
+    except (TypeError, ValueError):
+        return ()
+    rule = instruction.get("rule")
+    if not isinstance(rule, str) or not rule.strip():
+        return ()
+    parts = (instruction.get("summary"), rule)
+    return tuple(dict.fromkeys(s.strip() for s in parts if isinstance(s, str) and s.strip()
+                               and s.strip() != item.get("title")))
+
+
+def _previous_rule_example(queries, item, now, study_day):
+    """Reuse only the last completed meaning question, after its local study day."""
+    from ..course_line.gap_feedback import grammar_recheck, grammar_record_recall
+    from ..learning_evidence import reviewed_question
+
+    rows = list(queries.latest_grammar_checks(now, content_id=item["id"]))
+    if len(rows) != 1:
         return None
-    check = grammar_recheck(action_snapshot(row), action_snapshot(row, "result_json"))
-    if check:
-        return f"{check.sentence}\n想想{check.title.removeprefix('选')}", check.answer
-    return None
-
-
-def _last_word_check(row, report):
-    """Describe only what happened on the last formal answer, without assigning a cause."""
-    reading = row["ability"] == "reading"
-    if reading:
-        if row["kind"] not in ("vocab_reading", "vocab_reading_choice"):
+    row = rows[0]
+    if (not row["current_evidence"] or row["translated"] or row["assisted"]
+            or row["outcome"] not in ("correct", "incorrect") or row["revision"] != item.get("revision")):
+        return None
+    try:
+        if study_day(datetime.fromisoformat(row["finalized_at"])) >= study_day(now):
             return None
-        label = "上次读音"
-    elif row["ability"] == "listening":
-        if row["kind"] not in ("vocab_audio_meaning", "vocab_audio_word") or not row["played"]:
-            return None
-        label = "上次听词"
-        if row["previewed"] and row["outcome"] == "correct":
-            return label + " · 提前看选项后答对"
-    elif row["ability"] == "use":
-        if row["kind"] == "vocab_recall":
-            snapshot = action_snapshot(row)
-            if (not question_support.is_single_reading_recall(snapshot)
-                    or snapshot.get("target_id") != row["content_id"]):
-                return None
-            if row["outcome"] == "incorrect" and (report == "typo" or row["category"] == "spelling"
-                                                  or row["reading_correct"] == 1):
-                return None
-            label = "上次假名回忆"
-            if "after_spelling" in row.keys():
-                return f"{label}未答对 · 随后选写法答对 {row['after_spelling']} 次"
-            if row["outcome"] == "incorrect" and report in ("forgot", "confused"):
-                return label + " · 自评" + REPORTS[report]
-        elif row["kind"] == "vocab_orthography":
-            label = "上次选写法"
-        else:
-            return None
-    elif row["ability"] != "understanding" or row["kind"] != "vocab_meaning":
+    except (TypeError, ValueError):
         return None
-    else:
-        label = "上次词义"
-    if row["outcome"] == "revealed":
-        return label + " · 查看了答案"
-    if reading and row["outcome"] == "incorrect":
-        if report == "typo" or row["category"] == "spelling" or row["reading_correct"] == 1:
-            return None
-        if report in ("forgot", "confused"):
-            return label + " · 自评" + REPORTS[report]
-    if row["outcome"] == "incorrect":
-        return label + " · 未答对"
-    if row["translated"]:
-        return label + " · 展开中文后答对"
-    if row["assisted"]:
-        return label + " · 用提示后答对"
-    if reading and row["kind"] == "vocab_reading_choice" and report in ("guessed", "unsure"):
-        return label + " · 自评" + REPORTS[report]
-    if row["rating"] == 1:
-        return label + " · 再学一次"
-    return None
-
-
-def _safe_recall_prompt(prompt, title, reading, *, marked_sentence=False):
-    """Hide the complete reading in a headword, a reviewed sentence or a gloss."""
-    from unicodedata import normalize
-    from ..kana_orthography import kana_sound_key
-
-    given = "".join(ch for ch in normalize("NFKC", prompt) if "ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" or ch == "ー")
-    if not given:
-        return True
-    target, clue = kana_sound_key(reading), kana_sound_key(given)
-    if not target or not clue or target in clue:
-        return False
-    # An original headword can include okurigana. In a Chinese gloss, accept only
-    # separate usage hints that share no kana with the answer.
-    if (prompt == title or marked_sentence) and any("一" <= ch <= "鿿" for ch in prompt):
-        return True
-    return any("一" <= ch <= "鿿" for ch in prompt) and set(clue).isdisjoint(target)
-
-
-def _kana_recall_card(row, item):
-    """Replay only the public cue from the last reviewed question, with today's exact reading."""
-    from ..question_presentation import has_public_prompt, recall_input_cue
-    snapshot = action_snapshot(row)
-    prompt, reading = snapshot.get("prompt"), item.get("reading")
-    if (not question_support.is_single_reading_recall(snapshot) or snapshot.get("target_id") != item.get("id")
-            or (item.get("revision") and snapshot.get("revision") != item["revision"])
-            or not has_public_prompt(snapshot) or item.get("personal_reading", {}).get("pending")
-            or not isinstance(prompt, str) or not prompt.strip() or not reading or reading != snapshot.get("answer")
-            or not _safe_recall_prompt(prompt, item.get("title"), reading)):
-        return None
-    # Preserve sense restrictions from the original task without copying the result.
-    cue = recall_input_cue(snapshot)
-    task = cue[0] if cue else snapshot.get("task")
-    if not isinstance(task, str) or any("ぁ" <= ch <= "ヿ" or "ｦ" <= ch <= "ﾟ" for ch in task):
-        return None
-    if task and task not in ("读音 · 只写平假名", "读音 · 假名", "写出平假名读音。"):
-        prompt += "\n" + task
-    return prompt, reading
-
-
-def _visual_word_card(row, item):
-    """Look back in the original direction. Never derive a surface from a lemma."""
-    from ..question_presentation import has_public_prompt, marked_spelling_prompt
-    q = action_snapshot(row)
-    kind, title, answer = q.get("kind"), item.get("title"), q.get("answer")
-    if (kind != row["kind"] or q.get("family") != "word" or q.get("ability") != row["ability"]
-            or q.get("strict") is not True or q.get("guided") or not has_public_prompt(q) or q.get("requires_audio")
-            or not q.get("target_id") or q["target_id"] != item.get("id")
-            or not q.get("revision") or q["revision"] != item.get("revision")
-            or item.get("personal_reading", {}).get("pending") or not _recall_voice(item)
-            or not isinstance(title, str) or not title or not isinstance(answer, str) or not answer):
-        return None
-    if kind == "vocab_orthography" and row["ability"] == "use":
-        marked = marked_spelling_prompt(q)
-        kanji = {ch for ch in answer if "一" <= ch <= "鿿"}
-        if (not marked or not kanji or not kanji.isdisjoint(q["prompt"])
-                or not learning_questions.matches_current_word_template(item, q)
-                or not learning_questions.has_single_choice_answer(q)):
-            return None
-        return marked[0] + "\n想想标记处的写法", answer
-    if row["ability"] != "reading" or not _recall_voice({"reading": answer}):
-        return None
-    prompt = q.get("prompt")
-    if (not isinstance(prompt, str) or not any("一" <= ch <= "鿿" for ch in title)
-            or not _safe_recall_prompt(prompt, title, answer, marked_sentence=kind == "vocab_reading")):
-        return None
-    if kind == "vocab_reading_choice":
-        if (q.get("input_mode") == "choice" and q.get("task") == "読み方" and prompt == title
-                and answer == item["reading"] and not question_presentation(q)["folded_hint"]
-                and learning_questions.has_single_choice_answer(q)):
-            return title, answer
-        return None
-    if (kind != "vocab_reading" or q.get("input_mode") not in ("text", "typing", "free_text")
-            or q.get("choices") or not learning_questions.matches_current_word_template(item, q)
-            or not learning_questions.grade_learning_answer(q, answer).get("correct")):
-        return None
-    return _written_reading_card(q, item)
-
-
-def _written_reading_card(q, item):
-    """Use the visible task's own sense or occurrence, never infer a missing span."""
-    prompt, answer, title, task = q["prompt"], q["answer"], item["title"], q.get("task")
-    view = question_presentation(q)
-    if view["folded_hint"] or "【" in prompt or "】" in prompt:
-        return None
+    q, result = action_snapshot(row), action_snapshot(row, "result_json")
     meta = q.get("practice")
-    if meta is None and answer == item["reading"]:
-        meaning = item.get("meaning")
-        if (prompt == title and isinstance(meaning, str) and meaning.strip()
-                and task in (f"本课义项：{meaning}。写出日语假名读法。", f"本课义项：{meaning}。写出本课所学的假名读法。")
-                and _safe_recall_prompt(meaning, None, answer)):
-            return f"{title}\n本课义项 · {meaning}", answer
-        if (task == f"只写句中「{title}」在本课中的假名读法，不必写整句。"
-                and prompt != title and prompt.find(title) == prompt.rfind(title) >= 0):
-            return prompt.replace(title, f"【{title}】") + "\n想想标记处的读音", answer
+    if (q.get("id") != row["question_id"] or q.get("target_id") != item["id"]
+            or q.get("revision") != item.get("revision") or q.get("ability") != "understanding"
+            or not isinstance(meta, dict) or meta.get("task_family") != "grammar_in_context"
+            or q.get("day0_practice") or q.get("personal_rubric") or result.get("assisted")
+            or result.get("outcome") != row["outcome"] or not reviewed_question(q)):
         return None
-    if (not isinstance(meta, dict) or meta.get("reviewed") is not True or meta.get("schema_version") != 1
-            or meta.get("task_family") != "contextual_reading" or meta.get("scaffold") != "retrieval"):
+    check = (grammar_record_recall if row["outcome"] == "correct" else grammar_recheck)(q, result)
+    if not check or not check.focus:
         return None
-    spans = view["target_spans"]
-    if len(spans) != 1 or spans != meta.get("target_spans"):
-        return None
-    span = spans[0]
-    word = span["quote"]
-    if (not any("一" <= ch <= "鿿" for ch in word)
-            or task not in ("标记部分怎么读？", f"只写「{word}」在本课中的假名读法。",
-                            f"只写句中「{word}」在本课中的假名读法，不必写整句。")):
-        return None
-    marked = prompt[:span["start"]] + "【" + word + "】" + prompt[span["end"]:]
-    return marked + "\n想想标记处的读音", answer
+    return check.sentence + "\n想想" + check.title.removeprefix("选"), check.answer
 
 
-def _meaning_recall_card(row, item):
-    """Use only a reviewed visible kana prompt from the current lesson version."""
-    from ..question_presentation import kana_meaning_prompt
-    q = action_snapshot(row)
-    if (q.get("guided") or q.get("family") != "word" or q.get("ability") != "understanding"
-            or not q.get("target_id") or q["target_id"] != item.get("id")
-            or not q.get("revision") or q["revision"] != item.get("revision")
-            or item.get("personal_reading", {}).get("pending")):
-        return None
-    prompt = kana_meaning_prompt(q)
-    if not prompt or not learning_questions.has_single_choice_answer(q):
-        return None
-    cue, sentence, word = prompt
-    answer = q["answer"]
-    if answer in sentence or answer in cue:
-        return None
-    if word != item.get("reading") and (word == sentence or not learning_questions.matches_current_meaning(item, q)):
-        return None
-    if word == sentence:
-        return f"{word}\n想想本课词义（可能有同音词）", answer
-    return f"{sentence}\n{cue.replace('选', '想想', 1)}", answer
+def _meaning_comparison(queries, item, now):
+    """Compare the two latest independent choices, never infer the cause of a miss."""
+    from ..question_presentation import has_public_prompt
 
-
-def _recall_voice(item):
-    """Only the lemma's own kana, never the user's response, sentence or translation."""
-    from ..kana_orthography import kana_sound_key
-    reading = item.get("reading")
-    if (not isinstance(reading, str) or not reading or len(reading) > 32
-            or not all("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヺ" or ch == "ー" for ch in reading)):
-        return ""
-    key = kana_sound_key(reading)
-    if not key or key[0] in "ぁぃぅぇぉっゃゅょゎゕゖー" or key.endswith("っ") or "っっ" in key or "ーー" in key:
-        return ""
-    return reading
-
-
-def _visual_replay(item, row, kana, spelling):
-    """Never substitute the dictionary reading for the form marked in the sentence."""
-    voice = _recall_voice(item)
-    if not voice or item.get("personal_reading", {}).get("pending"):
-        return ""
-    if kana:
-        if kana[1] == voice:
-            return voice
-        if row["kind"] == "vocab_reading" and not item.get("personal_reading"):
-            return _recall_voice({"reading": kana[1]})
-    if spelling:
-        from ..question_presentation import reviewed_kana_span
-        q = action_snapshot(row)
-        span = reviewed_kana_span(q, "contextual_orthography")
-        if not span:
-            return ""
-        if spelling[1] == item.get("title") and span["quote"] == voice:
-            return voice
-        if item.get("personal_reading"):
-            return ""
-        approved = question_support.course_answer_audio_text(q, lookup_item=lambda _: item)
-        if approved == span["quote"] and approved != voice:
-            return _recall_voice({"reading": approved})
-    return ""
-
-
-def _listening_recall_card(row, item):
-    """Only repeat a heard word, using the exact current reading and no earlier distractors."""
-    q = action_snapshot(row)
-    voice = _recall_voice(item)
-    if (not voice or not row["played"] or item.get("personal_reading", {}).get("pending")
-            or q.get("guided") or q.get("family") != "word" or q.get("ability") != "listening"
-            or not q.get("target_id") or q["target_id"] != item.get("id")
-            or not q.get("revision") or q["revision"] != item.get("revision")
-            or q.get("input_mode") != "choice" or q.get("audio_text") != voice
-            or q.get("kind") not in ("vocab_audio_meaning", "vocab_audio_word")
-            or q["kind"] != row["kind"] or not learning_questions.has_single_choice_answer(q)):
-        return None
-    if q["kind"] == "vocab_audio_word":
-        if q["answer"] != item.get("title"):
-            return None
-        return "先听，再想本课写法。", voice
-    return "先听，再想本课词义。", f"{voice}\n{q['answer']}"
-
-
-def _word_suggestion(row, report, stats):
-    direction = row["ability"]
-    if "after_spelling" in row.keys():
-        return "选对了写法，再遮住读音，试着自己写出整个词的假名。"
-    if (direction == "reading" or (direction == "use" and row["kind"] == "vocab_recall")) and row["outcome"] == "incorrect":
-        if report == "forgot":
-            return "先看一遍读音，遮住后再试着读。"
-        if report == "confused":
-            return "把记混的读音和本课读音各读一遍，找出不同的部分。"
-    change = None if stats.get("partial") else stats.get("recent_change")
-    if direction == "understanding" and not change:
-        from ..question_presentation import kana_meaning_prompt
-        snapshot = action_snapshot(row)
-        prompt = kana_meaning_prompt(snapshot)
-        if prompt and not snapshot.get("guided"):
-            if prompt[1] == prompt[2]:
-                return "先只看假名想本课词义，再用例句核对。"
-            return "先读完整句，想好这个词在句中的意思，再对照选项。"
-    if direction == "use":
-        if row["kind"] == "vocab_recall":
-            if row["outcome"] == "incorrect" and change == "same_recall":
-                return "对照本课读音，只写不同的部分，再遮住读音回想整个词。"
-            if change == "different_misses":
-                return "先遮住读音，按拍回想整个词，再逐拍核对。"
-            return "看词义回想读音，按拍读一遍，再核对假名。"
-        if row["outcome"] == "incorrect" and change == "same_choice":
-            return "找出错选项与正确写法不同的地方，遮住选项再想一遍。"
-        if change == "different_misses":
-            return "先读假名，回想本课例句里的写法，再看选项。"
-        return "先看假名，在心里想好写法，再对照选项。"
-    if row["outcome"] == "incorrect" and change in ("same_choice", "same_written", "different_misses"):
-        if direction == "listening":
-            return "先重听，跟读一次，再看选项。"
-        if direction == "understanding":
-            if change == "same_choice":
-                return "把上次选的意思和本课词义放进例句，对照这两个意思。"
-            return "先看本课例句，想想这个词在句子里的意思。"
-        if change == "same_written":
-            return "对照本课读音，先只写不同的部分，再写整个词。"
-        return "把这个词分拍读一遍，再核对不同的部分。"
-    if direction == "listening" and row["previewed"]:
-        return "先听完整个词，试着跟读一遍再看选项。"
-    return {
-        "reading": "下次看到这个词，先在心里读一遍，再核对读音。",
-        "understanding": "下次先想这个词的意思，再对照选项。",
-        "listening": "下次先听完整个词，自己想一遍再看选项。",
-    }[direction]
-
-
-def _reading_reports(receipts, now):
-    """Tie optional self-reports to their source answer, never a nearby review of the same word."""
-    found = {}
-    for row in receipts:
-        if "event_id" not in row.keys() or datetime.fromisoformat(row["occurred_at_utc"]) > now:
-            continue
-        snapshot = action_snapshot(row)
-        report = snapshot.get("reading_self_report")
-        if (snapshot.get("selection_reason") == "post_answer_reading_recheck"
-                and valid_report(report)):
-            found[row["event_id"]] = report
-    return found
-
-
-def _formal_answer_progress(rows, study_day, now, *, rechecks=(), item=None):
-    """Count per ability. A later same-day retry cannot stand in for a next-day first try."""
-    today = study_day(now).toordinal()
-    reports = _reading_reports(rechecks, now)
-    previous = {}
-    kana_anchors = {}
-    word_anchors = {}
-    progress = {}
-    for row in rows:
-        instant = datetime.fromisoformat(row["occurred_at_utc"])
-        if instant > now:
-            continue
-        day = study_day(instant).toordinal()
-        stats = progress.setdefault(row["unit_id"], {
-            "total": 0, "independent": 0, "correct": 0, "reveals": 0, "hints": 0,
-            "first_correct": None, "next_day": None, "next_result": None, "after_reveal": None,
-        })
-        stats["total"] += 1
-        revealed = row["outcome"] == "revealed"
-        question = action_snapshot(row)
-        guided = bool(question.get("guided"))
-        result = action_snapshot(row, "result_json")
-        presentation = result.get("presentation")
-        translated = isinstance(presentation, dict) and presentation.get("translation_opened") is True
-        independent = not revealed and not row["assisted"] and not guided and not translated
-        correct = independent and row["outcome"] == "correct"
-        raw_report = report = None
-        if reports and "question_id" in row.keys() and row["question_id"]:
-            from ..learning_evidence import recheck_event_id
-            raw_report = reports.get(recheck_event_id(row["question_id"]))
-            if (correct and question.get("kind") == "vocab_reading_choice"
-                    and raw_report in ("guessed", "unsure")):
-                report = REPORTS[raw_report]
-                stats["uncertain"] = stats.get("uncertain", 0) + 1
-        current = word_attempt(row, question, result, raw_report, independent)
-        record_word_context(word_anchors, stats, question, row, current, item)
-        record_kana_recovery(stats, question, row, current, result, item)
-        record_kana_followup(kana_anchors, stats, question, row, current, day)
-        record_word_change(previous.setdefault(row["unit_id"], {}), stats, question, current)
-        record_action(stats, question, correct, day, independent=independent, row=row, item=item)
-        if stats["next_day"] == day and stats["next_result"] is None:
-            if report:
-                stats["next_report"] = report
-            stats["next_result"] = ("guided" if guided and not revealed else "correct" if correct
-                                    else "incorrect" if independent else "assisted")
-        if revealed:
-            stats.pop("after_reveal_report", None)
-            stats["reveals"] += 1
-            stats["after_reveal"] = "pending"
-        elif guided:
-            stats["guided"] = stats.get("guided", 0) + 1
-        elif translated and not row["assisted"]:
-            stats["translations"] = stats.get("translations", 0) + 1
-            stats["translated_correct"] = stats.get("translated_correct", 0) + int(row["outcome"] == "correct")
-        elif not independent:
-            stats["hints"] += 1
-        else:
-            stats["independent"] += 1
-            if stats["after_reveal"] == "pending":
-                stats["after_reveal"] = "correct" if correct else "incorrect"
-                if report:
-                    stats["after_reveal_report"] = report
-            if correct:
-                stats["correct"] += 1
-                if stats["first_correct"] is None:
-                    stats["first_correct"] = stats["total"]
-                    if report:
-                        stats["first_report"] = report
-                    stats["next_day"] = day + 1
-    for stats in progress.values():
-        stats.pop("_meaning_target", None)
-        deadline = stats.pop("next_day")
-        if deadline is not None and stats["next_result"] is None:
-            stats["next_result"] = "missed" if deadline < today else "pending"
-    return progress
+    if (item.get("family") != "word" or item.get("personal_reading") or item.get("personal_revision")
+            or item.get("ai_generated") or not _recall_voice(item)):
+        return ()
+    pair = []
+    for ability, kind in (("understanding", "vocab_meaning"), ("listening", "vocab_audio_meaning")):
+        latest = list(queries.latest_word_checks(ability, now, content_id=item["id"]))
+        if len(latest) != 1:
+            return ()
+        row, _ = latest[0]
+        correct = row["outcome"] == "correct"
+        if (not row["current_evidence"] or row["kind"] != kind or row["assisted"] or row["translated"]
+                or row["outcome"] not in ("correct", "incorrect") or row["rating"] not in ((2, 3, 4) if correct else (1,))):
+            return ()
+        q, result = action_snapshot(row), action_snapshot(row, "result_json")
+        entered, view = result.get("answered_text"), result.get("presentation")
+        if (q.get("family") != "word" or q.get("ability") != ability or q.get("kind") != kind
+                or q.get("id") != row["question_id"] or q.get("input_mode") != "choice"
+                or q.get("guided") or q.get("ai_generated") or q.get("personal_rubric")
+                or q.get("day0_practice") or result.get("initial_diagnostic") or result.get("assisted")
+                or result.get("revealed") or result.get("diagnostic_needs_teaching")
+                or result.get("correct") is not correct or result.get("outcome") != row["outcome"]
+                or not isinstance(view, dict) or view.get("translation_opened")
+                or not learning_questions.matches_current_word_template(item, q)
+                or not learning_questions.has_single_choice_answer(q) or entered not in q["choices"]
+                or (entered == q["answer"]) != correct):
+            return ()
+        if ability == "listening":
+            if (not row["played"] or row["previewed"] or view.get("audio_used") is not True
+                    or view.get("options_before_audio") is not False or q.get("audio_text") != item["reading"]):
+                return ()
+        elif (not has_public_prompt(q) or q.get("requires_audio") or q.get("prompt") != item.get("title")
+              or view.get("audio_used")):
+            return ()
+        pair.append((correct, q["answer"], frozenset(q["choices"])))
+    written, heard = pair
+    if written[0] == heard[0] or written[1:] != heard[1:]:
+        return ()
+    if written[0]:
+        return ("同组选项 · 上次看词选义答对，听词选义未答对。下次先听，想好意思再看选项。",)
+    return ("同组选项 · 上次听词选义答对，看词选义未答对。下次先看日文回想读音和意思，再听音核对。",)
 
 
 class ReadOnlyRecordsService:
@@ -947,11 +800,14 @@ class ReadOnlyRecordsService:
         *,
         card_manager_cls: Any = CardManager,
         question_bank: QuestionBankService | None = None,
+        include_course_responses: bool = False,
     ):
         self._store = store
         self._learning_store = learning_store
         self._repo = repo
         self._card_manager_cls = card_manager_cls
+        # Only the local viewer opts into the learner's submitted text and search over it.
+        self._include_course_responses = include_course_responses
         self._bank = question_bank or QuestionBankService()
 
     def _course_unit_status(
@@ -999,7 +855,8 @@ class ReadOnlyRecordsService:
         else:
             status = "未练"
         can_recall = (availability == AVAILABLE and not dep_blocked and not unit["suspended"]
-                      and not awaiting and not state["reserved"] and not state["answer_started"])
+                      and not awaiting and not state["reserved"] and not state["answer_started"]
+                      and not state["listening_started"])
         return status, eff_due, due, awaiting, can_recall
 
     def _summary_lines(self) -> tuple[str, str]:
@@ -1062,7 +919,7 @@ class ReadOnlyRecordsService:
             )
 
         chosen = status_filter if status_filter in HISTORY_SOURCE_CHOICES else HISTORY_SOURCE_CHOICES[0]
-        rows, total, safe_offset = self._load_history_rows(needle, chosen, offset)
+        rows, total, safe_offset = self._load_history_rows(needle, chosen, offset, now=now)
         return build_records_browse_model(
             summary_line=summary_line,
             kana_summary_line=kana_summary_line,
@@ -1120,11 +977,62 @@ class ReadOnlyRecordsService:
                     counts[key] = counts.get(key, 0) + 1
         return tuple((name, counts[key]) for name, key in WORD_CHECKS.items() if key in counts)
 
-    def _grammar_checks(self, now, *, content_id=None):
+    def _early_word_checks(self, now):
+        from ..adaptive_word_intake import ACTIVE_WINDOW
+        from ..read_only_lessons import retired_ability
+
+        start = now - ACTIVE_WINDOW
+        recent = set(self._learning_store.store.teaching_queries.recent_word_introductions(start, now))
+        if not recent:
+            return {}
+        checks = {}
+        for row, report in self._word_check_sources("reading", now):
+            cid = row["content_id"]
+            if (cid not in recent or not row["current_evidence"] or retired_ability(cid, "reading")
+                    or datetime.fromisoformat(row["finalized_at"]) < start):
+                continue
+            reason = _last_word_check(row, report)
+            if not reason and row["outcome"] != "correct":
+                continue
+            label = reason or ("上次选对读音" if row["kind"] == "vocab_reading_choice" else "上次写对读音")
+            checks[cid] = (label, row["finalized_day"], row, bool(reason))
+        return checks
+
+    def _grammar_checks(self, now, *, content_id=None, fact=False):
         queries = self._learning_store.store.queries
         for row in queries.latest_grammar_checks(now, content_id=content_id):
-            if reason := grammar_check_reason(row):
+            if reason := grammar_check_reason(row, fact=fact):
                 yield row, reason
+
+    def _reading_window(self, now):
+        from datetime import timedelta
+        from .progress import reading_window
+
+        if self._learning_store is None:
+            return (), {}
+        store = self._learning_store.store
+        # Include the complete local day eight days ago, including offset changes.
+        return reading_window(store.queries.reading_followups(now - timedelta(days=10), now), store.study_day, now)
+
+    def reading_week(self, now=None):
+        return self._reading_window(_utc(now))[0]
+
+    def reading_week_detail(self, now=None):
+        now = _utc(now)
+        lines, misses = self._reading_window(now)
+        count = self._load_course_rows("", NEXT_DAY_CHECK, 0, now, misses=misses)[1] if misses else 0
+        return lines, (NEXT_DAY_CHECK, count) if count else None
+
+    def _next_day_checks(self, now, misses):
+        from ..read_only_lessons import retired_ability
+
+        if not misses:
+            return {}
+        return {cid: ("次日首题 · 未答对", row["finalized_day"], row)
+                for row, report in self._word_check_sources("reading", now)
+                if (misses.get(cid := row["content_id"]) == row["question_id"]
+                    and row["current_evidence"] and not retired_ability(cid, "reading")
+                    and _last_word_check(row, report))}
 
     def check_shortcuts(self, now=None):
         """Use the same cut-off and predicates as each read-only filter."""
@@ -1132,11 +1040,21 @@ class ReadOnlyRecordsService:
             return ()
         now = _utc(now)
         words = tuple((name, count, "词") for name, count in self.word_check_counts(now))
-        lessons = sum(1 for _ in self._grammar_checks(now))
-        return words + (((GRAMMAR_CHECK, lessons, "课"),) if lessons else ())
+        # Apply the same draft, availability and reusable-prompt checks as the sheet.
+        if count := self._load_course_rows("", EARLY_WORDS, 0, now)[1]:
+            words += ((EARLY_WORDS, count, "词"),)
+        if count := self._load_course_rows("", SENTENCE_CHECK, 0, now)[1]:
+            words += ((SENTENCE_CHECK, count, "句"),)
+        lessons = {GRAMMAR_CHECK: 0, FACT_CHECK: 0}
+        for row in self._learning_store.store.queries.latest_grammar_checks(now):
+            if grammar_check_reason(row):
+                lessons[GRAMMAR_CHECK] += 1
+            elif grammar_check_reason(row, fact=True):
+                lessons[FACT_CHECK] += 1
+        return words + tuple((name, count, "课") for name, count in lessons.items() if count)
 
     def _load_course_rows(
-        self, needle: str, chosen: str, offset: int, now: datetime
+        self, needle: str, chosen: str, offset: int, now: datetime, *, misses=None
     ) -> tuple[list[dict[str, Any]], int, int, tuple[str, ...]]:
         if self._learning_store is None:
             return [], 0, 0, ()
@@ -1146,16 +1064,28 @@ class ReadOnlyRecordsService:
         availability = self._learning_store.availability()
 
         direction, kind = WORD_CHECKS.get(chosen, (None, None))
-        if chosen == GRAMMAR_CHECK:
+        if chosen == EARLY_WORDS:
+            direction = "reading"
+            checks = self._early_word_checks(now)
+        elif chosen == NEXT_DAY_CHECK:
+            direction = "reading"
+            checks = self._next_day_checks(now, self._reading_window(now)[1] if misses is None else misses)
+        elif chosen == SENTENCE_CHECK:
+            direction = "listening"
+            checks = {row["content_id"]: ("上次听句 · 未答对", row["finalized_day"], row)
+                      for row, _ in self._word_check_sources(direction, now)
+                      if row["kind"] == "listening_comprehension" and row["outcome"] == "incorrect"}
+        elif chosen in (GRAMMAR_CHECK, FACT_CHECK):
             direction, kind = "understanding", "grammar_meaning"
             checks = {row["content_id"]: (reason, row["finalized_day"], row)
-                      for row, reason in self._grammar_checks(now)}
+                      for row, reason in self._grammar_checks(now, fact=chosen == FACT_CHECK)}
         else:
             checks = self._word_checks(direction, now, kind=kind) if direction else {}
         non_typing = self._learning_store.non_typing_only()
         priorities = {}
+        group_sources = {}
         all_rows: list[dict[str, Any]] = []
-        for cid in queries.course_ids():
+        for cid in (checks if chosen in (EARLY_WORDS, SENTENCE_CHECK, NEXT_DAY_CHECK) else queries.course_ids()):
             if direction and cid not in checks:
                 continue
             item = self._learning_store.get_item(cid)
@@ -1196,9 +1126,11 @@ class ReadOnlyRecordsService:
                     elif direction == "reading" and can_recall:
                         kana_recall = _visual_word_card(checks[cid][2], item)
                     elif kind == "grammar_meaning" and can_recall:
-                        grammar_recall = _grammar_recall_card(checks[cid][2])
+                        grammar_recall = _grammar_recall_card(checks[cid][2], fact=chosen == FACT_CHECK)
                     elif direction == "understanding" and can_recall:
                         meaning_recall = _meaning_recall_card(checks[cid][2], item)
+                    elif chosen == SENTENCE_CHECK and can_recall:
+                        listening_recall = _sentence_recall_card(checks[cid][2], item)
                     elif direction == "listening" and can_recall:
                         listening_recall = _listening_recall_card(checks[cid][2], item)
                     ab_parts.append(status)
@@ -1210,6 +1142,14 @@ class ReadOnlyRecordsService:
 
             if direction and cid not in priorities:
                 continue
+            if chosen == SENTENCE_CHECK and not listening_recall:
+                continue
+            if chosen == NEXT_DAY_CHECK and not kana_recall:
+                continue
+            if chosen == EARLY_WORDS:
+                if not kana_recall:
+                    continue
+                priorities[cid] = (not checks[cid][3], checks[cid][1])
             if chosen == "学习中" and item.get("stage") == "done":
                 continue
             if chosen == "已加入复习" and item.get("stage") != "done":
@@ -1218,6 +1158,10 @@ class ReadOnlyRecordsService:
                 continue
             if chosen == "有待练" and not has_due:
                 continue
+
+            if (kana_recall or spelling_recall or meaning_recall
+                    or (listening_recall and chosen != SENTENCE_CHECK)):
+                group_sources[cid] = item
 
             all_rows.append(
                 {
@@ -1235,7 +1179,8 @@ class ReadOnlyRecordsService:
                     "grammar_recall": grammar_recall,
                     "recall_voice": (_visual_replay(item, checks[cid][2], kana_recall, spelling_recall)
                                      if kana_recall or spelling_recall else
-                                     _recall_voice(item) if meaning_recall or listening_recall else ""),
+                                     action_snapshot(checks[cid][2])["audio_text"] if listening_recall else
+                                     _recall_voice(item) if meaning_recall else ""),
                 }
             )
 
@@ -1245,7 +1190,17 @@ class ReadOnlyRecordsService:
         limit = RECORDS_PAGE_SIZE
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
         matched_ids = tuple(str(row["id"]) for row in all_rows)
-        return all_rows[safe_offset : safe_offset + limit], total, safe_offset, matched_ids
+        page = all_rows[safe_offset : safe_offset + limit]
+        if group_sources:
+            from ..reviewed_audio import word_groups
+            from .progress import reading_hint
+            with shard_reads():
+                for row in page:
+                    if row["kana_recall"]:
+                        row["reading_hint"] = reading_hint(checks[row["id"]][2], row["kana_recall"][1])
+                    if row["id"] in group_sources:
+                        row["voice_groups"] = word_groups(group_sources[row["id"]], row["recall_voice"])
+        return page, total, safe_offset, matched_ids
 
     def _load_kana_rows(
         self, query: str, chosen: str, offset: int
@@ -1308,33 +1263,79 @@ class ReadOnlyRecordsService:
             matched_ids = tuple(str(item["content_id"]) for item in full.get("items") or ())
         return rows, total, safe_offset, matched_ids
 
-    def _load_history_rows(self, needle: str, chosen: str, offset: int) -> tuple[list[dict[str, Any]], int, int]:
+    def _attach_reply_recall(self, page, now):
+        """Offer a local listening check only for an unchanged short prompt on an available lesson."""
+        from ..listening_replies import LABELS, feedback_check
+        learning = self._learning_store
+        queries = learning.store.queries
+        prefs = learning.store.get_setting("learning_preferences_v1", {})
+        enabled = set(learning_questions.stored_enabled_kinds(prefs))
+        seen = set()
+        for entry in page:
+            row = entry.pop("_reply_source", None)
+            if row is None or row["kind"] not in enabled:
+                continue
+            question = course_history_question(row)
+            if (not question or question.get("guided") or question.get("ai_generated")
+                    or question.get("personal_rubric") or not isinstance(question.get("choices"), (list, tuple))
+                    or row["answered_text"] not in question["choices"]):
+                continue
+            voice = question.get("audio_text")
+            if not isinstance(voice, str) or not voice.strip() or voice in seen:
+                continue
+            presentation = action_snapshot(row, "presentation_json")
+            check = feedback_check(question, presentation)
+            if not check:
+                continue
+            cid = row["content_id"]
+            if learning.availability().state_of(cid) != AVAILABLE or learning.prerequisite_status(cid)["blocked"]:
+                continue
+            item = learning.get_item(cid)
+            if (not item or item.get("personal_revision") or item.get("ai_generated")
+                    or learning_questions.retired_queued_question(item, question)):
+                continue
+            unit = next((u for u in item["units"] if u["ability"] == row["ability"]), None)
+            if not unit:
+                continue
+            *_, can_recall = self._course_unit_status(
+                item, queries.course_row(cid), unit, enabled=enabled, availability=AVAILABLE, dep_blocked=False,
+                now=now, non_typing=learning.non_typing_only(),
+            )
+            if can_recall:
+                entry["reply_recall"] = check.example
+                entry["reply_alternate"] = check.alternate
+                if not learning.non_typing_only():
+                    entry["reply_check"] = check
+                # A later choice may have tested a different detail.
+                tier = presentation["reply_before_choices"]
+                entry["reply_note"] = LABELS[tier]
+                entry["revisit_reply"] = tier in {"wrong", "partial"}
+                entry["recall_voice"] = voice
+                seen.add(voice)
+
+    def _load_history_rows(self, needle: str, chosen: str, offset: int, *, now: datetime) -> tuple[list[dict[str, Any]], int, int]:
         events: list[dict[str, Any]] = []
         skill_titles = {value: title for title, value in PRACTICE_KINDS.items()}
 
-        if chosen in {"全部来源", "课程评分"} and self._learning_store is not None:
+        if (chosen == "全部来源" or chosen in COURSE_HISTORY_CHOICES) and self._learning_store is not None:
             queries = self._learning_store.store.queries
-            for row in queries.recent_course_events(limit=80):
-                cid = str(row["content_id"])
-                item = learning_content.get_learning_item(cid)
-                title = str(item.get("title") if item else cid)
-                ab = ABILITY_LABELS.get(str(row["ability"]), str(row["ability"]))
-                kind_name = _kind_label(str(row["kind"] or "")) if row["kind"] else ""
-                rating = (
-                    RATING_LABELS.get(int(row["rating"]), str(row["rating"]))
-                    if row["rating"] is not None
-                    else str(row["outcome"] or "未评分")
-                )
-                suffix = " · 用提示" if row["assisted"] else ""
-                detail = " · ".join(p for p in (ab, kind_name, rating) if p) + suffix
-                events.append(
-                    {
-                        "source_label": "课程评分",
-                        "title": title,
-                        "detail_line": detail,
-                        "at_utc": str(row["occurred_at_utc"] or ""),
-                    }
-                )
+            # Native category screens need the latest attempts of that type. Keep the
+            # summary-only stream and its original window unchanged.
+            category = {
+                "课程评分": "rated", "课程错答": "incorrect", "课程提示或揭晓": "help",
+                "短答后选择": "reply", "课程未计分": "unrated",
+            }.get(chosen) if self._include_course_responses else None
+            rows = (queries.recent_course_events(limit=COURSE_HISTORY_LIMIT, category=category) if category
+                    else queries.recent_course_events(limit=COURSE_HISTORY_LIMIT))
+            details = history_attempt_details(rows, queries, now) if self._include_course_responses else {}
+            for row in rows:
+                entry = _course_history_entry(row, chosen, include_response=self._include_course_responses)
+                if entry is not None:
+                    if entry["response"]:
+                        entry["attempt_detail"] = details.get(row["question_id"], "")
+                    if self._include_course_responses and chosen == "短答后选择":
+                        entry["_reply_source"] = row
+                    events.append(entry)
 
         if chosen in {"全部来源", "假名评分"} and self._store is not None:
             for ev in self._store.review_history(limit=80, newest_first=True, include_states=False):
@@ -1367,7 +1368,7 @@ class ReadOnlyRecordsService:
                     {
                         "source_label": "未评级作答",
                         "title": title,
-                        "detail_line": f"已保存作答：{obs.get('answered_text', '')}",
+                        "detail_line": f"已保存作答　{archive_answer_text(obs, include_short_reply=self._include_course_responses)}",
                         "at_utc": str(obs.get("at") or ""),
                     }
                 )
@@ -1379,12 +1380,17 @@ class ReadOnlyRecordsService:
                 if needle in e["title"].lower()
                 or needle in e["detail_line"].lower()
                 or needle in e["source_label"].lower()
+                or needle in e.get("response", "").lower()
+                or needle in e.get("attempt_detail", "").lower()
             ]
         events.sort(key=lambda e: e["at_utc"], reverse=True)
         total = len(events)
         limit = HISTORY_PAGE_SIZE
         safe_offset = min(max(0, offset), max(0, ((total - 1) // limit) * limit)) if total else 0
-        return events[safe_offset : safe_offset + limit], total, safe_offset
+        page = events[safe_offset : safe_offset + limit]
+        if page and self._include_course_responses and chosen == "短答后选择":
+            self._attach_reply_recall(page, now)
+        return page, total, safe_offset
 
     def course_item_detail(
         self,
@@ -1433,11 +1439,27 @@ class ReadOnlyRecordsService:
             unit["awaiting_rating"] = awaiting
         item["progress_lines"] = lesson_progress(item, rechecks, now,
                                                  study_day=self._learning_store.store.study_day)
+        item["rule_review"] = _rule_review(item, now) if avail == AVAILABLE and not dep.get("blocked") else ()
+        if item["rule_review"]:
+            item["rule_example"] = _previous_rule_example(queries, item, now, self._learning_store.store.study_day)
+        if avail == AVAILABLE and {"understanding", "listening"}.issubset(
+                u["ability"] for u in item.get("units") or () if not u.get("suspended") and u.get("review_count")):
+            item["progress_lines"] = (*_meaning_comparison(queries, item, now), *item["progress_lines"])
         direction, kind = WORD_CHECKS.get(status_filter, (None, None))
-        if status_filter == GRAMMAR_CHECK and content_id in browse_ids:
-            for _, reason in self._grammar_checks(now, content_id=content_id):
-                item["progress_lines"] = (reason, "先看原句，回想这个表达在句中的意思，再核对规则。",
-                                          *item["progress_lines"])
+        if status_filter in (GRAMMAR_CHECK, FACT_CHECK) and content_id in browse_ids:
+            fact = status_filter == FACT_CHECK
+            for row, reason in self._grammar_checks(now, content_id=content_id, fact=fact):
+                if fact:
+                    suggestion = "先读问题，再从原文找依据，最后核对答案。"
+                elif row["translated"]:
+                    suggestion = "下次先读日文，想好这个表达的意思再看中文。"
+                elif row["assisted"] or row["outcome"] == "revealed":
+                    suggestion = "下次先遮住提示，试着说出这个表达的意思。"
+                elif row["outcome"] == "correct":
+                    suggestion = "换一句话，看看你还能不能认出同一用法。"
+                else:
+                    suggestion = "回想这个表达在句中的意思，再核对规则。"
+                item["progress_lines"] = (reason, suggestion, *item["progress_lines"])
         if direction and content_id in browse_ids:
             for row, report in self._word_check_sources(direction, now, content_id=content_id):
                 if kind and row["kind"] != kind:
@@ -1447,7 +1469,7 @@ class ReadOnlyRecordsService:
                     continue
                 stats = next((unit.get("answer_progress") or {} for unit in item.get("units") or ()
                               if unit["ability"] == direction), {})
-                suggestion = _word_suggestion(row, report, stats)
+                suggestion = _word_suggestion(row, report, stats, item=item)
                 item["progress_lines"] = (reason, suggestion, *item["progress_lines"])
                 break
         cat_item = self._bank.get_item(content_id)

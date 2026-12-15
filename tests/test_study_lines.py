@@ -199,7 +199,35 @@ def test_optional_word_benefit_is_individual_and_does_not_steer_the_next_section
     )
     after = lines.route_lines(route, readiness=ready, ticked=["b"]).get(lines.GRAMMAR).verdict
     assert after.counts == (("understanding", 2), ("application", 2))
+    assert after.selection_gains == (("understanding", 1), ("application", 2))
+    assert not before.selection_gains
+    both = lines.route_lines(route, readiness=ready, ticked=["b", "c", "d"]).get(lines.GRAMMAR).verdict
+    assert both.selection_gains == (("understanding", 2), ("application", 2))
+    assert both.counts == (("understanding", 3), ("application", 2))
+    assert not lines.route_lines(route, readiness=ready, ticked=[]).get(lines.GRAMMAR).verdict.selection_gains
     assert after.optional_words == (lines.WordBenefit("c", "c", (("understanding", 1),)),)
+
+
+def test_paired_word_gains_are_only_joint_never_duplicate_or_required():
+    route = overview(section("g", grammar("p"), grammar("q")),
+                     section("extra", entry("b"), entry("a"), entry("c"), optional=True),
+                     section("w", entry("d")))
+    ready = table(p={"understanding": [("first", ["b", "a"]), ("first", ["a", "b"]),
+                                        ("easy", ["b", "a"]), ("easy", []),
+                                        ("single", ["b", "a"]), ("single", ["c"]),
+                                        ("two", ["b", "a"]), ("too_many", ["a", "b", "c"]),
+                                        ("mixed", ["a", "d"])]},
+                  q={"application": [("first", ["a", "b"])]})
+
+    def report(*ticked):
+        return lines.route_lines(route, readiness=ready, ticked=ticked).get(lines.GRAMMAR).verdict
+
+    assert report().word_pairs == (
+        lines.WordPairBenefit(("b", "a"), ("b", "a"), (("understanding", 2), ("application", 1)), ("p", "q")),)
+    assert not report().missing and not report().unreachable
+    assert [pair.entry_ids for pair in report("a").word_pairs] == [("b", "c")]
+    assert report("a", "b").selection_gains == (("understanding", 3), ("application", 1))
+    assert not report("b", "a").word_pairs
 
 
 def test_unselected_optional_word_never_joins_the_bulk_action():

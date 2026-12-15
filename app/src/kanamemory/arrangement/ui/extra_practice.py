@@ -21,7 +21,7 @@ def extra_button_rows(model: ExtraButtonModel | None, *, on_start: Callable[[], 
 
 
 def extra_parts_page(model: ExtraPartsModel, *, on_start: Callable[[str], object],
-                     on_back: Callable[[], object]) -> list:
+                     on_back: Callable[[], object], on_ungraded: Callable[[], object] | None = None) -> list:
     """The page 加练 (design 12 E9): the due line when there is one, its explanation, each part with what can be
     practised now (a button when something can, a line when nothing can), 回到今日. on_start(part value) starts
     the mode with that part."""
@@ -32,6 +32,8 @@ def extra_parts_page(model: ExtraPartsModel, *, on_start: Callable[[str], object
             rows.append(u.button(option.caption, lambda widget, part=option.part: on_start(part), multiline=True))
         else:
             rows.append(u.label(option.caption, size=14, color=u.MUTED))
+    if on_ungraded:
+        rows.append(u.button("只练未到期的题 · 最多 4 题，不评分", lambda widget: on_ungraded(), multiline=True))
     rows.append(u.button(model.back_caption, lambda widget: on_back()))
     return rows
 

@@ -125,8 +125,8 @@ def build_spelling_comparison(app, expected, actual, *, correct=False, assisted=
 def near_miss_block(app, question, result, *, text_role="study", comparison=True):
     """A wrong typed kana answer one or two kana from an accepted answer, on a result page (design 03).
 
-    Only under a stored wrong verdict of an unaided answer (whatever gave it: the near-miss rule, a strict
-    row, a known-wrong row; never a revealed or helped one); the near miss is measured again from the stored answer and the question when the page is drawn
+    Only under a stored wrong verdict of an unaided answer. Unconfirmed forms have a separate neutral
+    comparison. The near miss is measured again from the stored answer and the question when the page is drawn
     (answer_policy.source.shown_near_miss), nothing is stored. 「我的回答：」 beside this module's spelling
     comparison (the right answer above with its missing or wrong kana in red, the answer as typed below
     with its extra kana in red, a blank where a kana is missing), then one line per difference.

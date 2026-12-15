@@ -8,7 +8,7 @@ near_miss (pure): a typed kana answer one or two kana from an accepted answer, a
 differences named in Chinese (design 03, typed-answer rule 10).
 source: the installed overlay row of a question's own template, the lesson forms and the
 lesson readings that the policy reads (content lookup, no learner database), and the
-near miss as the judge and the result pages ask for it. kana_answer: whether a typed
+near miss for display on result pages. kana_answer: whether a typed
 question has an answer that can be typed in kana (the judge decides; design 03).
 No module here imports Toga, the learner database or the clock.
 """

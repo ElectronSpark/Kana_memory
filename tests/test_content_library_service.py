@@ -17,6 +17,7 @@ from kanamemory.domain import StudyStore
 from kanamemory.learning_store import LearningStore, validate_backup_rows
 from support.content_library_support import CORE_ITEMS, build_core_resources, extension_namespaces, pack_bytes
 from support.content_library_support import no_ambient_bundled_stamp  # noqa: F401  (autouse: no ambient stamp)
+from support.windows_install_readers import observe_core_move
 
 
 @pytest.fixture
@@ -752,9 +753,46 @@ def test_core_inspection_releases_every_staged_sqlite_connection_before_move(wor
     assert service.install(inspection)["library_version"] == "20261122"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows diagnostic")
+def test_move_diagnostic_is_scoped_and_does_not_change_the_error(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from support import windows_install_readers
+
+    source = tmp_path / "pack"
+    source.mkdir()
+    member = source / "fixture.bin"
+    member.write_bytes(b"fixture")
+    failure = PermissionError("rename failed")
+    failure.winerror = 5
+    properties = []
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=properties))
+
+    def fail(*args):
+        raise failure
+
+    def unavailable(files):
+        assert files == (member,)
+        raise OSError("do not record a file name")
+
+    monkeypatch.setattr(Path, "rename", fail)
+    observe_core_move(SimpleNamespace(unpacked=source), monkeypatch, request)
+    monkeypatch.setattr(windows_install_readers, "_readers", unavailable)
+    for path in (tmp_path / "other", source):
+        with pytest.raises(PermissionError) as caught:
+            path.rename(tmp_path / "destination")
+        assert caught.value is failure
+    assert properties == [("core_move_readers", "winerror=5 staged_files=1 unavailable=OSError code=None")]
+    monkeypatch.setattr(windows_install_readers, "_readers", lambda files: [os.getpid(), os.getpid() + 1])
+    with pytest.raises(PermissionError) as caught:
+        source.rename(tmp_path / "destination")
+    assert caught.value is failure
+    assert properties[-1][1] == f"winerror=5 staged_files=1 test_process=True other_pids=[{os.getpid() + 1}]"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows directory sharing semantics")
 @pytest.mark.parametrize("release", [True, False])
-def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, monkeypatch, release):
+def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, monkeypatch, release, request):
     service, store = world["service"], world["store"]
     _stamp(world, monkeypatch, "20261121")
     pack = _core_pack(world, tmp_path, "20261122")
@@ -771,6 +809,7 @@ def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, m
                 reader.close()
 
         with monkeypatch.context() as scope:
+            observe_core_move(inspection, scope, request)
             scope.setattr(service_module, "sleep", wait)
             if release:
                 assert service.install(inspection)["library_version"] == "20261122"
@@ -781,6 +820,9 @@ def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, m
                 assert error.value.winerror in (5, 32, 33)
                 assert len(waits) == 2 and service.registry() == before
                 assert reader.read(1)
+    notes = [value for key, value in request.node.user_properties if key == "core_move_readers"]
+    assert len(notes) == (1 if release else 3)
+    assert all("winerror=" in note and str(world["root"]) not in note for note in notes)
     if not release:
         content_pack.clear_cache()
         service.startup_sync()
@@ -791,7 +833,7 @@ def test_windows_core_move_with_a_real_staged_teaching_reader(world, tmp_path, m
 
 
 @pytest.mark.parametrize("pack, mode", [("20261119.3", "older"), ("20261121", "same"), ("20261122", "newer")])
-def test_precheck_of_a_core_pack_against_the_stamped_bundled_content(world, tmp_path, monkeypatch, pack, mode):
+def test_precheck_of_a_core_pack_against_the_stamped_bundled_content(world, tmp_path, monkeypatch, pack, mode, request):
     service = world["service"]
     _stamp(world, monkeypatch, "20261121")
     pack_data = _core_pack(world, tmp_path, pack)
@@ -799,6 +841,7 @@ def test_precheck_of_a_core_pack_against_the_stamped_bundled_content(world, tmp_
     assert inspection.precheck.bundled_error is None and inspection.precheck.blocking_reasons() == ()
     if mode == "newer":
         assert inspection.precheck.duplicate_warning is None and inspection.precheck.older_core_note is None
+        observe_core_move(inspection, monkeypatch, request)
         service.install(inspection)
         assert rules.registry_entry(service.registry(), rules.CORE_LIBRARY_ID)["source"]["kind"] == "file"
     elif mode == "older":

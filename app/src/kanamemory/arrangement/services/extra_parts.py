@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..model import ExtraEntry, Lane, Part
-from ..rules.extra import eligible
+from ..rules.extra import before_due, eligible
 from ..rules.focus import kana_member
 from ..rules.review_filter import part_lessons
 
@@ -34,6 +34,7 @@ class PartCount:
 
     part: Part
     count: int
+    has_future: bool = False  # only the full pool offers the separate ungraded pass
 
 
 def _member(entry: ExtraEntry) -> str:
@@ -75,5 +76,6 @@ class ExtraParts:
                      else sum(_member(entry) in members for entry in practicable))
             if part is Part.VERB_CONTRAST and count == 0:
                 continue
-            found.append(PartCount(part, count))
+            has_future = part is Part.ALL and any(before_due(entry.view, now) for entry in practicable)
+            found.append(PartCount(part, count, has_future))
         return tuple(found)

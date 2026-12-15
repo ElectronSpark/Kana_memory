@@ -203,6 +203,60 @@ def test_the_twin_resolves_to_its_source_dependency_entry(monkeypatch):
     assert lq.question_requires(item, heard, apply_review=False) == facts.requires
 
 
+def test_answer_readings_resolve_the_source_but_validate_the_heard_snapshot(monkeypatch):
+    from kanamemory import learning_content, question_readings as qr, result_readings
+    from kanamemory.answer_result_ui import asked_text
+
+    item = lesson()
+    templates = lq.practice_templates(item)
+    source, twin = templates[SOURCE][0], templates[KIND][0]
+    original_sha, twin_sha = map(lq.template_fingerprint, (source, twin))
+    assert original_sha != twin_sha
+    assert lq.source_template(KIND, twin) == (SOURCE, source)
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda cid: deepcopy(item) if cid == item["id"] else None)
+    entry = {"fields": {"prompt": [[0, 2, "きょう", -1]]}}
+    monkeypatch.setattr(qr, "_READINGS", {"schema_version": 1, "items": {item["id"]: {SOURCE: {original_sha: entry}}}})
+    heard = lq.build_learning_question(item, KIND, variant=0, apply_review=False)
+    written = lq.build_learning_question(item, SOURCE, variant=0, apply_review=False)
+    original = deepcopy(heard)
+    for first, second in ((heard, written), (written, heard)):
+        qr._clear_entry_memo()
+        assert qr.question_entry(first)["fields"]["prompt"][0] == PROMPTS[0]
+        assert qr.question_entry(second) == qr.question_entry(first)
+        assert result_readings.known_pairs(heard)["今日"] == "きょう"
+        assert "今日（きょう）" in asked_text(heard)
+        assert not qr.prompt_readings(heard, set())
+        assert not qr.option_labels(heard, set())
+    assert not qr.prompt_readings(dict(heard, prompt_visible=True, audio_only=False), set())
+    frozen = dict(heard, practice_source={"template_sha256": twin_sha})
+    assert qr.question_entry(frozen) == qr.question_entry(written)
+    for patch in (dict(practice_source={"template_sha256": original_sha}), dict(variant=False),
+                  dict(variant=0.0), dict(answer="早上好"), dict(prompt="別の日。"), dict(ai_generated=True),
+                  dict(audio_text="違う録音。"), dict(requires_audio=False)):
+        assert qr.question_entry(dict(frozen, **patch)) is None
+        assert qr.question_entry(frozen) is not None
+    assert heard == original
+
+
+def test_heard_result_restores_the_actual_dialogue_once_without_changing_the_listening_prompt():
+    from kanamemory.answer_result_ui import asked_text
+    from kanamemory.question_presentation import has_public_prompt
+    from kanamemory.result_readings import stimulus
+
+    heard = lq.build_learning_question(lesson(), KIND, variant=1, apply_review=False)
+    saved = deepcopy(heard)
+    assert not has_public_prompt(heard)
+    assert stimulus(heard) == PROMPTS[1]
+    text = asked_text(heard, "睡前说的话。")
+    assert text.startswith("A：もう") and "\nB：うん、おやすみ。" in text
+    assert asked_text(heard, text) is None
+    assert asked_text(heard, "对话内容\n" + SPOKEN[1]) is None
+    for change in (dict(audio_text="別の文。"), dict(prompt="答えのヒント"), dict(audio_text=""),
+                   dict(audio_text=None), dict(requires_audio=False)):
+        assert asked_text(dict(heard, **change)) is None
+    assert heard == saved and not has_public_prompt(heard)
+
+
 def _state(**extra):
     return {"known_background_ids": [], **extra}
 

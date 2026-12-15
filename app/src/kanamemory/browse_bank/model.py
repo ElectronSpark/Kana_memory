@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 ALL_FAMILIES = "all"
 ALL_KINDS = "全部题型"
@@ -27,12 +27,19 @@ WORD_CHECKS = {
     "读音待确认": ("reading", None), "词义待确认": ("understanding", None), "听词待确认": ("listening", None),
     "选写法待确认": ("use", "vocab_orthography"), "假名回忆待确认": ("use", "vocab_recall"),
 }
+EARLY_WORDS = "初学词回访"
+NEXT_DAY_CHECK = "次日读音回访"
+SENTENCE_CHECK = "听句待确认"
 GRAMMAR_CHECK = "语法选义待确认"
+FACT_CHECK = "原文细节待确认"
 COURSE_STATUS_CHOICES: tuple[str, ...] = (
-    "全部状态", "学习中", "已加入复习", "有暂停", "有待练", *WORD_CHECKS, GRAMMAR_CHECK,
+    "全部状态", "学习中", "已加入复习", "有暂停", "有待练", EARLY_WORDS, *WORD_CHECKS,
+    SENTENCE_CHECK, GRAMMAR_CHECK, FACT_CHECK, NEXT_DAY_CHECK,
 )
 KANA_STATUS_CHOICES: tuple[str, ...] = ("全部状态", "已到期", "学习中", "复习中", "已暂停", "今日暂缓")
-HISTORY_SOURCE_CHOICES: tuple[str, ...] = ("全部来源", "课程评分", "假名评分", "未评级作答")
+COURSE_HISTORY_LIMIT = 80
+COURSE_HISTORY_CHOICES = ("课程评分", "课程错答", "课程提示或揭晓", "短答后选择", "课程未计分")
+HISTORY_SOURCE_CHOICES: tuple[str, ...] = ("全部来源", *COURSE_HISTORY_CHOICES, "假名评分", "未评级作答")
 
 INPUT_MODE_LABELS = {
     "choice": "选择题",
@@ -173,6 +180,8 @@ class RecordsBrowseCourseRow:
     listening_recall: tuple[str, str] | None = None  # neutral instruction, answer after successful replay
     recall_voice: str = ""
     grammar_recall: tuple[str, str] | None = None  # original marked sentence and reviewed meaning
+    voice_groups: tuple[tuple[str, ...], tuple[int, ...]] | None = None
+    reading_hint: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -184,12 +193,28 @@ class RecordsBrowseKanaRow:
     button_text: str
 
 
+class ReplyCheck(Protocol):
+    """In-memory comparison only. No access to a learner or to course storage."""
+    def label(self, text: str) -> str | None: ...
+
+
 @dataclass(frozen=True)
 class RecordsBrowseHistoryRow:
     source_label: str
     title: str
     detail_line: str
     time_line: str
+    response: str = ""
+    final_choice: bool = False
+    reply_recall: tuple[str, str] | None = None
+    recall_voice: str = ""
+    reply_note: str = ""
+    revisit_reply: bool = False
+    reply_check: ReplyCheck | None = None
+    filled_sentence: bool = False
+    choice_comparison: str = ""
+    reply_alternate: str = ""
+    attempt_detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -239,6 +264,8 @@ class RecordsBrowseItemDetailModel:
     previous_content_id: str | None = None
     next_content_id: str | None = None
     progress_lines: tuple[str, ...] = ()
+    rule_review: tuple[str, ...] = ()
+    rule_example: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

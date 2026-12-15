@@ -93,6 +93,67 @@ def test_failure_exposure_unknown_or_again_never_claims_prerequisite_success(sto
     assert learning.prerequisite_status("b")["blocked"]
 
 
+def test_legacy_success_without_a_matching_evidence_row_keeps_prerequisite_credit(stores):
+    store, learning = stores
+    first, following = lesson("a"), lesson("b", ["a"])
+    learning.enroll([first, following], now=START)
+    qid = queued(learning, first)
+    when = ready(learning, "a")
+    learning.submit(qid, "right", True, now=when)
+    learning.finalize(qid, 3, now=when)
+    event = learning.practice_history("a", "understanding")[-1]["event_id"]
+    # Recreate a pre-evidence formal answer in this temporary learner.
+    with store._db:
+        store._db.execute("DELETE FROM learning_evidence WHERE event_id=?", ("course:" + event,))
+    assert learning.prerequisite_status("b")["ready"]
+
+
+@pytest.mark.parametrize("progress", ["new", "started", "waived", "breadth", "earlier_success"])
+def test_withdrawn_success_is_not_a_new_prerequisite_credit(stores, progress):
+    from datetime import datetime
+    from kanamemory.arrangement.services.preferences import ArrangementPreferences
+    from kanamemory.browse_bank.service import ReadOnlyRecordsService
+    from kanamemory.learning_dependencies import independent_ready_ids
+    from kanamemory.learning_evidence import LearningEvidenceStore
+
+    store, learning = stores
+    base, following = lesson("a"), lesson("b", ["a"])
+    learning.enroll([base, following], now=START)
+    if progress == "waived":
+        learning.acknowledge_prerequisites("b", now=START)
+    when = ready(learning, "a")
+    for i in range(2 if progress == "earlier_success" else 1):
+        qid = f"a:q{i}"
+        learning.append_questions(question("a", qid), now=when)
+        learning.submit(qid, "right", True, now=when)
+        event = learning.finalize(qid, 3, now=when)
+        when = datetime.fromisoformat(event["due_at_utc"])
+    assert "a" in independent_ready_ids(learning)
+    if progress == "started":
+        ready(learning, "b", when)
+        learning.append_questions(question("b", "b:q"), now=when)
+        learning.save_draft("b:q", {"answer": "还没交"})
+    if progress == "breadth":
+        ArrangementPreferences(store).set_orientation("breadth")
+    original = learning.get_unit("a", "understanding")
+    previous = learning.practice_history("a", "understanding")[-1]
+    LearningEvidenceStore(store).retract("course:" + previous["event_id"], "invalid attribution", now=when)
+    independent = progress == "earlier_success"
+    assert ("a" in independent_ready_ids(learning)) is independent
+    status = learning.prerequisite_status("b")
+    assert status["blocked"] is (progress == "new")
+    assert status["ready"] is (independent or progress == "breadth")
+    assert learning.get_unit("a", "understanding") == original
+    if progress == "started":
+        assert learning.get_question("b:q")["draft"]["answer"] == "还没交"
+    before = store._db.total_changes
+    model = ReadOnlyRecordsService(store, learning, None).course_item_detail("b", now=when)
+    expected = {"new": "待前置", "started": "保留原有学习进度", "waived": "已自行确认",
+                "breadth": "广度优先", "earlier_success": "已满足"}
+    assert expected[progress] in model.prerequisite_line
+    assert store._db.total_changes == before
+
+
 def test_ready_prerequisite_is_not_revoked_by_pause_or_later_lapse(stores):
     _, learning = stores
     a, b = lesson("a"), lesson("b", ["a"])

@@ -673,32 +673,41 @@ def _grouped_course_head(app, current, now, read, *, scope, serve):
 
 def _intake_preference(app, now, read, *, serve, scope, skipped, current, normal_kana, availability):
     """Set up the optional plan only for native main-lane automatic dispatch."""
-    from .adaptive_word_intake import ACTIVE_WINDOW, Intake, OFF, setting
-    from .practice_round import word_intake_history
-    if getattr(serve, "learned_only", False) or (mode := setting(app.store)) == OFF:
+    from .adaptive_word_intake import ACTIVE_WINDOW, Intake, OFF, SHORT, setting
+    from .practice_round import current_intake_override, word_intake_history
+    from .read_only_lessons import retired_ability
+    if getattr(serve, "learned_only", False):
+        return None
+    local = current_intake_override(app.store)
+    mode = SHORT if local and local[1] else setting(app.store)
+    if mode == OFF:
         return None
     history = word_intake_history(app.store, create=True)
     if history is None:
         return None
 
     def enabled_abilities():
+        from .answer_input import TEXT_MODES
         from .learning_questions import KIND_ABILITIES
         enabled = app.learning_preferences()["enabled"]
         abilities = sorted({KIND_ABILITIES[kind] for kind in enabled if kind in KIND_ABILITIES})
-        return enabled, abilities
+        paused = sorted(TEXT_MODES) if app.learning_store.non_typing_only() else ()
+        return enabled, abilities, paused
 
     def active_words():
-        enabled, abilities = enabled_abilities()
+        enabled, abilities, paused = enabled_abilities()
         unavailable = app.learning_store.availability(projection=read).unavailable_ids
         for cid in app.store.teaching_queries.active_intake_words(
-                now - ACTIVE_WINDOW, now, enabled, enabled_abilities=abilities):
+                now - ACTIVE_WINDOW, now, enabled, enabled_abilities=abilities, paused_inputs=paused,
+                retired=retired_ability):
             if cid not in skipped and cid not in unavailable and (serve is None or serve.allows(cid)):
                 yield cid
 
     def difficult_words(members):
-        enabled, abilities = enabled_abilities()
+        enabled, abilities, paused = enabled_abilities()
         return app.store.teaching_queries.difficult_intake_words(
-            members, now - ACTIVE_WINDOW, now, enabled_abilities=abilities, enabled_kinds=enabled)
+            members, now - ACTIVE_WINDOW, now, enabled_abilities=abilities, enabled_kinds=enabled,
+            paused_inputs=paused, retired=retired_ability)
 
     def manual_words():
         from .explicit_learning_start import active
@@ -741,7 +750,9 @@ def _intake_alternative(app, intake, current, now, read, *, scope, allow_wait_ov
         due = alternative.get("due_at_utc")
         if (not allow_wait_override and scope is None and due
                 and now < datetime.fromisoformat(due) <= now + SHORT_WAIT):
-            return {**alternative, "adaptive_intake_wait": True, "intake_difficult_count": intake.difficult_count}
+            return {**alternative, "adaptive_intake_wait": True, "intake_difficult_count": intake.difficult_count,
+                    "intake_mode": intake.mode, "intake_active_count": intake.active_count,
+                    "intake_due_first": intake.due_first}
         return None
     if alternative["type"] in {"instruction", "question"}:
         content = alternative["content"]
@@ -806,6 +817,15 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
                 if due and now < datetime.fromisoformat(due) < datetime.fromisoformat(alternative["due_at_utc"]):
                     alternative = {**alternative, "due_at_utc": due}
             return CourseItem(selected_current=alternative)
+        if intake is not None and share_lane is None and intake.history.last_rated_word:
+            from .practice_round import current_intake_override, promoted
+            if not promoted(app.store):
+                peer = intake.alternate_step(current, lambda peers: app.learning_store.current(
+                    app.learning_preferences()["enabled"], now=now, fair_new=True, projection=read,
+                    scope_content_ids=scope, only_contents=peers, skip_teaching_ids=_path.skipped_teaching_ids(app)))
+                if peer is not None:
+                    token = (current_intake_override(app.store), intake.mode, intake.history.last_rated_word)
+                    return CourseItem(selected_current={**peer, "intake_step": token}, hold_notice=hold)
         grouped = _grouped_course_head(app, current, now, read, scope=scope, serve=serve)
         return CourseItem(selected_current=grouped, hold_notice=hold)
     # Newly due formal course work outside this frozen round (10-min learning steps, bridge checks,

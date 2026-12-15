@@ -20,7 +20,7 @@ from ..practice_preferences import enabled_preference_kinds
 UNREAD = object()
 
 
-def course_preview(store, learning_store, *, course_kinds, costs, projection=None, round_limited=True):
+def course_preview(store, learning_store, *, course_kinds, costs, projection=None, round_limited=True, backlog=False):
     """(the unqueued course counts, the teaching ids for home_counts).
 
     The gap between finalizing a course and saving its next question: a
@@ -57,6 +57,8 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     enabled = course_kinds()
     result = {"ready": 0, "waiting": 0, "instruction": 0, "blocked": 0,
               "blocked_content": 0, "blocked_material": 0, "next_due": None}
+    if backlog:
+        result["review_times"] = ()
     ids = {"queued": set(), "unqueued": set(), "planned": set(), "due": set()}
     from ..practice_round import planned_round_running
     limited = round_limited and planned_round_running(store)
@@ -182,6 +184,8 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
             else:
                 record.ready += 1
                 record.due.add((item['id'], unit['ability']))
+                if backlog and unit["review_count"]:
+                    record.review_times.append(due)
         return record
 
     def live_template(item, ability):
@@ -283,6 +287,8 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     result["next_due"] = min(future) if future else None
     if limited:
         result["ready"] = result["instruction"] = 0
+    elif backlog:
+        result["review_times"] = tuple(t for record in records.values() for t in record.review_times)
     return result, ids
 
 
@@ -303,6 +309,7 @@ class _LessonRecord:
         self.ready = self.waiting = self.blocked = self.blocked_material = 0
         self.teaching, self.blocked_content, self.unqueued, self.planned, self.due = set(), set(), set(), set(), set()
         self.future, self.lowers = [], []
+        self.review_times = []
 
 
 def kana_preview(store, inputs, *, repository, paths, queue_kinds, pending=UNREAD):

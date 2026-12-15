@@ -18,11 +18,57 @@ def question(registry):
     return build_learning_question(lesson(registry), 'pronunciation_application')
 
 
+def test_level_check_keeps_sentence_but_only_opens_the_missed_word(registry):
+    from kanamemory.course_line.gap_feedback import pitch_level_check
+    q = question(registry)
+    answer = perform(q, CORRECT[:3] + ['L', 'L', 'split'])["answer"]
+    result = dict(pitch.grade_answer(q, answer), answered_text=answer)
+    check, = pitch_level_check(q, result)
+    assert check.title == "选「雨」第 1 拍的音高"
+    assert check.sentence == "今日、雨。\n【あ ？】 · め 低"
+    assert check.answer == "高" and check.solution == "あ 高 · め 低"
+    assert check.context_hint == q["task"].splitlines()[0]
+    spec = synthetic_spec()
+    spec["reviewed_patterns"].append(dict(spec["reviewed_patterns"][0], id="other", levels=list("HHHL")))
+    spec["accepted_pattern_ids"].append("other")
+    q = build_learning_question(lesson(registry, spec=spec), 'pronunciation_application')
+    answer = perform(q, CORRECT[:3] + ['L', 'L', 'split'])["answer"]
+    assert not pitch_level_check(q, dict(pitch.grade_answer(q, answer), answered_text=answer))
+
+
+def test_history_keeps_visible_word_alignment_after_pack_change(registry):
+    from kanamemory.browse_bank.progress import _action
+
+    q = question(registry)
+    registry["records"].clear()
+    assert _action(q) == "逐词填拍"
+    assert _action(dict(q, prompt="其他")) is None
+    assert _action(dict(q, task="其他")) is None
+    assert _action(dict(q, input_mode="pitch_identify")) is None
+
+
 def perform(q, actions, draft=None):
     result = pitch.initial_draft(q) if draft is None else draft
     for action in actions:
         result = pitch.editor_action(q, result, action)
     return result
+
+
+def test_profile_word_pitch_display_handles_a_missing_old_registry(registry):
+    from types import SimpleNamespace
+    from kanamemory.records.service import archive_answer_text
+    from kanamemory.tutor.service import _profile_error_text
+
+    q = question(registry)
+    event = dict(prompt=q["prompt"], answered_text=perform(q, ["H", *CORRECT[1:]])["answer"], answer=q["answer"])
+    ledger = SimpleNamespace(frozen_error_question=lambda *_: q)
+    shown = _profile_error_text(ledger, q["target_id"], event)
+    assert "今日：▔▔" in shown and "今日：▁▔" in shown and "pp3:" not in shown
+    archived = dict(event, lane="course", question=q)
+    assert archive_answer_text(archived) == pitch.answer_label(q, event["answered_text"])
+    registry["records"].clear()
+    assert "无法显示对照" in _profile_error_text(ledger, q["target_id"], event)
+    assert "无法还原" in archive_answer_text(archived)
 
 
 def test_reference_reading_is_given_without_mora_or_pitch_answer(registry):

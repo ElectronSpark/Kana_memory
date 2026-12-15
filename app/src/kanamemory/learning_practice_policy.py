@@ -215,6 +215,11 @@ def _enabled_kinds(item, ability, kinds, templates, shared):
     return list(dict.fromkeys(k for k in kinds if isinstance(k, str) and k in allowed))
 
 
+def _reserved_sentence(kind, meta):
+    return (kind == "listening_comprehension" and meta is not None
+            and meta.get("opens_after_reviews", 0) > 0 and meta["task_family"] == "unseen_short_sentence_listening")
+
+
 def _usable_templates(item, ability, kinds, state, known, *, templates=None, shared=False):
     """The templates of item x ability that _candidate_questions considers, in its order, lazily.
 
@@ -272,6 +277,12 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
                 continue  # Malformed metadata is not a legacy escape hatch.
             if _opens_later(meta, reviews):
                 continue  # Q5: not yet released for this unit, so not a gap either.
+            # A delayed listening retest exists to check comprehension with
+            # familiar material. Do not spend it on a missing word or rule
+            # through early, gloss or relaxed fallback. Keep ordinary practice.
+            if _reserved_sentence(kind, meta) and (requires is None or requires - known
+                    or not requires.isdisjoint(state.get("unavailable_background", ()))):
+                continue
             yield kind, variant, raw, requires, stem_only, meta
 
 
@@ -328,6 +339,8 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
     opens_after_reviews is above review_count(state) is no candidate at all:
     it yields nothing in any pass, adds nothing to the content gap and never
     enters the relaxed pass; every rule above is applied to the rest.
+    Delayed unseen short listening sentences additionally wait for all
+    declared background, even once the unit has reached their release count.
 
     Stem-gloss tier (design 11 section 18, Q6): only when the caller sets
     state["gloss_allowance"] to True and gives state["enrolled_ids"] (the
@@ -382,6 +395,8 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
             entry["sentence_source"] = raw  # pass-local only, never returned in the selected plan
         if callable(state.get("word_answers")) and declared:
             entry["background_words"] = frozenset(cid for cid in requires if cid.startswith("word:"))
+        if _reserved_sentence(kind, meta) and callable(state.get("listening_background")):
+            entry["retest_background"] = requires
         early = gloss = ()
         if unmet and early_allowance:
             from .early_rules import early_rules
@@ -534,21 +549,27 @@ def _task_peer(candidate, chosen):
         "kind", "stage", "input_mode", "family", "early_rules", "stem_gloss", "fallback", "top_up", "relaxed"))
 
 
-def _exposed_alternatives(pool, chosen, reader):
+def _exposed_alternatives(pool, chosen, reader, segments):
     """Prefer a different whole sentence within the chosen short-listening task.
 
     An empty history is not evidence of novelty. Keep the usual ordering when
     nothing or everything matches, and never trade the task for a word drill.
     """
     if chosen["kind"] not in {"listening_comprehension", "grammar_audio_meaning"} or not callable(reader):
-        return set()
+        return set(), set()
     from .question_sentences import spoken_units
-    keys = {i: spoken_units(c.get("sentence_source", {}).get("audio_text"))[0]
+    keys = {i: spoken_units(c.get("sentence_source", {}).get("audio_text"))
             for i, c in pool if _task_peer(c, chosen)}
-    if "" in keys.values() or len(set(keys.values())) < 2:
-        return set()
+    whole = {key for key, _ in keys.values()}
+    if "" in whole or len(whole) < 2:
+        return set(), set()
     exposed = reader()
-    return {i for i, key in keys.items() if key in exposed}
+    exact = {i for i, (key, _) in keys.items() if key in exposed}
+    if len(keys) - len(exact) < 2 or not callable(segments):
+        return exact, set()
+    parts = segments()
+    shared = {i for i, (_, units) in keys.items() if i not in exact and not units.isdisjoint(parts)}
+    return exact, shared
 
 
 def marked_word_form(question):
@@ -564,6 +585,17 @@ def marked_word_form(question):
         family, scaffold = "contextual_reading", "retrieval"
     elif kind == "vocab_orthography" and mode == "choice":
         family, scaffold = "contextual_orthography", "recognition"
+    elif kind == "vocab_meaning" and mode == "choice":
+        from .question_presentation import context_meaning_prompt, kana_meaning_prompt
+        # Source templates have a kind but no lesson family until the question is built.
+        source = question if "family" in question else dict(question, family="word")
+        if (source.get("family") != "word" or source.get("strict") is not True
+                or source.get("personal_rubric") or source.get("ai_generated")):
+            return None
+        prompt = context_meaning_prompt(source) or kana_meaning_prompt(source)
+        if not prompt or prompt[1] == prompt[2]:
+            return None
+        family, scaffold = source["practice"]["task_family"], "recognition"
     else:
         return None
     meta = practice_metadata_view(question)
@@ -574,13 +606,15 @@ def marked_word_form(question):
     sentence, _ = spoken_units(question.get("prompt"))
     if not sentence or sentence == spoken_units(word)[0] or question["answer"] in question["prompt"]:
         return None
-    return (kind, mode, word, question["answer"], question.get("task")), sentence
+    return (kind, mode, word, question["answer"], question.get("task"), family), sentence
 
 
-def _word_sentence_peers(pool, chosen, previous, read):
+def _word_sentence_peers(pool, chosen, previous, read, item, templates, *, later_day=False):
     """Try another sentence only among equivalent marked tasks after an unassisted success."""
     if (not callable(read) or previous.get("retracted") or previous.get("assisted") is not False
             or type(previous.get("rating")) is not int or previous["rating"] not in (2, 3, 4)
+            or previous.get("translation_opened") or previous["question"].get("day0_practice")
+            or (previous.get("audio_used") and chosen["kind"] in ("vocab_reading", "vocab_orthography"))
             or any(chosen.get(k) for k in ("relaxed", "fallback", "top_up", "stem_gloss", "early_rules"))):
         return {}
     current = marked_word_form(chosen.get("sentence_source") or {})
@@ -589,6 +623,10 @@ def _word_sentence_peers(pool, chosen, previous, read):
     prior = marked_word_form(previous["question"])
     if not prior or current[0] != prior[0]:
         return {}
+    if "variant" in previous["question"]:
+        from .learning_questions import matches_current_word_template
+        if not matches_current_word_template(item, previous["question"], templates):
+            return {}
     peers = {}
     for i, candidate in pool:
         if _task_peer(candidate, chosen):
@@ -598,9 +636,98 @@ def _word_sentence_peers(pool, chosen, previous, read):
     if len(set(peers.values())) < 2:
         return {}
     utterances, _ = read()
-    if current[1] not in utterances:
+    if not later_day and current[1] not in utterances:
         return {}
     return {i: key in utterances or key == prior[1] for i, key in peers.items()}
+
+
+def reading_view(item, source):
+    """Only the same written headword and its exact kana, not another inflection."""
+    from .question_presentation import has_public_prompt
+    if (not source or source.get("kind") != "vocab_reading" or source.get("input_mode") not in ("text", "typing", "free_text")
+            or source.get("strict") is not True or source.get("guided") or source.get("requires_audio")
+            or source.get("personal_rubric") or source.get("ai_generated") or source.get("day0_practice")
+            or not has_public_prompt(source)
+            or source.get("answer") != item.get("reading") or not isinstance(item.get("reading"), str)
+            or not item["reading"] or not isinstance(source.get("prompt"), str) or not item.get("title")
+            or not isinstance(source.get("task"), str) or not source["task"].strip()):
+        return None
+    meta = practice_metadata_view(source)
+    if (not meta or meta.get("reviewed") is not True or meta["scaffold"] != "retrieval"
+            or len(meta["target_spans"]) != 1 or meta["target_spans"][0]["quote"] != item.get("title")
+            or item["reading"] in source["prompt"] or item["reading"] in source["task"]):
+        return None
+    if meta["task_family"] == "vocab_reading" and source["prompt"] == item["title"]:
+        return "bare"
+    if meta["task_family"] == "contextual_reading" and marked_word_form(source):
+        return "context"
+    return None
+
+
+def _reading_switch(item, previous, chosen, pool, read, templates, sentence_met, recent_contexts):
+    """Keep a fresh sentence. Before repeating a seen one, try the word on its own."""
+    from .learning_questions import matches_current_word_template
+    from .question_sentences import spoken_units
+
+    if (not callable(read) or item.get("personal_reading") or item.get("personal_revision")
+            or item.get("ai_generated") or previous.get("assisted") is not False
+            or type(previous.get("rating")) is not int or previous["rating"] not in (2, 3, 4)
+            or previous.get("retracted") or previous.get("audio_used") or chosen["kind"] != "vocab_reading"
+            or any(chosen.get(k) for k in ("relaxed", "fallback", "top_up", "stem_gloss", "early_rules"))):
+        return set()
+    old = previous["question"]
+    direction = reading_view(item, old)
+    current = reading_view(item, chosen.get("sentence_source"))
+    if (not direction or not current or old.get("input_mode") != chosen["input_mode"]
+            or not matches_current_word_template(item, old, templates)):
+        return set()
+    if current != direction:
+        return {i for i, c in pool if c is chosen}
+    alternate = "bare" if direction == "context" else "context"
+    peers = {i: c["sentence_source"] for i, c in pool
+             if c["kind"] == chosen["kind"] and c["input_mode"] == chosen["input_mode"]
+             and c["context"] not in recent_contexts
+             and not any(c.get(k) for k in ("relaxed", "fallback", "top_up", "stem_gloss", "early_rules"))
+             and reading_view(item, c.get("sentence_source")) == alternate}
+    if not peers:
+        return set()
+    viewed, _ = read()
+    if direction == "context":
+        sentence = spoken_units(chosen["sentence_source"]["prompt"])[0]
+        return set(peers) if sentence in viewed or sentence == spoken_units(old["prompt"])[0] else set()
+    return {i for i, source in peers.items()
+            if i not in sentence_met and spoken_units(source["prompt"])[0] not in viewed}
+
+
+def _fresh_reading_choices(item, previous, chosen, pool, state, templates, sentence_met):
+    """Find only marked contexts matching the earlier exact word, task, input and reading."""
+    from .learning_questions import matches_current_word_template
+    later = state.get("due_on_later_day")
+    q = previous["question"]
+    if (not callable(later) or not callable(state.get("word_sentence_exposures"))
+            or item.get("personal_revision") or item.get("personal_reading") or item.get("ai_generated")
+            or previous.get("role") != "primary" or previous.get("scheduled") is not True
+            or previous.get("outcome") != "correct" or previous.get("correct") is not True
+            or previous.get("assisted") is not False or previous.get("audio_used") or previous.get("retracted")
+            or type(previous.get("rating")) is not int or previous["rating"] not in (2, 3, 4)
+            or not later(previous.get("occurred_at_utc"), state.get("due_at_utc"))
+            or reading_view(item, q) != "context" or not matches_current_word_template(item, q, templates)):
+        return set()
+    identity, original = marked_word_form(q)
+    available = {}
+    for i, candidate in pool:
+        source = candidate.get("sentence_source")
+        if (i in sentence_met or candidate["kind"] != chosen["kind"] or candidate["input_mode"] != chosen["input_mode"]
+                or any(candidate.get(k) for k in ("relaxed", "fallback", "top_up", "stem_gloss", "early_rules"))
+                or reading_view(item, source) != "context"):
+            continue
+        form, sentence = marked_word_form(source)
+        if form == identity and sentence != original:
+            available[i] = sentence
+    if not available:
+        return set()
+    viewed, _ = state["word_sentence_exposures"]()
+    return {i for i, sentence in available.items() if sentence not in viewed}
 
 
 def _unmatched_contexts(item, candidates, indices, reader, templates):
@@ -672,33 +799,80 @@ def _alternate_meaning(pool, chosen, observations, item, templates):
     if not form:
         return set()
     direction, word = form
-    current = None
+    # Retirements and edits can keep both the lesson revision and the exact kana.
+    # An unnumbered snapshot can only support a literal same-form comparison.
+    from .learning_questions import matches_current_meaning
+    numbered = "variant" in source
+    if numbered and not matches_current_meaning(item, source, templates):
+        return set()
 
-    def matches(candidate, expected):
-        nonlocal current
-        task = candidate.get("sentence_source", {})
-        target = _meaning_form(task)
-        if not target or target[0] != expected:
-            return False
-        if target[1] == word:
-            return True
-        # Pool members already passed the current lesson's eligibility checks.
-        # Also bind the earlier, possibly inflected, word to its active template.
-        if current is None:
-            from .learning_questions import matches_current_meaning
-            current = matches_current_meaning(item, source, templates)
-        return current and task.get("answer") == source["answer"]
-
-    if not matches(chosen, direction):
+    # The ordinary pick only tells us whether we would repeat the same form.
+    # Its gloss need not be the gloss we actually practise in the alternative.
+    ordinary = chosen.get("sentence_source", {})
+    baseline = _meaning_form(ordinary)
+    if (not baseline or baseline[0] != direction
+            or (baseline[1] != word and not (numbered and ordinary.get("answer") == source["answer"]))):
         return set()
     other = "context" if direction == "bare" else "bare"
-    return {i for i, c in pool if _task_peer(c, chosen) and matches(c, other)}
+
+    def same_sense(task):
+        target = _meaning_form(task)
+        return (target and target[0] == other and task.get("answer") == source["answer"]
+                and (target[1] == word or numbered))
+
+    return {i for i, c in pool if _task_peer(c, chosen) and same_sense(c.get("sentence_source", {}))}
+
+
+def _later_grammar_peers(item, pool, candidates, chosen, latest, state, sentence_met, templates):
+    """Only vary the sentence within a reviewed reading task scheduled for a later day."""
+    later = state.get("due_on_later_day")
+    exposures = state.get("grammar_exposures")
+    if (not callable(later) or not callable(exposures) or chosen["kind"] != "grammar_meaning"
+            or chosen["input_mode"] != "choice" or not chosen["reviewed_practice"]
+            or any(chosen.get(k) for k in ("relaxed", "stem_gloss", "early_rules", "fallback"))
+            or latest.get("assisted") is not False or type(latest.get("rating")) is not int
+            or latest["rating"] not in (2, 3, 4) or latest["question"].get("guided")
+            or latest["question"].get("kind") != "grammar_meaning"
+            or not later(latest.get("occurred_at_utc"), state.get("due_at_utc"))):
+        return set()
+    from .question_sentences import question_sentences
+    from .question_presentation import has_public_prompt
+    from .question_kinds.grammar_audio_meaning import tests_expression_reading
+
+    def meaning_units(raw):
+        if (not raw or raw.get("audio_text") or raw.get("requires_audio") or not has_public_prompt(raw)
+                or tests_expression_reading(raw)):
+            return frozenset()
+        return question_sentences("grammar_meaning", raw)
+
+    prior = meaning_units(latest["question"])
+    if not prior or not meaning_units(chosen.get("sentence_source")):
+        return set()
+    peers = set()
+    for i, c in pool:
+        if i in sentence_met or not c["reviewed_practice"] or not _task_peer(c, chosen):
+            continue
+        units = meaning_units(c.get("sentence_source"))
+        if units and prior.isdisjoint(units):
+            peers.add(i)
+    fresh = _unmatched_contexts(item, candidates, peers, exposures, templates)
+    segments = state.get("exposed_segments")
+    if len(fresh) < 2 or not callable(segments):
+        return fresh
+    # A dialogue may have a different ending but repeat an entire turn from
+    # another lesson. Prefer a peer without that overlap if we can compare both.
+    from .question_sentences import spoken_units
+    parts = {i: spoken_units(candidates[i]["sentence_source"]["prompt"])[1] for i in fresh}
+    if not all(parts.values()):
+        return fresh
+    prior_parts = segments()
+    return {i for i, units in parts.items() if units.isdisjoint(prior_parts)} or fresh
 
 
 def _background_costs(candidates, reader):
     """Prefer fewer unsupported word meanings and readings, without changing eligibility.
 
-    No tie-break when no relevant evidence exists. An undeclared template,
+    With no answers, prefer fewer declared words. An undeclared template,
     early rule or gloss is not proof of a smaller vocabulary requirement.
     """
     if not callable(reader) or len(candidates) < 2:
@@ -708,14 +882,41 @@ def _background_costs(candidates, reader):
     if len(set(declared.values())) < 2:
         return {}
     answers = reader()
-    if not any(answers.get(cid) for words in declared.values() for cid in words):
-        return {}
     costs = {}
     for i, words in declared.items():
         meaning = sum("understanding" not in answers.get(cid, ()) for cid in words)
         reading = sum("reading" not in answers.get(cid, ()) for cid in words)
         costs[i] = (meaning + reading, reading)
     return costs
+
+
+def _rotate_short_word_prompt(pool, latest, chosen, state):
+    """Avoid copying a just-passed prompt when every enabled variant is recent."""
+    later = state.get("due_on_later_day")
+    occurred, due = latest.get("occurred_at_utc"), state.get("due_at_utc")
+    choice = chosen["kind"] in ("vocab_meaning", "vocab_orthography") and chosen["input_mode"] == "choice"
+    if (not callable(later) or chosen["fingerprint"] != latest["fingerprint"]
+            or not chosen["reviewed_practice"] or not (choice or chosen["input_mode"] in _TEXT_MODES)
+            or latest.get("assisted") is not False or latest.get("audio_used")
+            or latest["question"].get("guided") or latest.get("rating") not in (2, 3, 4)):
+        return pool
+    try:
+        start, end = datetime.fromisoformat(occurred), datetime.fromisoformat(due)
+        if not start.tzinfo or not end.tzinfo or end <= start or later(occurred, due):
+            return pool
+    except (TypeError, ValueError, OverflowError):
+        return pool
+    if choice:
+        return [(i, c) for i, c in pool if c["fingerprint"] != latest["fingerprint"]
+                and c["reviewed_practice"] and _task_peer(c, chosen)
+                and not any(c.get(k) for k in ("early_rules", "stem_gloss", "relaxed", "top_up", "fallback"))] or pool
+    # Prefer another independent prompt. Only fall back to a reviewed
+    # completion when no such prompt is available in this lesson yet.
+    others = [(i, c) for i, c in pool if c["fingerprint"] != latest["fingerprint"]
+              and c["reviewed_practice"] and c["input_mode"] in _TEXT_MODES
+              and not any(c.get(k) for k in ("early_rules", "stem_gloss", "relaxed", "top_up", "fallback"))]
+    return ([(i, c) for i, c in others if c["stage"] == 2]
+            or [(i, c) for i, c in others if c["cued_text"]] or pool)
 
 
 def select_practice_plan(item, ability, kinds, state, history, *, templates=None, shared=False, avoid=None):
@@ -746,6 +947,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     bank_size = len(candidates)
     observations = []
     transfer_start = 0
+    assessment_start = 0
     for row in list(history or ())[-HISTORY_LIMIT:]:
         if not isinstance(row, dict) or not isinstance(row.get("question"), dict):
             transfer_start = len(observations)
@@ -761,13 +963,29 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         if row.get("translation_opened") is True:
             observation["assisted"] = True
         observations.append(observation)
-    assessed = [r for r in observations if r.get("role") == "primary" and r.get("scheduled") is True
+        if row.get("retracted") and row.get("role") == "primary" and row.get("scheduled") is True:
+            # Keep the stimulus in rotation history, but never join successes or
+            # infer a repeated mistake across withdrawn formal evidence.
+            assessment_start = transfer_start = len(observations)
+    assessed = [r for r in observations[assessment_start:] if r.get("role") == "primary" and r.get("scheduled") is True
                 and r.get("outcome") in {"correct", "incorrect", "revealed"}]
     latest = assessed[-1] if assessed else None
-    support = bool(latest and (latest.get("assisted") or latest["outcome"] != "correct"))
+
+    def uncertain_choice(row):
+        return (ability == "reading" and row.get("reading_uncertain") is True
+                and row["question"].get("kind") == "vocab_reading_choice" and row.get("correct") is True
+                and row["outcome"] == "correct" and not row.get("assisted"))
+
+    def can_advance(row):
+        # A learner can select Again on a correct answer. Keep its grade and
+        # rating intact, without promoting the next task on that evidence.
+        return (not row.get("assisted") and row["outcome"] == "correct" and row.get("correct") is True
+                and row.get("rating") != 1 and not uncertain_choice(row))
+
+    support = bool(latest and not can_advance(latest))
     successes = 0
     for row in reversed(assessed):
-        if row.get("assisted") or row["outcome"] != "correct" or row.get("correct") is not True:
+        if not can_advance(row):
             break
         successes += 1
     desired = max(0, latest["stage"] - 1) if support else min(2, successes)
@@ -800,8 +1018,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             # Keep the level of support and the number of steps unchanged.
             passed = set()
             for row in reversed(assessed[-4:-2]):
-                if (row.get("correct") is not True or row["outcome"] != "correct"
-                        or row.get("assisted") is not False or row["stage"] == 2):
+                if not can_advance(row) or row.get("assisted") is not False or row["stage"] == 2:
                     break
                 if row["cued_text"]:
                     passed.add(row["fingerprint"])
@@ -825,6 +1042,12 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         desired = max(desired, min(c["stage"] for c in candidates))
     support_first = (support or awaiting_cue or (cued and latest is None)
                      or (recovering and any(c["stage"] == 1 for c in candidates)))
+    # A self-reported guess breaks the streak, but never force the same set
+    # of choices back onto the learner when a different task is available.
+    uncertain = bool(latest and uncertain_choice(latest))
+    if uncertain and not any(c["kind"] == "vocab_reading_choice" and c["fingerprint"] != latest["fingerprint"]
+                             for c in candidates):
+        support_first = False
 
     families = Counter(r["family"] for r in observations)
     contexts = Counter(r["context"] for r in observations)
@@ -837,7 +1060,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     last_cue = None
     if (recovering and not cued and latest["stage"] == 1 and len(assessed) >= 4
             and assessed[-2]["stage"] == 2 and assessed[-2]["outcome"] == "incorrect"
-            and all(r["stage"] == 1 and r.get("correct") is True and r.get("assisted") is False
+            and all(r["stage"] == 1 and can_advance(r) and r.get("assisted") is False
                     for r in assessed[-4:-2])):
         last_cue = assessed[-4]["fingerprint"]
     recent_contexts = {r["context"] for r in observations[-2:]}
@@ -914,9 +1137,11 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         segment = preferred_segment(item, latest, candidates, state["segment_attempt"], templates)
 
     exposed = set()
+    shared_parts = set()
     other_form = set()
 
-    def key(candidate, index, *, compare_words=True, compare_segment=True, compare_context=True):
+    def key(candidate, index, *, compare_words=True, compare_segment=True, compare_context=True,
+            compare_background=True):
         stage_gap = abs(candidate["stage"] - desired)
         recent = candidate["fingerprint"] in recent_fingerprints or index in repeated
         family_count = min(4, families[candidate["family"]])
@@ -934,8 +1159,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 candidate["fingerprint"] == last_cue,
                 bool(compare_words and transfer and index not in transfer),
                 -int(targeted and candidate["family"] in errors),
-                background.get(index, unknown_cost),
-                index in sentence_met, index in exposed,
+                background.get(index, unknown_cost) if compare_background else unknown_cost,
+                index in sentence_met, index in exposed, index in shared_parts,
                 bool(other_form and index not in other_form),
                 family_count, min(4, contexts[candidate["context"]]),
                 min(4, fingerprints[candidate["fingerprint"]]),
@@ -946,6 +1171,29 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
 
     pool = _filter_avoid(candidates, avoid) or list(enumerate(candidates))
     index, chosen = min(pool, key=lambda pair: key(pair[1], pair[0]))
+    rotate_word = ((ability == "use" and recalled and cued) or
+                   (chosen["kind"] in ("vocab_meaning", "vocab_orthography") and chosen["input_mode"] == "choice"))
+    if (rotate_word and item.get("family") == "word" and successes
+            and latest is observations[-1] and transfer_start < len(observations) and avoid is None
+            and not item.get("personal_revision") and not item.get("ai_generated")):
+        rotated = _rotate_short_word_prompt(pool, latest, chosen, state)
+        if rotated is not pool:
+            pool = rotated
+            index, chosen = min(pool, key=lambda pair: key(pair[1], pair[0]))
+    # A lesson can be available without evidence that its words and rules
+    # are understood. Preserve the delayed sentence when normal work exists.
+    # With just the one task, keep the review and do not call it an unseen test.
+    waiting = {i for i, c in pool if "retest_background" in c
+               and not state["listening_background"](c["retest_background"])}
+    deferred = False
+    if waiting:
+        alternatives = [(i, c) for i, c in pool if i not in waiting
+                        and not any(c.get(k) for k in ("relaxed", "early_rules", "stem_gloss"))]
+        if alternatives:
+            pool = [pair for pair in pool if pair[0] not in waiting]
+            if index in waiting:
+                index, chosen = min(alternatives, key=lambda pair: key(pair[1], pair[0]))
+                deferred = True
     kana_recovery = None
     if (require_retrieval and ability == "use" and successes == 2 and not transfer_contexts
             and chosen["family"] != "kana_reading_recall" and state.get("word_recovery_attempts")):
@@ -954,19 +1202,75 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             item, observations[transfer_start:], pool, state["word_recovery_attempts"], templates if shared else None)
         if kana_recovery is not None:
             index, chosen = kana_recovery, candidates[kana_recovery]
-    exposed = _exposed_alternatives(pool, chosen, state.get("exposed_audio"))
+    exposed, shared_parts = _exposed_alternatives(pool, chosen, state.get("exposed_audio"),
+                                                 state.get("exposed_segments"))
     changed_word_sentence = False
-    if index in exposed:
+    delayed_word = False
+    changed_listening = False
+    changed_grammar = False
+    changed_part = False
+    if index in exposed or index in shared_parts:
+        whole_seen = index in exposed
         peers = (pair for pair in pool if _task_peer(pair[1], chosen))
         index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
-    elif (chosen["kind"] in ("vocab_reading", "vocab_orthography") and successes
+        changed_listening = whole_seen and index not in exposed
+        changed_part = not whole_seen and index not in shared_parts and index not in exposed
+    elif (chosen["kind"] in ("vocab_reading", "vocab_orthography", "vocab_meaning") and successes
             and latest is observations[-1] and transfer_start < len(observations)):
-        word_peers = _word_sentence_peers(pool, chosen, latest, state.get("word_sentence_exposures"))
+        later = state.get("due_on_later_day")
+        delayed_word = (callable(later) and avoid is None
+                        and later(latest.get("occurred_at_utc"), state.get("due_at_utc")))
+        word_peers = _word_sentence_peers(pool, chosen, latest, state.get("word_sentence_exposures"),
+                                          item, templates if shared else None, later_day=delayed_word)
         if word_peers and not all(word_peers.values()):
             exposed = {i for i, was_seen in word_peers.items() if was_seen}
-            peers = (pair for pair in pool if pair[0] in word_peers)
-            index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
-            changed_word_sentence = index not in exposed
+            # For a later review, prefer a different sentence even when its
+            # template was used recently. Never change the operation or scaffold.
+            fresh = set(word_peers) - exposed - sentence_met if delayed_word else set()
+            if index in exposed or (fresh and index not in fresh):
+                allowed = fresh or word_peers.keys()
+                peers = (pair for pair in pool if pair[0] in allowed)
+                index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+            changed_word_sentence = index in fresh if delayed_word else index not in exposed
+    changed_reading = None
+    if (ability == "reading" and item.get("family") == "word" and successes and len(pool) > 1
+            and latest is observations[-1] and transfer_start < len(observations) and avoid is None
+            and not changed_word_sentence and not transfer_contexts and not coverage and not (targeted and errors)):
+        alternatives = _reading_switch(item, latest, chosen, pool, state.get("word_sentence_exposures"),
+                                       templates if shared else None, sentence_met, recent_contexts)
+        if alternatives:
+            index, chosen = min((pair for pair in pool if pair[0] in alternatives),
+                                key=lambda pair: key(pair[1], pair[0]))
+            changed_reading = "reading_alone" if chosen["family"] == "vocab_reading" else "reading_in_context"
+            if changed_reading == "reading_in_context" and len(observations) - transfer_start >= 2:
+                returns = _fresh_reading_choices(item, observations[-2], chosen, pool, state,
+                                                 templates if shared else None, sentence_met)
+                if returns:
+                    index, chosen = min((pair for pair in pool if pair[0] in returns),
+                                        key=lambda pair: key(pair[1], pair[0]))
+                    changed_reading = "reading_context_return"
+        elif (delayed_word and chosen["kind"] == "vocab_reading" and not chosen["reviewed_practice"]
+              and (chosen.get("sentence_source") or {}).get("answer") == item.get("reading")):
+            # A generic, unmarked question cannot demonstrate a change of context.
+            # Use a verified peer of the last success when available. Keep the
+            # normal fallback if this would require new background or support.
+            fresh = _fresh_reading_choices(item, latest, chosen, pool, state,
+                                           templates if shared else None, sentence_met)
+            if fresh:
+                index, chosen = min((pair for pair in pool if pair[0] in fresh),
+                                    key=lambda pair: key(pair[1], pair[0]))
+                changed_word_sentence = True
+    if (ability == "understanding" and item.get("family") == "grammar" and successes and len(pool) > 1
+            and latest is observations[-1] and transfer_start < len(observations) and avoid is None):
+        options = _later_grammar_peers(item, pool, candidates, chosen, latest, state, sentence_met,
+                                       templates if shared else None)
+        if options:
+            if index not in options:
+                index, chosen = min((pair for pair in pool if pair[0] in options),
+                                    key=lambda pair: key(pair[1], pair[0]))
+            # The learner saw a different sentence on a later review even
+            # when the ordinary rotation had already picked this fresh peer.
+            changed_grammar = True
     if (state.get("alternate_meaning") is True and ability == "understanding" and item.get("family") == "word"
             and successes and latest is observations[-1] and transfer_start < len(observations)):
         other_form = _alternate_meaning(pool, chosen, observations[transfer_start:], item, templates if shared else None)
@@ -978,10 +1282,22 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         def changed_without(**criteria):
             return min(pool, key=lambda pair: key(pair[1], pair[0], **criteria))[0] != index
 
-        if index == kana_recovery:
+        if index in waiting:
+            plan["selection_reason"] = "listening_background_practice"
+        elif deferred:
+            plan["selection_reason"] = "listening_background_wait"
+        elif index == kana_recovery:
             plan["selection_reason"] = "kana_recovery"
-        elif changed_word_sentence:
-            plan["selection_reason"] = "word_sentence_change"
+        elif changed_listening:
+            plan["selection_reason"] = "listening_sentence_change"
+        elif changed_part:
+            plan["selection_reason"] = "listening_part_change"
+        elif changed_grammar:
+            plan["selection_reason"] = "later_day_grammar"
+        elif changed_reading:
+            plan["selection_reason"] = changed_reading
+        elif changed_word_sentence and index not in other_form:
+            plan["selection_reason"] = "later_day_word" if delayed_word else "word_sentence_change"
         elif index in other_form:
             plan["selection_reason"] = "meaning_in_context" if _meaning_form(
                 chosen["sentence_source"])[0] == "context" else "meaning_alone"
@@ -996,6 +1312,23 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             plan["selection_reason"] = "cued_step"
         elif require_retrieval and passed_cue and chosen["stage"] == 2:
             plan["selection_reason"] = "after_cue"
+        elif (latest and latest is observations[-1] and transfer_start < len(observations) and avoid is None
+              and latest["outcome"] == "correct" and latest.get("correct") is True
+              and latest.get("assisted") is False and not latest["question"].get("guided")
+              and type(latest.get("rating")) is int and latest["rating"] == 1
+              and chosen["stage"] <= latest["stage"]):
+            plan["selection_reason"] = "requested_again"
+        elif (uncertain and latest is observations[-1] and transfer_start < len(observations)
+              and avoid is None and chosen["kind"] == "vocab_reading_choice"
+              and chosen["fingerprint"] != latest["fingerprint"]):
+            plan["selection_reason"] = "reading_uncertain"
+        elif index in background:
+            # A declared comparison only. An undeclared template has an unknown cost.
+            alternative = min(pool, key=lambda pair: key(pair[1], pair[0], compare_background=False))[0]
+            if alternative in background and background[index] < background[alternative]:
+                plan["selection_reason"] = ("background_reading"
+                                            if background[index][0] == background[alternative][0]
+                                            else "background_word")
     return plan
 
 
@@ -1082,6 +1415,10 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
             if "practice_source" in q:
                 from .learning_questions import rebuild_practice_question
                 expected = rebuild_practice_question(q, item)
+                if q != expected:
+                    # The guide may include the reviewed lesson's rule as well as a corrected answer.
+                    # Compare the entire factory view, never overlay the imported question.
+                    expected = rebuild_practice_question(q, item, apply_review=True)
             else:
                 expected = build_learning_question(item, q["kind"], variant=variant, guided=True)
         except (ValueError, KeyError, TypeError) as exc:

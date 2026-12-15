@@ -394,6 +394,7 @@ class FocusModel:
     line_heading: str = LINE_TILT_HEADING
     line_note: str = LINE_SHARE_TEXT
     tilt_fallback: str = TILT_FALLBACK_TEXT
+    scope_changes: tuple[str, ...] = ()
 
     @staticmethod
     def offers_tilts(mode: Orientation) -> bool:
@@ -531,7 +532,7 @@ DECK_FINISH = "完成"
 DECK_PLAY = "播放读音"
 DECK_SPEAK_ANSWER = "朗读答案对应的日语"
 DECK_UNDO = "撤回末项"
-DECK_REORDER_EMPTY = "点击词块组成句子"
+DECK_REORDER_EMPTY = "按顺序点选词块"
 DECK_ANSWER_PREFIX = "答案："
 DECK_DONE_TITLE = "这组练习做完了"
 
@@ -577,6 +578,7 @@ class DeckQuestionModel:
     options: tuple[str, ...] = ()
     option_labels: tuple[tuple[str, str], ...] = ()
     reorder_cue_index: int | None = None
+    reorder_all_required: bool = field(default=False, kw_only=True)
     reorder_prompt: object = field(default=None, compare=False)
     audio_text: str = ""
     answer: str = ""

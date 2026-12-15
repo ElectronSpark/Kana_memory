@@ -616,7 +616,8 @@ def stimulus(question):
     """The Japanese the question was about, for a result page that would otherwise not show it.
 
     A Japanese prompt sentence, completed with the answer where it has exactly one gap; for a
-    listening comprehension question, the played Japanese sentence (audio_text); else, for a
+    listening comprehension question, the played Japanese sentence (audio_text); for a heard
+    expression, the matching dialogue including its original speakers; else, for a
     word question, the word itself. None for targeted_correction (whose prompt is intentionally
     ungrammatical), for a Chinese prompt of a rule question, and when the question has no target lesson.
     Plain text: the page annotates it like everything else.
@@ -626,6 +627,9 @@ def stimulus(question):
     if question.get("kind") == "targeted_correction":
         return None
     prompt, answer = question.get("prompt"), question.get("answer")
+    if question.get("kind") == "grammar_audio_meaning":
+        from .learning_questions import heard_expression_prompt
+        return heard_expression_prompt(question)
     lesson = _lesson(question.get("target_id"))
     title = lesson.get("title") if lesson.get("family") == "word" else None
     entry = question_entry(question)

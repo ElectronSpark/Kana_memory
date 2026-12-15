@@ -78,6 +78,11 @@ def romaji_reading_input(question):
             and not question.get("choices") and not question.get("options"))
 
 
+def mixed_script_input(question):
+    """Only a Latin-run composer can keep already typed kana when its script changes."""
+    return romaji_reading_input(question) and _romaji_style(question) == "runs"
+
+
 def has_latin(value):
     """Whether a draft holds a Latin letter (romaji, an ABC-keyboard word)."""
     return isinstance(value, str) and LATIN_LETTER.search(value) is not None

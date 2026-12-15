@@ -102,6 +102,20 @@ def test_tutor_ui_modules_are_c4_pure():
             assert not (set(name.split(".")) & forbidden), f"{rel} must not import {name}"
 
 
+def test_tutor_cannot_submit_an_older_draft_with_the_fixed_first_block_in_a_later_slot(fake_ui):
+    events = []
+    controls = pages.build_reorder_controls(
+        TutorReorderModel(composed_text="原草稿 · です。猫", has_used=True, options=(), submit_text="です。猫",
+                          remaining=0, undo_notice="句首已固定，请撤回 1 块"),
+        on_add_part=events.append, on_delete_part=lambda: events.append("undo"), on_submit=events.append,
+    )
+    submit = controls[-1]
+    assert submit.text == "句首已固定，请撤回 1 块" and not submit.enabled
+    submit.on_press(submit)
+    _click_in(controls, "撤回末项")
+    assert events == ["undo"]
+
+
 def test_center_wait_reorder_and_loading_pages(fake_ui):
     events = []
     center = pages.build_center_page(
@@ -153,6 +167,22 @@ def test_center_wait_reorder_and_loading_pages(fake_ui):
     assert status.text == "正在准备下一步…"
     _click_in(loading, "先做本地题")
     assert events[-1] == "local"
+
+
+def test_tutor_gap_feedback_shows_the_checked_position_once(fake_ui):
+    from kanamemory import multi_cloze
+    from kanamemory.tutor.display import build_feedback_model
+    from support.multi_cloze_support import question
+
+    q = question()
+    answer = multi_cloze.encode_answer(["を", "で"])
+    result = dict(multi_cloze.grade_answer(q, answer), outcome="incorrect", answered_text=answer, assisted=False)
+    model = build_feedback_model(q, result, has_answer_audio=False, has_near_miss=False, has_detail_item=False)
+    widgets = pages.build_feedback_page(
+        model, answer_widget=View(text="私は学校へ行きます。"), near_miss_widget=None,
+        on_play_answer=lambda w: None, on_ask=lambda: None, on_detail=lambda: None, on_finish=lambda: None)
+    body = text_of(View(*widgets))
+    assert body.count("先核对第 1 空，再看第 2 空。") == 1 and "cloze1:" not in body
 
 
 def test_feedback_chat_and_profile_pages(fake_ui):

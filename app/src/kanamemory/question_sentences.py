@@ -25,12 +25,36 @@ def without_speaker_labels(text) -> str:
     return "\n".join(_LABEL.sub("", line.strip()) for line in str(text).split("\n"))
 
 
-def spoken_units(text):
-    """Whole utterance and substantial parts, preserving long vowels, script and voicing."""
+def heard_form(text: str) -> str:
+    """Compare displayed text to hidden audio, folding width and kana script only.
+
+    Keep this separate from spoken_units: first-exposure identity preserves script.
+    """
+    return "".join(chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c
+                   for c in unicodedata.normalize("NFKC", text))
+
+
+def reading_transcript(question):
+    """The public reading alternative, including speaker labels only where actually shown."""
+    kind = question.get("kind")
+    if kind not in ("grammar_audio_meaning", "listening_comprehension", "vocab_audio_meaning", "vocab_audio_word"):
+        return ""
+    text = question.get("prompt" if kind == "grammar_audio_meaning" else "audio_text")
+    return text if isinstance(text, str) and text.strip() else ""
+
+
+def spoken_segments(text):
+    """Number spoken sentences including short replies, skipping empty punctuation."""
     if not isinstance(text, str) or not text.strip():
-        return "", frozenset()
+        return ()
     normalized = without_speaker_labels(unicodedata.normalize("NFKC", text))
     parts = ["".join(c for c in part if c.isalnum()) for part in re.split(r"[。！？!?\n]", normalized)]
+    return tuple(filter(None, parts))
+
+
+def spoken_units(text):
+    """Whole utterance and substantial parts, preserving long vowels, script and voicing."""
+    parts = spoken_segments(text)
     return "".join(parts), frozenset(part for part in parts if len(part) >= 5)
 
 

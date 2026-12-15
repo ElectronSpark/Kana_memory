@@ -75,7 +75,7 @@ LIBRARY_TEXTS = ["剩下的 1 项课程所属的内容库已停用、缺失或�
 MATERIAL_TEXTS = ["相关说明已更新，部分旧题仍需核对。", "原题、草稿和复习时间均已保留。"]
 D4_TEXT = "未完成题目已保留，重新开启对应题型后可继续。"
 D6_TEXT = "未完成题目与复习时间已保留，开启对应题型后可继续。"
-VOICE_TEXTS = ["听词选词需要设备上的日语语音，安装后即可继续。", "未完成题目与复习时间已保留；也可在题型设置中关闭听词选词。"]
+VOICE_TEXTS = ["听力已开启，设备上的日语语音暂不可用。", "可以先做阅读。听力草稿和复习时间会保留。"]
 DONE_TEXT = "本次学习已保存。"
 AGAIN = "开始新一轮"
 LATER = "到期后自动继续，也可以先离开。"
@@ -305,10 +305,11 @@ def test_d4_d6_the_paused_page_names_the_missing_voice_or_the_closed_kinds(app, 
     targets.drawn()
     if voice:
         assert course_line.page(app) == ("learning_wait", "需要日语语音")
-        assert course_line.texts(app) == VOICE_TEXTS + ["语音与手写", "题型设置"] + ROWS + [HOME]
+        assert course_line.texts(app) == VOICE_TEXTS + ["语音与手写", "题型设置", "本地阅读与摘录"] + ROWS + [HOME]
         assert course_line.page_made_with(app) == [
             ("label", VOICE_TEXTS[0], {}), ("label", VOICE_TEXTS[1], {"color": u.MUTED}),
-            ("button", "语音与手写", {"primary": True}), ("button", "题型设置", {}), ("button", HOME, {})]
+            ("button", "语音与手写", {"primary": True}), ("button", "题型设置", {}), ("row", "", {}),
+            ("button", "本地阅读与摘录", {"compact": True, "flex": 1, "multiline": True}), ("button", HOME, {})]
         targets.presses(("语音与手写", "show_settings"), ("题型设置", "show_learning_settings"), (HOME, "leave_learning"))
     else:
         text = D4_TEXT if which == "D4" else D6_TEXT
@@ -354,6 +355,60 @@ def test_an_enrolled_lesson_with_no_questions_offers_reading_without_advancing_i
     assert app.learning_store.get_item(cid) == before
     assert app.learning_store.queued_questions(cid) == []
     assert app.learning_store.history(cid) == []
+
+
+@pytest.mark.parametrize("audio,kind", [(False, None), (True, None), (False, "vocab_audio_meaning"),
+                                       (False, "listening_comprehension"), (False, "grammar_audio_meaning"),
+                                       (False, lq.AUDIO_WORD_KIND)])
+def test_paused_courses_can_resume_private_reading_without_touching_the_draft(app, audio, kind):
+    from types import MethodType
+    from kanamemory.material_input import LOCAL_READER, READER_SETTING
+    from kanamemory.material_runtime import service
+    from support.fake_ui import text_of
+    from support.learning_fixtures import click, use_real_detail_back
+
+    app = use_real_detail_back(app)
+    app.show_local_reading = MethodType(KanaMemory.show_local_reading, app)
+    app.show_material_reader = MethodType(KanaMemory.show_material_reader, app)
+    app.platform.tts_ready = audio
+    app.platform.stop = Mock()
+    app.save_ai_form = Mock()
+    cid, qid = course(app, "read-on-pause")
+    app.learning_store.save_draft(qid, {"answer": "正在读书", "presented": True})
+    app.store.set_setting(PREFS, {"enabled": [kind] if kind else [], lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    before = app.learning_store.get_question(qid)
+    app.continue_study_path()
+    assert "本地阅读与摘录" in text_of(app.body)
+    if kind:
+        assert (app.page, app.title_label.text) == ("learning_wait", "需要日语语音")
+        assert set(app._saved_learning_kinds()) == {kind}
+    source = "昨日は晴れ。今日は雨。"
+    service(app).save_local_source("", source)
+    service(app).bookmark_line(LOCAL_READER, source, source.index("今"))
+    mark = app.store.get_setting(READER_SETTING)
+    app.continue_study_path()
+    assert "今日は" not in text_of(app.body)
+    assert ("先听上次原稿" in text_of(app.body)) is audio
+    old = course_line.control(app, "继续读上次原稿")
+    app.continue_study_path()
+    old.on_press(old)
+    assert app.page == "learning_wait"
+    click(app, "先听上次原稿" if audio else "继续读上次原稿")
+    assert app.page == "material_reader" and "第 2 / 2 句" in text_of(app.body)
+    assert ("今日は雨" in text_of(app.body)) is not audio
+    if audio:
+        click(app, "听这一句")
+        assert "今日は雨" in app.speak_text.call_args.args[0]
+        assert "今日は雨" not in text_of(app.body)
+    click(app, "返回练习")
+    assert app.page == "learning_wait" and "今日は" not in text_of(app.body)
+    assert app.store.get_setting(READER_SETTING) == mark
+    service(app).save_local_source(source, "別の原稿。")
+    click(app, "继续读上次原稿")
+    assert app.page == "learning_wait" and "原稿已变化" in app.alert.call_args.args[0]
+    assert app.learning_store.get_question(qid) == before
+    assert not app.learning_store.history(cid)
+    app.save_ai_form.assert_not_called()
 
 
 def test_non_typing_only_lesson_offers_settings_and_keeps_the_current_draft(app):
@@ -419,7 +474,7 @@ def test_the_batch_quizs_closed_kind_draws_the_same_paused_page(app, monkeypatch
     course_line.show_paused(app, QUIZ_PAUSED)
     if voice:
         assert course_line.page(app) == ("learning_wait", "需要日语语音")
-        assert course_line.texts(app) == VOICE_TEXTS + ["语音与手写", "题型设置"] + ROWS + [HOME]
+        assert course_line.texts(app) == VOICE_TEXTS + ["语音与手写", "题型设置", "本地阅读与摘录"] + ROWS + [HOME]
     else:
         assert course_line.page(app) == ("learning_wait", "题型已关闭")
         assert course_line.texts(app) == [QUIZ_PAUSED, "题型设置"] + ROWS + [HOME]
@@ -639,14 +694,16 @@ def first(log, name):
     return next(index for index, call in enumerate(log) if call.name == name)
 
 
-@pytest.mark.parametrize("listening", [False, True])
-def test_p1_to_p11_run_in_order_and_the_head_is_remembered_before_the_batch_route(app, monkeypatch, listening):
-    """P1-P11 in order: begin, sealed (False), [admit_word_listening(enabled_kinds=...) only with the heard-word
+@pytest.mark.parametrize("kind,listening", [(None, False), (lq.AUDIO_WORD_KIND, True),
+                                          ("vocab_audio_meaning", True), ("listening_comprehension", True),
+                                          ("grammar_audio_meaning", False)])
+def test_p1_to_p11_run_in_order_and_the_head_is_remembered_before_the_batch_route(app, monkeypatch, kind, listening):
+    """P1-P11 in order: begin, sealed (False), [admit_word_listening(enabled_kinds=...) only with a word listening
     kind], ensure_prerequisites(), the queueing, current(...), seal, then the batch route with the head already
     remembered."""
     course(app, "order")
-    if listening:
-        app.store.set_setting(PREFS, {"enabled": ["grammar_meaning", lq.AUDIO_WORD_KIND],
+    if kind:
+        app.store.set_setting(PREFS, {"enabled": ["grammar_meaning", kind],
                                       lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
         app.platform.tts_ready = True
     log = order_log(app, monkeypatch)

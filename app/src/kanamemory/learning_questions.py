@@ -79,6 +79,7 @@ EXPERIMENTAL_KINDS = KIND_REGISTRY.experimental()
 # needs a working voice, which the UI checks through audio_ready_kinds.
 OPT_IN_LISTENING_KINDS = KIND_REGISTRY.opt_in_listening()
 LISTENING_KINDS = KIND_REGISTRY.listening()
+WORD_LISTENING_KINDS = frozenset(WORD_KINDS).intersection(LISTENING_KINDS)
 TEXT_KINDS = KIND_REGISTRY.text()
 DEFAULT_KINDS = KIND_REGISTRY.default_kinds()
 SOUND_PREFERENCE_VERSION = "sound_kinds_version"
@@ -102,7 +103,7 @@ def stored_enabled_kinds(raw):
     not a choice. Saving the settings page records the current version, so
     switching a kind off afterwards stays off. An opt-in listening kind starts
     off, so it joins only a list that already holds another opt-in listening
-    kind (the settings page switches them as one group, 听力理解): nothing is
+    kind in that older version. The switches are now independent. Nothing is
     switched on that the learner left off. An empty list was a choice to
     practise nothing, and a malformed value stays malformed for its caller to
     refuse. Reading never writes the setting.
@@ -125,6 +126,14 @@ def stored_enabled_kinds(raw):
 def audio_ready_kinds(kinds, audio_ready):
     """Filter out kinds that require a Japanese voice when none is ready."""
     return [kind for kind in kinds if audio_ready or not isinstance(kind, str) or kind not in LISTENING_KINDS]
+
+
+def missing_listening_audio(question):
+    """A frozen listening question cannot become a reading task when its recording is missing."""
+    if not (question.get("kind") in LISTENING_KINDS or question.get("requires_audio") or question.get("audio_only")):
+        return False
+    text = question.get("audio_text")
+    return not isinstance(text, str) or not text.strip()
 
 
 def learning_order_translation_source(question):
@@ -307,11 +316,17 @@ def template_fingerprint(raw):
     return _template_fingerprint(raw)
 
 
+def source_template(kind, raw):
+    """The stored template shared by dependency and reading annotations."""
+    if kind in DERIVED_KINDS and isinstance(raw, dict):
+        return DERIVED_KINDS[kind], _derived_source(raw)
+    return kind, raw
+
+
 def dependency_fingerprint(kind, raw):
     """(kind, sha256) under which question_dependencies declares raw asked as kind: its own, except that a heard
     twin (a derived kind) is declared by its stored source (template_facts reads the same entry)."""
-    if kind in DERIVED_KINDS and isinstance(raw, dict):
-        return DERIVED_KINDS[kind], _template_fingerprint(_derived_source(raw))
+    kind, raw = source_template(kind, raw)
     return kind, _template_fingerprint(raw)
 
 
@@ -434,14 +449,21 @@ def question_template(item, question, *, apply_review=True):
     variants = templates.get(kind) if isinstance(templates, dict) else None
     if not isinstance(variants, list) or not variants or type(variant) is not int or variant < 0:
         return None
-    try:
-        raw = variant_template(target, kind, variant, templates)
-    except (ValueError, KeyError, TypeError):
-        return None
-    source = question.get("practice_source")
-    if isinstance(source, dict) and isinstance(source.get("template_sha256"), str):
+    if "practice_source" in question:
+        source = question["practice_source"]
+        if not isinstance(source, dict) or not isinstance(source.get("template_sha256"), str):
+            return None
+        # The ordinal can now name a different sentence. A missing frozen
+        # template cannot borrow that sentence's dependencies or readings.
         raw = next((candidate for candidate in variants
-                    if _template_fingerprint(candidate) == source["template_sha256"]), raw)
+                    if _template_fingerprint(candidate) == source["template_sha256"]), None)
+        if raw is None:
+            return None
+    else:
+        try:
+            raw = variant_template(target, kind, variant, templates)
+        except (ValueError, KeyError, TypeError):
+            return None
     return target, raw
 
 
@@ -495,6 +517,11 @@ def retired_practice_variants(item, templates):
     if item.get('ai_generated') or not isinstance(templates, dict):
         return frozenset()
     result = set(_cognate_mapping_variants(item, templates))
+    for kind in SOUND_KINDS:
+        rows = templates.get(kind)
+        if isinstance(rows, (list, tuple)) and rows:
+            result.update((kind, n) for n, raw in enumerate(rows) if isinstance(raw, Mapping)
+                          and sound_questions.ambiguous_sound_choices(kind, raw, _word_pool()))
     entries = _PRACTICE.get('template_retirements', {}).get(item.get('id'), {})
     if not entries:
         return _with_retired_twins(result, templates)
@@ -522,6 +549,17 @@ def _derived_source(raw):
     if task is not None:
         source["task"] = task
     return source
+
+
+def heard_expression_prompt(question):
+    """Restore the original speakers only when they surround the exact recorded utterance."""
+    from .question_sentences import without_speaker_labels
+    prompt, audio = question.get("prompt"), question.get("audio_text")
+    if (question.get("kind") == "grammar_audio_meaning" and question.get("requires_audio") is True
+            and isinstance(prompt, str) and isinstance(audio, str) and audio.strip()
+            and without_speaker_labels(prompt) == audio.strip()):
+        return prompt
+    return None
 
 
 def derived_stimulus(question):
@@ -819,12 +857,13 @@ def _practice_source(item, kind, raw):
     return None
 
 
-def rebuild_practice_question(question, item):
+def rebuild_practice_question(question, item, *, apply_review=False):
     """Reconstruct a frozen task from retained reviewed raw material.
 
     The old ordinal is retained for identity/shuffle, but never reduced modulo
     a newly extended pool. A self-supplied hash is insufficient: its exact raw
     template and lesson binding must still exist in the trusted content pack.
+    For a saved reviewed view, run both lesson and question review in factory order.
     """
     source = question.get("practice_source")
     if (not isinstance(source, dict)
@@ -841,7 +880,7 @@ def rebuild_practice_question(question, item):
     if raw is None or type(variant) is not int or variant < 0:
         raise ValueError("Frozen practice template is unavailable")
     return build_learning_question(item, kind, variant=variant,
-        guided=question.get("guided") is True, apply_review=False, _practice_template=raw)
+        guided=question.get("guided") is True, apply_review=apply_review, _practice_template=raw)
 
 
 ANSWER_FORM_KEYS = ("answer_display", "answer_reading")
@@ -1222,6 +1261,14 @@ def _word_pool():
     return sound_questions.word_pool(learning_item_views("word"))
 
 
+def unique_sound_option_reading(title):
+    """One attested reading across all catalogue senses, including alternate readings."""
+    if not isinstance(title, str) or not title:
+        return ""
+    readings = {value for _, spelling, _, attested, *_ in _word_pool() if spelling == title for value in attested}
+    return next(iter(readings)) if len(readings) == 1 else ""
+
+
 def _provided_templates(item, spec):
     return spec.template_provider(item, spec, _TEMPLATE_ENV)
 
@@ -1260,8 +1307,13 @@ def sound_variants(item, kind, known_ids=None):
     if kind == sound_questions.AUDIO_WORD and sound_questions.is_kana_written_word(item):
         return []
     bank = _sound_templates(item, kind) if kind in SOUND_KINDS else []
+
+    def available_bank():
+        return [(n, raw) for n, raw in enumerate(bank)
+                if not sound_questions.ambiguous_sound_choices(kind, raw, _word_pool())]
+
     if not bank or known_ids is None:
-        return list(enumerate(bank))
+        return available_bank()
     spec = KIND_REGISTRY.get(kind)
     known = {value for value in known_ids if isinstance(value, str)} - {item.get("id")}
     chosen = (None if len(known) < sound_questions.OPTION_COUNT - 1
@@ -1269,7 +1321,7 @@ def sound_variants(item, kind, known_ids=None):
     if chosen is None:
         if kind == sound_questions.AUDIO_WORD and _known_words(known) >= sound_questions.OPTION_COUNT - 1:
             return []
-        return list(enumerate(bank))
+        return available_bank()
     return chosen
 
 
@@ -1282,6 +1334,14 @@ def _known_words(known):
             if count >= sound_questions.OPTION_COUNT - 1:
                 break
     return count
+
+
+def ambiguous_sound_question(question, *, selected=None):
+    """The saved choices now contain another valid reading or spelling in the catalogue."""
+    kind = question.get("kind")
+    return (isinstance(kind, str) and kind in SOUND_KINDS and not question.get("personal_rubric")
+            and not question.get("ai_generated")
+            and sound_questions.ambiguous_sound_choices(kind, question, _word_pool(), selected=selected))
 
 
 def withdrawn_task(question):
@@ -1347,8 +1407,11 @@ def retired_queued_question(item, question):
     kind, variant = question.get("kind"), question.get("variant")
     if not isinstance(kind, str) or type(variant) is not int or variant < 0:
         return False
-    if kind in SOUND_KINDS and sound_questions.is_known_variant(variant):
-        return False
+    if kind in SOUND_KINDS:
+        if ambiguous_sound_question(question):
+            return True
+        if sound_questions.is_known_variant(variant):
+            return False
 
     practice_source = question.get("practice_source")
     source_sha = practice_source.get("template_sha256") if isinstance(practice_source, dict) else None
@@ -1878,6 +1941,10 @@ def _unresolved_reason(question, answer, value, normal, accepted):
     expected = [str(x) for x in question.get("accepted_answers", [question.get("answer", "")])]
     if _LATIN.search(raw) and not any(_LATIN.search(unicodedata.normalize("NFKC", x)) for x in expected):
         return "latin_in_kana"
+    # A lexical は or へ can also be the first syllable of a noun. A kana
+    # substitution alone cannot identify a particle in a vocabulary answer.
+    if question.get("family") != "grammar":
+        return "other_form"
     swaps = {typed: (particle, code) for typed, particle, code in _PARTICLE_SWAPS}
     positions = [index for index, char in enumerate(value) if char in swaps][:_PARTICLE_SWAP_LIMIT]
     for mask in range(1, 1 << len(positions)):
@@ -2167,9 +2234,6 @@ def build_learning_question(content_id, kind=None, *, variant=0, guided=False, i
     return result
 
 
-_REORDER_BLANK = re.compile(r"＿{2,}|_{2,}")  # one blank is one run of underscores, however long
-
-
 def reorder_cue(question) -> str:
     """The first block a cued reorder prompt already shows (李さんは ＿＿ ＿＿), else "".
 
@@ -2177,12 +2241,9 @@ def reorder_cue(question) -> str:
     blank per remaining block: then the blanks ask for the other blocks alone.
     A blank is a run of two or more underscores (＿＿＿＿ is one blank, not two).
     """
-    prompt, choices = question.get("prompt"), question.get("choices")
-    if question.get("input_mode") != "reorder" or not isinstance(prompt, str) or not isinstance(choices, list):
-        return ""
-    blanks = _REORDER_BLANK.findall(prompt)
-    head = _REORDER_BLANK.split(prompt, maxsplit=1)[0].strip() if blanks else ""
-    return head if head and head in choices and len(blanks) == len(choices) - 1 else ""
+    from .word_blocks import reorder_cue_index
+    index = reorder_cue_index(question)
+    return question["choices"][index] if index is not None else ""
 
 
 _KANJI_CHAR = re.compile(r"[㐀-䶿一-鿿豈-﫿々]")
@@ -2347,16 +2408,41 @@ def matches_current_word_template(item, question, templates=None):
     kind = question.get("kind")
     variant = question.get("variant")
     if (type(variant) is not int or variant < 0 or not item.get("reading")
-            or kind not in ("vocab_meaning", "vocab_orthography", "vocab_reading")
+            or kind not in ("vocab_meaning", "vocab_orthography", "vocab_reading", "vocab_recall",
+                            READING_CHOICE_KIND, AUDIO_WORD_KIND, _vocab_choice.AUDIO_MEANING_KIND,
+                            _vocab_choice.LISTENING_COMPREHENSION_KIND)
             or item.get("id") != question.get("target_id") or item.get("revision") != question.get("revision")):
         return False
     try:
-        table = templates if templates is not None else practice_templates(item)
-        rows = table.get(kind, ()) if isinstance(table, dict) else ()
-        if variant >= len(rows) or (kind, variant) in retired_practice_variants(item, table):
+        if ambiguous_sound_question(question):
             return False
-        current = rows[variant]
-        return all(current.get(k) == question.get(k) for k in ("prompt", "task", "practice", "answer"))
+        if kind in SOUND_KINDS and sound_questions.is_known_variant(variant):
+            # Encoded sound variants name generated choices, never a slot in the bank.
+            current = _known_sound_template(item, kind, variant)
+        else:
+            table = templates if templates is not None else practice_templates(item)
+            if isinstance(table, dict):
+                rows = table.get(kind, ())
+                if (kind, variant) in retired_practice_variants(item, table):
+                    return False
+            elif table is None and kind in SOUND_KINDS:
+                rows = _sound_templates(item, kind)
+            else:
+                return False
+            if variant >= len(rows):
+                return False
+            current = rows[variant]
+        if not isinstance(current, dict) or current.get("task", "") != question.get("task", ""):
+            return False
+        if kind in (AUDIO_WORD_KIND, _vocab_choice.LISTENING_COMPREHENSION_KIND):
+            # A reordered display is fine, a substituted distractor is a different contrast.
+            if sorted(current.get("choices", ())) != sorted(question.get("choices", ())):
+                return False
+        if kind in (AUDIO_WORD_KIND, _vocab_choice.AUDIO_MEANING_KIND, _vocab_choice.LISTENING_COMPREHENSION_KIND):
+            if (not current.get("audio_text") or current["audio_text"] != question.get("audio_text")
+                    or current.get("input_mode", "choice") != "choice" or question.get("input_mode") != "choice"):
+                return False
+        return all(current.get(k) == question.get(k) for k in ("prompt", "practice", "answer"))
     except (KeyError, ValueError, TypeError):
         return False
 
@@ -2379,9 +2465,8 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
     accepted and known-wrong answers with the installed overlay row of its own template and, for
     vocab_recall, the lesson reading (T8); read now, never stored. ``policy``: that policy when the
     caller already has it. A typed answer also matches with kanji numerals as digits (T5); a typed grammar
-    answer may use either kana script (T7) unless it is a known-wrong answer as written. A typed kana
-    answer to a word question that is not strict and is a near miss of an accepted answer
-    (answer_policy.source.graded_near_miss) is wrong instead of unresolved.
+    answer may use either kana script (T7) unless it is a known-wrong answer as written.
+    Edit distance is a presentation aid only. It never supplies a negative example.
     reading_forms=False: the judge before 2026-11-18, without answers that write kanji words as their
     readings (reading_form_answers). Only for checking a result stored by that judge.
     """
@@ -2450,6 +2535,14 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
             reading_forms and value not in known_wrong and reading_form_answers.applies(question)
             and _reading_form_match(question, answer)):
         return {"status": "correct", "correct": True, "message": question.get("feedback", "正确。"), "scorable": True}
+    # A started draft survives a catalogue update. A second valid option in
+    # its frozen choices cannot establish a miss, even on a strict question.
+    if (kind in SOUND_KINDS and isinstance(answer, str) and question.get("input_mode") == "choice"
+            and ambiguous_sound_question(question, selected=answer)):
+        from .assessment_policy import UNRESOLVED_REASON_MESSAGES
+        return {"status": "unresolved", "correct": None, "scorable": False,
+                "message": UNRESOLVED_REASON_MESSAGES["retired_ambiguous"],
+                "unresolved_reason": "retired_ambiguous"}
     spliced_status, spliced_value = _targeted_correction_match(
         question, answer, value, normal, accepted, known_wrong, typed=typed, reading_forms=reading_forms)
     if spliced_status == "correct":
@@ -2471,16 +2564,6 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         elif incomplete_reorder:
             prefix = "词块未选完整。"
             message = prefix + ("\n" + message if isinstance(message, str) and message.strip() else "")
-        result = {"status": "incorrect", "correct": False, "message": message, "scorable": True}
-        if grader is not None:
-            result.update(grader.incorrect_fields)
-        return result
-    # Near miss (design 03): a typed kana answer to a word question one or two kana from an accepted
-    # answer is an ordinary wrong answer; how it differs is shown by the result page, not stored.
-    near = answer_source.graded_near_miss(question, value, normal)
-    if near is not None:
-        feedback = question.get("feedback")
-        message = "；".join(near.lines) + ("\n" + feedback if isinstance(feedback, str) and feedback.strip() else "")
         result = {"status": "incorrect", "correct": False, "message": message, "scorable": True}
         if grader is not None:
             result.update(grader.incorrect_fields)

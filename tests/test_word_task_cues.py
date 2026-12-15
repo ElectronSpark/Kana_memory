@@ -7,11 +7,64 @@ from kanamemory.question_presentation import gap_sentence_task, question_present
 from kanamemory.question_support import gloss_reveals, learning_text_role
 
 
+def test_reviewed_whole_word_reading_names_the_scope_without_looking_at_the_solution():
+    from kanamemory.answer_input_ui import _field_scope
+    from kanamemory.question_control_help import control_help
+    from kanamemory.question_instruction_ui import instruction_view
+    meta = dict(schema_version=1, reviewed=True, task_family="vocab_reading", context_id="c",
+                scaffold="retrieval", background_ids=[], target_spans=[dict(start=0, end=2, quote="先生")])
+    q = dict(kind="vocab_reading", input_mode="text", prompt="先生", task="本课义项：老师。写出本课所学的假名读法。",
+             practice=meta, answer="せんせい")
+    assert instruction_view(q)[0] == "读音 · 整词假名 · 老师"
+    cue = instruction_view(q)[0]
+    assert _field_scope(q) == "输入整词的假名"
+    assert "词尾已有假名" in control_help(q, cue)
+    assert control_help(dict(q, answer="べつ"), cue) == control_help(q, cue)
+    sentence = dict(q, prompt="先生です。")
+    assert _field_scope(sentence) == "只输入标记处的假名"
+    assert "只写标记" in control_help(sentence, instruction_view(sentence)[0])
+    assert not control_help(sentence, cue)
+    for key in ("audio_only", "guided", "personal_rubric", "ai_generated", "requires_audio"):
+        assert not control_help(dict(q, **{key: True}), cue)
+    assert instruction_view(dict(q, answer="べつ")) == instruction_view(q)
+    for other in [dict(q, prompt="先生です。"), dict(q, audio_only=True),
+                  dict(q, practice=dict(meta, reviewed=False))]:
+        assert "整词" not in instruction_view(other)[0]
+
+
+def test_base_form_recall_keeps_restrictions_separate_from_the_script_and_the_answer():
+    from kanamemory.question_control_help import control_help, instruction_view
+    from kanamemory.question_presentation import recall_input_cue
+
+    task = "写出本课所学的单词基本形（接在人名后、日常最常用的敬称），可用本课汉字写法或假名。"
+    q = dict(kind="vocab_recall", input_mode="text", prompt="…先生/女士", task=task, answer="さん")
+    cue = instruction_view(q)[0]
+    assert cue == "写本课词 · 汉字或假名（接在人名后、日常最常用的敬称）"
+    assert "さん" not in control_help(q, cue)
+    assert instruction_view(dict(q, answer="别的")) == instruction_view(q)
+    assert not recall_input_cue(dict(q, task=task + "只用平假名。"))
+    assert not recall_input_cue(dict(q, task=task.replace("，可用本课汉字写法或假名", "")))
+    assert not recall_input_cue(dict(q, audio_text="音"))
+
+
+def test_meaning_help_does_not_refer_to_a_sentence_when_only_the_word_is_visible():
+    from kanamemory.question_control_help import control_help, instruction_view
+
+    meta = dict(schema_version=1, reviewed=True, task_family="vocab_meaning", context_id="c",
+                scaffold="recognition", background_ids=[], target_spans=[dict(start=0, end=2, quote="先生")])
+    q = dict(kind="vocab_meaning", input_mode="choice", prompt="先生", task="标记部分在这里是什么意思？",
+             practice=meta, choices=["老师", "学生"])
+    assert instruction_view(q)[0] == "选义"
+    assert "这个词" in control_help(q, "选义")
+    assert instruction_view(dict(q, prompt="先生です。"))[0] == "选义 · 标记处"
+
+
 @pytest.mark.parametrize(("prompt", "prefix", "cue"), [
     ("くる", "", "选本课词义"),
     ("先生がくる。", "句中", "选本课词义 ·「くる」"),
 ])
 def test_kana_meaning_cue_keeps_the_target_only_when_needed(prompt, prefix, cue):
+    from kanamemory.question_control_help import control_help
     from kanamemory.question_instruction_ui import instruction_view
     start = prompt.index("くる")
     meta = dict(schema_version=1, reviewed=True, task_family="kana_form_meaning",
@@ -19,6 +72,10 @@ def test_kana_meaning_cue_keeps_the_target_only_when_needed(prompt, prefix, cue)
     q = dict(kind="vocab_meaning", input_mode="choice", prompt=prompt, task=f"{prefix}「くる」在本课中的意思是？",
              choices=["来", "去"], practice=meta)
     assert instruction_view(q) == (cue, "ui", "", False)
+    if prefix:
+        help_text = control_help(q, cue)
+        assert "标记词" in help_text and "くる" not in help_text and "来" not in help_text
+        assert not control_help(dict(q, has_hidden_transcript=True), cue)
     assert instruction_view(dict(q, answer="去")) == instruction_view(q)
     for other in [dict(q, audio_only=True), dict(q, practice=dict(meta, reviewed=False)),
                   dict(q, practice=dict(meta, target_spans=[])), dict(q, task=q["task"] + "注意语气。")]:
@@ -121,6 +178,41 @@ def test_single_gap_hiragana_requirement_moves_only_from_visible_authored_instru
         assert typed_gap_instruction(q, unchanged) == unchanged
     for other in [dict(q, practice={}), dict(q, audio_only=True), dict(q, choices=["う", "む"])]:
         assert typed_gap_instruction(other, view) == view
+
+
+@pytest.mark.parametrize("kind,family,task,hint,expected,scene", [
+    ("vocab_usage", "contextual_completion", "用本课表示“老师”的单词补全，可写汉字或假名。", "老师",
+     "补一处 · 本课写法或假名", "老师"),
+    ("vocab_usage", "polite_form_completion", "用本课表示“回家”的单词补全，用礼貌体过去形，可写汉字或假名。",
+     "回家 · 用礼貌体过去形", "补一处 · 本课写法或假名", "回家 · 用礼貌体过去形"),
+    ("vocab_usage", "vocab_usage", "填入表示“懂”的本课单词（词典形），他懂日语，可写假名或汉字。",
+     "懂 · 词典形 · 他懂日语", "补一处 · 本课写法或假名", "懂 · 词典形 · 他懂日语"),
+    ("grammar_cloze", "contextual_completion", "用假名补全句子：他也去。（礼貌非过去形）", None,
+     "补一处 · 假名", "他也去。（礼貌非过去形）"),
+    ("grammar_cloze", "dialogue_response", "补全句子（礼貌体）。\n场景：在老师面前。", None,
+     "补一处 · 礼貌体", "场景：在老师面前。"),
+    ("grammar_cloze", "contextual_completion", "用一个假名补全句子。\n学生的书。", None,
+     "补一处 · 一个假名", "学生的书。"),
+    ("vocab_usage", "vocab_usage", "用本课表示“朋友”的单词补全（可用汉字或平假名作答）。",
+     "朋友 · 可用汉字或平假名作答", "补一处 · 可用汉字或平假名", "朋友"),
+    ("vocab_usage", "contextual_completion", "补全句子：山田老师。（可用汉字或平假名作答）",
+     "山田老师。（可用汉字或平假名作答）", "补一处 · 可用汉字或平假名", "山田老师。"),
+])
+def test_short_gap_cue_moves_only_an_explicit_requirement(kind, family, task, hint, expected, scene):
+    from kanamemory.question_presentation import typed_gap_instruction
+
+    meta = dict(reviewed=True, schema_version=1, task_family=family, scaffold="retrieval",
+                context_id="gap:scene", background_ids=[], target_spans=[dict(start=1, end=4, quote="（　）")])
+    q = dict(kind=kind, input_mode="text", prompt="あ（　）。", task=task, practice=meta)
+    learning_questions.validate_practice(q)
+    original = ("补一处", "ui", hint or task, False)
+    assert typed_gap_instruction(q, original) == (expected, "ui", scene, False)
+    assert typed_gap_instruction(dict(q, answer="secret"), original) == (expected, "ui", scene, False)
+    for altered in (dict(prompt="（　）あ（　）"), dict(practice=dict(meta, reviewed=False)), dict(prompt_visible=False),
+                    dict(audio_text="あ"), dict(ai_generated=True), dict(input_mode="choice"), dict(task="改写整句")):
+        assert typed_gap_instruction(dict(q, **altered), original) == original
+    for view in ((*original[:3], True), ("补一处", "ui", "其他条件", False)):
+        assert typed_gap_instruction(q, view) == view
 
 
 # R9

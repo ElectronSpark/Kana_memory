@@ -311,6 +311,42 @@ def test_shortened_choice_does_not_borrow_the_reading_or_identity_of_a_hidden_wo
     assert qr.option_labels({**q, "tests_reading": True}, set(), shown={raw: "お父さん"}) == {}
 
 
+def test_option_labels_do_not_single_out_an_incompletely_annotated_choice(monkeypatch):
+    from kanamemory import question_readings as qr
+
+    options = {"続けていく": [(0, 1, "つづ", -1)], "続け終わる": [(2, 3, "お", -1)]}
+    entry = {"ids": (), "fields": {}, "options": options}
+    monkeypatch.setattr(qr, "_active", lambda: True)
+    monkeypatch.setattr(qr, "question_entry", lambda q: entry)
+    choices = ["続けていく", "続け終わる", "やめる"]
+    q = dict(kind="grammar_cloze", ability="application", input_mode="choice", choices=choices)
+    for answer in choices:
+        assert qr.option_labels(dict(q, answer=answer), set()) == {}
+    options["続け終わる"].insert(0, (0, 1, "つづ", -1))
+    assert qr.option_labels(q, set()) == {"続けていく": "続（つづ）けていく", "続け終わる": "続（つづ）け終（お）わる"}
+    assert not qr.option_labels(dict(q, choices=choices + ["止める"]), set())
+    assert not qr.option_labels(dict(q, choices=1), set())
+    assert not qr.option_labels(dict(q, tests_reading=True), set())
+    assert qr.option_labels(dict(q, choices=["やめる", "続けていく"]), set()) == {"続けていく": "続（つづ）けていく"}
+    assert choices == ["続けていく", "続け終わる", "やめる"]
+
+
+def test_visible_fragment_readings_are_all_or_none_for_the_current_buttons(monkeypatch):
+    from kanamemory import question_readings as qr
+
+    raw = "父とお父さん"
+    options = {raw: [(0, 1, "ちち", -1), (3, 4, "とう", -1)], "母": [(0, 1, "はは", -1)]}
+    monkeypatch.setattr(qr, "_active", lambda: True)
+    monkeypatch.setattr(qr, "question_entry", lambda q: {"ids": (), "fields": {}, "options": options})
+    q = dict(kind="grammar_cloze", ability="application", input_mode="multi_cloze")
+    assert not qr.option_labels(q, set(), shown={raw: "父", "母": "母"})
+    assert not qr.option_labels(q, set(), shown={raw: "お父さん", "兄": "兄"})
+    assert not qr.option_labels(q, set(), shown={raw: "父さんと父", "母": "母"})
+    assert qr.option_labels(q, set(), shown={raw: "お父さん", "母": "母", "の": "∅"}) == {
+        raw: "お父（とう）さん", "母": "母（はは）"}
+    assert qr.option_labels(q, set(), shown={"母": "母"}) == {"母": "母（はは）"}
+
+
 def test_chinese_option_quote_survives_a_japanese_explanation_and_sentence_record(monkeypatch):
     q = {"ability": "understanding", "answer": "学校", "choices": ["学校", "大学"]}
     monkeypatch.setattr(rr, "known_pairs", lambda question: {"学校": "がっこう"})

@@ -3,6 +3,7 @@
 Structural checks are not a claim of native-speaker editorial certification.
 Content review and Android manual use are separately recorded in the release.
 """
+import argparse
 from collections import Counter
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -30,6 +31,44 @@ def can_compose(answer, parts):
                    and visit(offset + len(part), used | (1 << index))
                    for index, part in enumerate(parts))
     return bool(parts) and all(parts) and visit(0, 0)
+
+
+def inspect_reading_bindings():
+    """Check only declared readings for active source templates, including non-prompt fields.
+
+    Run with --check-reading-bindings and KANAMEMORY_TEACHING_PACK pointing at the
+    candidate teaching_content.sqlite3. The JSON report goes to stdout only.
+    """
+    from kanamemory import content_pack
+    from kanamemory.learning_questions import retired_practice_variants, template_fingerprint
+    from kanamemory.question_readings import binding_issues
+    checked, failures = 0, []
+    with content_pack.shard_reads():
+        namespace = content_pack.load_namespace(content_pack.QUESTION_READINGS, {})
+        index = namespace.get("items", {})
+        for item in learning_items():
+            cid = item["id"]
+            by_kind = index.get(cid)
+            if not by_kind:
+                continue
+            table = practice_templates(item)
+            retired = retired_practice_variants(item, table)
+            for kind, variants in table.items():
+                if kind in DERIVED_KINDS or kind not in by_kind:
+                    continue
+                records = by_kind[kind]
+                for i, raw in enumerate(variants):
+                    if (kind, i) in retired:
+                        continue
+                    digest = template_fingerprint(raw)
+                    if digest not in records:
+                        continue
+                    checked += 1
+                    issues = binding_issues(records[digest], raw)
+                    if issues:
+                        failures.append(dict(content_id=cid, kind=kind, variant=i,
+                                             template_sha256=digest, fields=list(issues)))
+    return {"passed": not failures, "bindings_checked": checked, "failures": failures}
 
 
 def inspect():
@@ -104,6 +143,13 @@ def inspect():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-reading-bindings", action="store_true",
+                        help="Check active reading spans against their template fields. Write JSON to stdout only.")
+    if parser.parse_args().check_reading_bindings:
+        report = inspect_reading_bindings()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if report["passed"] else 1)
     report = inspect()
     destination = ROOT / 'research/curriculum_validation.json'
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', 'utf-8')

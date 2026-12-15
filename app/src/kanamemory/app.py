@@ -39,12 +39,12 @@ from .pronunciation_samples import pronunciation_samples
 from .origin_images import OriginImageCatalog
 from .practice_worker import build_in_background, study_revision
 from .draft_debounce import DraftDebouncer, call_later_awake, is_database_locked, loop_scheduler
-from .draft_notice_runtime import bind_banner, notices
+from .draft_notice_runtime import bind_banner, notices, record_other_failure
 from .practice_availability import summarize_queue_availability
 from .practice_inventory import kana_scope_inventory
 from .word_romaji_units import compose_romaji_parts
 from .spelling_display import build_spelling_comparison
-from .answer_autoplay import autoplay_answer, autoplay_prompt
+from .answer_autoplay import autoplay_answer, autoplay_prompt, interrupt_listening, schedule_manual_audio
 from .word_romaji_practice import (build_word_romaji_drill, word_romaji_pool_counts,
     WORD_ROMAJI_COLLECTIONS, WORD_DRILL_DIRECTIONS, WORD_DIRECTION_KINDS)
 from .word_keyboard import normalize_word_keyboard_options
@@ -469,7 +469,6 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def _capture_page(self):
         # Before any builder reads the store or rebinds this page's widgets.
         KanaMemory.flush_drafts(self)
-        KanaMemory.save_material_reference_draft(self)
         if self._view_key is None:
             return None
         names = list(PAGE_BINDINGS.get(self.page, [])) + list(REPORT_BINDINGS.get(self.page, []))
@@ -579,7 +578,6 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             request_cancel(self)
             return True
         unsaved = KanaMemory.flush_drafts(self) is False
-        unsaved = KanaMemory.save_material_reference_draft(self) is False or unsaved
         if not unsaved:
             return KanaMemory._go_back_navigate(self)
         # Back still navigates. A screen() on the way retries the requeued
@@ -1567,7 +1565,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 result = False
         if KanaMemory._apply_text_input(self, leaving=True) is False:
             result = False
-        notices(self).other_failed = result is False
+        record_other_failure(self, result is False)
         if course_failed:
             result = False
         KanaMemory._refresh_draft_notice(self, result is False)
@@ -1575,8 +1573,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def _visibility_changed(self, visible, at=None):
         if not visible:
-            if getattr(self, "page", None) in ("practice_deck", "tutor_question"):
-                self._audio_serial = getattr(self, "_audio_serial", 0) + 1
+            interrupt_listening(self)
             # Android may kill a backgrounded process without further callbacks.
             if KanaMemory.flush_drafts(self) is False:
                 KanaMemory._retry_drafts_later(self)
@@ -2252,7 +2249,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         """学习记录 (design 02): 时间与进度 and the course records button (with a course store), then the
         kana figures, then the recent kana reviews; texts from home_counts."""
         rows = (
-            list(StudyPathRuntimeMixin.progress_rows(self, StudyPathRuntimeMixin.record_course_due(self)))
+            list(StudyPathRuntimeMixin.progress_rows(self))
             if getattr(self, "learning_store", None) is not None
             else []
         )
@@ -3155,7 +3152,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             except Exception as exc:
                 if token == self._page_token and serial == self._audio_serial:
                     self.alert(str(exc))
-        self.loop.create_task(play())
+        schedule_manual_audio(self, play())
 
     def speak_reviewed_parts(self, parts, pauses, *, current):
         from .reviewed_audio import play_parts
@@ -3173,7 +3170,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 if active():
                     self.alert(str(exc))
 
-        self.loop.create_task(play())
+        schedule_manual_audio(self, play())
 
     def speak_chinese(self, text, language):
         token = self._page_token
@@ -3431,7 +3428,15 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def alert(self, text):
         async def show():
             await self.main_window.dialog(toga.InfoDialog("提示", error_message(text)))
-        self.loop.create_task(show())
+        dialog = show()
+        try:
+            self.loop.create_task(dialog)
+        except RuntimeError as exc:
+            # A loop shutting down can reject both a manual play and its alert.
+            # There is nowhere to show a second dialog. Keep only error metadata.
+            from .diagnostic_events import record_error
+            dialog.close()
+            record_error("dialog", "schedule", exc)
 
 
 def main():

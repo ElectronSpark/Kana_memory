@@ -24,8 +24,8 @@ MATERIAL_TEXT = "相关说明已更新，部分旧题仍需核对。"
 MATERIAL_KEPT = "原题、草稿和复习时间均已保留。"
 # 需要日语语音: the heard-word kind is kept on but this device has no Japanese voice
 VOICE_TITLE = "需要日语语音"
-VOICE_TEXT = "听词选词需要设备上的日语语音，安装后即可继续。"
-VOICE_NOTE = "未完成题目与复习时间已保留；也可在题型设置中关闭听词选词。"
+VOICE_TEXT = "听力已开启，设备上的日语语音暂不可用。"
+VOICE_NOTE = "可以先做阅读。听力草稿和复习时间会保留。"
 DEVICE_SETTINGS_CAPTION = "语音与手写"
 # 题型已关闭
 KINDS_TITLE = "题型已关闭"
@@ -203,14 +203,23 @@ def done_model(review_line: str | None = None) -> DoneModel:
 
 
 def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False,
-               difficult_count: int = 0) -> WaitModel:
+               difficult_count: int = 0, intake_mode: str = "", active_count: int = 0,
+               due_first: bool = False) -> WaitModel:
     """The model of 稍后继续 (or 马上开始 when ``short``); ``when`` is the due label (None: no due time)."""
     if adaptive_intake:
+        mode = {"normal": "普通", "short": "时间紧"}.get(intake_mode)
+        prefix = f"新词穿插 · {mode}\n" if mode else ""
+        if difficult_count:
+            reason = f"有 {difficult_count} 个新词最近评为「再学一次」或「有些困难」。"
+        elif due_first:
+            reason = "已有到期复习，先缓一缓新词。"
+        elif active_count:
+            reason = f"有 {active_count} 个新词正在初学，先巩固一下。"
+        else:
+            reason = "新词穿插会优先复习已学内容。"
         return WaitModel(
             page=WAIT_PAGE, title="已有内容快可以练了", when=when or WAIT_NO_DUE,
-            note=(f"有 {difficult_count} 个新词最近评为「再学一次」或「有些困难」。"
-                  if difficult_count else "新词穿插会优先复习已学内容。")
-                 + "留在这里，到点自动继续。也可以先学一个新词。",
+            note=prefix + reason + "到点自动继续。先学一个新词只对这次生效。",
             check=_button(CHECK, CourseActionKind.CHECK_WAIT), settings=None,
             home=_button(HOME, CourseActionKind.HOME), open_word=_button("先学一个新词", CourseActionKind.OPEN_ONE_WORD),
         )

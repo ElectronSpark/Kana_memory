@@ -509,3 +509,47 @@ Android 反馈截图的矢量画布合成 [I；2026-11-28，fake JNI 单元测�
 改错题 targeted_correction 局部拼接判分（C2）与非对齐短局部拦截（C1）[I；2026-11-29，纯规则与输入守卫，不改模板／快照／指纹／FSRS，架构耦合保持 2/40/0；桌面单元测试与全量现行模板核对已验，原生 Android 设备未验]：① question_kinds/grammar_production 新增纯函数 correction_slot（定位唯一 target_spans 所在行、剥离对话说话人前缀并以规范化前后缀对齐标准答案）、CORRECTION_LOCAL_CUE（"改错 · 修正高亮处或写完整句子"）、PARTIAL_CORRECTION_REFUSAL 与 form_cue=correction_form_cue（对齐题自动切换为局部或整句醒目提示，非对齐题保留"改错 · 写出完整句子"；ui_cues 与 _JAPANESE_CUES 契约不变）。② learning_questions.grade_learning_answer 对对齐改错题在整句未命中且非显式 known_wrong 时拼接 prefix+作答+suffix 复核接受答案、片假名折叠、reading_form_answers 与 known_wrong（含 answer_result_ui.known_wrong_note 拼接兜底）；现行全部 604 道 varied_practice 改错题 100% 对齐，假名局部作答通过 reading_forms 100% 命中，原错片段拼接 0 误判对。③ learning_questions.correction_partial_refusal 在无对齐槽位且标准答案 ≥6 字时拦截 ≤半长的明显短局部输入（非接受答案、非已知错答），接入 answer_input_ui.prepare_submission 与 course_line/answer.CourseAnswering.grade（先提示写完整句子，绝不静默判错）；answer_input_ui._input_placeholder 区分对齐题与非对齐题占位文案。④ tools/preview_question_card.py 修正 resolve_known_ids(..., mode="before") 改读 study_path_catalog.build_study_path 主线顺序并同步 C2/C1 模拟；新增公开测试 tests/test_targeted_correction_c2.py（列入 tools/public_source_files.txt）。
 R-C3 结构化路线整理工具与跨三类动词活用隔天复习卡组（方案 A1）[I；2026-11-29，设计 14 §1.1–1.2 落地前置，不改主线顺序、FSRS 参数与学习记录格式，架构耦合保持 2/40/0；桌面单元测试已验，原生 Android 设备未验]：① tools/arrange_main_route_order.py 新增 extract_groups、read_wished_groups、build_structured_order 与 CLI 参数 --structured／--group-spec FILE（兼容结构化 JSON、cluster 规格表与 TSV 可选 unit／section 列），在保持已校验门控顺序不变的前提下按显式单元／小节聚合动词活用小簇并自动执行族纯度与 WORD_LIMIT／OTHER_LIMIT／UNIT_SECTIONS 切分，verify 与 write_outputs 直接校验并输出结构化 MAIN_ROUTE_ORDER（默认平铺行为不变）；扩充 tests/test_arrange_main_route_order.py。② 新增纯规则模块 arrangement/rules/verb_contrast.py（登记 pure_imports 与 tools/public_source_files.txt）：定义五段／一段・不规则／跨类核心动词活用课集合（VERB_CONJUGATION_LESSONS），verb_contrast_lessons 仅在学习者于更早学习日（隔天）已正式学过 ≥2 节跨动词类的活用课时激活；interleave_verb_classes 按动词类与课别轮转穿插卡组顺序。arrangement/model.Part 新增 VERB_CONTRAST、display.PART_TITLES 新增「动词三类活用对比（隔天）」、rules/review_filter.part_lessons 与 services/extra_parts.ExtraParts 仅在激活且可练数 >0 时在「加练」页展示该入口（未达门槛时完全隐藏，不打扰前期学习者），services/extra_session.ExtraSession 对全动词活用对比卡组自动启用跨类轮转；新增公开测试 tests/test_verb_contrast_deck.py。
 依赖推导规则 39 与 demo 边界测试收尾 [I；2026-11-29，私有内容工具规则扩充与公开测试边界修复，不改 App 运行时行为、FSRS 参数与学习记录格式，架构耦合保持 2/40/0；桌面单元测试与全库只读干跑已验，原生 Android 设备未验]：① tools/derive_question_dependencies.py 与 config/grammar_form_markers.json 新增可开关规则 39（disabled_rules 保持 [16, 30] 不变，详情见设计 11 第 5 节 D2）：Deriver.gap_word 新增 gap_word_non_independent（含 kanji_only 避开 慣れる／掛ける／付く 同音碰撞、排除 を 后假名 くる、允许规则 28 可能形动词、按规范化词形 tok[2] 核对课标题自身动词）与部分词干动词／形容词空位识别（tok[9] < start < tok[10] <= end），并记录 gap_word_r39 计数；Deriver._rareru_by_context 增补 intransitive_potential_verbs（寝る／触れる）、potential_following（ものなら／わけがない／ようになる，兼容 apply_compounds 合并后的 COMPOUND_TOKEN）与 potential_clause_anyone（誰でも／だれでも）。扩充 tests/test_derive_question_dependencies.py（148 passed），tests/test_derive_question_readings.py（254 passed）无回归。② 修正 0.36.41 后台全量公开测试在单课 demo 内容下暴露的 4 项测试假设（tests/test_browse_bank.py、tests/test_preview_question_card.py、tests/test_targeted_correction_c2.py），在导出 demo 树上验证全部通过。
+
+课程答题的听力和草稿接口（2026-12-15）
+    course_answer_runtime.QuestionBinding 绑定一次绘制的题目对象与状态栏。每次动作都核对当前页、
+    题目和状态栏，再取最新 AnswerSession。即使重开的是同一对象，旧绘制的回调也失效。
+    答题页仍由 submit_learning_answer 执行提交前冲刷、输入检查和判分。多空控件只在离开本题后锁定。
+
+    course_line.listening 的 ListeningView 是单次绘制的不可变显示状态，ListeningActions 声明页面可发出的动作。
+    course_line.ui.listening_pages 只接收显示数据和回调，返回页面子控件及 render。界面不接触存储。
+    course_listening_runtime.mount 安装当页的播放观察函数，沿用 answer_autoplay 的播放序号和
+    CourseAnswering 的保存结果。播放中保持播放前的限制。中断不记完成，失效的页面不接收结果。
+    提前看选项需先保存，保存后仍不可选。播完但未保存时只重试写入，保留已经看到的禁用选项。
+    保存成功才可选答或先短答。短答提示记录失败仍能选答。重听不重建正在编辑或已启用的控件。
+
+    文本由 course_draft_runtime.save_input 读取当前输入框，将原文和假名选择交给原防抖队列。
+    flush 写当前题时采用最新会话，写已离开的题时采用独立快照。写锁返回 False 并保留待重试项，
+    提交入口此时停止。重进仍由 course_answer_runtime.open_question 合并原文和假名选择，保留已保存的帮助和听力标记。
+    多空由 QuestionBinding.save_cloze 在保存后复制槽位。词块由 edit_blocks 收到 Edited 后一起更新文本和位置，
+    submit_blocks 从当前会话取词块。控件仍负责输入法、预览与焦点。存档与题目字段不变。
+    独立接口用例见 tests/test_course_question_contracts.py。整页行为见 tests/test_course_answer_characterisation.py。
+
+课程反馈、题库与记录接口（2026-12-15）
+    course_line.feedback_rules.FeedbackCase.settle 接收冻结题目、原答题结果、当前结算决定与体验标记，
+    返回本次展示的结果和适用条件。CourseAnswering.feedback 先检查 reduced，再生成完整讲解与局部补练。
+    course_line.feedback_practice.correction_for 生成 Practice，with_rechecks 补充读音、词义或拼写检查。
+    查询词条和片段的函数由答题服务提供，页面无须持有存储。短练与重播不能写入正式结果。
+    browse_bank.service 保留 QuestionBankService 和 ReadOnlyRecordsService 两个入口。
+    browse_bank.answer_progress.formal_answer_progress 接收按时间排列的事件、学习日函数、截止时间和补练回执，
+    按能力返回统计。browse_bank.recall_cards 根据历史快照和指定词条构造回访卡，不取代当前题库的生效模板。
+
+课程选题与提交接口（2026-12-15）
+    LearningStore._current 负责读取候选、投影、最近学习状态、到期时间和最终可答性，原轮次模块仍记冻结顺序。
+    learning.course_order.resume_priority 与 CourseOrder.teaching_priority 返回受保护的队首或教学优先级。
+    两者都返回 None 时才计算复习优先级。service_priority 叠加范围、近期复习和新课池偏好，
+    choose_head 在当前两类队首之间选择并附上候选摘要。假名队列仍独立处理暂停和原题序。
+    LearningStore._submit_in_transaction 在原事务内重新核对应答资格，读取冻结题目及当前草稿。
+    learning.submission.prepare_result 据此返回待结算结果。服务核对实际来源、诊断与正式资格后，
+    learning.submission.evidence 返回展示契约和观察证据。结果、曝光和教学状态由同一事务写入，
+    重复提交返回原答案。只有明确调用 finalize 才评分并推进复习。
+
+备份设置接口（2026-12-15）
+    progress_backup._validate_settings 保留存储版本、必需设置、键名、JSON、历史限额、卡片控制与复习算法校验。
+    backup.validation.validate_setting 接收已解码的键值，按原顺序检查学习安排、材料阅读、材料记录、复学来源、
+    反馈、复学检查和练习设置。通过时返回 None，失败时沿用原异常。未知键与预留前缀分别遵循原规则。
+    不持有数据库连接，不负责暂存、切换或恢复。版本和存档字段不变。

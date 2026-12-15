@@ -122,13 +122,14 @@ class DiagnosticResultModel:
     formal_correct: bool
     answer_text_role: str | None
     prompt_text_role: str | None
+    practice_hint: str | None = None
 
 
 @dataclass(frozen=True)
 class DiagnosticSummaryRow:
     content_id: str
     caption: str
-    last_entry_id: str | None = None
+    evidence_entry_id: str | None = None
 
 
 @dataclass(frozen=True)

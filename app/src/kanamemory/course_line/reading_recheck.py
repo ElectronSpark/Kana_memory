@@ -8,11 +8,11 @@ import json
 from ..answer_input import available
 from ..answer_policy.kana_answer import kana_text
 from ..assessment_policy import assessment_decision, settlement_decision
-from ..learning_evidence import LearningEvidenceStore, recheck_event_id
+from ..learning_evidence import LearningEvidenceStore, recheck_draft_key, recheck_event_id
 from ..pitch_accent import morae
 from ..reading_reflection import REPORTS, valid_report
-from ..learning_questions import (READING_CHOICE_KIND, build_learning_question, grade_learning_answer,
-                                  practice_templates, retired_practice_variants, sound_variants,
+from ..learning_questions import (READING_CHOICE_KIND, ambiguous_sound_question, build_learning_question,
+                                  grade_learning_answer, practice_templates, retired_practice_variants, sound_variants,
                                   typed_answer_normal)
 from ..word_sound_questions import is_kana_written_word, normal_reading
 
@@ -36,6 +36,7 @@ def reason_for(question, result):
         return None
     prompt, answer = question.get("prompt"), question.get("answer")
     if (not isinstance(prompt, str) or not isinstance(answer, str)
+            or ambiguous_sound_question(question)
             or is_kana_written_word({"title": prompt, "reading": answer})):
         return None
     if (question["kind"] == READING_CHOICE_KIND and question.get("input_mode") == "choice"
@@ -97,6 +98,7 @@ class ReadingRecheck:
     self_report: str | None = None
     selected_correctly: bool = False
     original_contrast: ReadingContrast | None = None
+    draft: dict | None = None
 
     @property
     def report_options(self):
@@ -124,9 +126,29 @@ class ReadingRecheck:
             **judgement, "answered_text": self.answered, "outcome": judgement.get("status")})
 
     @property
+    def recall_beats(self) -> tuple[str, ...]:
+        """A hint for the whole reference reading, without labelling a guessed error location."""
+        if (self.correct is not False or not self.answered or self.self_report == "typo"
+                or ambiguous_sound_question(self.question)):
+            return ()
+        kind = self.question.get("kind")
+        if kind == READING_CHOICE_KIND:
+            if self.answered not in (self.question.get("choices") or ()) or self.error_category == "spelling":
+                return ()
+        elif kind != "vocab_reading" or self.error_category != "reading":
+            return ()
+        standard = self.question.get("answer")
+        parts = morae(standard)
+        if (not 3 <= len(parts) <= 12 or "".join(parts) != standard
+                or not morae(self.answered) or normal_reading(self.answered) == normal_reading(standard)):
+            return ()
+        return parts
+
+    @property
     def contrast(self) -> ReadingContrast | None:
         """A voluntary comparison after a definite mismatch, never an inferred error cause."""
         if (self.correct is not False or not self.answered or self.self_report == "typo"
+                or ambiguous_sound_question(self.question)
                 or self.error_category == "spelling" or self.question.get("kind") not in _READING_MODES):
             return None
         target = morae(self.question["answer"])
@@ -175,6 +197,39 @@ def _recall_contrast(question, result, standard):
     if not entered:
         return None
     return _reading_contrast(question["id"], morae(standard), morae(entered), verified=True)
+
+
+def contextual_reading_check(question, result, item):
+    """Contrast an attested dictionary reading with the required sentence form."""
+    import re
+    from ..question_presentation import contextual_reading_span, question_presentation
+    from ..question_support import entered_reading_utterance
+    from .answer_display import LocalChoice
+
+    if (not item or item.get("family") != "word" or item.get("id") != question.get("target_id")
+            or item.get("personal_reading") or not question.get("id") or result.get("correct") is not False
+            or question.get("day0_practice") or ambiguous_sound_question(question)):
+        return None
+    entered = entered_reading_utterance(question, result)
+    title, base, answer = item.get("title"), item.get("reading"), question.get("answer")
+    if (not entered or not isinstance(title, str) or not re.fullmatch(r"[一-鿿々]+[ぁ-ゖ]+", title)
+            or not all(isinstance(s, str) and re.fullmatch("[ぁ-ゖ]{1,16}", s) for s in (base, answer))
+            or normal_reading(entered) != base or answer == base):
+        return None
+    span = contextual_reading_span(question, question_presentation(question))
+    if not span:
+        return None
+    start, end, surface = span
+    stem = re.match(r"[一-鿿々]+", title).group()
+    if (surface == title or not surface.startswith(stem) or not base.endswith(title[len(stem):])
+            or not answer.endswith(surface[len(stem):]) or grade_learning_answer(question, base).get("correct") is not False
+            or grade_learning_answer(question, answer).get("correct") is not True):
+        return None
+    options = (base, answer) if sha256(question["id"].encode()).digest()[0] % 2 else (answer, base)
+    prompt = question["prompt"]
+    marked = prompt[:start] + "【" + surface + "】" + prompt[end:]
+    return LocalChoice("选句中标记处的读音", marked, answer, options,
+                       f"句中「{surface}」读 {answer}\n原形「{title}」读 {base}", focus="句中读音")
 
 
 def recall_segment(question, result, standard):
@@ -332,6 +387,40 @@ def _receipt_check(receipt, source, item, reason):
     return replace(check, original_contrast=_original_contrast(source, check))
 
 
+def _draft_identity(question):
+    # Local generated question IDs are not stable across processes.
+    fields = ("target_id", "revision", "kind", "prompt", "answer", "input_mode")
+    data = [question.get(key) for key in fields] + [sorted(question.get("choices") or ())]
+    return sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
+
+
+def _valid_draft(check, text, script, report):
+    return (isinstance(text, str) and len(text) <= 480 and all(c.isprintable() for c in text)
+            and script in (None, "hiragana", "katakana")
+            and (report is None or (valid_report(report) and report in dict(check.report_options)))
+            and (check.question["input_mode"] == "text" or (not text and script is None)))
+
+
+def save_draft(store, check, text, script, report):
+    if check.answered is not None or not _valid_draft(check, text, script, report):
+        return False
+    draft = None
+    if text or script == "katakana" or report or check.question["input_mode"] == "choice":
+        draft = dict(identity=_draft_identity(check.question), text=text, script=script, report=report)
+    return LearningEvidenceStore(store).save_recheck_draft(check.source_id, draft)
+
+
+def _restore(store, check):
+    draft = store.get_setting(recheck_draft_key(check.event_id))
+    if not isinstance(draft, dict) or set(draft) != {"identity", "text", "script", "report"}:
+        return check
+    for candidate in (check, switch_to_recognition(check)):
+        if (candidate and draft["identity"] == _draft_identity(candidate.question)
+                and _valid_draft(candidate, draft["text"], draft["script"], draft["report"])):
+            return replace(candidate, draft=draft)
+    return check
+
+
 def start(store, learning, source_id, *, writing=False, system_japanese=False):
     source_info = _source(store, learning, source_id)
     if source_info is None:
@@ -348,14 +437,16 @@ def start(store, learning, source_id, *, writing=False, system_japanese=False):
     if writing:
         typed = _question(store, item, source, "vocab_reading", templates, retired)
         if typed is not None and available(typed, system_japanese=system_japanese):
-            return ReadingRecheck(source_id, event_id, reason, typed, recognition=question,
-                                  selected_correctly=success)
-    return ReadingRecheck(source_id, event_id, reason, question, selected_correctly=success) if question else None
+            return _restore(store, ReadingRecheck(source_id, event_id, reason, typed, recognition=question,
+                                                  selected_correctly=success))
+    if question:
+        return _restore(store, ReadingRecheck(source_id, event_id, reason, question, selected_correctly=success))
+    return None
 
 
 def switch_to_recognition(check):
     if check.answered is None and check.recognition is not None:
-        return replace(check, question=check.recognition, recognition=None)
+        return replace(check, question=check.recognition, recognition=None, draft=None)
     return None
 
 
@@ -378,7 +469,7 @@ def submit(store, learning, check, answer, *, now=None, self_report=None):
     if (self_report is not None and
             (self_report in {"guessed", "unsure"}) != (source["result"].get("outcome") == "correct")):
         raise ValueError("自评与原题结果不符。")
-    if (not _same_reading_question(question, item, source)
+    if (not _same_reading_question(question, item, source) or ambiguous_sound_question(question)
             or not assessment_decision(item, question, purpose="guided_practice", store=store)["assessment_eligible"]):
         return None
     judgement = grade_learning_answer(question, answer)

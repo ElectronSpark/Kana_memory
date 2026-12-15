@@ -13,6 +13,7 @@ from typing import Literal
 
 from .grammar_taxonomy import GRAMMAR_CATEGORY_KIND, GRAMMAR_SECTION_KIND, build_grammar_taxonomy_tree
 from .study_lines import entry_line as _entry_line
+from .study_lines import iter_node_entries, route_sections
 
 NodeKey = tuple[str, str]
 SelectionState = Literal["none", "all", "partial"]
@@ -27,6 +28,7 @@ class NodeSelectionStatus:
     selected_count: int
     removed_count: int = 0
     separate_count: int = 0
+    optional: bool = False
 
     @property
     def added_count(self) -> int:
@@ -99,6 +101,12 @@ def entry_review_member(entry) -> str | None:
     if kind == "kana":
         return entry.get("id")
     return None
+
+
+def _separate_choices(ids, optional_ids):
+    """Mixed groups act on required lessons. A wholly elective group is an explicit choice."""
+    excluded = optional_ids.intersection(ids)
+    return frozenset(excluded) if len(excluded) < len(ids) else frozenset()
 
 
 _LEVELS = ("stages", "units", "sections", "entries")
@@ -214,13 +222,6 @@ class StudyPathSelection:
                     entries.extend(visit(child_kind, child))
                 if kind == "section" and value.get("optional"):
                     optional_entries.update(entries)
-                elif kind in {"unit", "stage"}:
-                    # A mixed parent operates on its regular sections. The
-                    # optional choices stay independent, even after filtering.
-                    # A wholly optional group can still be chosen explicitly.
-                    excluded = optional_entries.intersection(entries)
-                    if excluded and len(excluded) < len(entries):
-                        separate[identity] = frozenset(excluded)
                 descendants[identity] = tuple(entries)
             return descendants[identity]
 
@@ -238,6 +239,12 @@ class StudyPathSelection:
             cat_key = (GRAMMAR_CATEGORY_KIND, category["id"])
             nodes[cat_key] = category
             descendants[cat_key] = tuple(cat_entries)
+        self._optional_groups = set()
+        for key, ids in descendants.items():
+            if ids and ids[0] in optional_entries and all(eid in optional_entries for eid in ids):
+                self._optional_groups.add(key)
+            elif key[0] != "entry" and (excluded := _separate_choices(ids, optional_entries)):
+                separate[key] = excluded
         self.overview = snapshot
         self.grammar_taxonomy = grammar_taxonomy
         self._nodes, self._descendants = nodes, descendants
@@ -294,6 +301,9 @@ class StudyPathSelection:
     def related_review_keys(self, member_ids) -> tuple[NodeKey, ...]:
         return self.related_keys(eid for member in member_ids for eid in self._entries_by_member.get(member, ()))
 
+    def separate_choices(self, key: NodeKey) -> frozenset[str]:
+        return self._separate.get(key, frozenset())
+
     def _filtered_descendants(self, key: NodeKey, line_filter: str | None = None) -> tuple[str, ...]:
         entries = self._descendants[key]
         excluded = self._separate.get(key)
@@ -320,6 +330,7 @@ class StudyPathSelection:
             selected_count=sum(eid in self._selected for eid in eligible_new),
             removed_count=sum(eid in self._removed for eid in eligible_enrolled),
             separate_count=sum(line_filter is None or self._entry_lines.get(eid) == line_filter for eid in separate),
+            optional=key in self._optional_groups,
         )
 
     def counts(self, key: NodeKey, *, line_filter: str | None = None) -> dict[str, int]:
@@ -371,7 +382,8 @@ class StudyPathReviewSelection:
     """Pure hierarchical review-participation view over a route overview, independent of enrollment.
 
     Follows the same leaf-owned tri-state rules as StudyPathSelection:
-    - checked (``all``): every reviewable descendant participates in review;
+    Mixed parents exclude elective choices before applying a line filter.
+    - checked (``all``): every reviewable descendant in scope participates in review;
     - mixed (``partial``): some participate and some are paused;
     - unchecked (``none``): all reviewable descendants are paused;
     - toggling ``all`` pauses all reviewable descendants; toggling ``none`` or
@@ -390,59 +402,30 @@ class StudyPathReviewSelection:
         members: dict[NodeKey, tuple[str, ...]] = {}
         entries_by_node: dict[NodeKey, tuple[tuple[str | None, str | None], ...]] = {}
 
-        def visit(kind, value):
-            key = (kind, value["id"])
-            if kind == "entry":
-                member = entry_review_member(value)
-                line = _entry_line(value)
-                totals[key] = 1
-                members[key] = (member,) if member else ()
-                entries_by_node[key] = ((member, line),)
-                return 1, members[key], entries_by_node[key]
-            child_kind, field = {
-                "stage": ("unit", "units"),
-                "unit": ("section", "sections"),
-                "section": ("entry", "entries"),
-            }[kind]
-            total = 0
-            found: list[str] = []
-            found_entries: list[tuple[str | None, str | None]] = []
-            for child in value[field]:
-                child_total, child_members, child_entries = visit(child_kind, child)
-                total += child_total
-                found.extend(child_members)
-                found_entries.extend(child_entries)
-            totals[key] = total
-            members[key] = tuple(found)
-            entries_by_node[key] = tuple(found_entries)
-            return total, members[key], entries_by_node[key]
+        optional = {entry["id"] for section in route_sections(overview) if section.get("optional")
+                    for entry in section["entries"]}
+
+        def register(kind, node):
+            key = kind, node["id"]
+            entries = (node,) if kind == "entry" else tuple(iter_node_entries(node))
+            separate = _separate_choices([e["id"] for e in entries], optional) if optional else ()
+            rows = tuple((entry_review_member(e), _entry_line(e)) for e in entries if e["id"] not in separate)
+            totals[key] = len(rows)
+            members[key] = tuple(member for member, _ in rows if member)
+            entries_by_node[key] = rows
 
         for stage in overview["stages"]:
-            visit("stage", stage)
+            register("stage", stage)
+            for unit in stage["units"]:
+                register("unit", unit)
+                for section in unit["sections"]:
+                    register("section", section)
+                    for entry in section["entries"]:
+                        register("entry", entry)
         for category in build_grammar_taxonomy_tree(overview):
-            cat_total = 0
-            cat_members: list[str] = []
-            cat_entries: list[tuple[str | None, str | None]] = []
+            register(GRAMMAR_CATEGORY_KIND, category)
             for section in category["sections"]:
-                sec_total = len(section["entries"])
-                sec_members: list[str] = []
-                sec_entries: list[tuple[str | None, str | None]] = []
-                for entry in section["entries"]:
-                    member = entry_review_member(entry)
-                    if member:
-                        sec_members.append(member)
-                    sec_entries.append((member, _entry_line(entry)))
-                sec_key = (GRAMMAR_SECTION_KIND, section["id"])
-                totals[sec_key] = sec_total
-                members[sec_key] = tuple(sec_members)
-                entries_by_node[sec_key] = tuple(sec_entries)
-                cat_total += sec_total
-                cat_members.extend(sec_members)
-                cat_entries.extend(sec_entries)
-            cat_key = (GRAMMAR_CATEGORY_KIND, category["id"])
-            totals[cat_key] = cat_total
-            members[cat_key] = tuple(cat_members)
-            entries_by_node[cat_key] = tuple(cat_entries)
+                register(GRAMMAR_SECTION_KIND, section)
         self._descendant_total = totals
         self._descendant_members = members
         self._descendant_entries = entries_by_node

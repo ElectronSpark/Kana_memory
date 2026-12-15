@@ -15,6 +15,54 @@ def host(page="feedback"):
     return _ks.init_evidence(SimpleNamespace(page=page, _page_token=1, _audio_serial=0, platform=SimpleNamespace(play=AsyncMock()), alert=Mock(), store=Mock(), loop=SimpleNamespace(create_task=lambda coroutine: asyncio.run(coroutine))), question_audio_ok=False)
 
 
+def test_manual_replay_during_shutdown_closes_both_rejected_tasks(monkeypatch):
+    from kanamemory import diagnostic_events
+    from kanamemory.app import KanaMemory
+    app = host("learning_feedback")
+    app.alert = lambda text: KanaMemory.alert(app, text)
+    rejected = []
+    events = []
+
+    def reject(coroutine):
+        rejected.append(coroutine)
+        raise RuntimeError("loop closed")
+
+    monkeypatch.setattr(diagnostic_events, "record_error", lambda op, stage, exc: events.append((op, stage)))
+    app.loop.create_task = reject
+    KanaMemory.speak_text(app, "てがみ")
+    assert len(rejected) == 2 and all(c.cr_frame is None for c in rejected)
+    assert events == [("learning_audio", "schedule"), ("dialog", "schedule")]
+    app.platform.play.assert_not_awaited()
+    assert not app.store.mock_calls
+
+
+@pytest.mark.parametrize("segmented", [False, True])
+def test_manual_replay_wakes_the_loop_and_discards_a_failed_start(segmented):
+    from kanamemory.app import KanaMemory
+    app = host("learning_feedback")
+    pending, wake = [], []
+    app.loop.create_task = pending.append
+    app.loop.call_soon = Mock(side_effect=RuntimeError("internal detail"))
+
+    def replay():
+        if segmented:
+            KanaMemory.speak_reviewed_parts(app, ("てがみ",), (), current=lambda: True)
+        else:
+            KanaMemory.speak_text(app, "てがみ")
+
+    replay()
+    app.alert.assert_called_once_with("未能开始播放，请重试。")
+    app.loop.call_soon = wake.append
+    replay()
+    assert len(wake) == 1
+    wake.pop()()
+    asyncio.run(pending.pop(0))
+    app.platform.play.assert_not_awaited()
+    asyncio.run(pending.pop())
+    app.platform.play.assert_awaited_once_with("てがみ")
+    assert not app.store.mock_calls
+
+
 @pytest.mark.parametrize("page", ["feedback", "learning_feedback", "learning_guide", "ai_feedback", "diagnostic_feedback"])
 def test_once_per_answer_not_per_render_and_no_evidence(page):
     app = host(page)
@@ -55,6 +103,62 @@ def test_deferred_task_is_stale_safe_and_can_retry_after_return(invalidated):
     assert autoplay_answer(app, "ア", 1)
     asyncio.run(pending.pop())
     app.platform.play.assert_awaited_once_with("ア")
+
+
+@pytest.mark.parametrize("page", ["feedback", "learning_feedback", "learning_guide", "ai_feedback",
+                                  "retention_feedback", "diagnostic_feedback", "practice_deck"])
+def test_background_cancels_queued_answer_before_starting_speech(page):
+    from kanamemory.answer_autoplay import interrupt_listening
+    app = host(page)
+    pending = []
+    app.loop = SimpleNamespace(create_task=pending.append)
+    app.platform.stop = Mock()
+    assert autoplay_answer(app, "ことば", 1)
+    interrupt_listening(app)
+    asyncio.run(pending.pop())
+    app.platform.play.assert_not_awaited()
+    app.platform.stop.assert_called_once_with()
+    assert autoplay_answer(app, "ことば", 1)
+    asyncio.run(pending.pop())
+    app.platform.play.assert_awaited_once_with("ことば")
+    assert not app.store.mock_calls
+
+
+@pytest.mark.parametrize("page", ["learning_feedback", "learning_feedback_detail", "records_browse"])
+@pytest.mark.parametrize("when", ["during", "pause"])
+def test_background_cuts_off_a_comparison_or_segmented_replay_even_after_return(monkeypatch, page, when):
+    from kanamemory import reviewed_audio
+    from kanamemory.app import KanaMemory
+
+    app = host(page)
+    app.activity_visibility = Mock()
+    app.platform.stop = Mock()
+    monkeypatch.setattr(KanaMemory, "flush_drafts", Mock(return_value=True))
+    play_parts = reviewed_audio.play_parts
+    spoken = []
+
+    def background():
+        KanaMemory._visibility_changed(app, False)
+        KanaMemory._visibility_changed(app, True)
+
+    async def play(text):
+        spoken.append(text)
+        if len(spoken) == 1 and when == "during":
+            background()
+
+    async def pause(seconds):
+        assert seconds == 0.42
+        if len(spoken) == 1 and when == "pause":
+            background()
+
+    app.platform.play = play
+    monkeypatch.setattr(reviewed_audio, "play_parts", lambda *args, **kw: play_parts(*args, **kw, sleep=pause))
+    for _ in range(2):
+        KanaMemory.speak_reviewed_parts(app, ("てかみ", "てがみ"), (420,), current=lambda: True)
+    assert spoken == ["てかみ", "てかみ", "てがみ"]
+    app.platform.stop.assert_called_once_with()
+    assert not app.store.mock_calls
+    app.alert.assert_not_called()
 
 
 def test_repaint_before_first_play_keeps_new_task_and_discards_old():

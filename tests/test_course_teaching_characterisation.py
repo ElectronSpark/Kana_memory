@@ -307,6 +307,122 @@ def test_a_compact_familiarity_choice_shows_the_quick_review(app, monkeypatch):
     assert course_line.page(app) == ("learning_intro", "快速回顾")
 
 
+def test_a_long_authored_rule_stays_complete_and_accessible_after_the_short_example(app, monkeypatch):
+    from support.fake_ui import descendants
+
+    rule = "学校に行きます。目的地を表す助詞は「に」です。" * 5
+    focus = "「に」表示目的地。"
+    sentence = "駅に行きます。"
+    lesson = {"id": "grammar:synthetic:destination", "family": "grammar", "revision": "test",
+              "instruction": {"rule": rule, "example": sentence}}
+    monkeypatch.setattr(card_ui, "lesson_view", lambda _: {"authored": True, "focus": focus, "blocks": [
+        {"kind": "pattern", "label": "接续", "text": "場所＋に"}]})
+    page = card_ui.grammar_introduction(u, lesson, example_rows=lambda ex: [u.label(ex["example"])])
+
+    def labels():
+        return [w.text for w in descendants(page)]
+
+    def tap(label):
+        button = next(w for w in descendants(page) if w.text == label and w.on_press)
+        button.on_press(button)
+
+    first = labels()
+    assert first.index(focus) < first.index(sentence) and rule not in first
+    tap("分项查看")
+    tap("1 · 规则详解")
+    assert labels().count(rule) == 1
+    tap("下一项")
+    assert rule not in labels()
+    tap("完整讲解")
+    assert labels().count(rule) == 1
+    tap("收起讲解")
+    assert labels() == first and lesson["instruction"]["rule"] == rule
+
+
+def test_grammar_diagram_and_block_words_belong_only_to_the_selected_topic(app, monkeypatch):
+    from kanamemory import card_quote_readings, learning_content, lesson_diagram_ui, question_readings
+    from support.fake_ui import descendants
+
+    lesson = {"id": "grammar:synthetic:place", "family": "grammar", "revision": "test",
+              "instruction": {"rule": "动作地点。", "example": "ここで待ちます。"}}
+    view = {"authored": True, "focus": "地点", "diagram": {"nodes": [dict(text="駅", text_role="study")]},
+            "blocks": [dict(kind="pattern", label="地点", text="「駅」＋で")]}
+    monkeypatch.setattr(card_ui, "lesson_view", lambda _: view)
+    monkeypatch.setattr(lesson_diagram_ui, "diagram_widget", lambda *a, **kw: u.label("图"))
+    monkeypatch.setattr(u, "speaker_button", lambda callback, label: u.button(label, callback))
+    monkeypatch.setattr(card_quote_readings, "quotes_for", lambda _, key: (
+        {"駅": [[0, 1, "えき", "course", ["駅", "えき"]]]} if key == "blocks.0.text" else None))
+    monkeypatch.setattr(question_readings, "course_words", lambda: {("駅", "えき"): {"word:station"}})
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda key: dict(
+        id=key, family="word", title="駅", reading="えき", meaning="车站"))
+    before = tuple(app.store._db.iterdump())
+    calls, spoken = [], []
+    page = card_ui.grammar_introduction(u, lesson, known_ids={"word:station"}, furigana=False,
+        example_rows=lambda ex: [u.label(ex["example"])], speak=spoken.append,
+        word_answers=lambda ids: calls.append(ids) or {"word:station": {"understanding"}})
+
+    def labels():
+        return [w.text for w in descendants(page)]
+
+    def press(name):
+        button = next(w for w in descendants(page) if w.text == name and w.on_press)
+        button.on_press(button)
+        return button
+
+    assert "车站" not in labels() and not calls
+    press("分项查看")
+    press("1 · 图解")
+    press("看图中词义和读音")
+    assert "駅（えき）" in labels() and "车站" in labels()
+    old = press("播放「駅」的读音")
+    press("下一项")
+    assert "车站" not in labels() and "看这段的词义和读音" in labels()
+    old.on_press(old)
+    assert spoken == ["えき"]
+    press("看这段的词义和读音")
+    press("只看词，试着读")
+    assert "车站" not in labels() and "播放「駅」的读音" not in labels()
+    press("核对词义和读音")
+    assert "车站" in labels() and calls == [{"word:station"}]
+    assert tuple(app.store._db.iterdump()) == before
+
+
+def test_grammar_card_offers_word_help_after_introduction_without_a_reading_score(app, monkeypatch):
+    from kanamemory import example_dependencies, learning_content
+    from kanamemory.example_catalogue import example_identity
+    from support.fake_ui import descendants
+
+    texts = ("駅で待ちます。", "駅で会います。")
+    lesson = {"id": "grammar:synthetic:place", "family": "grammar", "revision": "test",
+              "instruction": {"rule": "动作发生的地点。", "example": texts[0]},
+              "examples": [{"text": texts[1]}]}
+    cid = "word:station"
+    deps = {example_identity(t): {"words": [cid]} for t in texts}
+    monkeypatch.setattr(example_dependencies, "example_requirements", deps.get)
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda k: dict(
+        id=k, family="word", title="駅", reading="えき", meaning="车站"))
+    monkeypatch.setattr(card_ui, "lesson_view", lambda _: {"authored": True, "focus": "地点", "blocks": []})
+    calls = []
+
+    def render(directions):
+        return card_ui.grammar_introduction(
+            u, lesson, known_ids={cid}, word_answers=lambda ids: calls.append(ids) or {cid: directions},
+            example_rows=lambda example: [u.label(example["example"])])
+
+    before = tuple(app.store._db.iterdump())
+    page = render({"understanding"})
+    first, second = [w for w in descendants(page) if w.text == "看例句词义和读音"]
+    assert not any(w.text == "駅（えき）" for w in descendants(page))
+    first.on_press(first)
+    assert any(w.text == "駅（えき）" for w in descendants(page))
+    assert second.text == "看例句词义和读音"
+    assert calls == [{cid}]
+    page = render({"understanding", "reading"})
+    assert not any(w.text == "看例句词义和读音" for w in descendants(page))
+    assert calls == [{cid}, {cid}]
+    assert tuple(app.store._db.iterdump()) == before
+
+
 def test_android_first_grammar_examples_keep_translation_and_audio_source_with_each_sentence(app, monkeypatch):
     from kanamemory import example_dependencies
     from kanamemory.example_catalogue import example_identity
@@ -330,6 +446,7 @@ def test_android_first_grammar_examples_keep_translation_and_audio_source_with_e
     defs = {example_identity(x["text"]): {"grammar": [cid]} for x in examples}
     del defs[example_identity(examples[0]["text"])]
     defs["example:reviewed"] = {"words": ["word:later"]}
+    defs[example_identity(examples[2]["text"])] = {"words": ["word:book"]}
     from types import SimpleNamespace
     links = []
     def references(identity, text):
@@ -345,7 +462,9 @@ def test_android_first_grammar_examples_keep_translation_and_audio_source_with_e
     get_item = learning_content.get_learning_item
     monkeypatch.setattr(learning_content, "get_learning_item", lambda key: (
         {"id": key, "family": "word", "title": "契約", "reading": "けいやく", "meaning": "合同"}
-        if key == "word:later" else get_item(key)))
+        if key == "word:later" else
+        {"id": key, "family": "word", "title": "本", "reading": "ほん", "meaning": "书"}
+        if key == "word:book" else get_item(key)))
     sounds = []
     monkeypatch.setattr(app, "speak_text", sounds.append)
     monkeypatch.setattr(u, "speaker_button", lambda callback, label: u.button(label, callback))
@@ -364,6 +483,13 @@ def test_android_first_grammar_examples_keep_translation_and_audio_source_with_e
     assert {"契約（けいやく）", "合同"} <= set(course_line.texts(app))
     speaker = course_line.press(app, "播放「契約」的读音")
     assert sounds == ["けいやく"]
+    hide = course_line.press(app, "只看词，试着读")
+    speaker.on_press(speaker)
+    assert "契約" in course_line.texts(app)
+    assert not {"合同", "契約（けいやく）", "播放「契約」的读音"} & set(course_line.texts(app))
+    course_line.press(app, "核对词义和读音")
+    hide.on_press(hide)
+    assert {"合同", "契約（けいやく）"} <= set(course_line.texts(app))
     course_line.press(app, "收起例句词义和读音")
     speaker.on_press(speaker)
     assert sounds == ["けいやく"] and course_line.texts(app) == shown
@@ -371,14 +497,24 @@ def test_android_first_grammar_examples_keep_translation_and_audio_source_with_e
     expanded = course_line.texts(app)
     for x in examples:
         assert expanded.count(x["text"]) == expanded.count(x["translation"]) == 1
+    from support.fake_ui import descendants
+    primary, additional = [w for w in descendants(app.body) if w.text == "看例句词义和读音"]
+    additional.on_press(additional)
+    assert primary.text == "看例句词义和读音"
+    assert "本（ほん）" in course_line.texts(app) and "契約（けいやく）" not in course_line.texts(app)
+    reading = course_line.press(app, "播放「本」的读音")
+    assert sounds == ["けいやく", "ほん"]
     course_line.press(app, "收起讲解")
+    reading.on_press(reading)
+    additional.on_press(additional)
+    assert sounds == ["けいやく", "ほん"]
     assert course_line.texts(app) == shown
     course_line.press(app, "看例句词义和读音")
     current = course_line.press(app, "播放「契約」的读音")
     speaker.on_press(speaker)
     monkeypatch.setattr(app, "page", "learning_question")
     current.on_press(current)
-    assert sounds == ["けいやく"] * 2
+    assert sounds == ["けいやく", "ほん", "けいやく"]
     assert tuple(app.store._db.iterdump()) == before
 
 
@@ -395,7 +531,8 @@ def test_android_grammar_first_contact_exposes_complete_teaching_before_practice
                   "translation": "到了就打电话。", "prerequisite": {"form": "先认出过去形。"},
                   "contrast": "这里的构形不表示过去发生。",
                   "examples": [{"text": "着いたら、電話します。", "translation": "到了就打电话。"},
-                               {"text": "終わったら、帰ります。", "translation": "结束后就回家。"}],
+                               {"text": "終わったら、帰ります。", "translation": "结束后就回家。"},
+                               {"text": "雨が降ったら、休みます。", "translation": "下雨就休息。"}],
               }, "question_templates": {}}
     monkeypatch.setattr(card_ui, "lesson_view", lambda _item: {
         "authored": True, "focus": "表达前项成立时的安排。", "blocks": [
@@ -410,8 +547,44 @@ def test_android_grammar_first_contact_exposes_complete_teaching_before_practice
     assert "两种分支" not in course_line.texts(app)
     assert "开始练习" in course_line.captions(app)
 
+    visible = course_line.texts(app)
+    course_line.press(app, "分项查看")
+    course_line.press(app, "逐句试读 · 2 句")
+    assert "終わったら、帰ります。" in course_line.texts(app)
+    assert "结束后就回家。" not in course_line.texts(app)
+    assert "雨が降ったら、休みます。" not in course_line.texts(app)
+    reveal = course_line.press(app, "核对句意")
+    assert "结束后就回家。" in course_line.texts(app)
+    course_line.press(app, "下一句")
+    reveal.on_press(reveal)
+    assert "雨が降ったら、休みます。" in course_line.texts(app)
+    assert not {"下雨就休息。", "结束后就回家。", "終わったら、帰ります。"}.intersection(course_line.texts(app))
+    course_line.press(app, "核对句意")
+    assert "下雨就休息。" in course_line.texts(app)
+    course_line.press(app, "再读一次")
+    assert "下雨就休息。" not in course_line.texts(app)
+    course_line.press(app, "上一句")
+    assert "结束后就回家。" not in course_line.texts(app)
+    course_line.press(app, "改看其他项")
+    stale = course_line.control(app, "1 · 两种分支")
+    course_line.press(app, "2 · 先掌握")
+    stale.on_press(stale)
+    assert "先认出过去形。" in course_line.texts(app)
+    assert not {"两种分支", "这里的构形不表示过去发生。", "終わったら、帰ります。"}.intersection(course_line.texts(app))
+    course_line.press(app, "下一项")
+    assert "这里的构形不表示过去发生。" in course_line.texts(app)
+    assert "先认出过去形。" not in course_line.texts(app)
+    course_line.press(app, "改看其他项")
+    course_line.press(app, "4 · 更多例句")
+    assert "終わったら、帰ります。" in course_line.texts(app)
+    course_line.press(app, "收起分项")
+    assert course_line.texts(app) == visible
+    course_line.press(app, "分项查看")
+    course_line.press(app, "1 · 两种分支")
+    assert "两种分支" in course_line.texts(app) and "先认出过去形。" not in course_line.texts(app)
     toggle = course_line.press(app, "完整讲解")
     complete = course_line.texts(app)
+    assert complete.count("两种分支") == 1 and "分项查看" in complete
     assert toggle.text == "收起讲解"
     assert {"两种分支", "先认出过去形。", "这里的构形不表示过去发生。",
             "終わったら、帰ります。"} <= set(complete)
@@ -447,8 +620,31 @@ def test_android_grammar_first_contact_exposes_complete_teaching_before_practice
             assert own(handed_back) == [("continue_added_learning", (), {})]
             assert learner.instruction_item(cid)["stage"] == "bridge"
             assert learner.get_unit(cid, "understanding")["review_count"] == 0
+            from kanamemory.course_line.sentence_history import exposed_utterances
+            from kanamemory.example_catalogue import example_identity
+            extra = "終わったら、帰ります。"
+            assert set(learner.instruction_item(cid)["checkpoint"]["shown_example_ids"]) == {
+                example_identity(extra), example_identity("雨が降ったら、休みます。")}
+            assert "終わったら帰ります" in exposed_utterances(restored.queries.course_sentence_sources())
+            with StudyStore(tmp_path / "post-lesson", time_zone="UTC") as later:
+                later.import_backup(restored.export_backup())
+                assert "終わったら帰ります" in exposed_utterances(later.queries.course_sentence_sources())
+            with StudyStore(tmp_path / "partial", time_zone="UTC") as partial:
+                partial.import_backup(backup)
+                app.store, app.learning_store = partial, LearningStore(partial)
+                app.show_learning_instruction(app.learning_store.instruction_item(cid))
+                course_line.press(app, "分项查看")
+                course_line.press(app, "逐句试读 · 2 句")
+                course_line.press(app, "开始练习")
+                assert app.learning_store.instruction_item(cid)["checkpoint"]["shown_example_ids"] == [
+                    example_identity(extra)]
         finally:
             app.store, app.learning_store = original_store, original_learning
+    # This drawing did not expand the details. A different drawing's list must not leak into it.
+    app.show_learning_instruction(app.learning_store.instruction_item(cid))
+    course_line.record_presses(app, "continue_added_learning")
+    course_line.press(app, "开始练习")
+    assert "終わったら帰ります" not in exposed_utterances(app.store.queries.course_sentence_sources())
 
 
 def test_android_old_grammar_without_an_example_shows_existing_explanation(app, monkeypatch):

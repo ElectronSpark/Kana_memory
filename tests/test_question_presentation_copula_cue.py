@@ -4,14 +4,141 @@ from copy import deepcopy
 import pytest
 
 from kanamemory.question_kinds.grammar_cloze import COPULA_FORMS, copula_form_cue
-from kanamemory.question_instruction_ui import instruction_view
+from kanamemory.question_instruction_ui import control_help, instruction_view
 from kanamemory.question_presentation import (prominent_instruction, question_presentation, response_instruction,
                                               typed_gap_instruction, typed_gap_parts)
+
+
+@pytest.mark.parametrize(("scope", "example"), [
+    ("只写地点和助词", "再接上助词"), ("只写动词到句尾", "从改后的动词"),
+    ("写出整个名词短语", "中心名词"), ("只写句末动词", "整个动词"),
+])
+def test_short_rewrite_help_does_not_consult_the_expected_answer(scope, example):
+    q = dict(kind="grammar_transform", input_mode="text", task=f"改成过去式，{scope}。",
+             prompt="駅へ行きます。", answer="secret")
+    cue = instruction_view(q)[0]
+    tip = control_help(q, cue)
+    assert example in tip and "secret" not in tip
+    assert tip == control_help(dict(q, answer="x"), cue)
+    for change in (dict(requires_audio=True), dict(prompt_visible=False), dict(guided=True)):
+        assert not control_help(dict(q, **change), cue)
+
+
+def test_address_note_is_not_part_of_the_rewritten_sentence():
+    from kanamemory.answer_input_ui import _field_scope
+    from kanamemory.question_presentation import sentence_addressee
+
+    meta = dict(schema_version=1, reviewed=True, task_family="form_transformation", scaffold="retrieval")
+    q = dict(kind="grammar_transform", input_mode="text", practice=meta, prompt="（弟に）音が大きいです。",
+             task="改成提醒弟弟的说法：在句末加上终助词，写出整句。", answer="secret")
+    cue = instruction_view(q)[0]
+    assert "终助词" in cue and "不用写" in cue and "secret" not in cue
+    assert "不含开头括号" in _field_scope(q)
+    assert cue == instruction_view(dict(q, answer="x"))[0]
+    for change in (dict(requires_audio=True), dict(prompt="（　）音が大きいです。"),
+                   dict(prompt="（弟に）音（おと）が大きいです。"), dict(practice=dict(meta, reviewed=False)),
+                   dict(prompt_visible=False), dict(task="把括号里的内容也写上，写出整句。")):
+        assert not sentence_addressee(dict(q, **change))
+
+
+def test_quoted_local_rewrite_needs_one_exact_source_and_explicit_scope():
+    from kanamemory.answer_input_ui import _field_scope
+    from kanamemory.question_presentation import local_transform_cue
+
+    q = dict(kind="grammar_transform", input_mode="text", prompt="私は学生だ。", answer="です",
+             task="改为礼貌体，只写改后的「だ」部分。")
+    assert instruction_view(q)[0] == "只写改后的部分 · 「だ」改为礼貌体"
+    assert _field_scope(q) == "只写改后的部分"
+    assert local_transform_cue(q) == local_transform_cue(dict(q, answer="秘密"))
+    for change in (dict(prompt="私だ。学生だ。"), dict(prompt="私です。"), dict(prompt_visible=False),
+                   dict(task="写整句，或只写改后的「だ」部分。"), dict(prompt="（　）だ。")):
+        assert not local_transform_cue(dict(q, **change))
+
+
+@pytest.mark.parametrize(("task", "cue", "field"), [
+    ("「待ちます」换「行きます」，写整句并调助词。", "整句 · 「待ちます」换「行きます」（注意调整助词）", "输入修改后的整句"),
+    ("改为礼貌过去肯定句，写出改后的完整日语句子。", "整句 · 改为礼貌过去肯定句", "输入修改后的整句"),
+    ("改为礼貌体，请用平假名写出改后的动词以确认读音。", "只写动词 · 平假名 · 改为礼貌体", "只写动词 · 平假名"),
+])
+def test_preserve_explicit_script_and_particle_rules(task, cue, field):
+    from kanamemory.answer_input_ui import _field_scope
+
+    q = dict(kind="grammar_transform", input_mode="text", prompt="駅で待ちます。", task=task)
+    assert instruction_view(q)[0] == cue and _field_scope(q) == field
+    assert control_help(q, cue)
+    assert _field_scope(dict(q, task="只写动词，或，写整句。")) is None
+    assert _field_scope(dict(q, requires_audio=True)) is None
+
+
+def test_single_dialogue_gap_keeps_both_turns_and_public_situation_without_giving_the_answer():
+    from kanamemory.course_line.gap_feedback import cloze_recheck
+
+    prompt = "A：どなたですか。\nB：私の友達（　）。"
+    start = prompt.index("（")
+    meta = dict(schema_version=1, reviewed=True, task_family="dialogue_response", scaffold="recognition",
+                context_id="friend", background_ids=[], target_spans=[dict(start=start, end=start + 3, quote="（　）")])
+    scene = "场景：向老师介绍朋友。"
+    task = "选出填入（　）最合适的一项。\n" + scene
+    q = dict(kind="grammar_cloze", family="grammar", input_mode="choice", strict=True,
+             prompt=prompt, choices=["です", "でした", "ます"], answer="です", task=task, practice=meta)
+    miss = dict(correct=False, outcome="incorrect", answered_text="ます")
+    cue = instruction_view(q)[0]
+    assert cue == "选填空" and "直接提交" in control_help(q, cue)
+    assert instruction_view(q)[2:] == (scene, False)
+    assert instruction_view(dict(q, answer="ます"))[0] == cue
+    past = dict(q, answer="でした")
+    assert instruction_view(past) == ("选填空 · 过去", "ui", scene, False)
+    assert "过去" in cloze_recheck(past, miss).title
+    check = cloze_recheck(q, miss)
+    assert check.sentence == prompt and scene in check.title
+    assert check.solution == "A：どなたですか。\nB：私の友達【です】。"
+    for change in (dict(prompt_visible=False), dict(task=task + "\n还有其他限制"),
+                   dict(task=task + "「です」"), dict(practice=dict(meta, reviewed=False)),
+                   dict(prompt=prompt.replace("A：", "甲：")), dict(input_mode="multi_cloze")):
+        assert not cloze_recheck(dict(q, **change), miss)
+    other = dict(q, task="补全句子：是我的朋友。")
+    assert cloze_recheck(other, miss).context_hint == "是我的朋友。"
+
+
+def test_reviewed_choice_gap_shows_only_the_action_then_reconstructs_one_exact_span():
+    from kanamemory.course_line.gap_feedback import cloze_recheck
+
+    meta = dict(schema_version=1, reviewed=True, task_family="contextual_completion", scaffold="recognition",
+                context_id="gap", background_ids=[], target_spans=[dict(start=4, end=7, quote="（　）")])
+    q = dict(kind="grammar_cloze", family="grammar", input_mode="choice", strict=True,
+             prompt="学生です（　）。", choices=["か", "を", "の"], answer="か",
+             task="按给定意思补全句子：是学生吗？", practice=meta)
+    miss = dict(correct=False, outcome="incorrect", answered_text="を")
+    before = deepcopy(q)
+    cue = instruction_view(q)[0]
+    assert cue == "选填空"
+    help_text = control_help(q, cue)
+    assert "直接提交" in help_text and "学生" not in help_text and "か" not in help_text
+    assert help_text == control_help(dict(q, answer="の"), cue)
+    check = cloze_recheck(q, miss)
+    assert check.sentence == q["prompt"] and check.solution == "学生です【か】。"
+    assert check.context_hint == "是学生吗？" and set(check.options) == {"か", "を"}
+    assert q == before
+    for change in (dict(prompt_visible=False), dict(audio_text="学生ですか。"), dict(prompt="（　）（　）"),
+                   dict(practice=dict(meta, target_spans=[])), dict(practice=dict(meta, reviewed=False)),
+                   dict(practice=dict(meta, task_family="unknown")), dict(task="说明区别。")):
+        other = dict(q, **change)
+        assert not control_help(other, cue)
+        assert not cloze_recheck(other, miss)
+    for change in (dict(assisted=True), dict(answered_text="か"), dict(answered_text="へ"),
+                   dict(revealed=True), dict(presentation={"translation_opened": True})):
+        assert not cloze_recheck(q, dict(miss, **change))
 
 
 @pytest.mark.parametrize("family,suffix,cue,focus", [
     ("low_vocab_grammar_meaning", "是什么意思？", "选义", "含义"),
     ("low_vocab_grammar_meaning", "的作用是什么？", "选作用", "作用"),
+    ("grammar_in_context", "表达什么关系？", "选关系", "关系"),
+    ("grammar_in_context", "表示什么关系？", "选关系", "关系"),
+    ("grammar_in_context", "对应本课的什么意思？", "选义", "含义"),
+    ("low_vocab_grammar_meaning", "表达什么语气？", "选语气", "语气"),
+    ("grammar_meaning_choice", "表示什么？", "选义", "含义"),
+    ("grammar_in_context", "在这里表达什么？", "选义", "含义"),
     ("grammar_meaning_choice", "表达什么意思？", "选义", "含义"),
     ("grammar_in_context", "起什么作用？", "选作用", "作用"),
 ])
@@ -28,6 +155,7 @@ def test_marked_grammar_cue_matches_the_original_question_and_local_review(famil
     saved = deepcopy(question)
     miss = dict(correct=False, outcome="incorrect", answered_text="表示起点")
     assert instruction_view(question)[0] == cue
+    assert prominent_instruction(cue)
     assert response_operation(question) == "choose_meaning"
     assert instruction_view(dict(question, answer="限定时间"))[0] == cue
     check = grammar_recheck(question, miss)
@@ -44,6 +172,54 @@ def test_marked_grammar_cue_matches_the_original_question_and_local_review(famil
     assert question == saved
 
 
+@pytest.mark.parametrize("task,cue,focus", [
+    ("B 的「います」在这里表达什么？", "选义", "含义"),
+    ("B 的「います」是什么意思？", "选义", "含义"),
+    ("B 的「います」在这里是什么意思？", "选义", "含义"),
+    ("句中 B 说的「います」对应本课的什么意思？", "选义", "含义"),
+    ("句中B的「います」在这句话里表达什么？", "选义", "含义"),
+    ("B说的「います」是什么意思？", "选义", "含义"),
+    ("句中 B 的「います」对应本课的什么作用？", "选作用", "作用"),
+])
+def test_grammar_reply_requires_the_marked_occurrence_in_the_named_speakers_turn(task, cue, focus):
+    from kanamemory.course_line.gap_feedback import grammar_recheck, grammar_record_recall
+    from kanamemory.question_presentation import grammar_context_focus
+
+    prompt = "A：誰がいますか。\nB：先生がいます。"
+    def annotated(sentence, at):
+        span = dict(start=at, end=at + 3, quote="います")
+        meta = dict(schema_version=1, reviewed=True, task_family="grammar_in_context", context_id="who",
+                    scaffold="recognition", background_ids=[], target_spans=[span])
+        return dict(kind="grammar_meaning", family="grammar", input_mode="choice", strict=True, practice=meta,
+                    prompt=sentence, task=task, choices=["人或动物存在", "物品存在", "动作完成"], answer="人或动物存在")
+    q = annotated(prompt, prompt.rindex("います"))
+    before = deepcopy(q)
+    assert instruction_view(q)[0] == cue + " · 看 B 的话"
+    tip = control_help(q, instruction_view(q)[0])
+    assert "B 怎样回应" in tip and "います" not in tip
+    assert not control_help(dict(q, prompt_visible=False), instruction_view(q)[0])
+    neutral = dict(q, task="「います」在这里是什么意思？")
+    assert instruction_view(neutral)[0] == "选义"
+    assert not grammar_context_focus(dict(neutral, task="朋友在问路。" + neutral["task"]), question_presentation(neutral))
+    assert instruction_view(dict(q, prompt=prompt + "10:30です。"))[0] == cue + " · 看 B 的话"
+    assert instruction_view(dict(q, answer="动作完成"))[0] == cue + " · 看 B 的话"
+    wrong = dict(correct=False, outcome="incorrect", answered_text="动作完成")
+    right = dict(correct=True, outcome="correct", assisted=True, answered_text=q["answer"])
+    for check in (grammar_recheck(q, wrong), grammar_record_recall(q, right)):
+        assert check.sentence == "A：誰がいますか。\nB：先生が【います】。"
+        assert check.title == "选标记处的" + focus
+    for other in (annotated(prompt, prompt.index("います")), dict(q, prompt=prompt.replace("B：", "C：")),
+                  dict(q, prompt=prompt + "A：はい。"), dict(q, prompt=prompt + "C:はい。"),
+                  dict(q, prompt=prompt.replace("誰が", "B：")), dict(q, prompt=prompt.replace("誰がいますか。", " " * 7)),
+                  dict(q, prompt=prompt + "\nA：はい。"), dict(q, task=task.replace("います", "あります")),
+                  dict(q, task="先比较两个人。" + task), dict(q, requires_audio=True)):
+        assert not grammar_context_focus(other, question_presentation(other))
+        assert not grammar_recheck(other, wrong)
+        assert not grammar_record_recall(other, right)
+        assert "看 B 的话" not in instruction_view(other)[0]
+    assert q == before
+
+
 @pytest.mark.parametrize("suffix,cue,focus", [("在这句话里表达什么？", "选义", "含义"),
                                              ("对应本课的什么作用？", "选作用", "作用")])
 def test_paired_grammar_scope_requires_both_exact_targets_and_their_original_order(suffix, cue, focus):
@@ -58,6 +234,9 @@ def test_paired_grammar_scope_requires_both_exact_targets_and_their_original_ord
              answer="起止范围", choices=["起止范围", "说明理由", "并列两件事"])
     result = dict(correct=False, outcome="incorrect", answered_text="说明理由")
     assert instruction_view(q)[0] == cue + " · 两处合看"
+    tip = control_help(q, instruction_view(q)[0])
+    assert "只选一项" in tip and not any(text in tip for text in ("から", "まで", q["answer"]))
+    assert not control_help(dict(q, task="请逐项作答。"), instruction_view(q)[0])
     check = grammar_recheck(q, result)
     assert check.title == "选两处合起来的" + focus
     assert check.sentence == "九時【から】五時【まで】働きます。"
@@ -91,6 +270,9 @@ def test_usage_judgment_keeps_a_queued_task_aligned_with_its_choices_without_usi
             shown = dict(q, answer=answer, task=task)
             assert instruction_view(shown) == (expected, "ui", "", False)
             assert response_operation(shown) == "judge_usage"
+            tip = control_help(shown, expected)
+            assert "逗号后的理由" in tip and all(option not in tip for option in choices)
+            assert not control_help(dict(shown, audio_only=True), expected)
     assert q == before
     for change in (dict(task="另选一个意思。"), dict(audio_text="お願いだ"), dict(prompt_visible=False),
                    dict(requires_audio=True), dict(audio_only=True), dict(kind="grammar_audio_meaning"),
@@ -116,6 +298,11 @@ def test_nuance_instruction_aligns_the_comparison_on_saved_and_current_tasks(pro
     for given in (task, expected):
         for answer in q["choices"]:
             assert instruction_view(dict(q, task=given, answer=answer)) == (expected, "ui", "", False)
+            tip = control_help(dict(q, task=given, answer=answer), expected)
+            if "语气或用法" in expected:
+                assert "按原顺序" in tip and answer not in tip
+            else:
+                assert not tip
     for change in (dict(practice=dict(meta, reviewed=False)), dict(prompt_visible=False), dict(audio_text=prompt),
                    dict(practice=dict(meta, target_spans=[dict(span, start=-1)])), dict(task=task + "请选两项。"),
                    dict(requires_audio=True), dict(practice=dict(meta, task_family="grammar_in_context"))):
@@ -251,6 +438,10 @@ def test_reviewed_kana_constraint_is_never_moved_to_the_hint():
 
 
 @pytest.mark.parametrize(("q", "instruction", "hint", "field"), [
+    ({"kind": "grammar_transform", "input_mode": "text", "prompt": "手紙を書く。",
+      "task": "把句末动词「書く」改成礼貌非过去形（ます形），只写出改后的动词（汉字或平假名均可）。",
+      "answer": "書きます"},
+     "只写动词 · 汉字或平假名\n書く → ます形（礼貌非过去）", "", "只写动词 · 汉字或平假名"),
     ({"kind": "controlled_sentence_production", "input_mode": "text",
       "prompt": "弟は（　）。", "task": "补全句子：（那时）没来（用礼貌体）", "answer": "来ませんでした"},
      "补一处", "（那时）没来（用礼貌体）", "只填括号中的空缺"),
@@ -341,7 +532,9 @@ def test_reviewed_translation_only_requires_reordering_public_blocks(ending):
     ("vocab_orthography", "choice", "选择对应的常用写法。", "选写法 · 常用", None),
     ("grammar_reorder", "reorder", "按自然语序排成一句话。", "重排", None),
     ("vocab_recall", "text", "写出本课所学的单词基本形，可用本课汉字写法或假名。",
-     "写原形 · 汉字或假名", "输入单词原形"),
+     "写本课词 · 汉字或假名", "输入本课基本形"),
+    ("vocab_recall", "text", "写出本课所学的单词基本形（不用「なん」），可用本课汉字写法或假名。",
+     "写本课词 · 汉字或假名（不用「なん」）", "输入本课基本形"),
     ("vocab_recall", "text", "写出本课单词，用假名作答。", "写整词 · 假名", "输入整个词的假名"),
     ("vocab_recall", "text", "写出对应的日语假名读音。", "读音 · 假名", "输入假名读音"),
     ("vocab_recall", "text", "写出该词的平假名读音（只写平假名）。", "读音 · 只写平假名", "只输入平假名"),
@@ -468,7 +661,6 @@ def test_context_controls_help_is_limited_to_known_modes_and_tasks():
 
 
 def test_control_examples_require_visible_matching_controls_and_do_not_echo_content():
-    from kanamemory.question_instruction_ui import control_help
     reorder = dict(kind="grammar_reorder", input_mode="reorder", prompt="secret", answer="secret")
     gaps = dict(kind="grammar_cloze", input_mode="multi_cloze", multi_cloze=dict(slots=[{}, {}]), answer="secret")
     for q, cue, action in ((gaps, "选填空 · 2 处", "撤销 ②"), (reorder, "重排", "撤回末项"),
@@ -480,6 +672,35 @@ def test_control_examples_require_visible_matching_controls_and_do_not_echo_cont
             assert not control_help(dict(q, **change), cue)
         assert not control_help(q, "自定指令")
     assert not control_help(gaps, "选填空 · 3 处")
+
+
+@pytest.mark.parametrize("family,task,prompt,cue,help_word", [
+    ("sentence_reconstruction", "排成一句话。", "例：私は音楽が好きです。", "重排 · 另组一句", "另组一句"),
+    ("verb_group_order", "按给定的变形归类。", "五段 → 一段 → 不規則", "重排 · 按动词类别", "箭头"),
+    (None, "依次点击词块，拼出句子。", "五段动词休む去掉む，加んで。", "重排 · 拼出て形", "一个动词"),
+])
+def test_non_sentence_and_example_reorder_help_only_uses_the_explicit_public_task(family, task, prompt, cue, help_word):
+    from kanamemory.question_presentation import response_operation
+
+    q = dict(kind="grammar_reorder", input_mode="reorder", prompt=prompt, task=task, answer="private")
+    if family:
+        q["practice"] = dict(schema_version=1, reviewed=True, task_family=family, scaffold="cued",
+                             target_spans=[dict(start=0, end=len(prompt), quote=prompt)])
+    else:
+        q["target_id"] = "grammar:te_form:godan_mu"
+    original = deepcopy(q)
+    assert instruction_view(q)[0] == cue and prominent_instruction(cue)
+    assert instruction_view(dict(q, answer="changed"))[0] == cue
+    assert response_operation(q) == "reorder"
+    assert help_word in control_help(q, cue) and "private" not in control_help(q, cue)
+    for patch in (dict(prompt_visible=False), dict(audio_only=True), dict(requires_audio=True),
+                  dict(task=task + "按对话顺序。"), dict(prompt=prompt + "追加")):
+        assert instruction_view(dict(q, **patch))[0] != cue
+    if family:
+        assert instruction_view(dict(q, practice=dict(q["practice"], reviewed=False)))[0] != cue
+    else:
+        assert instruction_view(dict(q, target_id="grammar:other"))[0] != cue
+    assert q == original
 
 
 def test_marked_writing_cue_needs_a_visible_anchor_and_context_choice_keeps_its_japanese_task():

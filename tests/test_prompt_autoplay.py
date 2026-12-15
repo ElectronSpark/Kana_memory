@@ -92,7 +92,31 @@ def test_required_deck_audio_retries_without_recording_a_miss(preview_app):
     assert app.platform.play.await_count == 2
     assert deck.correct == 1 and not deck.pending
     exposure.record.assert_called_once()
+    assert exposure.record.call_args.kwargs["audio_played"] is True
     sitting.record.assert_called_once()
+
+
+def test_deck_playback_receipt_is_local_to_one_serving_and_survives_a_failed_replay(preview_app):
+    from datetime import datetime, timezone
+
+    app = run_loop(preview_app)
+    deck, exposure, _ = listening_deck(app, count=2)
+    first = deck.current
+    app.platform.play.side_effect = [None, ValueError("voice lost")]
+    drain(app)
+    replay = button(app, "播放题目")
+    replay.on_press(replay)
+    with pytest.raises(ValueError):
+        deck.skip_unheard(first)
+    choice = button(app, "苹果")
+    choice.on_press(choice)
+    assert exposure.record.call_args.kwargs["audio_played"] is True
+    now = datetime.now(timezone.utc)
+    second = deck.next(now)
+    assert first is not second
+    deck.note_playback(first)
+    deck.answer("苹果", now)
+    assert "audio_played" not in exposure.record.call_args.kwargs
 
 
 def test_skip_unheard_advances_without_exposure_and_ignores_old_autoplay(preview_app):
@@ -136,6 +160,35 @@ def test_deck_manual_play_supersedes_pending_autoplay_and_self_check_waits(previ
     sitting.record.assert_not_called()
 
 
+def test_failed_manual_wake_does_not_unlock_deck_or_let_autoplay_replace_it(preview_app):
+    app = run_loop(preview_app)
+    deck, exposure, sitting = listening_deck(app)
+    tasks = []
+    app.loop.create_task = tasks.append
+
+    def reject(_callback):
+        raise RuntimeError("cannot wake")
+
+    app.loop.call_soon = reject
+    replay = button(app, "播放题目")
+    replay.on_press(replay)
+    app.loop.call_soon = app.callbacks.append
+    drain(app)
+    asyncio.run(tasks.pop())
+    app.platform.play.assert_not_awaited()
+    assert "播放未完成，可重试或跳过听力。" in deck_texts(app)
+    assert "苹果" not in deck_texts(app)
+    retry = button(app, "播放题目")
+    retry.on_press(retry)
+    assert app.callbacks
+    drain(app)
+    asyncio.run(tasks.pop())
+    app.platform.play.assert_awaited_once_with("りんご")
+    assert "苹果" in deck_texts(app) and not deck.skipped_audio
+    exposure.record.assert_not_called()
+    sitting.record.assert_not_called()
+
+
 def test_deck_result_arriving_after_background_does_not_unlock(preview_app, monkeypatch):
     app = run_loop(preview_app)
     app.activity_visibility = Mock()
@@ -149,6 +202,38 @@ def test_deck_result_arriving_after_background_does_not_unlock(preview_app, monk
     drain(app)
     assert "苹果" not in deck_texts(app)
     exposure.record.assert_not_called()
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_word_playback_interrupted_by_background_cannot_mark_heard(preview_app, monkeypatch, queued):
+    app = run_loop(preview_app)
+    app.activity_visibility = Mock()
+    show(app, word())
+    flush = Mock(return_value=True)
+    monkeypatch.setattr(KanaMemory, "flush_drafts", flush)
+    app.platform.stop = Mock(side_effect=RuntimeError("unavailable"))
+
+    def interrupt():
+        KanaMemory._visibility_changed(app, False)
+        KanaMemory._visibility_changed(app, True)
+
+    if queued:
+        interrupt()
+    else:
+        async def playing(_text):
+            interrupt()
+
+        app.platform.play.side_effect = playing
+    drain(app)
+    assert app.platform.play.await_count == (0 if queued else 1)
+    assert not _ks.question_audio_ok(app)
+    flush.assert_called_once_with(app)
+    app.platform.stop.assert_called_once_with()
+    app.platform.play.side_effect = None
+    asyncio.run(button(app, "播放词语").on_press(None))
+    assert _ks.question_audio_ok(app)
+    interrupt()
+    assert _ks.question_audio_ok(app)
 
 
 def test_listening_word_plays_once_with_the_buttons_text_and_records_audio_ok(preview_app):

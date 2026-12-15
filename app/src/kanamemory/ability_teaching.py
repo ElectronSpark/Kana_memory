@@ -212,7 +212,7 @@ def _admissible(content):
     return abilities | {'listening'} if content.get('family') == 'word' else abilities
 
 
-def word_listening_candidates(db, limit, *, batch_open=None):
+def word_listening_candidates(db, limit, *, batch_open=None, available=None):
     """Oldest actually studied words without a listening unit, in insertion order.
 
     For a batch-introduced word (四之二) the caller's batch_open(content_id)
@@ -236,6 +236,8 @@ def word_listening_candidates(db, limit, *, batch_open=None):
         if (row['content_id'].startswith('local:') or content.get('ai_generated')
                 or not content.get('title') or not content.get('reading')
                 or content.get('instruction_status') == 'instruction_missing'):
+            continue
+        if available is not None and not available(content):
             continue
         result.append(content)
         if len(result) >= limit:

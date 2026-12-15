@@ -19,7 +19,7 @@ from kanamemory.retention.display import (
     visible_scope_exposures,
 )
 from kanamemory.retention.model import CenterMode
-from kanamemory.retention.service import RetentionService
+from kanamemory.retention.service import RetentionService, diagnostic_response_cue
 from kanamemory.retention_schedule import ACTIVITY
 from kanamemory.domain import StudyStore
 
@@ -112,7 +112,7 @@ def test_result_view_budget_line_and_target_classifications():
             "assessment": {"assessment_eligible": True},
             "observed_judgement": {"correct": True},
         },
-    }]) == "能独立应用"
+    }]) == "输入答对"
     assert classify_diagnostic_target([
         {
             "question": {"input_mode": "text"},
@@ -139,6 +139,88 @@ def test_result_view_budget_line_and_target_classifications():
             "observed_judgement": {"correct": False},
         },
     }]) == "需要补学"
+
+
+def test_diagnosis_reports_the_task_and_assistance_instead_of_general_mastery():
+    from support.learning_practice_policy_support import raw
+
+    def entry(q, **updates):
+        fields = dict(outcome="correct", correct=True, assisted=False, assessment=dict(assessment_eligible=True))
+        return dict(question=q, result={**fields, **updates})
+
+    def describe(q, **updates):
+        return classify_diagnostic_target([entry(q, **updates)], cue_for=diagnostic_response_cue)
+
+    reorder = dict(input_mode="reorder", prompt="猫 ＿＿", choices=["です。", "猫"])
+    assert describe(reorder) == "已给句首，重排答对"
+    assert describe(dict(reorder, audio_only=True)) == "重排答对"
+    assert describe(dict(input_mode="multi_cloze")) == "多空选填答对"
+    assert describe(dict(input_mode="pitch_fill")) == "标音高答对"
+    assert describe(dict(input_mode="pitch_identify")) == "拍数和调号选对"
+    assert describe(dict(input_mode="other")) == "本题答对"
+    assert describe({}) == "本题答对"
+    free = raw("example", mode="text", scaffold="retrieval", family="produce")
+    assert describe(free) == "独立输入答对"
+    assert describe(raw("c", mode="text", scaffold="cued", family="produce")) == "带线索输入答对"
+    assert describe(raw("p", mode="text", scaffold="retrieval",
+                        family="partial_segment_completion")) == "带线索输入答对"
+    assert describe(dict(free, guided=True)) == "跟练完成"
+    assert describe(free, assisted=True) == "帮助后完成"
+    assert describe(free, presentation={"translation_opened": True}) == "看中文提示后完成"
+    assert describe(free, outcome="incorrect") == "暂不确定"
+    assert describe(free, correct=1) == "暂不确定"
+    assert classify_diagnostic_target([dict(result=None)]) == "尚未检查"
+    wrong = entry(free, correct=False, outcome="incorrect")
+    for follow in (dict(result=None), entry(free, revealed=True), entry(free, outcome="unresolved"),
+                   entry(free, assessment=dict(assessment_eligible=False))):
+        assert classify_diagnostic_target([wrong, follow]) == "需要补学"
+    assert classify_diagnostic_target([wrong, entry(free)]) == "首答未对，随后答对"
+
+
+def test_diagnostic_alternative_does_not_replace_the_reference_or_offer_unearned_ratings():
+    from kanamemory import multi_cloze
+    from kanamemory.retention.display import build_diagnostic_result_model
+    from support.multi_cloze_support import question
+
+    q = question()
+    entered = multi_cloze.encode_answer(["は", "に"])
+    result = dict(multi_cloze.grade_answer(q, entered), outcome="correct", answered_text=entered,
+                  assisted=False, assessment=dict(assessment_eligible=True, settlement_channel="formal"))
+    for revoked in (False, True):
+        row = dict(question=q, result=result, credit_revoked=revoked)
+        model = build_diagnostic_result_model(dict(purpose="check_and_adjust"), row, audio_text="私は学校へ行きます。",
+                                              is_pitch=False, pitch_entered_label=None,
+                                              answer_text_role="study", prompt_text_role="study")
+        assert model.formal_correct is not revoked
+        assert "你的填法也正确" in model.practice_hint and model.entered_wrong_text is None
+        assert model.audio_text == "私は学校へ行きます。" and model.viewed_result["answered_text"] == entered
+
+
+def test_summary_opens_the_answer_it_describes_not_an_unrelated_later_entry(monkeypatch):
+    service = RetentionService(None)
+    monkeypatch.setattr(service, "diagnostic_scope_items", lambda: [{"content_id": "w", "title": "例题"}])
+    q = dict(target_id="w", ability="application", input_mode="reorder", prompt="猫 ＿＿", choices=["猫", "です。"])
+
+    def attempt(identity, correct, *, eligible=True, assisted=False, ability="application"):
+        return dict(id=identity, question=dict(q, ability=ability), settlement=None, result=dict(
+            correct=correct, outcome="correct" if correct else "incorrect", assisted=assisted,
+            assessment=dict(assessment_eligible=eligible)))
+
+    def summary(*entries):
+        row, = service.load_diagnostic_summary(dict(scope_ids=["w"], entries=entries, intent="review",
+                                                    blocked=[])).rows
+        return row.caption, row.evidence_entry_id
+
+    first, follow = attempt("first", True), attempt("follow", False, assisted=True)
+    assert summary(first, follow) == ("例题 · 首答正确，再练未答对", "follow")
+    for other in (attempt("second", True, assisted=True), attempt("unrelated", False, ability="reading"),
+                  attempt("ineligible", False, eligible=False), dict(follow, result=None)):
+        assert summary(first, other) == ("例题 · 已给句首，重排答对", "first")
+    missed = attempt("first", False)
+    assert summary(missed, follow) == ("例题 · 需要补学", "first")
+    assert summary(missed, attempt("later", True, assisted=True)) == ("例题 · 帮助后完成", "later")
+    revealed = dict(first, result=dict(first["result"], outcome="revealed", correct=None))
+    assert summary(revealed, follow) == ("例题 · 已看答案，掌握待确认", "first")
 
 
 def test_center_wait_done_and_summary_display_models():
@@ -209,8 +291,8 @@ def test_center_wait_done_and_summary_display_models():
     )
     assert summary.heading == "本次检查了 1/2 项"
     assert summary.adjusted_note == "已按有效首答调整 1 项复习。"
-    assert [(r.caption, r.last_entry_id) for r in summary.rows] == [
-        ("先生 · 能独立应用", "e1"),
+    assert [(r.caption, r.evidence_entry_id) for r in summary.rows] == [
+        ("先生 · 输入答对", "e1"),
         ("学生 · 尚未检查", None),
     ]
     assert summary.unavailable_note is not None

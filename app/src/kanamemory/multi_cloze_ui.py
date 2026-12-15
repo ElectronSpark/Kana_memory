@@ -49,6 +49,25 @@ def _style(widget, **values):
             setattr(widget.style, key, value)
 
 
+def _bank_labels(question, slots, known_ids, *, shorten):
+    """Keep values intact. A word shared by two gaps can have different displayed fragments."""
+    from .question_support import word_bank_readings
+
+    displayed = {}
+    for slot in slots:
+        choices = slot["choices"]
+        # A shortened choice only makes sense alongside its in-sentence context.
+        if shorten:
+            rows = choice_display(choices)["choices"]
+            shown = {row["value"]: row["label"] for row in rows}
+        else:
+            shown = {value: value for value in choices}
+        displayed[slot["id"]] = shown
+    readings = word_bank_readings(question, known_ids, displayed)
+    return {key: [(raw, "不加字" if text == "∅" and raw != text else readings.get(key, {}).get(raw, text))
+                  for raw, text in choices.items()] for key, choices in displayed.items()}
+
+
 def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt=None, known_ids=None):
     """Persist before display; callbacks are inert after leaving or submitting.
 
@@ -56,10 +75,10 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
     bank holds a word the learner has not learned (question_support.option_labels:
     all words or none); a button still selects the raw value.
     """
-    from .question_support import option_labels
-
     spec = cloze.specification(question)
     cloze.validate_draft(question, draft)
+    bank = _bank_labels(question, spec["slots"], known_ids, shorten=prompt is not None)
+    phone = getattr(u, "current_platform", None) == "android"
     state = {**deepcopy(draft), **(cloze.initial_draft(question) if cloze.STATE_KEY not in draft else {})}
     holder, slots_box, choices_box = u.col(), u.col(), u.col()
     status = u.label("", size=12, color=u.MUTED)
@@ -136,8 +155,14 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
     for start in range(0, len(buttons), count):
         slots_box.add(u.row(*buttons[start:start + count]))
     context["clear"] = u.button("撤销", clear, compact=True, flex=1, multiline=True)
-    context["submit"] = u.button("提交", submit, primary=True, flex=2)
-    holder.add(slots_box, choices_box, u.row(context["clear"], context["submit"]), status)
+    context["submit"] = u.button("提交", submit, primary=True, flex=2, **({"multiline": True} if phone else {}))
+    actions = u.row(context["clear"], context["submit"])
+    if phone:
+        # The next slot can have more or longer choices. Never insert a live submit button
+        # at the position of a choice the learner has just tapped.
+        holder.add(slots_box, actions, status, choices_box)
+    else:
+        holder.add(slots_box, choices_box, actions, status)
 
     def render():
         draft_state = context["draft"][cloze.STATE_KEY]
@@ -156,16 +181,11 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
                    color=u.WHITE if selected else u.GREEN)
             button.enabled = not context["locked"]
         choices_box.clear()
-        slot = next(slot for slot in spec["slots"] if slot["id"] == identity)
         choices = []
-        display = choice_display(slot['choices'])
-        # A shortened choice only makes sense alongside its in-sentence context.
-        labels = display['choices'] if prompt is not None else [{'label': value, 'value': value} for value in slot['choices']]
-        kana = option_labels(question, known_ids, {item['value']: item['label'] for item in labels})
-        captions = [kana.get(item['value'], item['label']) for item in labels]
-        for item, caption in zip(labels, captions):
-            button = u.button(caption, lambda w=None, i=identity, v=item['value']: choose_value(i, v, choices),
-                              flex=1, multiline=True, text_role="study")
+        captions = [caption for _, caption in bank[identity]]
+        for raw, caption in bank[identity]:
+            button = u.button(caption, lambda w=None, i=identity, v=raw: choose_value(i, v, choices),
+                              flex=1, multiline=True, text_role="ui" if caption == "不加字" else "study")
             button.enabled = not context["locked"]
             choices.append(button)
         context["choices"] = choices
@@ -176,6 +196,9 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         context["clear"].text = f"撤销 {numbers[undo]}" if undo else "撤销"
         context["clear"].enabled = bool(undo) and not context["locked"]
         context["submit"].enabled = bool(context["draft"].get("answer")) and not context["locked"]
+        if phone:
+            remaining = len(numbers) - len(values)
+            context["submit"].text = f"还差 {remaining} 空" if remaining else "提交"
         if prompt is not None:
             prompt._render_cloze_draft(context['draft'])
 

@@ -209,6 +209,41 @@ class NodeScope:
         snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
         return snapshot is not None and (found is None or frozenset(snapshot["members"]) != _node_members(found[0]))
 
+    def preserved_changes(self, scope_id: str, reads: ScopeReads):
+        """Compare only direct members. Keep a moved lesson separate from an unavailable one."""
+        route_id, node_id, tree, found = self._route_and_node(scope_id, reads)
+        if tree is None:
+            return None
+        snapshot = _stored_node_snapshot(scope_id, route_id, node_id, reads, legacy=found is None)
+        if snapshot is None:
+            return None
+        saved = frozenset(snapshot["members"])
+        live = _node_members(found[0]) if found is not None else None
+        if live == saved:
+            return None
+        available = _available_snapshot_members(snapshot, tree, reads)
+        counts = len(saved), len(available), None if live is None else len(live - saved)
+        current = live or frozenset()
+        groups = (("retained", available - current), ("added", current - saved),
+                  ("unavailable", saved - available))
+        changes = []
+        for key, members in groups:
+            if not members:
+                continue
+            # Use display titles from the installed tree only. Snapshot identifiers are not titles.
+            named = {}
+            source = found[0] if key == "added" else tree
+            for entry in _entries(source):
+                if entry.get("kind") not in ("learning", "kana"):
+                    continue
+                cid = entry.get("content_id") if entry["kind"] == "learning" else entry.get("id")
+                title = entry.get("title")
+                if (cid in members and isinstance(title, str) and title.strip()
+                        and title.strip() not in (cid, entry.get("id"))):
+                    named.setdefault(cid, title.strip())
+            changes.append((key, len(members), tuple(named.values())))
+        return counts, tuple(changes)
+
     def members(self, scope_id: str, reads: ScopeReads) -> frozenset[str] | None:
         route_id, node_id, tree, found = self._route_and_node(scope_id, reads)
         if tree is None:

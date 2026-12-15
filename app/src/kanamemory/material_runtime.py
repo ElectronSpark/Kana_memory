@@ -216,6 +216,41 @@ def reader_active(app, context, reader_service):
             and app.store is reader_service.store)
 
 
+def course_reader_actions(app, active):
+    """Leave a paused course for a private text. Never retain the text in a wait page."""
+    from .material_input import LOCAL_READER, reader_anchor
+    from .materials.clips import with_notice
+
+    if not callable(getattr(app, "show_local_reading", None)):
+        return ()
+
+    def open_form(widget):
+        if active():
+            app.show_local_reading(widget)
+
+    fallback = (("本地阅读与摘录", open_form),)
+    if not callable(getattr(app, "show_material_reader", None)):
+        return fallback
+    try:
+        text = with_notice(service(app).local_source)()
+    except ValueError:
+        return fallback
+    if not text.strip():
+        return fallback
+    anchor = reader_anchor(LOCAL_READER, text)
+
+    def resume(listen):
+        def open_reader(_widget):
+            if active():
+                app.show_material_reader(anchor, listen_first=listen, from_wait=True)
+        return open_reader
+
+    actions = (("继续读上次原稿", resume(False)),)
+    if getattr(getattr(app, "platform", None), "tts_ready", False):
+        actions += (("先听上次原稿", resume(True)),)
+    return actions
+
+
 def saved_listening_action(app, owner):
     """Bind a library shortcut to this profile and draft without retaining the text."""
     from .learning_runtime import library_query_control

@@ -156,6 +156,20 @@ class PreparedInstall:
     registry: dict      # the registry to write
     entry: dict
     target: Path
+    directory_stat: os.stat_result
+    manifest_stat: os.stat_result
+
+    def still_owns_target(self, root):
+        """A later import can reuse this path after the first directory disappeared."""
+        try:
+            folder = _no_links(self.target, root).stat()
+            manifest = _no_links(self.target / rules.MANIFEST_FILE, root).stat()
+        except (OSError, ValueError):
+            return False
+        return (os.path.samestat(folder, self.directory_stat)
+                and os.path.samestat(manifest, self.manifest_stat)
+                and manifest.st_size == self.manifest_stat.st_size
+                and manifest.st_mtime_ns == self.manifest_stat.st_mtime_ns)
 
 
 class _RegistryReader:
@@ -1164,7 +1178,7 @@ class ContentLibraryService:
         try:
             if self.registry() != prepared.base:
                 raise ValueError("内容库设置在安装期间有了变化，请重新添加这个内容库文件。")
-            if not prepared.target.is_dir() or prepared.target.is_symlink():
+            if not prepared.still_owns_target(self.root):
                 raise ValueError("待安装的内容库目录已失效，请重新添加这个内容库文件。")
             entry = prepared.entry
             for key in [k for k in self._manifests if k[0] == entry["library_id"]]:
@@ -1191,7 +1205,8 @@ class ContentLibraryService:
             if any(self.root / version["path"] == prepared.target
                    for library in registry["libraries"] for version in rules.library_versions(library)):
                 return
-            _remove_tree(self.root, prepared.target)
+            if prepared.still_owns_target(self.root):
+                _remove_tree(self.root, prepared.target)
         except (OSError, sqlite3.Error, ValueError) as error:
             # If the registry itself is unreadable, keep the files and original failure.
             record_error("content_library", "discard_install", error)
@@ -1250,10 +1265,12 @@ class ContentLibraryService:
             drop_pending = tuple(p for p in (entry["library_id"], relative) if p in registry.get("pending_delete", ()))
             if drop_pending:
                 registry = rules.with_pending_delete(registry, drop=drop_pending)
-            prepared = PreparedInstall(inspection=inspection, base=base, registry=rules.validate_registry(registry),
-                                       entry=entry, target=target)
             # Finish validation and indexing before a single same-volume move.
-            self._write_indexes(Path(inspection.unpacked), manifest)
+            source = Path(inspection.unpacked)
+            self._write_indexes(source, manifest)
+            prepared = PreparedInstall(inspection=inspection, base=base, registry=rules.validate_registry(registry),
+                                       entry=entry, target=target, directory_stat=source.stat(),
+                                       manifest_stat=(source / rules.MANIFEST_FILE).stat())
             self._move_prechecked(inspection, target, base)
             return prepared
         except BaseException:

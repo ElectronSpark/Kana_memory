@@ -404,6 +404,54 @@ TEA = Readiness({"word:茶": {"meaning": [(sha(1), ["word:水"]), (sha(2), ["wor
                  "word:駅": {"meaning": [(sha(4), [])]}})
 
 
+def test_migration_report_preserves_original_order_and_never_remaps_a_surviving_subset(tmp_path, monkeypatch):
+    import snapshot_route_nodes as tool
+    from kanamemory import learning_content
+
+    def tree(key, title, *members):
+        entries = [{"kind": "learning", "content_id": cid, "id": "entry-" + cid} for cid in members]
+        return {"stages": [{"id": "stage", "units": [{"id": key, "title": title, "sections": [
+            {"id": "section", "entries": entries}]}]}]}
+
+    old = tree("unit", "旧课", "z", "a")
+    nodes = tool.snapshot_tree_nodes(old, kinds=("unit",))
+    assert nodes["unit"]["members"] == ["z", "a"]
+    update = tree("unit", "改名", "z", "b")
+    row, = tool.simulate_overlap(nodes, update)
+    assert row["new_title"] == "改名" and row["status"] == "preserved_members" and row["jaccard"] == 0.3333
+    assert tool.simulate_overlap(nodes, tree("other", "子集", "z"))[0]["status"] == "preserved_members"
+    assert tool.simulate_overlap(nodes, tree("other", "同项", "a", "z"))[0]["status"] == "remapped"
+    assert tool.simulate_overlap(nodes, tree("unit", "无交集", "x"))[0]["status"] == "empty"
+    same, = tool.simulate_overlap(nodes, tree("unit", "新课", "a", "z"))
+    assert same["status"] == "unchanged_id" and same["new_title"] == "新课"
+    with pytest.raises(ValueError, match="Duplicate route node"):
+        tool.snapshot_tree_nodes({"stages": old["stages"] * 2})
+
+    source = tmp_path / "old.json"
+    out = tmp_path / "merged.json"
+    source.write_text(json.dumps(nodes), encoding="utf-8")
+    monkeypatch.setattr(learning_content, "learning_items", lambda: [])
+    monkeypatch.setattr(tool.checker, "_installed_kana", lambda: [])
+    monkeypatch.setattr(tool.checker, "read_order", lambda *args: [])
+    monkeypatch.setattr(catalog, "build_study_path", lambda *args, **kwargs: update)
+    args = ["--merge-existing", str(source), "--out", str(out)]
+    assert tool.main(args) == 0
+    merged = json.loads(out.read_text(encoding="utf-8"))
+    assert merged["unit"] == nodes["unit"] and merged["section"]["members"] == ["z", "b"]
+    for unsafe in (["--merge-existing", str(source), "--out", str(source)],
+                   [*args, "--test-overlap", str(source), "--overlap-report", str(out)],
+                   [*args, "--overlap-report", str(source)]):
+        with pytest.raises(SystemExit) as error:
+            tool.main(unsafe)
+        assert error.value.code == 2
+    assert json.loads(source.read_text(encoding="utf-8")) == nodes
+    assert json.loads(out.read_text(encoding="utf-8")) == merged
+    source.write_text('{"unit": {"members": []}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid legacy route snapshot"):
+        tool.main(args)
+    assert json.loads(out.read_text(encoding="utf-8")) == merged
+
+
 def test_the_checker_holds_every_given_lesson_to_the_question_floor(fixture_rules, tmp_path):
     from check_main_route_order import check, floor_rows, given_routes
     items = catalogue()

@@ -27,6 +27,35 @@ def perform(q, actions, draft=None):
     return current
 
 
+@pytest.mark.parametrize("mode,label", [("pitch", "逐拍标高低"), ("pitch_segmentation", "标高低和词界")])
+def test_history_keeps_only_the_visible_task_after_pack_change(registry, mode, label):
+    from kanamemory.browse_bank.progress import _action
+
+    q = question(registry, spec=synthetic_spec(mode=mode))
+    registry["records"].clear()
+    assert _action(q) == label
+    assert _action(dict(q, prompt="其他")) is None
+    assert _action(dict(q, task="其他")) is None
+    assert _action(dict(q, input_mode="pitch_identify")) is None
+
+
+def test_profile_contour_requires_the_original_sentence_registry(registry):
+    from types import SimpleNamespace
+    from kanamemory.records.service import archive_answer_text
+    from kanamemory.tutor.service import _profile_error_text
+
+    q = question(registry)
+    event = dict(prompt=q["prompt"], answered_text=perform(q, ["H", *CORRECT[1:]])["answer"], answer=q["answer"])
+    ledger = SimpleNamespace(frozen_error_question=lambda *_: q)
+    shown = _profile_error_text(ledger, q["target_id"], event)
+    assert "きょ 高" in shown and "きょ 低" in shown and "pp2:" not in shown
+    archived = dict(event, lane="course", question=q)
+    assert archive_answer_text(archived) == pitch.answer_label(q, event["answered_text"])
+    registry["records"].clear()
+    assert "无法显示对照" in _profile_error_text(ledger, q["target_id"], event)
+    assert "无法还原" in archive_answer_text(archived)
+
+
 def test_full_sentence_with_separate_source_kana_mora_offsets_and_atomic_edits(registry):
     q = question(registry)
     initial = pitch.initial_draft(q)

@@ -506,6 +506,38 @@
       "..batch_display",
       "..batch_model"
     ],
+    "app/src/kanamemory/course_line/feedback_rules.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses"
+    ],
+    "app/src/kanamemory/course_line/feedback_practice.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "..answer_result_ui",
+      "..learning_questions",
+      "..multi_cloze",
+      "..question_presentation",
+      "..question_support",
+      "..word_blocks",
+      ".answer_display",
+      ".feedback_rules",
+      ".gap_feedback",
+      ".reading_recheck"
+    ],
+    "app/src/kanamemory/course_line/listening.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "enum"
+    ],
+    "app/src/kanamemory/course_line/ui/listening_pages.py": [
+      "__future__",
+      "collections.abc",
+      "kanamemory.ui_components",
+      "..listening"
+    ],
     "app/src/kanamemory/course_line/ui/answer_pages.py": [
       "__future__",
       "collections.abc",
@@ -1339,6 +1371,25 @@
       "..model"
     ],
     "app/src/kanamemory/learning/__init__.py": [],
+    "app/src/kanamemory/learning/course_order.py": [
+      "__future__",
+      "collections.abc",
+      "dataclasses",
+      "..arrangement.rules.focus",
+      "..arrangement.rules.recent",
+      "..learning_dependencies"
+    ],
+    "app/src/kanamemory/learning/submission.py": [
+      "__future__",
+      "datetime",
+      "..multi_cloze",
+      "..pitch_practice",
+      "..learning_questions",
+      "..listening_replies",
+      "..assessment_policy",
+      "..assessment_contract",
+      "..assessment_parts"
+    ],
     "app/src/kanamemory/learning/model.py": [
       "__future__",
       "dataclasses",
@@ -1480,6 +1531,28 @@
       "..model"
     ],
     "app/src/kanamemory/browse_bank/__init__.py": [],
+    "app/src/kanamemory/browse_bank/answer_progress.py": [
+      "__future__",
+      "datetime",
+      "kanamemory.learning_questions",
+      "..learning_evidence",
+      "..learning_practice_policy",
+      "..question_presentation",
+      "..reading_reflection",
+      ".progress"
+    ],
+    "app/src/kanamemory/browse_bank/recall_cards.py": [
+      "__future__",
+      "re",
+      "unicodedata",
+      "kanamemory.learning_questions",
+      "kanamemory.question_support",
+      "..course_line.gap_feedback",
+      "..kana_orthography",
+      "..question_presentation",
+      "..reading_reflection",
+      ".progress"
+    ],
     "app/src/kanamemory/browse_bank/model.py": [
       "__future__",
       "dataclasses",

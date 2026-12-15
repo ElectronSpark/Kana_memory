@@ -560,17 +560,16 @@ class StudyPathRuntimeMixin:
         self.screen("study_section_prompt", "继续学习",
                     *section_prompt(note, on_add_and_start=on_add_and_start, on_review_first=on_review_first))
 
-    def progress_rows(self, course_due):
-        """The records page's "时间与进度" block (design 12 UI4); ``course_due`` as the page already counted it."""
+    def progress_rows(self):
+        """The records page's "时间与进度" block (design 12 UI4)."""
         from .arrangement.model import RouteFacts
         from .arrangement.ui.progress_block import progress_block
-        from .domain import _utc
+        from .home_runtime import home_service
         from .study_path_display import active_route, route_kwargs
         service = self.study_path_service()
         facts = RouteFacts.from_overview(service.overview(**route_kwargs(active_route(service))))
         model = StudyPathRuntimeMixin.study_arrangement(self).presenter.progress_model(
-            _utc(None), facts, course_due=course_due,
-            course_exclude=self.learning_store.availability().unavailable_ids)
+            facts, backlog=home_service(self).course_backlog())
         return progress_block(model)
 
     def recompute_study_queue(self, widget=None, **kwargs):

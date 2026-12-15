@@ -137,6 +137,36 @@ class LearningViewService:
         sample = practice_round.operation_sample(self._store)
         return dict(sample.counts) if sample else {}
 
+    def operation_baseline(self):
+        from ..course_operation_group import BASELINE, operation_totals, validate_baseline
+        sample = practice_round.operation_sample(self._store)
+        candidate = operation_totals(sample, grouped=False)
+        trial = operation_totals(sample, grouped=True)
+        saved = self._store.get_setting(BASELINE)
+        validate_baseline(saved)
+
+        def update(keep):
+            nonlocal saved
+            if saved != self._store.get_setting(BASELINE):
+                return False
+            if keep and (not candidate or sample is not practice_round.operation_sample(self._store)
+                         or candidate != operation_totals(sample, grouped=False)
+                         or trial != operation_totals(sample, grouped=True)):
+                return False
+            value = candidate if keep else None
+            validate_baseline(value)
+            try:
+                self._store.set_setting(BASELINE, value)
+            except Exception as exc:
+                from ..draft_debounce import is_database_locked
+                if not is_database_locked(exc):
+                    raise
+                return False
+            saved = value
+            return True
+
+        return saved, candidate, trial, update
+
     def operation_responses(self):
         sample = practice_round.operation_sample(self._store)
         return dict(sample.responses) if sample else {}
@@ -144,6 +174,36 @@ class LearningViewService:
     def operation_instructions(self):
         sample = practice_round.operation_sample(self._store)
         return dict(sample.instructions) if sample else {}
+
+    def operation_input_checks(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.input_checks) if sample else {}
+
+    def operation_experiences(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.experiences) if sample else {}
+
+    def operation_recognition(self):
+        sample = practice_round.operation_sample(self._store)
+        return dict(sample.recognition) if sample else {}
+
+    def operation_waits(self):
+        sample = practice_round.operation_sample(self._store)
+        return sample.wait_summary() if sample else None
+
+    def operation_difficulties(self):
+        from ..course_operation_group import OPERATION_LABELS
+        sample = practice_round.operation_sample(self._store)
+        if not sample:
+            return {}
+        return {(trial, OPERATION_LABELS[before], OPERATION_LABELS[after], tag): count
+                for (trial, before, after, tag), count in sample.difficulties.items()}
+
+    def last_exit(self):
+        return practice_round.last_exit(self._store)
+
+    def set_exit_reason(self, token, reason):
+        return practice_round.set_exit_reason(self._store, token, reason)
 
     def set_group_course_operations(self, enabled: bool) -> None:
         from ..course_operation_group import SETTING
@@ -163,6 +223,12 @@ class LearningViewService:
     def word_intake_mode(self) -> str:
         from ..adaptive_word_intake import setting
         return setting(self._store)
+
+    def current_intake_override(self):
+        return practice_round.current_intake_override(self._store)
+
+    def set_short_intake(self, expected, enabled):
+        return practice_round.set_short_intake(self._store, expected, enabled)
 
     def set_word_intake_mode(self, mode: str) -> None:
         from ..adaptive_word_intake import CAPACITIES, OFF, SETTING

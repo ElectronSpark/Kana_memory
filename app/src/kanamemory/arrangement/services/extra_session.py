@@ -47,7 +47,7 @@ from datetime import datetime, timedelta
 from ..model import (Arranged, DeckItem, EarlyCourse, EarlyKana, ExtraEntry, ExtraStep, Lane, Nothing, Practice,
                      PracticeMark, StateRef, StateView)
 from ..ports import ExtraStates
-from ..rules.extra import eligible, first_segment, practice_run
+from ..rules.extra import before_due, eligible, first_segment, practice_run
 from ..rules.verb_contrast import VERB_CONJUGATION_LESSONS, interleave_verb_classes
 from .practice_deck import PracticeDeck
 from .practice_sitting import PracticeSitting
@@ -108,6 +108,23 @@ class ExtraSession:
     def sitting(self) -> PracticeSitting | None:
         """The sitting of the mode (marks and positions), None while the mode is off."""
         return self._sitting
+
+    def ungraded_deck(self, now: datetime) -> PracticeDeck | None:
+        """One short pass outside extra mode. Never enter the formal dispatch or reuse a stale page pool."""
+        if self._active:
+            return None
+        pool = [entry for entry in self._states.read(now) if before_due(entry.view, now)]
+        pool.sort(key=lambda e: (not e.view.in_scope, e.view.due, e.view.last_rated, e.ref.key))
+        items, seen = [], set()
+        for entry in pool:
+            key = (entry.ref.lane, entry.ref.content_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(DeckItem(entry.ref, exposure_only=True))
+            if len(items) == 4:
+                break
+        return self._new_deck(items, self._new_sitting()) if items else None
 
     def available(self, now: datetime) -> bool:
         """Whether the page 加练 can start something at ``now``: the 继续加练 buttons of the wait, end and

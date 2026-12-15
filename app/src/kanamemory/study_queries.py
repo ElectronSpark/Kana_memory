@@ -288,7 +288,14 @@ class StudyQueries:
         yield from self._connection.execute("""
             SELECT 'lesson' AS source,content_id,content_json AS snapshot_json,
                    checkpoint_json AS draft_json,NULL AS result_json
-            FROM learning_content WHERE checkpoint_json LIKE '%instruction_exposed_at_utc%'""")
+            FROM learning_content WHERE checkpoint_json LIKE '%instruction_exposed_at_utc%'
+            UNION ALL
+            SELECT 'lesson', c.content_id, c.content_json, json_extract(a.value,'$.checkpoint_json'), NULL
+            FROM app_setting s JOIN learning_content c
+              ON c.content_id=json_extract(s.value_json,'$.content_id')
+            JOIN json_each(s.value_json,'$.additions') a
+            WHERE s.key GLOB 'ability_teaching_v1:*'
+              AND json_extract(a.value,'$.checkpoint_json') LIKE '%instruction_exposed_at_utc%'""")
         yield from self._connection.execute("""
             SELECT 'practice' AS source,target_id AS content_id,snapshot_json,
                    NULL AS draft_json,NULL AS result_json
@@ -532,46 +539,55 @@ class StudyQueries:
         cannot hide a later miss, hint or invalidation. Unrated checks never earn
         credit. A voluntary guess report can only qualify its own reading answer.
         """
-        from .learning_evidence import recheck_event_id, tables_present
+        return self._background_answers(content_ids, "word")
+
+    def grammar_background_answers(self, content_ids: Iterable[str]) -> dict[str, frozenset[str]]:
+        """A rule needs a current independent comprehension answer, not merely an introduction."""
+        return self._background_answers(content_ids, "grammar")
+
+    def _background_answers(self, content_ids, family):
+        from .learning_evidence import rule_comprehension_snapshot, tables_present
         from .read_only_lessons import retired_ability
         wanted = tuple(dict.fromkeys(content_ids))
         if not wanted or not self.has_course_table() or not tables_present(self._connection):
             return {}
         found = {}
-        reading = {}
+        reading = []
         for offset in range(0, len(wanted), 400):
             chunk = wanted[offset:offset + 400]
             marks = ",".join("?" for _ in chunk)
             rows = self._connection.execute(f"""
-                SELECT u.content_id,u.ability,e.question_id
+                SELECT u.content_id,u.ability,e.question_id,c.revision,
+                       CASE WHEN c.family='grammar' THEN q.snapshot_json END
                 FROM learning_unit u JOIN learning_content c USING(content_id)
                 JOIN learning_event e ON e.rowid=(
                     SELECT last.rowid FROM learning_event last
                     WHERE last.unit_id=u.unit_id AND last.role='primary' ORDER BY last.rowid DESC LIMIT 1)
+                JOIN learning_question q ON q.question_id=e.question_id AND q.unit_id=u.unit_id
                 JOIN learning_evidence v ON v.event_id='course:' || e.event_id
-                WHERE u.content_id IN ({marks}) AND c.family='word'
-                AND u.ability IN ('understanding','reading') AND u.suspended=0
+                WHERE u.content_id IN ({marks}) AND c.family=?
+                AND (u.ability='understanding' OR (c.family='word' AND u.ability='reading')) AND u.suspended=0
                 AND u.instruction_ready=1 AND u.review_count>0
                 AND e.outcome='correct' AND e.assisted=0 AND e.rating>1
+                AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true'
+                AND json_type(q.snapshot_json,'$.guided') IS NOT 'true'
+                AND json_type(q.snapshot_json,'$.day0_practice') IS NOT 'true'
+                AND v.kind=q.kind
+                AND (c.family='word' OR q.kind='grammar_meaning' OR
+                     (q.kind='grammar_audio_meaning' AND json_type(q.draft_json,'$.audio_ok')='true'
+                      AND json_type(q.draft_json,'$.options_before_audio')='false'))
                 AND v.target_id=u.content_id AND v.ability=u.ability AND v.content_revision=c.revision
                 AND v.source='course' AND v.role='primary' AND v.eligible=1
-                AND v.outcome='correct' AND v.assisted=0 AND v.retracted=0""", chunk)
-            for cid, ability, question_id in rows:
-                if retired_ability(cid, ability):
+                AND v.outcome='correct' AND v.assisted=0 AND v.retracted=0""", (*chunk, family))
+            for cid, ability, question_id, revision, snapshot in rows:
+                if retired_ability(cid, ability) or (snapshot and not rule_comprehension_snapshot(snapshot, cid, revision)):
                     continue
                 found.setdefault(cid, set()).add(ability)
                 if ability == "reading":
-                    reading[recheck_event_id(question_id)] = cid
-        ids = tuple(reading)
-        for offset in range(0, len(ids), 400):
-            chunk = ids[offset:offset + 400]
-            marks = ",".join("?" for _ in chunk)
-            for event_id, cid in self._connection.execute(f"""
-                    SELECT event_id,target_id FROM learning_evidence
-                    WHERE event_id IN ({marks}) AND role='exposure' AND source='course' AND retracted=0
-                    AND json_extract(snapshot_json,'$.reading_self_report') IN ('guessed','unsure')""", chunk):
-                if reading[event_id] == cid:
-                    found[cid].discard("reading")
+                    reading.append((question_id, cid, revision))
+        for (_, cid, _), report in self.reading_reports(reading).items():
+            if report in ("guessed", "unsure"):
+                found[cid].discard("reading")
         return {cid: frozenset(keys) for cid, keys in found.items() if keys}
 
     def course_independent_evidence(self) -> Iterator[sqlite3.Row]:
@@ -605,6 +621,42 @@ class StudyQueries:
                     reports[key] = report
         return reports
 
+    def reading_followups(self, start: datetime, now: datetime):
+        """Retain assisted/unknown first attempts as boundaries, never skip ahead to a better result."""
+        rows = list(self._connection.execute("""
+            SELECT u.content_id, c.revision, e.question_id, e.occurred_at_utc, e.outcome, e.assisted, e.rating,
+                   q.snapshot_json, q.result_json,
+                   (v.source='course' AND v.role='primary' AND v.eligible=1 AND v.assisted=0
+                    AND v.outcome=e.outcome AND v.ability=u.ability AND v.target_id=u.content_id
+                    AND v.content_revision=c.revision AND v.kind=q.kind AND q.status='completed'
+                    AND json_type(e.result_json,'$.scheduled')='true'
+                    AND json_type(e.result_json,'$.answer.assisted')='false'
+                    AND json_type(e.result_json,'$.answer.presentation.audio_used') IS NOT 'true'
+                    AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true'
+                    AND json_extract(e.result_json,'$.answer.outcome')=e.outcome
+                    AND json_extract(e.result_json,'$.answer.answered_text')=
+                        json_extract(q.result_json,'$.answered_text')) AS current_evidence,
+                   -- A scheduled answer can be an exposure in the evidence ledger
+                   -- (revealed or helped). Count the work, never an independent hit.
+                   (v.source='course' AND v.role IN ('primary','exposure') AND v.outcome=e.outcome
+                    AND v.ability=u.ability AND v.target_id=u.content_id AND v.content_revision=c.revision
+                    AND v.kind=q.kind AND q.status='completed' AND json_type(e.result_json,'$.scheduled')='true'
+                    AND json_extract(e.result_json,'$.answer.outcome')=e.outcome
+                    AND json_extract(e.result_json,'$.answer.answered_text')=
+                        json_extract(q.result_json,'$.answered_text')) AS recorded_attempt
+            FROM learning_event e JOIN learning_unit u ON e.unit_id=u.unit_id
+            JOIN learning_content c ON c.content_id=u.content_id
+            LEFT JOIN learning_question q ON q.question_id=e.question_id AND q.unit_id=u.unit_id
+            LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
+            WHERE c.family='word' AND u.ability='reading' AND e.role='primary' AND COALESCE(v.retracted,0)=0
+              AND e.occurred_at_utc>=? AND e.occurred_at_utc<=?
+              AND julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc))<=julianday(?)
+            ORDER BY e.occurred_at_utc, e.rowid""", (start.isoformat(), now.isoformat(), now.isoformat())))
+        reports = self.reading_reports(((r["question_id"], r["content_id"], r["revision"]) for r in rows
+                                        if r["question_id"]), now)
+        for row in rows:
+            yield row, reports.get((row["question_id"], row["content_id"], row["revision"]))
+
     def latest_word_checks(self, ability: str, now: datetime, *,
                            content_id: str | None = None) -> Iterator[tuple[sqlite3.Row, str | None]]:
         """One last formal answer per active word direction, with its own optional reading report."""
@@ -625,12 +677,25 @@ class StudyQueries:
         # Withdrawing an answer must not revive an older mistake as the current one.
         return _listed(self._connection.execute("""
             SELECT u.content_id,u.ability,c.revision,e.question_id,e.outcome,e.assisted,e.rating,q.kind,
-                   CASE WHEN q.kind='grammar_meaning' THEN q.result_json END AS result_json,
+                   CASE WHEN q.kind IN ('grammar_meaning','listening_comprehension')
+                             OR (? IS NOT NULL AND q.kind IN ('vocab_meaning','vocab_audio_meaning'))
+                        THEN q.result_json END AS result_json,
+                   (v.source='course' AND v.role='primary' AND v.eligible=1 AND v.assisted=0
+                    AND v.outcome=e.outcome AND v.ability=u.ability AND v.target_id=u.content_id
+                    AND v.content_revision=c.revision AND v.kind=q.kind
+                    AND json_type(e.result_json,'$.scheduled')='true'
+                    AND json_type(e.result_json,'$.answer.assisted')='false'
+                    AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true'
+                    AND json_extract(e.result_json,'$.answer.outcome')=e.outcome
+                    AND json_extract(e.result_json,'$.answer.answered_text')=
+                        json_extract(q.result_json,'$.answered_text')) AS current_evidence,
                    CASE WHEN q.kind IN ('vocab_recall','vocab_meaning','vocab_audio_meaning','vocab_audio_word',
-                                        'vocab_orthography','vocab_reading','vocab_reading_choice','grammar_meaning')
+                                        'vocab_orthography','vocab_reading','vocab_reading_choice','grammar_meaning',
+                                        'listening_comprehension')
                         THEN q.snapshot_json END AS snapshot_json,
                    julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),
                                       e.occurred_at_utc)) AS finalized_day,
+                   COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc) AS finalized_at,
                    json_type(q.draft_json,'$.audio_ok') IS 'true' AS played,
                    json_type(q.draft_json,'$.options_before_audio') IS 'true' AS previewed,
                    json_extract(q.result_json,'$.reading_correct') AS reading_correct,
@@ -653,7 +718,7 @@ class StudyQueries:
               AND (? IS NULL OR u.content_id=?)
               AND q.status='completed' AND COALESCE(v.retracted,0)=0
               AND e.outcome IN ('incorrect','correct','revealed')
-            """, (now.isoformat(), family, ability, content_id, content_id)))
+            """, (content_id, now.isoformat(), family, ability, content_id, content_id)))
 
     def recent_spelling_steps(self, content_ids: Iterable[str], now: datetime) -> Iterator[sqlite3.Row]:
         """At most three consecutive use events, newest first. Invalid rows must break a sequence."""
@@ -730,12 +795,17 @@ class StudyQueries:
         """Lessons with a correct unassisted primary answer, then (as 1-tuples) lessons that are only read
         and were read: reading them is all they ask (J6 R2)."""
         from itertools import chain
+        from .learning_evidence import tables_present
         from .read_only_lessons import read_lesson_ids
-        return chain(self._connection.execute("""SELECT DISTINCT u.content_id
+        # Older formal answers have no evidence row. A later lapse cannot
+        # erase a success, but an explicitly withdrawn event cannot grant one.
+        valid = """AND NOT EXISTS (SELECT 1 FROM learning_evidence v
+                   WHERE v.event_id='course:' || e.event_id AND v.retracted=1)""" if tables_present(self._connection) else ""
+        return chain(self._connection.execute(f"""SELECT DISTINCT u.content_id
         FROM learning_event e JOIN learning_unit u ON u.unit_id=e.unit_id
         WHERE e.role='primary' AND e.outcome='correct' AND e.assisted=0
         AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true'
-        AND e.rating>1 AND u.ability IN ('understanding','application','reading','use')"""),
+        AND e.rating>1 AND u.ability IN ('understanding','application','reading','use') {valid}"""),
                      ((cid,) for cid in sorted(read_lesson_ids(self._connection))))
 
     def course_has_primary_event(self, cid: str) -> sqlite3.Row | None:
@@ -983,13 +1053,79 @@ class StudyQueries:
             WHERE session_id=? UNION SELECT question_index FROM word_spelling_attempt WHERE session_id=?""",
             (session_id, session_id))}
 
-    def recent_course_events(self, limit: int = 60) -> list[sqlite3.Row]:
-        """Latest course answer events with item/ability/kind metadata, newest first (read-only)."""
+    def repeated_course_attempts(self, question_ids):
+        """Return only IDs with an earlier matching submission, regardless of the history filter."""
+        ids = tuple(dict.fromkeys(question_ids))
+        repeated = set()
+        for offset in range(0, len(ids), 400):
+            chunk = ids[offset:offset + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._connection.execute(f"""
+                SELECT cur.question_id FROM learning_event cur
+                JOIN learning_question q ON q.question_id=cur.question_id AND q.unit_id=cur.unit_id
+                WHERE cur.question_id IN ({marks}) AND q.status='completed'
+                  AND EXISTS (
+                    SELECT 1 FROM learning_event prev
+                    JOIN learning_question old ON old.question_id=prev.question_id AND old.unit_id=prev.unit_id
+                    LEFT JOIN learning_evidence v ON v.event_id='course:' || prev.event_id
+                    WHERE prev.unit_id=cur.unit_id AND old.kind=q.kind AND old.status='completed'
+                      AND prev.outcome IN ('correct','incorrect','unresolved') AND COALESCE(v.retracted,0)=0
+                      AND (prev.occurred_at_utc < cur.occurred_at_utc
+                           OR (prev.occurred_at_utc=cur.occurred_at_utc AND prev.rowid < cur.rowid))
+                      AND json_valid(old.snapshot_json) AND json_valid(prev.result_json)
+                      AND json_extract(old.snapshot_json,'$.id')=prev.question_id
+                      AND length(trim(json_extract(prev.result_json,'$.answer.answered_text')))>0
+                      AND json_extract(prev.result_json,'$.answer.outcome')=prev.outcome
+                      AND json_extract(old.snapshot_json,'$.target_id','$.revision','$.ability','$.kind',
+                                       '$.input_mode','$.prompt','$.task','$.audio_text','$.answer')
+                          =json_extract(q.snapshot_json,'$.target_id','$.revision','$.ability','$.kind',
+                                        '$.input_mode','$.prompt','$.task','$.audio_text','$.answer')
+                      AND CASE WHEN length(json_extract(old.snapshot_json,'$.audio_text'))>0
+                          THEN json_type(prev.result_json,'$.answer.presentation.audio_used')='true'
+                          ELSE json_type(old.snapshot_json,'$.prompt_visible') IS NOT 'false'
+                           AND json_type(old.snapshot_json,'$.has_hidden_transcript') IS NOT 'true'
+                           AND json_type(old.snapshot_json,'$.audio_only') IS NOT 'true'
+                           AND json_type(old.snapshot_json,'$.requires_audio') IS NOT 'true' END)
+                """, chunk)
+            repeated.update(row[0] for row in rows)
+        return repeated
+
+    def recent_course_events(self, limit: int = 60, *, category: str = "all") -> list[sqlite3.Row]:
+        """Bound the selected history, so unrelated later events do not displace rare attempts."""
+        rated = "(e.role='primary' AND e.rating IS NOT NULL)"
+        current = "COALESCE(v.retracted, 0)=0"
+        filters = {
+            "all": "1",
+            "rated": rated,
+            "unrated": f"NOT {rated}",
+            "incorrect": f"{rated} AND {current} AND e.outcome='incorrect'",
+            "help": f"{rated} AND {current} AND (e.assisted OR translated OR e.outcome='revealed')",
+            "reply": f"""{current} AND choice_preview='false'
+                AND e.outcome IN ('correct','incorrect','unresolved')
+                AND json_type(e.result_json,'$.answer.presentation.audio_used')='true'
+                AND json_type(e.result_json,'$.answer.presentation.options_before_audio')='false'
+                AND json_type(e.result_json,'$.answer.presentation.reply_before_choices')='text'
+                AND length(trim(answered_text))>0""",
+        }
+        if category not in filters:
+            raise ValueError("Unknown course history category")
         if not self._connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='learning_event'").fetchone():
             return []
-        return self._connection.execute("""SELECT u.content_id,u.ability,e.rating,e.outcome,e.assisted,
-            e.occurred_at_utc,q.kind FROM learning_event e
+        return self._connection.execute(f"""SELECT u.content_id,u.ability,e.rating,e.outcome,e.assisted,
+            e.occurred_at_utc,q.kind,e.role,e.question_id,q.snapshot_json,v.retracted,
+            json_type(e.result_json,'$.answer.presentation.translation_opened') IS 'true' AS translated,
+            json_extract(e.result_json,'$.answer.presentation') AS presentation_json,
+            CASE WHEN json_type(q.draft_json,'$.audio_ok')='true'
+                    AND json_extract(q.snapshot_json,'$.audio_text')!=''
+                    AND COALESCE(json_extract(q.snapshot_json,'$.input_mode'),'choice')='choice'
+                THEN json_type(q.draft_json,'$.options_before_audio') END AS choice_preview,
+            CASE WHEN json_extract(e.result_json,'$.answer.outcome') IN ('correct','incorrect','unresolved')
+                THEN json_extract(e.result_json,'$.answer.answered_text') END AS answered_text
+            FROM learning_event e
             JOIN learning_unit u USING(unit_id)
-            LEFT JOIN learning_question q USING(question_id)
+            LEFT JOIN learning_question q ON q.question_id=e.question_id AND q.unit_id=e.unit_id
+                AND q.status='completed'
+            LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
+            WHERE {filters[category]}
             ORDER BY e.occurred_at_utc DESC,e.rowid DESC LIMIT ?""", (max(1, int(limit)),)).fetchall()

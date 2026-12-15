@@ -289,6 +289,98 @@ def grade_answer(question, answer):
             "slot_results": rows, "background_errors": wrong, "message": message}
 
 
+def verified_slot_results(question, result):
+    """Only return saved component evidence matching the complete frozen response."""
+    if (not is_cloze_question(question) or question.get("guided") or not isinstance(result, dict)
+            or result.get("assisted") or result.get("revealed") or result.get("diagnostic_needs_teaching")
+            or result.get("outcome") not in ("correct", "incorrect", "unresolved")
+            or result.get("question_id", question.get("id")) != question.get("id")):
+        return None
+    rows, answer = result.get("slot_results"), result.get("answered_text")
+    flags = ("correct", "primary_scorable", "primary_correct", "overall_correct")
+    if (not isinstance(rows, list) or not rows or not isinstance(answer, str) or not answer
+            or any(key not in result for key in flags) or "background_errors" not in result):
+        return None
+    # Never fill gaps in the record from today's library. Check the stored response
+    # against its own frozen choices, including variants with multiple valid combinations.
+    try:
+        expected = grade_answer(question, answer)
+    except ValueError:
+        return None
+    if question.get("answer") != encode_answer(question["multi_cloze"]["accepted_combinations"][0]):
+        return None
+    if (expected["status"] != result["outcome"] or result["background_errors"] != expected["background_errors"]
+            or any(result[key] is not expected[key] for key in flags)
+            or len(rows) != len(expected["slot_results"])):
+        return None
+    for row, checked, slot in zip(rows, expected["slot_results"], question["multi_cloze"]["slots"]):
+        if (not isinstance(row, dict) or "correct" not in row or row["correct"] is not checked["correct"]
+                or any(row.get(key) != value for key, value in checked.items())
+                or checked["answered_text"] not in slot["choices"]):
+            return None
+    return rows
+
+
+def missed_slot_prompts(question, result):
+    """Practise only demonstrably wrong choices, preserving every compatible learner choice."""
+    rows = verified_slot_results(question, result)
+    if not rows or any(row["correct"] is None for row in rows):
+        return ()
+    errors = [i for role in ("primary", "background") for i, row in enumerate(rows)
+              if row["role"] == role and row["correct"] is False]
+    if not errors:
+        return ()
+    # Never stitch together a new combination from individually accepted
+    # values. Keep a single reviewed solution throughout this local retry.
+    solutions = question["multi_cloze"]["accepted_combinations"]
+    example = next((values for values in solutions
+                    if all(values[i] == row["answered_text"] for i, row in enumerate(rows) if row["correct"])), None)
+    if example is None:
+        return ()
+    visible = list(example)
+    for index in errors:
+        visible[index] = "（…）"
+    prompts = []
+    for index in errors:
+        visible[index] = "（　）"
+        prompt = _filled_sentence(question, visible)
+        visible[index] = example[index]
+        prompts.append((index + 1, prompt, _filled_sentence(question, visible),
+                        example[index], rows[index]["answered_text"]))
+    return tuple(prompts)
+
+
+def retained_alternatives(question, rows):
+    """Positions differing from the example that can all be kept when correcting a verified attempt."""
+    combinations = question["multi_cloze"]["accepted_combinations"]
+    keep = {i: row["answered_text"] for i, row in enumerate(rows) if row["correct"] is True}
+    if len(combinations) < 2 or not any(all(row[i] == value for i, value in keep.items()) for row in combinations):
+        return ()
+    return tuple(i + 1 for i, value in keep.items() if combinations[0][i] != value)
+
+
+def _recorded_values(question, answer):
+    validate_snapshot(question)
+    values = _decode(question, answer)
+    spec = question["multi_cloze"]
+    if any(value not in slot["choices"] for value, slot in zip(values, spec["slots"])):
+        raise ValueError("Response does not match frozen choices")
+    return values
+
+
+def recorded_answer_label(question, answer):
+    """A submitted response must match the saved options. Never fall back to a draft or solution."""
+    return _filled_sentence(question, _recorded_values(question, answer))
+
+
+def comparison_labels(question, answer):
+    """Display a recorded attempt beside an accepted example retaining as many chosen slots as possible."""
+    values = _recorded_values(question, answer)
+    spec = question["multi_cloze"]
+    example = min(spec["accepted_combinations"], key=lambda row: sum(a != b for a, b in zip(row, values)))
+    return _filled_sentence(question, values), _filled_sentence(question, example)
+
+
 def answer_label(question, answer=None):
     """Reconstruct readable Japanese; never return encoded or malformed payloads."""
     spec = specification(question)
@@ -299,6 +391,11 @@ def answer_label(question, answer=None):
             values = _decode(question, answer)
         except ValueError:
             return "未完成"
+    return _filled_sentence(question, values)
+
+
+def _filled_sentence(question, values):
+    spec = question["multi_cloze"]
     pieces, position = [], 0
     for slot, value in zip(spec["slots"], values):
         pieces.extend((question["prompt"][position:slot["start"]], value))

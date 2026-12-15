@@ -84,6 +84,13 @@ def test_local_clip_from_lookup_to_next_day_recall_and_another_sentence(connecti
                    "核对读音和词义", "回到原句", "下一句", "回到这条摘录"):
         click(app, action)
     assert "吃东西" in text_of(app.body)
+    for action, date_text in (("一周后再练", "2027-01-07"), ("3 天后再练", "2027-01-03")):
+        click(app, action)
+        assert f"下次到期 {date_text} · 1 条" in text_of(app.body)
+        assert app.store.get_setting(SETTING)["items"][0]["due"] == date_text
+        click(app, "撤销")
+        assert "到期 1 条" in text_of(app.body) and "たべる" not in text_of(app.body)
+        click(app, "核对读音和词义")
     click(app, "明天再练")
     assert "到期 0 条" in text_of(app.body)
     saved = deepcopy(app.store.get_setting(SETTING))

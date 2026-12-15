@@ -7,10 +7,38 @@ never start/commit transactions, create connections or change scheduling policy.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 import json
 import sqlite3
+
+
+# Both intake counts must agree with the retained question's actual control.
+# A typed submission awaiting its rating no longer requires typing.
+_INTAKE_PENDING = """NOT EXISTS (
+    SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id AND q.status='pending'
+    AND ((:kinds IS NOT NULL AND q.kind NOT IN (SELECT value FROM json_each(:kinds)))
+         OR (:paused IS NOT NULL AND q.result_json IS NULL
+             AND CASE WHEN json_type(q.snapshot_json,'$.input_mode') IS NULL
+                      THEN json_extract(q.snapshot_json,'$.response')
+                      ELSE json_extract(q.snapshot_json,'$.input_mode') END
+                 IN (SELECT value FROM json_each(:paused)))))"""
+
+
+def _intake_window(start, now, enabled_kinds, enabled_abilities, paused_inputs):
+    return dict(start=start.isoformat(), now=now.isoformat(),
+                kinds=None if enabled_kinds is None else json.dumps(list(enabled_kinds)),
+                abilities=json.dumps(list(enabled_abilities)),
+                paused=json.dumps(list(paused_inputs)) if paused_inputs else None)
+
+
+def _available_words(rows, retired: Callable[[str, str], bool] | None) -> Iterator[str]:
+    """Keep a word once if any qualifying direction survives the current catalogue."""
+    seen = set()
+    for cid, ability in rows:
+        if cid not in seen and (retired is None or not retired(cid, ability)):
+            seen.add(cid)
+            yield cid
 
 
 class TeachingQueries:
@@ -75,39 +103,52 @@ class TeachingQueries:
         from .ability_teaching import rows
         return rows(self._connection, states, teaching_only=True)
 
+    def recent_word_introductions(self, start: datetime, now: datetime) -> Iterator[str]:
+        """A good first grade can already leave initial learning. Relearning is not a new introduction."""
+        rows = self._connection.execute("""
+            SELECT c.content_id FROM learning_content c
+            WHERE c.family='word'
+              AND julianday(COALESCE(json_extract(c.checkpoint_json,'$.instruction_exposed_at_utc'),
+                                     c.guided_at_utc)) BETWEEN julianday(:start) AND julianday(:now)
+              AND NOT EXISTS (
+                  SELECT 1 FROM learning_unit u JOIN learning_event e ON e.unit_id=u.unit_id
+                  WHERE u.content_id=c.content_id AND e.role='primary'
+                        AND julianday(e.occurred_at_utc)<julianday(:start)
+              )
+            """, {"start": start.isoformat(), "now": now.isoformat()})
+        return (row[0] for row in rows)
+
     def active_intake_words(self, start: datetime, now: datetime, enabled_kinds: Sequence[str], *,
-                            enabled_abilities: Sequence[str]) -> Iterator[str]:
+                            enabled_abilities: Sequence[str], paused_inputs: Sequence[str] = (),
+                            retired: Callable[[str, str], bool] | None = None) -> Iterator[str]:
         """Recently exposed first introductions or words still in formal initial learning."""
-        values = (start.isoformat(), now.isoformat(), json.dumps(list(enabled_kinds)),
-                  json.dumps(list(enabled_abilities)))
-        rows = self._connection.execute("""SELECT c.content_id
-            FROM learning_content c WHERE c.family='word'
-            AND EXISTS (
-                SELECT 1 FROM learning_unit u WHERE u.content_id=c.content_id AND u.suspended=0
-                AND u.ability IN (SELECT value FROM json_each(?4))
-                AND (EXISTS (SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id AND q.status='pending'
-                            AND q.kind IN (SELECT value FROM json_each(?3)))
-                    OR NOT EXISTS (SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id AND q.status='pending'))
+        values = _intake_window(start, now, enabled_kinds, enabled_abilities, paused_inputs)
+        rows = self._connection.execute(f"""SELECT c.content_id,u.ability
+            FROM learning_content c JOIN learning_unit u ON u.content_id=c.content_id
+            WHERE c.family='word' AND u.suspended=0
+                AND u.ability IN (SELECT value FROM json_each(:abilities))
+                AND {_INTAKE_PENDING}
                 AND NOT EXISTS (SELECT 1 FROM app_setting a
                     WHERE a.key='retention_reservation_v1:' || u.unit_id)
                 AND (
                     (c.stage IN ('intro','guide','bridge','check') AND
                      julianday(COALESCE(c.guided_at_utc,json_extract(c.checkpoint_json,'$.instruction_exposed_at_utc')))
-                         BETWEEN julianday(?1) AND julianday(?2))
+                         BETWEEN julianday(:start) AND julianday(:now))
                     OR (json_extract(u.scheduler_state_json,'$.state')=1
                         AND julianday(json_extract(u.scheduler_state_json,'$.last_review'))
-                            BETWEEN julianday(?1) AND julianday(?2)
+                            BETWEEN julianday(:start) AND julianday(:now)
                         AND NOT EXISTS (
                             SELECT 1 FROM learning_unit prior JOIN learning_event e ON e.unit_id=prior.unit_id
                             WHERE prior.content_id=c.content_id AND e.role='primary'
-                            AND julianday(e.occurred_at_utc)<julianday(?1)
+                            AND julianday(e.occurred_at_utc)<julianday(:start)
                         ))
-                )
-            )""", values)
-        return (row[0] for row in rows)
+                )""", values)
+        return _available_words(rows, retired)
 
     def difficult_intake_words(self, members: Sequence[str], start: datetime, now: datetime, *,
-                               enabled_abilities: Sequence[str], enabled_kinds: Sequence[str] | None = None) -> Iterator[str]:
+                               enabled_abilities: Sequence[str], enabled_kinds: Sequence[str] | None = None,
+                               paused_inputs: Sequence[str] = (),
+                               retired: Callable[[str, str], bool] | None = None) -> Iterator[str]:
         """Active words whose latest formal rating for a usable ability was Again or Hard.
 
         Another direction can keep a word active. Do not charge extra capacity
@@ -115,31 +156,27 @@ class TeachingQueries:
         """
         if not members or not enabled_abilities:
             return iter(())
-        rows = self._connection.execute("""
+        values = _intake_window(start, now, enabled_kinds, enabled_abilities, paused_inputs)
+        rows = self._connection.execute(f"""
             WITH latest AS (
-                SELECT u.content_id, e.rating,
+                SELECT u.content_id, u.ability, e.rating,
                        ROW_NUMBER() OVER (PARTITION BY u.unit_id ORDER BY
                            julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc)) DESC,
                            e.rowid DESC) AS position
                 FROM learning_unit u JOIN learning_event e ON e.unit_id=u.unit_id
                 LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
-                WHERE u.content_id IN (SELECT value FROM json_each(?1)) AND u.suspended=0
+                WHERE u.content_id IN (SELECT value FROM json_each(:members)) AND u.suspended=0
                   AND COALESCE(v.retracted,0)=0
-                  AND u.ability IN (SELECT value FROM json_each(?2)) AND e.role='primary'
+                  AND u.ability IN (SELECT value FROM json_each(:abilities)) AND e.role='primary'
                   AND NOT EXISTS (SELECT 1 FROM app_setting a
                       WHERE a.key='retention_reservation_v1:' || u.unit_id)
-                  AND (?5 IS NULL OR NOT EXISTS (
-                          SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id AND q.status='pending')
-                       OR EXISTS (SELECT 1 FROM learning_question q
-                          WHERE q.unit_id=u.unit_id AND q.status='pending'
-                          AND q.kind IN (SELECT value FROM json_each(?5))))
+                  AND {_INTAKE_PENDING}
                   AND julianday(COALESCE(json_extract(e.result_json,'$.finalized_at_utc'),e.occurred_at_utc))
-                      BETWEEN julianday(?3) AND julianday(?4)
+                      BETWEEN julianday(:start) AND julianday(:now)
             )
-            SELECT DISTINCT content_id FROM latest WHERE position=1 AND rating IN (1, 2)
-        """, (json.dumps(list(members)), json.dumps(list(enabled_abilities)), start.isoformat(), now.isoformat(),
-              None if enabled_kinds is None else json.dumps(list(enabled_kinds))))
-        return (row[0] for row in rows)
+            SELECT content_id, ability FROM latest WHERE position=1 AND rating IN (1, 2)
+        """, dict(values, members=json.dumps(list(members))))
+        return _available_words(rows, retired)
 
     def ability_scope(self, content_id: str, ability: str) -> str | None:
         from .ability_teaching import scope_for

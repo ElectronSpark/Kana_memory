@@ -503,7 +503,7 @@ def _find_word_in_prompt(prompt, title):
         pos = start + 1
 
 
-def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None):
+def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None, word_answers=None):
     """Optional glossary for a teaching example only. Never use it to annotate a question."""
     if not isinstance(text, str) or not text or known_ids is None or limit < 1:
         return ()
@@ -514,6 +514,10 @@ def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None):
         return ()
     # Resolve only the exact lesson senses the author attached to this
     # sentence. Skip homographs, fragments of compounds and uncertain readings.
+    learned = set(requires.get("words", ())).intersection(known_ids)
+    if learned and callable(word_answers):
+        answers = word_answers(learned)
+        learned = {cid for cid in learned if {"reading", "understanding"}.issubset(answers.get(cid, ()))}
     by_title = {}
     for cid in requires.get("words", ()):
         item = get_learning_item(cid)
@@ -523,7 +527,7 @@ def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None):
         title = item.get("title")
         if not isinstance(title, str) or not title or len(title) > 32 or title.strip() != title:
             continue
-        if title in by_title or cid in known_ids or item.get("id") in known_ids:
+        if title in by_title or cid in learned or item.get("id") != cid:
             by_title[title] = None
             continue
         reading, meaning = item.get("reading"), item.get("meaning")
@@ -535,16 +539,208 @@ def grammar_example_words(text, known_ids, *, limit=3, reviewed_identity=None):
             continue
         index = _find_word_in_prompt(text, title)
         if index >= 0:
-            by_title[title] = (index, title, reading, meaning.strip())
+            by_title[title] = (index, title, reading, meaning.strip(), cid in known_ids)
     chosen = []
     spans = set()
-    for index, title, reading, meaning in sorted(
+    for index, title, reading, meaning, introduced in sorted(
             (value for value in by_title.values() if value), key=lambda v: (-len(v[1]), v[0])):
         span = range(index, index + len(title))
         if spans.isdisjoint(span):
-            chosen.append((index, title, reading, meaning))
+            chosen.append((introduced, index, title, reading, meaning))
             spans.update(span)
-    return tuple((title, reading, meaning) for _, title, reading, meaning in sorted(chosen)[:limit])
+    # Keep room for genuinely new words first, then show the result in reading order.
+    visible = sorted(sorted(chosen)[:limit], key=lambda entry: entry[1])
+    return tuple((title, reading, meaning) for _, _, title, reading, meaning in visible)
+
+
+def grammar_quote_words(item, fields, known_ids, *, word_answers=None, diagram=None, limit=3):
+    """Optional glossary for a matched teaching card, never for an answer page or a question.
+
+    A quote annotates kanji, sometimes only the stem of an inflected word.
+    Require the whole dictionary spelling and its reading in the same quote.
+    Diagrams can borrow a card annotation only for a matching Japanese node.
+    """
+    if (known_ids is None or limit < 1 or item.get("personal_revision") or item.get("ai_generated")
+            or not isinstance(item.get("id"), str)):
+        return ()
+    from .card_quote_readings import QUOTE, checked_spans, quotes_for
+    from .learning_content import get_learning_item
+    from .question_readings import course_words
+
+    nodes = None
+    if diagram is not None:
+        nodes = [n["text"] for n in diagram.get("nodes", ()) if n.get("text_role") == "study"]
+        if not nodes:
+            return ()
+    candidates = {}
+    ambiguous = set()
+    for field, text in fields:
+        annotations = quotes_for(item["id"], field)
+        if not annotations:
+            continue
+        for match in QUOTE.finditer(text):
+            quote = match[1]
+            for start, end, sound, word in checked_spans(quote, annotations.get(quote)) or ():
+                if not word:
+                    continue
+                title, reading = word
+                if nodes is not None and quote not in nodes and title not in nodes:
+                    continue
+                tail = title[end - start:]
+                if (not quote.startswith(title, start) or not title.startswith(quote[start:end])
+                        or not re.fullmatch(r"[ぁ-ゖー]*", tail) or sound + tail != reading
+                        or _find_word_in_prompt(quote, title) != start):
+                    continue
+                pool = course_words()
+                if nodes is not None and quote not in nodes and any(t == title and r != reading for t, r in pool):
+                    # A standalone node does not preserve the original sentence's reading context.
+                    ambiguous.add(title)
+                    continue
+                ids = pool.get(word, ())
+                if len(ids) != 1:
+                    ambiguous.add(title)
+                    continue
+                cid, = ids
+                if title in candidates:
+                    if candidates[title][0] != cid:
+                        ambiguous.add(title)
+                    continue
+                position = (nodes.index(quote if quote in nodes else title) if nodes is not None else len(candidates))
+                candidates[title] = (cid, reading, position)
+    familiar = _familiar_words({cid for cid, _, _ in candidates.values() if cid in known_ids}, word_answers)
+    found = []
+    for title, (cid, reading, position) in candidates.items():
+        if title in ambiguous or cid in familiar:
+            continue
+        lesson = get_learning_item(cid)
+        if (not lesson or lesson.get("family") != "word" or lesson.get("id") != cid
+                or lesson.get("title") != title or lesson.get("reading") != reading
+                or lesson.get("ai_generated") or lesson.get("personal_revision") or lesson.get("dictionary_only")):
+            continue
+        meaning = lesson.get("meaning")
+        if isinstance(meaning, str) and meaning.strip() and len(meaning) <= 80:
+            found.append((cid in known_ids, position, title, reading, meaning.strip()))
+    selected = sorted(found, key=lambda row: row[:2])[:limit]
+    return tuple(row[2:] for row in sorted(selected, key=lambda row: row[1]))
+
+
+def _familiar_words(ids, word_answers):
+    if not ids or not callable(word_answers):
+        return ids
+    answers = word_answers(ids)
+    return {cid for cid in ids if {"reading", "understanding"}.issubset(answers.get(cid, ()))}
+
+
+def wordbank_glosses(question, known_ids, word_answers=None):
+    """Optional translations of unfamiliar, visible background words, in chip order.
+
+    A Chinese translation prompt contains no Japanese spans. Only use the lesson
+    senses declared by a matching reviewed template, never a reverse dictionary
+    guess, the order of the answer, or a choice from a task with distractors.
+    """
+    from .word_blocks import requires_all_blocks
+    if (not requires_all_blocks(question) or question.get("kind") != "vocab_usage"
+            or question.get("ability") != "use" or question.get("guided")
+            or question.get("tests_reading") or question.get("tests_pitch")
+            or question.get("assessment_blocked_reason")):
+        return ()
+    from .learning_content import get_learning_item
+    meta = question["practice"]
+    target = question.get("target_id")
+    if not isinstance(target, str) or meta.get("assessed_ids") != [target]:
+        return ()
+    lesson = get_learning_item(target)
+    if not lesson or lesson.get("family") != "word":
+        return ()
+    background = meta.get("background_ids")
+    if not isinstance(background, list) or not all(isinstance(cid, str) for cid in background):
+        return ()
+    needs = _declared_requirements(question)
+    if not needs:
+        return ()
+    known = set(known_ids or ())
+    candidates = []
+    for cid in sorted(needs.intersection(background) - {target}):
+        if not cid.startswith("word:"):
+            continue
+        word = get_learning_item(cid) or {}
+        name, sound, gloss = (word.get(k) for k in ("title", "reading", "meaning"))
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 60 for v in (name, sound, gloss)):
+            continue
+        candidates.append((cid, name, sound, gloss))
+    familiar = _familiar_words({row[0] for row in candidates if row[0] in known}, word_answers)
+    result = []
+    introduced = set()
+    for block in question["choices"]:
+        # An exact word or noun + する. Do not extract possible stems from compounds.
+        text = block.rstrip("。！？、")
+        hits = [row for row in candidates if text == row[1] or
+                (text.startswith(row[1]) and text[len(row[1]):] in ("する", "します", "しました", "しません"))]
+        if len(hits) != 1:
+            continue
+        cid, name, sound, gloss = hits[0]
+        if (cid in familiar or _hint_normal(name) == _hint_normal(lesson.get("title"))
+                or _hint_sound(sound) == _hint_sound(lesson.get("reading"))
+                or _hint_normal(gloss) in ("", _hint_normal(name))
+                or any(other and _hint_normal(other) in _hint_normal(gloss)
+                       for other in (lesson.get("title"), lesson.get("reading")))):
+            continue
+        row = (name, sound, gloss)
+        if row not in result:
+            result.append(row)
+            if cid in known:
+                introduced.add(row)
+        if len(result) - len(introduced) == 2:
+            break
+    # Preserve the existing two slots for unintroduced words. Fill only spare
+    # places with reviews, then restore the order of the visible chips.
+    selected = sorted(result, key=introduced.__contains__)[:2]
+    return tuple(row for row in result if row in selected)
+
+
+def gap_review_words(question, known_ids, word_answers):
+    """Only introduced background words with an exact declared sense, never the tested word."""
+    from .question_presentation import has_public_prompt
+    if (question.get("kind") not in ("grammar_cloze", "vocab_usage")
+            or question.get("input_mode") not in ("text", "typing", "free_text")
+            or not has_public_prompt(question) or not known_ids or not callable(word_answers)
+            or question.get("guided") or question.get("day0_practice") or question.get("personal_rubric")
+            or question.get("assessment_blocked_reason") or question.get("audio_text")
+            or question.get("choices") or not _GAP.search(question.get("prompt") or "")):
+        return ()
+    meta = question.get("practice")
+    target = question.get("target_id")
+    if (not isinstance(meta, Mapping) or meta.get("reviewed") is not True or meta.get("schema_version") != 1
+            or not isinstance(target, str) or meta.get("assessed_ids") != [target]):
+        return ()
+    background = meta.get("background_ids")
+    if not isinstance(background, list) or not all(isinstance(cid, str) for cid in background):
+        return ()
+    introduced = {cid for cid in background if cid.startswith("word:") and cid != target and cid in known_ids}
+    if not introduced:
+        return ()
+    needs = _declared_requirements(question)
+    if not needs or not introduced.intersection(needs):
+        return ()
+    from .learning_content import get_learning_item
+    # Reuse all prompt, target-span, homophone and accepted-answer guards.
+    hints = unmet_requirement_glosses(question, (), requires=lambda: needs)
+    candidates = [h for h in hints if h["target_id"] in introduced]
+    if not candidates:
+        return ()
+    familiar = _familiar_words({h["target_id"] for h in candidates}, word_answers)
+    titles = [(get_learning_item(cid) or {}).get("title") for cid in needs if cid.startswith("word:")]
+    lesson = get_learning_item(target) or {}
+    result = []
+    for h in candidates:
+        name, reading, gloss = h["surface"], h["reading"], h["meaning"]
+        if (h["target_id"] in familiar or titles.count(name) != 1
+                or not re.fullmatch(r"[ぁ-ゖァ-ヺー]{1,40}", reading)
+                or _hint_sound(reading) == _hint_sound(lesson.get("reading"))
+                or any(_hint_sound(reading) == _hint_sound(text) for text in _protected_answer_forms(question))):
+            continue
+        result.append((name, reading, "" if reading == gloss else gloss))
+    return tuple(result[:2])
 
 
 def unmet_requirement_glosses(question, known_ids, *, requires=None):
@@ -718,7 +914,8 @@ def _revision(question):
 
 
 def _reviewed(question):
-    if not isinstance(question, Mapping):
+    from .question_presentation import has_public_prompt
+    if not has_public_prompt(question):
         return None
     text, support = question.get("prompt"), question.get("support")
     identity = question.get("question_id", question.get("id"))
@@ -728,7 +925,6 @@ def _reviewed(question):
             or type(revision) not in (str, int) or revision == ""
             or not isinstance(support, Mapping) or support.get("reviewed") is not True
             or support.get("content_revision") != revision or support.get("prompt") != text
-            or question.get("prompt_visible") is False or question.get("audio_only") is True
             or any(unicodedata.category(c) in {"Cc", "Cf"} and c not in "\n\t" for c in text)):
         return None
     # Reading rules never gain answer-bearing support from forged safe flags.
@@ -747,8 +943,7 @@ def _reviewed(question):
     tested = (*abilities, question.get("ability"), question.get("primary_dimension"))
     if any(a is not None and (not isinstance(a, str) or a in _UNSAFE_ABILITIES) for a in tested):
         return None
-    if (question.get("tests_reading") is True or question.get("tests_pitch") is True
-            or question.get("has_hidden_transcript") is True):
+    if question.get("tests_reading") or question.get("tests_pitch"):
         return None
     if support.get("reading_ambiguity") is True or support.get("may_reveal_answer") is True:
         return None
@@ -890,6 +1085,17 @@ def option_labels(question, known_ids, shown=None):
     return labels(question, known_ids, shown)
 
 
+def word_bank_readings(question, known_ids, banks):
+    """Avoid marking one gap when another gap lacks complete readings."""
+    groups = {}
+    for slot, shown in banks.items():
+        labels = option_labels(question, known_ids, shown)
+        if not labels and any(_KANJI.search(text) for text in shown.values()):
+            return {}
+        groups[slot] = labels
+    return groups
+
+
 def prompt_support(question, preferences=None, known_ids=None):
     """Produce plain public spans plus only independently approved annotations.
 
@@ -900,11 +1106,14 @@ def prompt_support(question, preferences=None, known_ids=None):
     its reading whatever the furigana switch says. Without them the plan is
     unchanged.
     """
+    from .question_presentation import has_public_prompt
     from .sentence_annotations import validated_accent_phrases
     settings = clean_prompt_preferences(preferences)
     question = question if isinstance(question, Mapping) else {}
-    question = learning_question_display(question)
-    text = question.get("prompt") if isinstance(question.get("prompt"), str) else ""
+    public = has_public_prompt(question)
+    if public:
+        question = learning_question_display(question)
+    text = question["prompt"] if public and isinstance(question.get("prompt"), str) else ""
     extra = ()
     if known_ids is not None and text:
         from .question_readings import prompt_readings
@@ -914,6 +1123,8 @@ def prompt_support(question, preferences=None, known_ids=None):
               "content_revision": _revision(question), "furigana_visible": False,
               "accent_visible": False}
     result["payload_hash"] = sha256(str((result["question_id"], result["content_revision"], text)).encode("utf-8")).hexdigest()
+    if not public:
+        return result
     support = _reviewed(question)
     spans = _aligned_segments(question, support) if support is not None else ()
     spans = _sentence_spans(question, support, spans)
@@ -1059,8 +1270,13 @@ def build_prompt_block(app, question, preferences=None, *, size=20, available_wi
 
     known_ids: see prompt_support (kana for words the learner has not learned).
     """
-    from .question_presentation import question_presentation
+    from .question_presentation import has_public_prompt, question_presentation
 
+    # A prosody canvas also uses its prompt as the screen reader description.
+    # A hidden transcript must not reach the canvas or the emphasis fragment.
+    if not has_public_prompt(question):
+        return _build_prompt_block(app, question, preferences, size=size, available_width=available_width,
+                                   known_ids=known_ids)
     if 'prosody_cue' in question:
         from .prosody_cue_ui import cue_widget
         return cue_widget(question, width=available_width or 320)
@@ -1215,11 +1431,12 @@ def entered_reading_utterance(question: dict, result: dict, *, standard: str = "
     actual = result.get("answered_text")
     expected = question.get("answer")
     if question.get("kind") == "vocab_reading_choice":
+        from .learning_questions import ambiguous_sound_question
         choices = question.get("choices")
         if (question.get("family") != "word" or question.get("ability") != "reading"
                 or question.get("input_mode") != "choice" or result.get("correct") is not False
                 or result.get("reading_correct") is True or not isinstance(choices, (list, tuple))
-                or actual not in choices or expected not in choices):
+                or actual not in choices or expected not in choices or ambiguous_sound_question(question)):
             return ""
     elif question.get("kind") == "vocab_recall":
         if (result.get("correct") is not False or result.get("reading_correct") is True
@@ -1229,6 +1446,17 @@ def entered_reading_utterance(question: dict, result: dict, *, standard: str = "
           or result.get("reading_correct") is not False):
         return ""
     return _different_reading(actual, expected)
+
+
+def selected_word_utterance(check, result, standard):
+    """Only offer a comparison for the two choices verified by the heard-word retry."""
+    from .learning_questions import unique_sound_option_reading
+
+    choice = result.get("answered_text")
+    if check.focus != "听音选词" or choice not in check.options or choice == check.answer:
+        return ""
+    reading = unique_sound_option_reading(choice)
+    return _different_reading(reading, standard) if reading else ""
 
 
 def selected_spelling_utterance(question, result, standard):
@@ -1246,6 +1474,14 @@ def spelling_contrast_note(question, result, marked):
     if _different_reading(other, marked):
         if other == result["answered_text"]:
             return f"标记处读「{marked}」。再和「{other}」对照一下。"
+        # A reviewed option span covers just the option. Joining it to a number
+        # in the question can change the pronunciation of both (e.g. 一人).
+        choice = result["answered_text"]
+        if _KANJI.fullmatch(choice):
+            start = question["practice"]["target_spans"][0]["start"]
+            prefix = question["prompt"][:start].rstrip()
+            if prefix and (prefix[-1].isdecimal() or prefix[-1] in "〇零一二三四五六七八九十百千万億兆"):
+                return f"这里只对照选项「{choice}」的读音「{other}」。和数字连读时，读音可能会变。"
         return f"「{result['answered_text']}」读作「{other}」。"
     return ""
 
@@ -1257,6 +1493,8 @@ def _selected_spelling_reading(question, result, standard):
     presentation = result.get("presentation")
     if (question.get("kind") != "vocab_orthography" or question.get("ability") != "use"
             or result.get("correct") is not False or result.get("outcome") != "incorrect"
+            or result.get("initial_diagnostic") or result.get("diagnostic_needs_teaching")
+            or question.get("strict") is not True or (presentation is not None and not isinstance(presentation, dict))
             or (isinstance(presentation, dict) and presentation.get("translation_opened") is True)
             or result.get("revealed") or result.get("assisted") or question.get("guided")
             or not marked_recall_audio(question, standard)):
@@ -1315,8 +1553,10 @@ def _different_reading(actual, expected):
     if not actual_key or not expected_key or actual_key == expected_key:
         return ""
     for key in (actual_key, expected_key):
+        # A pitch group boundary alone does not make a synthesizable
+        # contrast. Keep uncertain lengths/stops out of the learner voice.
         if (len(key) > 32 or key[0] in "ぁぃぅぇぉっゃゅょゎゕゖー" or not morae(key)
-                or key.endswith("っ") or "っっ" in key or "ーー" in key):
+                or key.endswith("っ") or re.search("っ[あいうえおっんー]|[んー]ー", key)):
             return ""
     return clean_utterance(actual)
 
@@ -1439,5 +1679,18 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
     if public_text and not _ANSWER_GAP.search(public_text):
         if is_chinese_narrative(public_text):
             return extract_quoted_japanese(public_text)
-        return clean_utterance(re.sub(r"／| / ", "、", public_text))
+        spoken = clean_utterance(re.sub(r"／| / ", "、", public_text))
+        if (not spoken and kind == "grammar_meaning" and question.get("input_mode") == "choice"
+                and public_text == question.get("prompt") and not question.get("guided")
+                and not any(question.get(k) for k in ("requires_audio", "ai_generated", "personal_rubric"))):
+            from .answer_speech import meaning_scene_utterance
+            from .learning_practice_policy import practice_metadata_view
+            from .question_presentation import has_public_prompt
+            practice = practice_metadata_view(question)
+            if (practice and practice.get("reviewed") is True and practice["scaffold"] == "recognition"
+                    and practice["task_family"] in ("grammar_in_context", "information_extraction")
+                    and has_public_prompt(question)):
+                return meaning_scene_utterance(public_text, practice["target_spans"],
+                                               passage=practice["task_family"] == "information_extraction")
+        return spoken
     return ""

@@ -19,6 +19,41 @@ GAKKOU_WORD, IKU_WORD = ["学校", "がっこう"], ["行く", "いく"]
 GAKKOU = {"学校へ行く": [[0, 2, "がっこう", "course", GAKKOU_WORD], [3, 4, "い", "course", IKU_WORD]]}
 
 
+def test_optional_teaching_words_use_exact_senses_and_public_japanese_nodes(monkeypatch):
+    from kanamemory import learning_content, question_readings
+    from kanamemory.question_support import grammar_quote_words
+
+    item = dict(id="grammar:destination")
+    fields = [("focus", "例「学校へ行く」")]
+    words = {tuple(GAKKOU_WORD): {"place"}, tuple(IKU_WORD): {"go"}}
+    entries = {"place": dict(id="place", title="学校", family="word", reading="がっこう", meaning="学校"),
+               "go": dict(id="go", title="行く", family="word", reading="いく", meaning="去")}
+    monkeypatch.setattr(question_readings, "course_words", lambda: words)
+    monkeypatch.setattr(cards, "quotes_for", lambda *_: GAKKOU)
+    monkeypatch.setattr(learning_content, "get_learning_item", entries.get)
+    def missing(ids):
+        return {cid: {"reading"} for cid in ids}
+
+    school, go = ("学校", "がっこう", "学校"), ("行く", "いく", "去")
+    assert grammar_quote_words(item, fields, set()) == (school, go)
+    assert grammar_quote_words(item, fields, {"place"}) == (go,)
+    assert grammar_quote_words(item, fields, {"place"}, word_answers=missing) == (school, go)
+    assert grammar_quote_words(item, fields, {"place"}, word_answers=missing, limit=1) == (go,)
+    assert not grammar_quote_words(item, fields, {"place", "go"},
+                                   word_answers=lambda ids: {cid: {"reading", "understanding"} for cid in ids})
+    diagram = dict(nodes=[dict(text="学校", text_role="ui"), dict(text="行く", text_role="study")])
+    assert grammar_quote_words(item, fields, set(), diagram=diagram) == (go,)
+    assert not grammar_quote_words(item, fields, set(), diagram={"nodes": [dict(text="学校へ", text_role="study")]})
+    words[("行く", "ゆく")] = {"alt"}
+    assert not grammar_quote_words(item, fields, set(), diagram=diagram)
+    assert not grammar_quote_words(dict(item, personal_revision=1), fields, set())
+    assert not grammar_quote_words(dict(item, ai_generated=True), fields, set())
+    assert not grammar_quote_words(item, [("focus", "学校へ行く")], set())
+    words[tuple(GAKKOU_WORD)].add("other")
+    entries["go"]["reading"] = "ゆく"
+    assert not grammar_quote_words(item, fields, set())
+
+
 def test_each_annotated_kanji_part_gets_its_reading_inside_the_quotation():
     text = "「学校へ行く」表示去学校。"
     assert cards.insert_readings(text, GAKKOU) == "「学校（がっこう）へ行（い）く」表示去学校。"
@@ -247,6 +282,32 @@ def card_data(tmp_path, monkeypatch):
 
 def _texts(node):
     return [str(n.text) for n in descendants(node) if isinstance(getattr(n, "text", None), str)]
+
+
+@pytest.mark.filterwarnings("error:Pack.*deprecated:DeprecationWarning")
+@pytest.mark.parametrize("scale,columns", [(1.0, 2), (1.3, 2), (1.5, 1)])
+def test_beat_columns_fit_the_actual_annotated_text_and_preserve_the_original_block(monkeypatch, scale, columns):
+    monkeypatch.setattr(component_ui, "font_scale", lambda: scale)
+    block = {"kind": "beats", "label": "分拍", "cells": ["「学校へ行く」", "きゃ", "っ", "と"]}
+    monkeypatch.setattr(cards, "quotes_for", lambda cid, key: GAKKOU if key == "blocks.3.cells.0" else None)
+    widget = block_widget(component_ui, block, index=3, readings=cards.CardReadings(ITEM["id"]))
+    assert len(widget.children[1].children) == columns
+    assert len(widget.children) == 1 + len(block["cells"]) // columns
+    assert "「学校（がっこう）へ行（い）く」" in _texts(widget)
+    assert "きゃ" in _texts(widget)
+    assert block["cells"][0] == "「学校へ行く」" and widget._feedback_fragment["block"] == block
+    assert widget.style.margin_bottom == 12
+    assert widget.children[1].children[0].style.margin_right == 5
+    plain = block_widget(component_ui, block)
+    assert len(plain.children[1].children) == columns + 1
+    assert "「学校へ行く」" in _texts(plain)
+
+
+@pytest.mark.filterwarnings("error:Pack.*deprecated:DeprecationWarning")
+def test_compare_block_keeps_the_row_indent_and_separation():
+    block = {"kind": "compare", "label": "对比", "rows": [["一", "甲"], ["二", "乙"]]}
+    widget = block_widget(component_ui, block)
+    assert [(row.style.margin_left, row.style.margin_top) for row in widget.children[1:]] == [(8, 0), (8, 5)]
 
 
 def test_the_card_page_shows_the_readings_from_the_data(card_data):

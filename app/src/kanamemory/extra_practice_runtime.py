@@ -243,8 +243,25 @@ class ExtraPracticeFlow:
         def current():
             return page_current() and _main_lane(self.app) and not self.session.active
 
+        def ungraded():
+            if not current():
+                return
+            try:
+                deck = self.session.ungraded_deck(_now())
+            except Exception as exc:
+                _record(exc)
+                self.app.alert(BUSY)
+                return
+            if deck is None:
+                self.enter()
+                self.app.alert("现在没有可补练的未到期题目。")
+                return
+            if not self.app.show_practice_deck(deck, presenter=self.presenter.ungraded(), leave=self.enter):
+                self.app.alert(BUSY)
+
         body = self.app.screen("extra_intro", model.header, *extra_parts_page(
             model, on_start=lambda part: self.start(Part(part)) if current() else None,
+            on_ungraded=ungraded if any(c.has_future for c in counts) else None,
             on_back=lambda: self.app.leave_learning() if current() else None))
         page_current = practice_page_guard(self.app, "extra_intro", body)
 

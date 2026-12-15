@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import re
 
-from ..question_sentences import without_speaker_labels
+from ..question_sentences import heard_form, without_speaker_labels
 
 KIND = "grammar_audio_meaning"
 SOURCE_KIND = "grammar_meaning"
@@ -175,15 +175,31 @@ def quotes_sentence(spoken: str, text: str) -> bool:
 
 
 def shown_before_answer(question: Mapping, *texts) -> bool:
-    """Whether a page line made of texts may be shown on question before its answer.
+    """Reject lines quoting the written stimulus or what is actually played.
 
-    Always, except on a heard twin: there a line with a Japanese run of its (hidden) sentence would print
-    what is to be heard (a word gloss, a rule hint naming a form of the sentence).
+    Do not compare against options or the answer. A single particle may be named
+    in a rule, but a one-character word can itself be the entire listening task.
     """
-    if not isinstance(question, Mapping) or question.get("kind") != KIND:
+    if not isinstance(question, Mapping):
         return True
-    sentence = question.get("prompt")
-    return not any(quotes_sentence(sentence, text) for text in texts if isinstance(text, str))
+    kind = question.get("kind")
+    if kind != KIND and (kind not in ("vocab_audio_word", "vocab_audio_meaning", "listening_comprehension")
+                         or not (question.get("audio_text") or question.get("audio_only")
+                                 or question.get("has_hidden_transcript") or question.get("prompt_visible") is False)):
+        return True
+    lines = tuple(heard_form(text) for text in texts if isinstance(text, str) and text)
+    for field in ("prompt", "audio_text"):
+        raw = question.get(field)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        sentence = heard_form(raw.strip())
+        if any(quotes_sentence(sentence, line) for line in lines):
+            return False
+        if len(sentence) == 2 and any("ぁ" <= c <= "ゖ" for c in sentence) and any(sentence in line for line in lines):
+            return False
+        if len(sentence) == 1 and any(sentence in _JAPANESE_RUN.findall(line) for line in lines):
+            return False
+    return True
 
 
 _JAPANESE_RUN = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]+")

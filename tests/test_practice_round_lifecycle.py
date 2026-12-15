@@ -129,6 +129,8 @@ def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tm
     def run(grouping):
         now = START + timedelta(days=41)
         monkeypatch.setattr(domain, "utc_now", lambda: now)
+        monkeypatch.setattr("kanamemory.course_operation_group.monotonic_ns",
+                            lambda: int((now - START).total_seconds()) * 1_000_000_000)
         with StudyStore(tmp_path / f"switches-{grouping}", time_zone="UTC") as store:
             learning = LearningStore(store)
             due = [_operation_review(learning, str(i), mode="reorder" if i % 2 else "choice", offset=i)
@@ -167,6 +169,11 @@ def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tm
             assert plan.course_order == frozen
             changes = sum(left != right for left, right in zip(modes, modes[1:]))
             assert plan.operation_sample.counts == {grouping: (12, 11, changes)}
+            waits, longest, interrupted = plan.operation_sample.wait_summary()
+            if grouping:
+                assert waits > 0 and 5000 <= longest <= 15000 and interrupted == 0
+            else:
+                assert (waits, longest, interrupted) == (0, 0, 0)
             assert plan.operation_sample.responses == {
                 (grouping, changed): (n, 0, 0, 0)
                 for changed, n in ((False, 11 - changes), (True, changes)) if n}
@@ -718,6 +725,269 @@ def test_operation_comparison_excludes_uncertain_results_without_destroying_swit
     assert not sample.responses and sample.previous is None
 
 
+def _meaning_fields():
+    return dict(practice=dict(reviewed=True, schema_version=1, scaffold="recognition",
+                             task_family="grammar_in_context"),
+                selection_reason="later_day_grammar", family="grammar", feedback="动作进行中",
+                choices=["正在读书", "已经读完"], task="这句话是什么意思？")
+
+
+@pytest.mark.parametrize("interrupt", ["", "background", "reason", "detail"])
+def test_android_meaning_clock_ends_before_feedback_and_only_counts_a_saved_rating(learning_app, monkeypatch, interrupt):
+    from kanamemory import learning_ui
+    from kanamemory.answer_autoplay import interrupt_listening
+    from kanamemory.course_runtime import decide_course, perform_course
+    from support.fake_ui import descendants
+
+    app = learning_app
+    now = app._test_clock[0] = START + timedelta(days=41)
+    # Select the Android learning flow without making shared fake widgets call Java.
+    from types import SimpleNamespace
+    monkeypatch.setattr(learning_ui, "u", SimpleNamespace(**{**vars(learning_ui.u), "current_platform": "android"}))
+    app._page_token = app._audio_serial = 1
+    q = _operation_review(app.learning_store, "reading", queued_fields=_meaning_fields())
+    kinds = ["grammar_meaning"]
+    app.store.set_setting("learning_preferences_v1", {"enabled": kinds})
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    head = app.learning_store.current(kinds, now=now, fair_new=True)
+    perform_course(app, decide_course(app, restart_finished=False, selected_current=head))
+    sample = rounds.operation_sample(app.store)
+    assert sample.clock and not sample.recognition
+    if interrupt == "background":
+        interrupt_listening(app)
+    if interrupt == "reason":
+        _cs.press(app, "为什么练这题")
+    with monkeypatch.context() as clock:
+        if interrupt == "detail":
+            import time
+            end = sample.clock[2] + 2_500_000_000
+            clock.setattr(time, "monotonic_ns", lambda: end)
+        app.submit_learning_answer(q["answer"], question_id=q["id"])
+    assert not sample.clock and not sample.recognition
+    if interrupt == "detail":
+        revision = app.store.read_revision()
+        assert not any("本题无提示选对" in w.text for w in descendants(app.body))
+        _cs.press(app, "详细")
+        assert any("跨日换句 · 本题无提示选对，用时 2.5 秒" in w.text for w in descendants(app.body))
+        assert not sample.recognition and app.store.read_revision() == revision
+        return
+    app.continue_learning = lambda *args, **kwargs: setattr(app, "page", "home")
+    save = _cs.control(app, "记住了")
+    save.on_press(save)
+    save.on_press(save)
+    assert not sample.elapsed and not sample.clock
+    if interrupt:
+        assert not sample.recognition
+        return
+    assert sample.recognition[False, True, 2, 1, 0][:2] == (1, 1)
+    rounds.mark_finished(app.store)
+    revision = app.store.read_revision()
+    app.show_learning_settings()
+    more = next(w for w in descendants(app.body) if w.text == "本轮操作切换")
+    more.on_press(more)
+    assert any("跨日换句 · 独立答对 1/1 题，答对时平均" in w.text for w in descendants(app.body))
+    assert app.store.read_revision() == revision and q["id"] not in repr(sample)
+
+
+def test_meaning_time_excludes_help_redraw_audio_and_inconsistent_judgments():
+    from kanamemory.course_operation_group import OperationSample, Review
+
+    sample = OperationSample()
+    q = question(**_meaning_fields())
+    result = dict(outcome="correct", correct=True, assisted=False, presentation={})
+    for case in ("help", "redraw", "navigation", "audio", "assisted", "translation", "rating", "reading",
+                 "retry", "miss", "right", "other"):
+        sample.show(Review(q["id"], "lesson", "choice", "grammar", 0), case != "other")
+        current = dict(q, selection_reason="") if case == "other" else q
+        if case == "reading":
+            current = dict(q, practice=dict(q["practice"], task_family="reading_recognition"))
+        sample.begin_reading(current, 2, 8, 100)
+        if case == "redraw":
+            sample.begin_reading(current, 2, 8, 200)
+        if case == "help":
+            sample.note_instruction(q["id"], True)
+        sample.stop_reading(q["id"], 2 + (case == "navigation"), 8 + (case == "audio"), 2_500_000_100)
+        if case == "retry":
+            sample.stop_reading(q["id"], 2, 8, 3_000_000_100)
+        response = dict(result, assisted=case == "assisted", presentation=dict(translation_opened=case == "translation"))
+        if case == "miss":
+            response.update(correct=False, outcome="incorrect")
+        if case not in ("right", "other", "miss", "rating"):
+            assert sample.reading_observation(q["id"], response) is None
+        assert sample.reading_observation("not-this-question", response) is None
+        sample.complete(q["id"], result=response, rating=1 if case in ("miss", "rating") else 3)
+        assert sample.reading_observation(q["id"], response) is None
+    assert sample.recognition == {(True, True, 2, 1, 0): (1, 2, 2500), (False, False, 2, 1, 0): (1, 1, 2500)}
+
+
+def test_grammar_timing_separates_prompt_and_option_lengths_and_keeps_no_text():
+    from kanamemory.course_operation_group import OperationSample, Review
+    from kanamemory.learning.display import _operation_comparison
+
+    sample = OperationSample()
+    result = dict(outcome="correct", correct=True, assisted=False, presentation={})
+    for length, choices, seconds in ((10, ["读书", "听歌"], 2), (9, ["读书", "听歌"], 4),
+                                     (11, ["读书", "听歌"], 6), (10, ["甲" * 19, "乙乙"], 7),
+                                     (10, ["读书", "听歌", "喝水"], 8), (10, ["读书", ""], 10)):
+        q = dict(question(**_meaning_fields()), prompt="本 " * length, choices=choices)
+        sample.show(Review(q["id"], "lesson", "choice", "grammar", 0), False)
+        sample.begin_reading(q, 2, 8, 1)
+        sample.stop_reading(q["id"], 2, 8, 1 + seconds * 1_000_000_000)
+        sample.complete(q["id"], result=result, rating=3)
+    assert sample.recognition == {
+        (False, True, 2, 0, 0): (2, 2, 6000), (False, True, 2, 1, 0): (1, 1, 6000),
+        (False, True, 2, 0, 1): (1, 1, 7000), (False, True, 3, 0, 0): (1, 1, 8000)}
+    assert not sample.reading_size and "听歌" not in repr(sample)
+    rows = _operation_comparison(sample.counts, recognition=sample.recognition)
+    assert any("平均 3.0 秒（题干 1–10 字，2 个选项共 1–20 字）" in row for row in rows)
+    assert any("平均 7.0 秒（题干 1–10 字，2 个选项共 21–40 字）" in row for row in rows)
+
+
+def test_operation_experience_is_optional_counts_once_and_drops_unfinished_replies(learning_app):
+    from kanamemory.course_operation_group import Review
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    sample = rounds.operation_sample(app.store, create=True)
+    def show(qid, operation="choice", trial=True):
+        sample.show(Review(qid, "lesson", operation, "word", 0), trial)
+
+    show("first")
+    assert not sample.experience_options("first")
+    sample.complete("first")
+    show("second")
+    assert not sample.note_experience("second", "切换费力")
+    assert not sample.note_experience("second", "不收集原文")
+    assert not sample.note_experience("first", "误触了")
+    assert sample.note_experience("second", "没看懂怎么答")
+    show("second")
+    sample.complete("second")
+    show("third", "multi_cloze")
+    assert sample.note_experience("third", "切换费力")
+    sample.complete("third")
+    show("fourth")
+    assert sample.note_experience("fourth", "误触了")
+    sample.interrupt()
+    assert not sample.experience and not sample.experience_options("fourth")
+    assert sample.experiences == {(True, False, "没看懂怎么答"): 1, (True, True, "切换费力"): 1}
+    assert "fourth" not in repr(sample)
+    rounds.mark_finished(app.store)
+    before = app.store.read_revision()
+    app.show_learning_settings()
+    more = next(w for w in descendants(app.body) if w.text == "本轮操作切换")
+    more.on_press(more)
+    labels = [w.text for w in descendants(app.body)]
+    assert "继续同操作 · 自评 · 没看懂怎么答 1 次" in labels
+    assert "换操作后 · 自评 · 切换费力 1 次" in labels
+    assert "点选 → 点选 · 没看懂怎么答 1 次" in labels
+    assert "点选 → 多空 · 切换费力 1 次" in labels
+    assert not any("误触了" in label for label in labels if isinstance(label, str))
+    assert app.store.read_revision() == before
+    rounds.begin(app.store, restart_finished=True)
+    assert not rounds.operation_sample(app.store, create=True).experiences
+
+
+def test_input_checks_only_summarize_completed_adjacent_typing_attempts_in_this_round(learning_app):
+    from kanamemory.course_operation_group import Review
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    sample = rounds.operation_sample(app.store, create=True)
+
+    def show(qid, operation="word_reading", mode=True):
+        sample.show(Review(qid, "lesson", operation, "word", 0), mode)
+
+    show("first")
+    sample.note_input_check("first", returned=True)
+    sample.complete("first")
+    assert not sample.input_checks
+    show("repeated")
+    sample.note_input_check("repeated", returned=True)
+    show("repeated")
+    sample.note_input_check("repeated", returned=False)
+    sample.complete("repeated")
+    show("clean")
+    sample.note_input_check("repeated", returned=True)
+    sample.note_input_check("clean", returned=False)
+    sample.complete("clean")
+    show("not-typed", "listen_choice")
+    sample.note_input_check("not-typed", returned=True)
+    sample.complete("not-typed")
+    show("sentence", "write_sentence")
+    sample.note_input_check("sentence", returned=False)
+    sample.complete("sentence")
+    show("interrupted")
+    sample.note_input_check("interrupted", returned=True)
+    rounds.interrupt_operations(app.store, keep_pending=True)
+    sample.complete("interrupted")
+    assert sample.input_returned is None
+    assert sample.input_checks == {(True, False): (1, 2), (True, True): (0, 1)}
+    assert "interrupted" not in repr(sample)
+    rounds.mark_finished(app.store)
+    before = app.store.read_revision()
+    app.show_learning_settings()
+    more = next(w for w in descendants(app.body) if w.text == "本轮操作切换")
+    more.on_press(more)
+    labels = [w.text for w in descendants(app.body)]
+    assert "继续同操作 · 键入时需补填或修改 1/2 题" in labels
+    assert "换操作后 · 键入时需补填或修改 0/1 题" in labels
+    assert app.store.read_revision() == before
+    rounds.begin(app.store, restart_finished=True)
+    assert not rounds.operation_sample(app.store, create=True).input_checks
+
+
+def test_group_wait_tracks_first_displacement_and_excludes_interrupted_or_changed_heads(learning_app, monkeypatch):
+    from kanamemory.course_operation_group import Review
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    sample = rounds.operation_sample(app.store, create=True)
+    monkeypatch.setattr("kanamemory.course_operation_group.monotonic_ns", lambda: now * 1_000_000_000)
+
+    def show(key, anchor):
+        sample.show(Review(key, key, "choice", "grammar", 0), True, anchor_id=anchor)
+
+    now = 1
+    show("one", "later")
+    now = 2
+    show("one", "later")
+    sample.complete("one")
+    now = 3
+    show("two", "later")
+    sample.complete("two")
+    assert sample.wait_summary() == (0, 0, 1)
+    now = 10
+    show("later", "later")
+    sample.complete("later")
+    assert sample.wait_summary() == (1, 9000, 0)
+    show("three", "paused")
+    sample.complete("three")
+    assert sample.waiting_head is not None
+    rounds.interrupt_operations(app.store, keep_pending=True)
+    assert sample.waiting_head is None and "paused" not in repr(sample)
+    now = 90
+    show("paused", "paused")
+    sample.complete("paused")
+    show("four", "old")
+    sample.complete("four")
+    show("urgent", "urgent")
+    sample.complete("urgent")
+    assert sample.wait_summary() == (1, 9000, 2)
+    app.show_learning_settings()
+    more = next(w for w in descendants(app.body) if w.text == "本轮操作切换")
+    more.on_press(more)
+    labels = [w.text for w in descendants(app.body)]
+    assert any("已出题 1 次，最长等了 9.0 秒" in text for text in labels)
+    assert any("2 次推迟后尚未出题或中途打断" in text for text in labels)
+
+
 def test_operation_comparison_only_counts_adjacent_finished_questions_and_resets(learning_app):
     from kanamemory.course_operation_group import Review
     from support.fake_ui import descendants
@@ -754,6 +1024,166 @@ def test_operation_comparison_only_counts_adjacent_finished_questions_and_resets
     assert not any("相邻题" in label for label in labels())
     rounds.begin(app.store, restart_finished=True)
     assert rounds.operation_sample(app.store) is None
+
+
+def test_operation_baseline_is_opt_in_round_safe_and_only_carries_off_mode_totals(learning_app, tmp_path):
+    from kanamemory.course_operation_group import BASELINE, Review, validate_baseline
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    sample = rounds.operation_sample(app.store, create=True)
+    for key, op, trial in (("a", "choice", False), ("b", "reorder", False),
+                           ("c", "choice", True), ("d", "choice", True)):
+        sample.show(Review(key, key, op, "grammar", 0), trial)
+        sample.note_instruction(key, True)
+        sample.note_experience(key, "误触了")
+        sample.complete(key)
+
+    def click(label):
+        button = next(w for w in descendants(app.body) if w.text == label)
+        button.on_press(button)
+        return button
+
+    app.show_learning_settings()
+    click("本轮操作切换")
+    assert app.store.get_setting(BASELINE) is None
+    save = click("保存本轮关闭分组的对照")
+    shown = "\n".join(w.text for w in descendants(app.body) if w.text)
+    assert "切换次数／相邻题对 · 1/1 → 0/1" in shown
+    assert "自评「误触了」 · 1/1 → 1/1" in shown
+    summary = app.store.get_setting(BASELINE)
+    assert summary == {"counts": [2, 1, 1], "instructions": [1, 1], "experiences": [0, 0, 1, 0],
+                       "responses": [0, 0, 0, 0], "checks": [0, 0]}
+    for invalid in ({"counts": [2, 1, True]}, {"instructions": [2, 1]}, {"checks": [1, 2]},
+                    {"responses": [1, 1, 0, 0]}, {"answer": "text"}, {"experiences": [0, 0, 2, 0]}):
+        with pytest.raises(ValueError):
+            validate_baseline({**summary, **invalid})
+    payload = export_backup(app.store)
+    with StudyStore(tmp_path / "restore-comparison", time_zone="UTC") as target:
+        target.import_backup(payload)
+        assert target.get_setting(BASELINE) == summary
+    rounds.mark_finished(app.store)
+    rounds.begin(app.store, restart_finished=True)
+    app.show_learning_settings()
+    click("已存操作对照")
+    assert any("已存对照 · 关闭分组时完成 2 题" in w.text for w in descendants(app.body))
+    assert not any("切换次数／相邻题对" in w.text for w in descendants(app.body))
+    fresh = rounds.operation_sample(app.store, create=True)
+    for key in ("e", "f", "g"):
+        fresh.show(Review(key, key, "fill_gap", "grammar", 0), True)
+        fresh.note_input_check(key, returned=key == "g")
+        fresh.complete(key)
+    app.show_learning_settings()
+    click("本轮操作切换")
+    shown = "\n".join(w.text for w in descendants(app.body) if w.text)
+    assert "切换次数／相邻题对 · 1/1 → 0/2" in shown
+    assert "展开「怎么答」 · 1/1 → 暂无样本" in shown
+    assert "键入需修改 · 暂无样本 → 1/2" in shown
+    assert "自评「误触了」 · 1/1 → 暂无样本" in shown
+    assert app.store.get_setting(BASELINE) == summary
+    click("清除已存对照")
+    assert not any("切换次数／相邻题对" in w.text for w in descendants(app.body))
+    save.on_press(save)
+    assert app.store.get_setting(BASELINE) is None
+
+
+def test_group_trial_uses_distinct_denominators_for_independent_and_assisted_work():
+    from kanamemory.course_operation_group import EXPERIENCES
+    from kanamemory.learning.display import operation_baseline_text
+
+    saved = dict(counts=[10, 8, 2], instructions=[0, 0], checks=[0, 0],
+                 responses=[2, 1, 1, 2], experiences=[0, 1, 2, 0])
+    trial = dict(saved, counts=[9, 6, 1], responses=[0, 0, 3, 1], experiences=[1, 0, 0, 0])
+    text = operation_baseline_text(saved, EXPERIENCES, trial)
+    assert "未用提示答对 · 2/3 → 暂无样本" in text
+    assert "用提示 · 1/6 → 3/4" in text and "看答案 · 2/6 → 1/4" in text
+    assert "自评「误触了」 · 2/3 → 0/1" in text
+    assert "键入需修改" not in text
+
+
+def test_confirmed_departure_only_in_active_round(learning_app):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from kanamemory.learning_runtime import request_learning_exit
+
+    store = learning_app.store
+    rounds.enable(store)
+    rounds.begin(store)
+    tasks = []
+    app = SimpleNamespace(page="practice", _page_token=11, store=store,
+                          main_window=SimpleNamespace(dialog=AsyncMock()),
+                          loop=SimpleNamespace(create_task=tasks.append), leave_learning=Mock())
+    for confirm, navigate in [(False, False), (True, True), (True, False)]:
+        app.main_window.dialog.return_value = confirm
+        request_learning_exit(app, dialog_builder=object)
+        app._page_token += navigate
+        asyncio.run(tasks.pop())
+        assert bool(rounds.last_exit(store)) == (confirm and not navigate)
+    app.leave_learning.assert_called_once()
+    token, reason = rounds.last_exit(store)
+    assert reason is None
+    assert not rounds.set_exit_reason(store, token, "个人文本")
+    assert rounds.set_exit_reason(store, token, "有事先停")
+    rounds.interrupt_operations(store)
+    app.page = "learning_wait"
+    request_learning_exit(app, dialog_builder=object)
+    assert rounds.last_exit(store) == (token, "有事先停")
+    app.page = "practice"
+    request_learning_exit(app, dialog_builder=object)
+    rounds.mark_finished(store)
+    rounds.begin(store, restart_finished=True)
+    asyncio.run(tasks.pop())
+    assert rounds.last_exit(store) is None
+
+
+def test_last_exit_choice_is_optional_editable_and_guarded(learning_app):
+    from support.fake_ui import descendants
+
+    app = learning_app
+    rounds.enable(app.store)
+    plan = rounds.begin(app.store)
+    title = "上次为什么离开学习？（可选）"
+
+    def find(text):
+        return next((w for w in descendants(app.body) if w.text == text), None)
+
+    def click(text):
+        button = find(text)
+        button.on_press(button)
+        return button
+
+    app.show_learning_settings()
+    assert find(title) is None
+    rounds.confirmed_exit(app.store, plan.run_id)
+    app.show_learning_settings()
+    click(title)
+    assert all(find(reason) for reason in rounds.EXIT_REASONS)
+    old = click("输入不方便")
+    assert find("可在本页开启「课程练习免键入（试用）」。")
+    click("上次离开 · 输入不方便（可改）")
+    click("清除离开原因")
+    old.on_press(old)
+    assert plan.exit_reason is None
+    click(title)
+    stale = find("想休息一下")
+    app.show_learning_settings()
+    stale.on_press(stale)
+    assert plan.exit_reason is None
+    click(title)
+    click("内容太难")
+    assert plan.exit_reason == "内容太难"
+    click("上次离开 · 内容太难（可改）")
+    stale = find("想休息一下")
+    rounds.confirmed_exit(app.store, plan.run_id)
+    stale.on_press(stale)
+    assert plan.exit_reason is None
+    rounds.mark_finished(app.store)
+    rounds.begin(app.store, restart_finished=True)
+    app.show_learning_settings()
+    assert find(title) is None
 
 
 def test_operation_switch_from_an_earlier_drawing_is_ignored(learning_app):

@@ -33,7 +33,11 @@ class AppRunPlan:
     last_dispatch_at: object = None
     course_operations: "CourseOperationGroup | None" = None
     word_intake: "IntakeHistory | None" = None
+    short_intake: bool = False
     operation_sample: "OperationSample | None" = None
+    # Last confirmed departure only. A new token invalidates retained settings controls.
+    exit_token: object | None = None
+    exit_reason: str | None = None
 
 
 def enable(store):
@@ -141,6 +145,33 @@ def operation_sample(store, *, create=False):
     return plan.operation_sample
 
 
+def confirmed_exit(store, expected_round):
+    if expected_round and _lane(store) == "main" and round_id(store) == expected_round:
+        plan = _plan(store)
+        plan.exit_token = object()
+        plan.exit_reason = None
+
+
+def last_exit(store):
+    if _lane(store) != "main" or not getattr(store, "_practice_run_enabled", False):
+        return None
+    plan = _plan(store)
+    if isinstance(plan, AppRunPlan) and plan.exit_token is not None:
+        return plan.exit_token, plan.exit_reason
+    return None
+
+
+EXIT_REASONS = ("有事先停", "想休息一下", "看不懂怎么答", "内容太难", "输入不方便")
+
+
+def set_exit_reason(store, token, reason):
+    current = last_exit(store)
+    if current is None or current[0] is not token or (reason is not None and reason not in EXIT_REASONS):
+        return False
+    _plan(store).exit_reason = reason
+    return True
+
+
 def interrupt_operations(store, *, keep_pending=False):
     sample = operation_sample(store)
     if sample is not None:
@@ -151,6 +182,25 @@ def interrupt_operations(store, *, keep_pending=False):
     intake = word_intake_history(store)
     if intake is not None:
         intake.interrupt()
+
+
+def current_intake_override(store):
+    """A page-bound preference for an existing main round. Never start a round to edit it."""
+    if _lane(store) != "main" or not active(store):
+        return None
+    plan = _plan(store)
+    return plan.run_id, plan.short_intake
+
+
+def set_short_intake(store, expected, enabled):
+    current = current_intake_override(store)
+    if current is None or current != expected or type(enabled) is not bool:
+        return False
+    plan = _plan(store)
+    plan.short_intake = enabled
+    if plan.word_intake is not None:
+        plan.word_intake.interrupt()
+    return True
 
 
 def word_intake_history(store, *, create=False):

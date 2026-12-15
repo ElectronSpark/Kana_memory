@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from ..answer_result_ui import answer_text, known_wrong_note, shown_answer, shown_explanation
+from ..answer_result_ui import answer_text, cloze_practice_hint, known_wrong_note, shown_answer, shown_explanation
 from .model import (
     TutorBackgroundGlossModel,
     TutorCenterModel,
@@ -77,7 +77,8 @@ def build_background_gloss_model(glosses, known_ids) -> TutorBackgroundGlossMode
     return TutorBackgroundGlossModel(text=" · ".join(parts), study_ranges=tuple(ranges))
 
 
-def build_reorder_model(choices, used, labels: dict, *, fixed=None, remaining=None, prompt=None) -> TutorReorderModel:
+def build_reorder_model(choices, used, labels: dict, *, fixed=None, remaining=None, prompt=None,
+                        undo_notice="") -> TutorReorderModel:
     used_list = list(used)
     submit_text = "".join(choices[index] for index in used_list)
     composed = "".join(labels.get(choices[index], choices[index]) for index in used_list)
@@ -91,11 +92,12 @@ def build_reorder_model(choices, used, labels: dict, *, fixed=None, remaining=No
         if index != fixed
     )
     return TutorReorderModel(
-        composed_text=prompt or composed or "点击词块组成句子",
-        has_used=bool(used_list),
+        composed_text=prompt or composed or "按顺序点选词块",
+        has_used=any(index != fixed for index in used_list),
         options=options,
         submit_text=submit_text,
         remaining=remaining,
+        undo_notice=undo_notice,
     )
 
 
@@ -130,6 +132,7 @@ def build_feedback_model(
         known_wrong_text=known_wrong_text,
         explanation_text=explanation_text,
         has_detail_item=has_detail_item,
+        practice_hint=cloze_practice_hint(question, result),
     )
 
 

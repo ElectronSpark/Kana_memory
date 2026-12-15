@@ -160,9 +160,11 @@ class NodeModel:
         review_status: NodeReviewStatus | None = None,
         *,
         line_filter: str | None = None,
+        separate_ids: frozenset[str] = frozenset(),
     ) -> NodeModel:
         title = value.get("title") or value.get("label") or UNTITLED
-        progress_node = _regular_sections(value) if status.separate_count else value
+        progress_node = ({"entries": [e for e in iter_node_entries(value) if e["id"] not in separate_ids]}
+                         if separate_ids else value)
         detail, study_text = None, False
         if key[0] == "entry":
             detail = ("kana" if value.get("kind") in {"kana", "reference"} else "learning", value.get("content_id"))
@@ -208,7 +210,7 @@ class NodeModel:
             short = "已完成"
         else:
             short = base
-        parts = [short]
+        parts = ["选修", short] if self.status.optional else [short]
         if self.status.removed_count:
             parts.append("待移出")
         if self.review_status is not None and self.review_status.paused_count:
@@ -219,6 +221,8 @@ class NodeModel:
         if self.key[0] == "entry":
             return self._entry_compact_status().replace("·", "，")
         parts = [f"共 {self.status.total_count} 项，已加入 {self.status.added_count} 项"]
+        if self.status.optional:
+            parts.insert(0, "选修")
         if self.status.separate_count:
             note = f"另有 {self.status.separate_count} 项选修，展开后单独勾选"
             if not self.status.total_count:
@@ -257,7 +261,8 @@ class NodeModel:
                 progress = f"完{self.completed_count}·加{added}/{total}"
         else:
             progress = f"{added}/{total}"
-        parts = [f"{arrow}{self.title}  {progress}"]
+        tag = "选修 · " if self.status.optional else ""
+        parts = [f"{arrow}{tag}{self.title}  {progress}"]
         if self.status.separate_count:
             if not total:
                 parts = [f"{arrow}{self.title}"]
@@ -303,13 +308,6 @@ def _compose_node_description(
 ) -> str:
     text = with_review_description(key, _with_entry_removal_mark(key, base, removed_count), review_status)
     return f"{text}\n{line_breakdown}" if line_breakdown else text
-
-
-def _regular_sections(node: Mapping) -> Mapping:
-    """Use the same scope as a mixed parent's enrollment checkbox. Keep its full snapshot."""
-    if "units" in node:
-        return {"units": [_regular_sections(unit) for unit in node["units"]]}
-    return {"sections": [section for section in node["sections"] if not section.get("optional")]}
 
 
 def node_line_breakdown(key: NodeKey, value: Mapping, *, line_filter: str | None = None) -> str:
@@ -418,14 +416,16 @@ def visible_rows(
             continue
         key, value, depth = row
         review_status = None if review is None else review.node_status(key, line_filter=line_filter)
+        status = selection.node_status(key, line_filter=line_filter)
         rows.append(
             NodeModel.of(
                 key,
                 value,
                 depth,
-                selection.node_status(key, line_filter=line_filter),
+                status,
                 review_status,
                 line_filter=line_filter,
+                separate_ids=selection.separate_choices(key) if status.separate_count else frozenset(),
             )
         )
     return tuple(rows)
@@ -494,6 +494,15 @@ def selection_feedback(plan: Mapping) -> dict:
 
 
 @dataclass(frozen=True)
+class LessonGapRow:
+    text: str
+    entry_id: str
+    content_id: str | None
+    detail_caption: str
+    actions: tuple[tuple[tuple[str, ...], str], ...]
+
+
+@dataclass(frozen=True)
 class LineRow:
     """One line's next section on the add page (the first part of the two-line design).
 
@@ -511,6 +520,47 @@ class LineRow:
     missing: str = ""
     missing_ids: tuple[str, ...] = ()
     word_choices: tuple[tuple[str, str], ...] = ()
+    word_details: tuple[tuple[str, str], ...] = ()
+    word_more: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    lesson_gaps: tuple[LessonGapRow, ...] = ()
+    word_pairs: tuple[tuple[tuple[str, str], str, str], ...] = ()
+
+
+def _gap_actions(gap):
+    actions = {}
+    for offer in gap.supplements:
+        ids = tuple(word.entry_id for word in offer.words)
+        titles = "和".join(f"「{word.title}」" for word in offer.words)
+        _, gains = actions.setdefault(ids, (titles, []))
+        gains.append(f"{ABILITY_SHORT.get(offer.ability, offer.ability)} {offer.count} 题")
+    return tuple((ids, f"选补{titles} · 学后预计可练{'、'.join(gains)}")
+                 for ids, (titles, gains) in actions.items())
+
+
+def _pair_choice(pair):
+    title = f"勾选「{pair.titles[0]}」和「{pair.titles[1]}」"
+    counts = "、".join(f"{ABILITY_SHORT.get(key, key)} +{n}" for key, n in pair.gains)
+    examples = "、".join(f"「{name}」" for name in pair.lesson_titles[:2])
+    if len(pair.lesson_titles) > 2:
+        examples += f"等 {len(pair.lesson_titles)} 门课"
+    return pair.entry_ids, title, f"{examples}预计多练{counts}"
+
+
+def _gap_text(gap):
+    def names(abilities):
+        return "、".join(ABILITY_SHORT.get(key, key) for key in abilities)
+
+    notes = []
+    if gap.unavailable:
+        notes.append(f"当前题型缺{names(gap.unavailable)}题")
+    if gap.background:
+        notes.append(f"{names(gap.background)}题还缺背景知识")
+    if gap.available:
+        counts = "、".join(f"{ABILITY_SHORT.get(key, key)} {n} 题" for key, n in gap.available)
+        notes.append(f"按计划学后可先练{counts}")
+    else:
+        notes.append("可先看讲解")
+    return f"「{gap.title}」" + "。".join(notes) + "。"
 
 
 @dataclass(frozen=True)
@@ -520,9 +570,10 @@ class LinesModel:
     rows: tuple[LineRow, ...] = ()
     suggestion: str = ""
     reason: str = ""
+    selected_words: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def of(cls, lines: RouteLines, *, show_suggestion: bool = True) -> LinesModel:
+    def of(cls, lines: RouteLines, *, show_suggestion: bool = True, selected_words=()) -> LinesModel:
         suggestion = lines.suggestion if show_suggestion else None
         rows = []
         marked = False
@@ -533,6 +584,8 @@ class LinesModel:
             readiness = missing = ""
             missing_ids: tuple[str, ...] = ()
             choices = []
+            details = []
+            more_lessons = []
             if item.verdict is not None:
                 readiness = counts_text(item.verdict.counts) if item.verdict.counts else ""
                 if item.line == GRAMMAR:
@@ -548,9 +601,20 @@ class LinesModel:
                             missing_types = "、".join(f"{n} 门缺{ABILITY_SHORT[key]}题"
                                                      for key, n in item.verdict.unavailable)
                             readiness += f"。当前题型下，{missing_types}。"
-                for word in item.verdict.optional_words:
+                if item.verdict.selection_gains:
+                    net = "、".join(f"{ABILITY_SHORT.get(key, key)} +{n}"
+                                   for key, n in item.verdict.selection_gains)
+                    readiness += f"\n本次所选和必要前置学完后，本节预计多练{net}。"
+                for word in (*item.verdict.optional_words, *item.verdict.additional_optional_words):
                     more = "、".join(f"{ABILITY_SHORT.get(key, key)} +{n}" for key, n in word.gains)
                     choices.append((word.entry_id, f"选补 {word.title}（学后预计{more}）"))
+                    if word.lesson_gains:
+                        targets = "、".join(f"「{title}」{n} 题" for title, n in word.lesson_gains[:2])
+                        if len(word.lesson_gains) > 2:
+                            targets += f"等 {len(word.lesson_gains)} 项"
+                            more_lessons.append((word.entry_id, tuple(
+                                f"「{title}」{n} 题" for title, n in word.lesson_gains[2:])))
+                        details.append((word.entry_id, f"可多练{targets}"))
                 if not item.verdict.ready and item.verdict.missing:
                     named = [MISSING_ITEM.format(title=m.title, section=m.section_title)
                              for m in item.verdict.missing[:MISSING_VISIBLE]]
@@ -559,11 +623,16 @@ class LinesModel:
                     missing_ids = tuple(m.entry_id for m in item.verdict.missing)
             rows.append(LineRow(item.line, item.section_id,
                                 LINE_NEXT.format(line=item.line_title, title=item.title) + (SUGGESTED if suggested else ""),
-                                suggested, readiness, missing, missing_ids, tuple(choices)))
+                                suggested, readiness, missing, missing_ids, tuple(choices), tuple(details),
+                                tuple(more_lessons),
+                                tuple(LessonGapRow(_gap_text(g), g.entry_id, g.content_id,
+                                                   f"看「{g.title}」讲解", _gap_actions(g))
+                                      for g in item.verdict.lesson_gaps) if item.verdict else (),
+                                tuple(_pair_choice(p) for p in item.verdict.word_pairs) if item.verdict else ()))
         other = ""
         if suggestion is not None and suggestion.line is not None and not marked:
             other = SUGGEST_OTHER.format(title=suggestion.title)
-        return cls(tuple(rows), other, suggestion.reason if suggestion is not None else "")
+        return cls(tuple(rows), other, suggestion.reason if suggestion is not None else "", tuple(selected_words))
 
 
 @dataclass(frozen=True)

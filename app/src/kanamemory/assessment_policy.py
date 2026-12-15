@@ -38,9 +38,9 @@ MESSAGES = {
 # Saved `unresolved_reason` codes from grading a non-strict text mismatch.
 UNRESOLVED_REASON_MESSAGES = {
     "latin_in_kana": "请用假名作答。本题暂不计入复习。",
-    "particle_ha_typed_wa": "助词は请输入 ha（わ→は）。本题暂不计入复习。",
-    "particle_wo_typed_o": "助词を请输入 wo（お→を）。本题暂不计入复习。",
-    "particle_he_typed_e": "助词へ请输入 he（え→へ）。本题暂不计入复习。",
+    "particle_ha_typed_wa": "对照示范核对「わ」和「は」。罗马音输入 ha 可写出「は」。本题暂不计入复习。",
+    "particle_wo_typed_o": "对照示范核对「お」和「を」。罗马音输入 wo 可写出「を」。本题暂不计入复习。",
+    "particle_he_typed_e": "对照示范核对「え」和「へ」。罗马音输入 he 可写出「へ」。本题暂不计入复习。",
     "other_form": "你的表达可能有其它合理写法。本题暂不计入复习，请与示例核对。",
     "alternative_reading": "这是词典收录的其他读法，可能限于其他语境；未检验本课目标读法。本次不计入复习。",
     "visible_reading": "题目已显示假名读法，本题不计入复习。",

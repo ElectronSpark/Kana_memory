@@ -60,6 +60,7 @@ class ReaderLine:
     speech: str
     terms: tuple[str, ...]
     units: tuple[str, ...] = ()
+    timestamp: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,12 +85,21 @@ class ReaderLookups:
 
 
 @dataclass(frozen=True)
+class ReaderFragment:
+    quote: str
+    marked: str
+    masked: str = ""
+
+
+@dataclass(frozen=True)
 class ReaderSupport:
     hints: tuple[tuple[str, tuple[str, ...]], ...]
     reading: str
     translation: str
     order: str
     word_readings: tuple[tuple[str, str], ...] = ()
+    locations: tuple[ReaderFragment | None, ...] = ()
+    reading_locations: tuple[ReaderFragment, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from typing import Any
 
 from ..content_availability import AVAILABLE
@@ -77,6 +78,70 @@ def learning_records_snapshot(learning: Any, *, offset: int = 0, limit: int = PA
     }
 
 
+def archive_answer_text(entry, *, include_short_reply=False):
+    """Show only the saved response, never reconstruct a grade or display the solution."""
+    question, entered = entry.get("question") or {}, entry.get("answered_text")
+    if not isinstance(entered, str) or not entered:
+        return "没有保存作答内容。"
+    if entry.get("lane") != "course":
+        return entered
+    if include_short_reply and isinstance(question, dict):
+        from ..listening_replies import KINDS, report
+        result = entry.get("result")
+        choices = question.get("choices")
+        if (isinstance(result, dict) and result.get("answered_text") == entered
+                and result.get("outcome") in ("correct", "incorrect", "unresolved")
+                and isinstance(question.get("kind"), str) and question["kind"] in KINDS
+                and question.get("input_mode") == "choice" and question.get("audio_text")
+                and isinstance(choices, (list, tuple)) and entered in choices
+                and entry.get("question_id") and question.get("id") == entry["question_id"]
+                and question.get("target_id") == entry.get("content_id")
+                and (label := report(result.get("presentation")))):
+            return f"选项前短答 · {label}（不计分）\n最终选择　{entered}"
+    return _course_answer_text(question, entered) or "原题信息不足，无法还原作答。"
+
+
+def course_history_question(row):
+    """Only use a submitted attempt belonging to the same completed question."""
+    entered = row["answered_text"]
+    if (row["outcome"] not in {"correct", "incorrect", "unresolved"}
+            or not isinstance(entered, str) or not entered.strip() or not row["snapshot_json"]):
+        return None
+    try:
+        question = json.loads(row["snapshot_json"])
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(question, dict) or question.get("id") != row["question_id"]
+            or question.get("target_id") != row["content_id"] or question.get("kind") != row["kind"]
+            or question.get("ability") != row["ability"]):
+        return None
+    return question
+
+
+def course_history_response(row):
+    question = course_history_question(row)
+    return _course_answer_text(question, row["answered_text"]) if question else ""
+
+
+def _course_answer_text(question, entered):
+    from .. import multi_cloze, pitch_alignment, pitch_practice, pitch_sequence
+    if not isinstance(question, dict):
+        return ""
+    try:
+        if multi_cloze.is_cloze_question(question):
+            return multi_cloze.recorded_answer_label(question, entered)
+        if pitch_practice.is_pitch_question(question):
+            pitch_practice.validate_snapshot(question)
+            return pitch_practice.answer_label(question, entered)
+    except (ValueError, TypeError, KeyError):
+        return ""
+    prefixes = (multi_cloze.PREFIX, pitch_practice.PREFIX, pitch_sequence.PREFIX, pitch_alignment.PREFIX)
+    if entered.startswith(prefixes) and (not question.get("input_mode")
+                                         or str(question.get("answer", "")).startswith(prefixes)):
+        return ""
+    return entered
+
+
 class RecordsService:
     def __init__(self, store: Any, learning_store: Any):
         self._store = store
@@ -84,7 +149,8 @@ class RecordsService:
 
     def load_page(self, offset: int = 0) -> tuple[int, RecordsPageModel]:
         snapshot = learning_records_snapshot(self._learning_store, offset=offset)
-        observations = archived_attempts(self._store)
+        observations = [{**entry, "answered_text": archive_answer_text(entry, include_short_reply=True)}
+                        for entry in archived_attempts(self._store)]
         model = build_records_page_model(snapshot, observations, tz=self._store.zone)
         return snapshot["offset"], model
 

@@ -279,6 +279,25 @@ def test_question_plans_always_supply_the_known_set(monkeypatch):
 
 # ----------------------------------------------------------------- intro quiz
 
+def test_missing_frozen_template_cannot_borrow_current_slot_background(monkeypatch):
+    from kanamemory.learning_questions import question_background_ids, template_fingerprint
+
+    item = word()
+    kind = "vocab_meaning"
+    variants = item["question_templates"][kind]
+    install(monkeypatch, namespace(
+        (WORD_ID, kind, variants[0], requirement(words=["word:unrelated"])),
+        (WORD_ID, kind, variants[1], requirement(words=["word:original"]))))
+    q = {"target_id": WORD_ID, "kind": kind, "variant": 0, "practice": {"background_ids": ["word:stored"]}}
+    assert question_requires(item, q) == {"word:unrelated"}
+    q["practice_source"] = {"template_sha256": template_fingerprint(variants[1])}
+    assert question_background_ids(item, q) == {"word:original"}
+    for source in ({"template_sha256": "0" * 64}, {}, None, {"template_sha256": []}):
+        q["practice_source"] = source
+        assert question_requires(item, q) is None
+        assert question_background_ids(item, q) == {"word:stored"}
+
+
 def test_quiz_never_falls_back_to_an_unmet_question(monkeypatch):
     item = {**word(), "enrolled_abilities": ["understanding", "use"]}
     meaning, usage = item["question_templates"]["vocab_meaning"], item["question_templates"]["vocab_usage"]

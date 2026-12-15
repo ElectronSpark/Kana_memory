@@ -18,6 +18,84 @@ def setup(*, save=None, submit=None, width=360, scale=1):
     return q, view, view._multi_cloze_context, saved, submitted, active
 
 
+def test_android_multigap_controls_do_not_move_into_the_previous_choice_position():
+    q = question()
+    q["multi_cloze"]["slots"][0]["choices"].append("にほかならないということは")
+    widgets = ui()
+    widgets.current_platform = "android"
+    saved, submitted = [], []
+    view = controls(SimpleNamespace(), widgets, q, cloze.initial_draft(q), saved.append,
+                    lambda a: submitted.append(a) or True, lambda: True)
+    ctx = view._multi_cloze_context
+    actions = view.children[1]
+    assert actions.children == [ctx["clear"], ctx["submit"]]
+    assert ctx["submit"].text == "还差 2 空" and not ctx["submit"].enabled
+    old = ctx["choices"][0]
+    assert old in list(descendants(view.children[-1]))
+    old.press()
+    old.press()
+    assert len(saved) == 1 and ctx["submit"].text == "还差 1 空" and not submitted
+    ctx["choices"][0].press()
+    assert ctx["submit"].text == "提交" and view.children[1] is actions
+    ctx["clear"].press()
+    assert ctx["submit"].text == "还差 1 空" and not ctx["submit"].enabled
+    ctx["choices"][0].press()
+    assert view.children[1] is actions
+    ctx["submit"].press()
+    ctx["submit"].press()
+    assert submitted == [q["answer"]]
+
+
+def test_multi_gap_never_marks_only_the_complete_half_of_the_bank(monkeypatch):
+    from kanamemory import question_readings as qr
+    from kanamemory.multi_cloze_ui import _bank_labels
+
+    q = question()
+    slots = q["multi_cloze"]["slots"]
+    slots[0]["choices"] = ["学校", "駅"]
+    slots[1]["choices"] = ["家", "本"]
+    options = {"学校": [(0, 2, "がっこう", -1)], "駅": [(0, 1, "えき", -1)], "家": [(0, 1, "いえ", -1)]}
+    monkeypatch.setattr(qr, "_active", lambda: True)
+    monkeypatch.setattr(qr, "question_entry", lambda _: {"ids": (), "options": options})
+    plain = _bank_labels(q, slots, set(), shorten=True)
+    assert all(value == caption for labels in plain.values() for value, caption in labels)
+    options["本"] = [(0, 1, "ほん", -1)]
+    marked = _bank_labels(q, slots, set(), shorten=True)
+    assert marked["slot1"][0] == ("学校", "学校（がっこう）")
+    assert marked["slot2"][1] == ("本", "本（ほん）")
+    assert _bank_labels(dict(q, tests_reading=True), slots, set(), shorten=True) == plain
+
+
+def test_zero_length_connector_is_an_explicit_choice_with_an_unchanged_value():
+    from kanamemory.multi_cloze_ui import _bank_labels
+
+    q = question()
+    slots = q["multi_cloze"]["slots"]
+    slots[0]["choices"] = ["昨日ここで会った" + link + "学生さん" for link in ("", "の", "な")]
+    before = deepcopy(q)
+    assert _bank_labels(q, slots, None, shorten=True)["slot1"] == [
+        ("昨日ここで会った学生さん", "不加字"), ("昨日ここで会ったの学生さん", "の"),
+        ("昨日ここで会ったな学生さん", "な")]
+    assert all(raw == label for raw, label in _bank_labels(q, slots, None, shorten=False)["slot1"])
+    assert q == before
+
+
+def test_numbered_sound_task_keeps_the_public_goal_and_shows_no_answer():
+    from kanamemory.question_control_help import instruction_view, control_help
+
+    q = dict(question(), kind="pronunciation_application", task="起音方式 · 拍", prompt="おと\n（1） · （2）",
+             practice=dict(task_family="sound_multi_gap", schema_version=1, reviewed=True))
+    for n, slot in enumerate(q["multi_cloze"]["slots"], 1):
+        slot.update(quote=f"（{n}）")
+    cue = instruction_view(q)[0]
+    assert cue == "① 起音方式　② 总拍数" and "点编号" in control_help(q, cue)
+    assert instruction_view(dict(q, answer="private"))[0] == cue
+    for change in (dict(prompt_visible=False), dict(requires_audio=True), dict(practice={}),
+                   dict(task="起音方式 · 拍。请说明理由。"), dict(guided=True)):
+        assert instruction_view({**q, **change})[0] != cue
+        assert not control_help({**q, **change}, cue)
+
+
 def test_slot_choices_save_then_advance_and_submit_once():
     q, view, ctx, saved, submitted, active = setup()
     assert not ctx["submit"].enabled and not ctx["clear"].enabled

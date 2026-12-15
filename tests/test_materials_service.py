@@ -215,6 +215,128 @@ def test_local_reader_binds_bookmark_to_exact_source_and_draft_without_copying_t
         assert MaterialAppService(store).local_reader(text, key).initial == 2
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_local_subtitles_preserve_offsets_across_reopen_and_backup(tmp_path, newline):
+    from kanamemory import material_input as mi
+    from kanamemory.progress_backup import export_backup, import_backup
+
+    key = mi.LOCAL_READER
+    text = newline.join(["1", "00:00:08,750 --> 00:00:10,100", "　駅です。ここです！", "",
+                         "2", "00:00:10,100 --> 00:00:13,950", "昨日の話。", "駅です。"])
+    with StudyStore(tmp_path / "first") as store:
+        svc = MaterialAppService(store)
+        svc.save_local_source("", text)
+        lines = svc.local_reader(text, key).lines
+        assert [line.text for line in lines] == ["駅です。", "ここです！", "昨日の話。", "駅です。"]
+        assert [line.timestamp for line in lines] == ["00:00:08.750"] * 2 + ["00:00:10.100"] * 2
+        assert all(text[x.start:x.end] == x.text and "-->" not in x.speech for x in lines)
+        assert not any(x.timestamp for x in svc.local_reader(text, "other").lines)
+        with pytest.raises(ValueError):
+            svc.bookmark_line(key, text, text.index("00:00:10,100 -->"))
+        store.set_setting(mi.READER_SETTING, dict(version=1, anchor=mi.reader_anchor(key, text),
+                                                  offset=text.index("00:00:10,100 -->")))
+        assert svc.local_reader(text, key).initial == 2
+        svc.bookmark_line(key, text, lines[-1].start)
+        assert svc.clip_deck().add(key, text, lines[-1])
+        assert store.get_setting(AI_FORM_SETTING, None) is None
+        assert store.get_setting(mi.SELECTION_SETTING, None) is None
+        backup = export_backup(store)
+    with StudyStore(tmp_path / "second") as other:
+        import_backup(other, backup)
+        svc = MaterialAppService(other)
+        page = svc.local_reader(svc.local_source(), key)
+        assert page.lines == lines and page.initial == 3
+        card, = svc.clip_deck().cards(key, text, page.lines)
+        assert card.source == 3 and card.item.offset == text.rindex("駅です。")
+        assert card.item.text == "駅です。"
+        changed = text.replace("08,750", "08,000")
+        svc.save_local_source(text, changed)
+        page = svc.local_reader(changed, key)
+        assert page.initial == 0 and svc.clip_deck().cards(key, changed, page.lines)[0].source is None
+
+
+def test_reader_supports_plain_vtt_and_preserves_non_subtitle_text():
+    from kanamemory.material_input import reader_passages, reader_ranges
+    good = "\ufeffWEBVTT\n\n00:01.000 --> 00:02.000\nこんにちは。\n123\n\n00:02.000 --> 00:03.000\nまたね。\n"
+    assert [(good[a:b], t) for a, b, t in reader_passages(good, subtitles=True)] == [
+        ("こんにちは。", "00:01.000"), ("123", "00:01.000"), ("またね。", "00:02.000")]
+    for text in (good.replace("00:03.000", "00:01.000"), good.replace("00:02.000", "00:62.000"),
+                 good.replace("\n\n00:02", "\n00:02"), good.replace("またね。", ""),
+                 good + "\nその他のメモ。", "1\n漫画の台詞。\n次 --> ここ。"):
+        assert reader_passages(text, subtitles=True) == [(a, b, "") for a, b in reader_ranges(text)]
+
+
+def test_local_sentence_title_matches_keep_alternatives_without_guessing_a_sense(monkeypatch):
+    from kanamemory import learning_content
+
+    def grammar(title, **extra):
+        return dict(id="grammar:test:" + title, title=title, **extra)
+    records = [grammar("てしまう：完成"), grammar("てしまう：意外与遗憾"), grammar("しまう：短片段"),
+               grammar("なくちゃ／なきゃ：义务"), grammar("は：主题"), grammar("日本語：语言"),
+               grammar("一人で：独自", unavailable=True), grammar("最後に：顺序", domain="pronunciation"),
+               grammar("それでも：让步", ai_generated=True), grammar("だけど：转折", personal_withdrawal_id="x"),
+               dict(id="local:private", title="それでも：私有")]
+    monkeypatch.setattr(learning_content, "learning_item_views", lambda family, shared: records)
+    svc = MaterialAppService(None)
+    before, after = svc.reader_grammar_hints("一人で読まなきゃ。また忘れてしまう。")
+    assert before[0].quote == "なきゃ" and before[1] == ("なくちゃ／なきゃ：义务",)
+    assert after[0].masked == "一人で読まなきゃ。また忘れ＿＿。"
+    assert after[1] == ("てしまう：完成", "てしまう：意外与遗憾")
+    assert not svc.reader_grammar_hints("それでも最後に日本語は一人で。だけど。")
+    assert not svc.reader_grammar_hints("忘れてしまう。食べてしまう。")
+    assert not svc.reader_grammar_hints("【なきゃ】")
+    records.extend(grammar(t + "：候选") for t in ("てみる", "ておく", "ています", "てから"))
+    assert len(svc.reader_grammar_hints("食べてみる。見てから待っています。先に読んでおく。なきゃ。")) == 3
+
+
+def test_reader_locates_exact_repeated_and_split_references_without_translation_leaks():
+    from unittest.mock import Mock
+
+    examples = Mock()
+    svc = MaterialAppService(None, example_store_getter=lambda: examples)
+    text = "雨でも雪でも行く。"
+    examples.bundled_for_text.return_value = dict(
+        id="sample", text=text, translation="下雨下雪都去。", personal_revision=True)
+
+    def ref(*spans, title="でも", hint="举例", **kwargs):
+        return dict(target=dict(title=title), hints=[dict(kind="rule", text=hint)],
+                    spans=[dict(start=i, end=j, quote=q) for i, j, q in spans], **kwargs)
+
+    first, second = (1, 3, "でも"), (4, 6, "でも")
+    examples.references.return_value = [
+        ref((0, 3, "でも")), ref(first, first), ref(second, first), ref((0, 40, text)),
+        ref(first, hint="翻译 下雨 下雪都去！"), ref(first, personal_withdrawal_id="retired"),
+        ref(second), ref(first, second, title="でも…でも"), ref(second), ref(first),
+    ]
+    aid = svc.reader_support(text)
+    assert [loc.quote for loc in aid.locations] == ["でも…でも", "でも", "でも"]
+    assert [loc.marked for loc in aid.locations] == [
+        "雨【でも】雪【でも】行く。", "雨【でも】雪でも行く。", "雨でも雪【でも】行く。"]
+    assert [title for title, _ in aid.hints] == ["でも…でも", "でも", "でも"]
+    assert "翻译" not in repr(aid.hints)
+
+
+def test_reader_aligns_two_readings_of_the_same_surface_to_their_own_positions(monkeypatch):
+    from unittest.mock import Mock
+    from kanamemory import sentence_annotations
+    text = "一日は一日中休みです。"
+    examples = Mock()
+    examples.bundled_for_text.return_value = dict(id="ex", text=text, translation="一号一整天都休息。")
+    examples.references.return_value = []
+    svc = MaterialAppService(None, example_store_getter=lambda: examples)
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: {"segments": [
+        dict(surface="昨日", start=0, end=2, reading="きのう"),
+        dict(surface="一日", start=0, end=2, reading="ついたち"),
+        dict(surface="一日", start=3, end=5, reading="いちにち"),
+        dict(surface="一日", start=1, end=90, reading="いちにち"),
+    ]})
+    aid = svc.reader_support(text)
+    assert aid.word_readings == (("一日", "ついたち"), ("一日", "いちにち"))
+    assert [p.marked for p in aid.reading_locations] == ["【一日】は一日中休みです。", "一日は【一日】中休みです。"]
+    examples.bundled_for_text.return_value["personal_reading"] = {"pending": True}
+    assert not svc.reader_support(text).reading_locations
+
+
 def test_local_reader_requires_exact_live_example_and_limits_support_to_three_less_familiar_targets():
     from unittest.mock import Mock
 
@@ -298,6 +420,9 @@ def test_personal_clips_reopen_dedupe_and_keep_the_first_source_and_due_date(tmp
         assert not deck.add(key, text, lines[1])
         later, = deck.cards(key, text, lines)
         assert not later.due and later.item.due == "2027-01-01"
+        with pytest.raises(ValueError, match="还没到期"):
+            deck.change(later.item, "week")
+        assert deck.items() == (later.item,)
         assert deck.cards(key, text + "。", lines)[0].source is None
         assert deck.cards("other", text, lines)[0].source is None
         with pytest.raises(ValueError):
@@ -331,6 +456,41 @@ def test_personal_clips_reopen_dedupe_and_keep_the_first_source_and_due_date(tmp
         assert not clips.reader_speech("これは · 例文")
 
 
+def test_clipped_word_in_context_needs_an_exact_anchor_and_meaningful_remainder():
+    from kanamemory.materials.clips import Clip, original_context
+    from kanamemory.materials.model import ClipCard, ReaderLine
+
+    def source(text, term, index=0, offset=4):
+        clip = Clip("a" * 64, offset, term, term, "候选", "2026-01-02")
+        return original_context(ClipCard(clip, True, term, index), (ReaderLine(4, 20, text, "", ()),))
+
+    assert source("駅から駅まで。", "駅").masked == "＿＿から＿＿まで。"
+    assert source("がくせいです。", "がくせい").masked == "＿＿です。"
+    assert source("あああです。", "ああ").masked == "＿＿です。"
+    assert not source("駅です。", "駅", index=None)
+    assert not source("駅です。", "駅", offset=0)
+    assert not source("駅です。", "えき")
+    assert not source("駅！", "駅")
+    assert not source("駅＿＿です。", "駅")
+
+
+def test_listening_sources_use_only_audible_distinct_sentences_not_detached_words():
+    from kanamemory.materials.clips import Clip, listening_sources
+    from kanamemory.materials.model import ClipCard, ReaderLine
+
+    def card(term, voice, source=None, reading=""):
+        return ClipCard(Clip("a" * 64, 0, term, reading, "", "2026-12-14"), True, voice, source)
+
+    line = ReaderLine(0, 5, "駅に着く。", "えきにつく", ())
+    word = card("駅", "えき", 0, "えき")
+    quote = card("家に帰る。", "いえにかえる")
+    cards = (word, card("着く", "つく", 0, "つく"), card("先", "さき", None, "さき"),
+             card("駅に着く。", "駅に着く。"), card("読めない", ""), quote)
+    assert listening_sources(cards, (line,)) == (
+        (word.item, line.text, line.speech), (quote.item, quote.item.text, quote.speech))
+    assert not listening_sources(cards[:3], ())
+
+
 def test_context_drill_uses_distinct_written_lines_not_punctuation_or_gloss(tmp_path):
     from kanamemory.materials.clips import Clip, other_contexts
     from kanamemory.materials.model import ClipCard
@@ -346,6 +506,28 @@ def test_context_drill_uses_distinct_written_lines_not_punctuation_or_gloss(tmp_
     assert not other_contexts(ClipCard(item, True, "", None), lines, cards)
     assert len(other_contexts(quote, lines, cards)) == 2
     assert not other_contexts(quote, (), (quote,))
+
+
+def test_reader_hints_offer_only_exact_spellings_preserve_ambiguity_and_stop_at_three():
+    from unittest.mock import Mock
+
+    repo = Mock()
+    rows = {
+        "学校": [("学校前", "がっこうまえ", "学校前方")],
+        "今日": [("今日", "きょう", "今天"), ("今日", "こんにち", "如今"), ("今日", "きょう", "今天")],
+        "駅": [("駅", "えき", "车站")],
+        "バス": [("バス", "バス", "公交车")],
+    }
+    repo.word_list_page.side_effect = lambda term, limit: {
+        "words": [dict(form=f, reading=r, gloss=g) for f, r, g in rows[term][:limit]]}
+    svc = MaterialAppService(None, repo=repo)
+    result = svc.reader_word_hints("学校で今日は駅にバスで行く。")
+    assert result == (("今日", tuple(rows["今日"][:2])), ("駅", tuple(rows["駅"])), ("バス", tuple(rows["バス"])))
+    repo.word_list_page.reset_mock()
+    assert svc.reader_word_hints("今日は駅にバスで。学校は？") == result
+    assert repo.word_list_page.call_count == 3
+    assert not svc.reader_word_hints("そうです。")
+    assert not MaterialAppService(None).reader_word_hints("学校。")
 
 
 def test_local_dictionary_uses_only_bounded_queries_and_handles_missing_content():

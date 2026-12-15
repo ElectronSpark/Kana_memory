@@ -25,6 +25,40 @@ def stores(tmp_path):
         yield store, LearningStore(store)
 
 
+def test_frozen_guide_accepts_only_the_original_or_exact_locally_reviewed_view(monkeypatch):
+    from kanamemory import learning_questions, material_review
+    from kanamemory.learning_practice_policy import validate_practice_guide
+
+    item = lesson()
+    binding = {"item_fingerprint": material_review.item_fingerprint(item),
+               "templates": item["question_templates"]}
+    monkeypatch.setattr(learning_questions, "_practice_binding", lambda *_args: binding)
+    original = build_learning_question(item, "grammar_cloze", guided=True, apply_review=False)
+    assert original["practice_source"]
+
+    def reviewed(source):
+        assert "material_review" not in source
+        return dict(source, material_review="local-review", task="选择空缺处的表达。")
+
+    monkeypatch.setattr(material_review, "reviewed_question", reviewed)
+    monkeypatch.setattr(material_review, "reviewed_item", lambda value: {
+        **value, "instruction": {**value["instruction"], "rule": "本课修订过的规则"}})
+    corrected = build_learning_question(item, "grammar_cloze", guided=True)
+    assert corrected["guide"] != original["guide"]
+
+    def validate(row):
+        validate_practice_guide(item["id"], item["revision"], {"guide_question": row}, item=item)
+
+    for row in (original, corrected):
+        saved = deepcopy(row)
+        validate(row)
+        assert row == saved
+    for change in ({"material_review": "other"}, {"task": "改写"}, {"answer": "伪造"},
+                   {"guide": original["guide"]}, {"accepted_answers": ["另一个答案"]}):
+        with pytest.raises(ValueError, match="differs from its reviewed template"):
+            validate({**corrected, **change})
+
+
 def introduced(learning, item):
     learning.enroll(item, now=START)
     learning.advance_instruction(item['id'], 'intro_done', now=START)
@@ -151,6 +185,52 @@ def test_alternate_meaning_requires_the_same_reviewed_kana_across_intervening_ch
     assert plan(True) == plan(False)
 
 
+@pytest.mark.parametrize("change", ["moved", "wrong_answer", "retired", "other_sense", "invalid"])
+def test_matching_kana_cannot_override_a_stale_or_different_meaning(change, monkeypatch):
+    from kanamemory import learning_questions
+    from kanamemory.browse_bank.service import _formal_answer_progress, _meaning_recall_card
+
+    item, kind = _meaning_word(), "vocab_meaning"
+    forms = item["question_templates"][kind]
+    now = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    source = build_learning_question(item, kind, variant=0)
+    other = build_learning_question(item, kind, variant=2)
+
+    def row(question, days):
+        return dict(unit_id="u", occurred_at_utc=(now - timedelta(days=days)).isoformat(),
+                    outcome="correct", assisted=False, rating=3, snapshot_json=json.dumps(question))
+
+    def summary(first, second):
+        return _formal_answer_progress([row(first, 2), row(second, 1), row(second, 0)],
+                                       datetime.date, now, item=item)["u"]
+
+    def plan():
+        event = dict(question=source, role="primary", outcome="correct", correct=True,
+                     scheduled=True, rating=3, assisted=False)
+        state = dict(attempt_count=1, met_sentences=lambda: {}, explain_selection=True, alternate_meaning=True)
+        return select_practice_plan(item, "understanding", [kind], state, [event])
+
+    assert plan()["selection_reason"] == "meaning_alone"
+    assert summary(source, other)["meaning_followup"] == (1, "假名单词选义", "独立答对")
+    assert _meaning_recall_card(row(source, 1), item)[1] == "来"
+    if change == "moved":
+        source["variant"] = 1
+    elif change == "wrong_answer":
+        source.update(answer="去", accepted_answers=["去"])
+    elif change == "retired":
+        monkeypatch.setattr(learning_questions, "retired_practice_variants", lambda *_: {(kind, 0)})
+    elif change == "invalid":
+        source["variant"] = False
+    else:
+        forms[2].update(answer="去", accepted_answers=["去"])
+        other = build_learning_question(item, kind, variant=2)
+    assert "selection_reason" not in plan()
+    assert not summary(source, other).get("meaning_followup")
+    assert not summary(other, source).get("meaning_followup")
+    assert summary(other, source)["correct"] == 3
+    assert bool(_meaning_recall_card(row(source, 1), item)) == (change == "other_sense")
+
+
 def test_inflected_meaning_switch_uses_the_exact_active_lesson_variant_and_answer():
     item = _meaning_word()
     kind = "vocab_meaning"
@@ -173,6 +253,161 @@ def test_inflected_meaning_switch_uses_the_exact_active_lesson_variant_and_answe
         assert "selection_reason" not in plan(dict(q, **change))
     forms[2].update(answer="去", accepted_answers=["去"])
     assert "selection_reason" not in plan(q)
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_formal_again_or_withdrawal_keeps_the_next_task_supported_across_restore(stores, tmp_path, withdraw):
+    from kanamemory.learning_evidence import LearningEvidenceStore
+
+    store, learning = stores
+    target = lesson()
+    now = introduced(learning, target)
+    q = build_learning_question(target, "grammar_cloze", variant=0)
+    q["id"] = "try-again"
+    learning.append_questions(q, now=now)
+    learning.submit(q["id"], q["answer"], True, now=now)
+    learning.finalize(q["id"], 3 if withdraw else 1, now=now)
+    if withdraw:
+        last, = learning.practice_history(CID, "application")
+        LearningEvidenceStore(store).retract("course:" + last["event_id"], "invalid", now=now + timedelta(seconds=1))
+
+    def check(db, current):
+        unchanged = all_rows(db)
+        history = current.practice_history(CID, "application")
+        assert history[0]["correct"] is True and not history[0]["assisted"]
+        assert history[0]["rating"] == (3 if withdraw else 1)
+        assert bool(history[0].get("retracted")) == withdraw
+        plan = select_practice_plan(target, "application", ["grammar_cloze", "grammar_transform"],
+                                    {"attempt_count": 1, "explain_selection": True}, history)
+        assert plan["kind"] == "grammar_cloze" and plan["variant"] != 0
+        expected_reason = None if withdraw else "requested_again"
+        assert plan.get("selection_reason") == expected_reason
+        saved = current.get_item(CID)
+        (_, planned), = iter_question_plans(saved, enabled_kinds=["grammar_cloze", "grammar_transform"],
+                                           queries=db.queries, learning_store=current, system_japanese_input=False)
+        assert planned.get("selection_reason") == expected_reason and all_rows(db) == unchanged
+        return plan
+
+    expected = check(store, learning)
+    with StudyStore(tmp_path / "again-restored", time_zone="UTC") as restored:
+        restored.import_backup(store.export_backup())
+        assert check(restored, LearningStore(restored)) == expected
+
+
+@pytest.mark.parametrize("outcome", ["incorrect", "revealed"])
+def test_requested_retry_pause_roundtrips_even_before_a_new_question_is_queued(stores, tmp_path, outcome):
+    from kanamemory.learning_store import RetryPauseUnavailable
+    store, learning = stores
+    target = lesson()
+    now = introduced(learning, target)
+    def exercise(n):
+        return dict(build_learning_question(target, "grammar_cloze", variant=n), id=f"trial-{n}")
+
+    for n in range(2):
+        q = exercise(n)
+        learning.append_questions(q, now=now)
+        result = learning.submit(q["id"], "報告" if outcome == "incorrect" else "", False,
+                                 outcome=outcome, assisted=outcome == "revealed", now=now)
+        assert learning.can_pause_retry(q, result) == bool(n)
+        if not n:
+            with pytest.raises(RetryPauseUnavailable):
+                learning.finalize(q["id"], 1, now=now, pause_retry=True)
+            assert not learning.history()
+            event = learning.finalize(q["id"], 1, now=now)
+            now = datetime.fromisoformat(event["due_at_utc"]) + timedelta(seconds=5)
+
+    saved = learning.get_question(q["id"])
+    before = store.export_backup()
+    later = now + timedelta(minutes=4)
+    event = learning.finalize(q["id"], 1, now=later, pause_retry=True)
+    assert event["retry_pause"] is True and event["rating"] == 1 and event["answer"] == result
+    assert event == learning.finalize(q["id"], 1, now=later + timedelta(minutes=3))
+    assert saved["result"] == learning.get_question(q["id"])["result"]
+    unit = learning.get_unit(CID, "application")
+    assert len(learning.history()) == unit["review_count"] == 2
+    for value in (False, 1, "true", None):
+        with pytest.raises(ValueError, match="Invalid course retry pause"), store._db:
+            store._db.execute("UPDATE learning_event SET result_json=? WHERE question_id=?",
+                              (json.dumps(dict(event, retry_pause=value)), q["id"]))
+            validate_backup_rows(store._db)
+    assert learning.history()[-1] == event
+    normal = later + timedelta(minutes=1)
+    available = later + timedelta(minutes=10)
+    with StudyStore(tmp_path / "immediate", time_zone="UTC") as other:
+        other.import_backup(before)
+        ordinary = LearningStore(other)
+        baseline = ordinary.finalize(q["id"], 1, now=later)
+        assert "retry_pause" not in baseline and baseline["due_at_utc"] == event["due_at_utc"]
+        assert ordinary.get_unit(CID, "application") == unit
+        assert ordinary.planned_question_due(unit, exercise(2), now=later) == normal.isoformat()
+    for queued in (False, True):
+        if queued:
+            learning.append_questions(exercise(2), now=later)
+        with StudyStore(tmp_path / f"restored-{queued}", time_zone="UTC") as restored:
+            restored.import_backup(store.export_backup())
+            current = LearningStore(restored)
+            if not queued:
+                assert current.planned_question_due(unit, exercise(2), now=later) == available.isoformat()
+                current.append_questions(exercise(2), now=later)
+            assert current.get_question("trial-2")["not_before_utc"] == available.isoformat()
+            with pytest.raises(ValueError, match="not currently due"):
+                current.submit("trial-2", "依頼", True, now=available - timedelta(seconds=1), early=True)
+            assert len(current.history()) == 2
+            current.submit("trial-2", "依頼", True, now=available)
+            current.finalize("trial-2", 3, now=available)
+            assert len(current.history()) == 3
+            validate_backup_rows(restored._db)
+
+
+def test_retry_pause_is_limited_to_the_specific_direction(stores):
+    from support.learning_store_fixtures import item
+    _, learning = stores
+    now = introduced(learning, item(CID))
+    for index in range(2):
+        q = question(CID, "fail-" + str(index), choices=["正在读书", "已经结束"], strict=True)
+        learning.append_questions(q, now=now)
+        learning.submit(q["id"], "已经结束", False, now=now)
+        learning.finalize(q["id"], 1, now=now, pause_retry=bool(index))
+        if not index:
+            now += timedelta(minutes=3)
+    other = question(CID, "application", ability="application", kind="grammar_cloze", choices=["で", "に"],
+                     prompt="家（　）食べます。", answer="で", strict=True)
+    learning.append_questions(other, now=now)
+    after = now + timedelta(seconds=61)
+    assert learning.get_question("application")["not_before_utc"] < after.isoformat()
+    learning.submit("application", "で", True, now=after)
+    learning.finalize("application", 3, now=after)
+    assert learning.get_unit(CID, "application")["review_count"] == 1
+    next_q = question(CID, "next", choices=["正在读书", "已经结束"], strict=True)
+    learning.append_questions(next_q, now=after)
+    assert learning.get_question("next")["not_before_utc"] == (now + timedelta(minutes=10)).isoformat()
+
+
+def test_retry_pause_checks_the_last_formal_evidence_again_when_saving(stores):
+    from kanamemory.learning_evidence import LearningEvidenceStore
+    from kanamemory.learning_store import RetryPauseUnavailable
+    store, learning = stores
+    target = lesson()
+    now = introduced(learning, target)
+    for n in range(2):
+        q = build_learning_question(target, "grammar_cloze", variant=n)
+        learning.append_questions(q, now=now)
+        result = learning.submit(q["id"], "報告", False, now=now)
+        if not n:
+            learning.finalize(q["id"], 1, now=now)
+            now += timedelta(minutes=4)
+    assert learning.can_pause_retry(q, result)
+    for patch in (dict(revision="old"), dict(guided=True), dict(ability="understanding")):
+        assert not learning.can_pause_retry(dict(q, **patch), result)
+    for patch in (dict(outcome="correct"), dict(outcome="unresolved"), dict(initial_diagnostic=True)):
+        assert not learning.can_pause_retry(q, dict(result, **patch))
+    last, = learning.practice_history(CID, "application")
+    LearningEvidenceStore(store).retract("course:" + last["event_id"], "invalid", now=now)
+    before = all_rows(store)
+    with pytest.raises(RetryPauseUnavailable):
+        learning.finalize(q["id"], 1, now=now, pause_retry=True)
+    assert before == all_rows(store)
+    assert "retry_pause" not in learning.finalize(q["id"], 1, now=now)
 
 
 def test_alternate_meaning_in_plans_is_read_only_and_tracks_withdrawal(stores):
@@ -232,7 +467,8 @@ def test_new_meaning_form_survives_the_queue_restart_and_one_final_rating(stores
     assert not reopened.queued_questions(cid)
 
 
-def test_alternating_to_context_does_not_reuse_a_sentence_from_another_ability():
+@pytest.mark.parametrize("numbered", [False, True])
+def test_alternating_to_context_does_not_reuse_a_sentence_from_another_ability(numbered):
     from kanamemory.learning_practice_policy import met_sentences
     item = _meaning_word()
     kind = "vocab_meaning"
@@ -243,6 +479,8 @@ def test_alternating_to_context_does_not_reuse_a_sentence_from_another_ability()
     second["practice"]["context_id"] = "other"
     variants[:] = [variants[2], second, variants[0]]
     q = dict(variants[0], kind=kind, target_id=item["id"], revision=item["revision"], ability="understanding")
+    if numbered:
+        q = build_learning_question(item, kind, variant=0)
     event = dict(question=q, correct=True, outcome="correct", assisted=False, role="primary", rating=3, scheduled=True)
 
     def choose(met, alternate=True):
@@ -253,6 +491,9 @@ def test_alternating_to_context_does_not_reuse_a_sentence_from_another_ability()
     assert choose({}) == dict(kind=kind, variant=2, input_mode="choice", selection_reason="meaning_in_context")
     seen = met_sentences([dict(variants[2], kind="vocab_usage", task="別の問題")])
     assert seen and choose(seen) == choose(seen, False)
+    # The alternative must match the learner's answer, not the ordinary pick.
+    variants[2].update(answer="到来", accepted_answers=["到来"], choices=["到来", "离开"])
+    assert choose({}) == choose({}, False)
 
 
 def start_sequence(learning):

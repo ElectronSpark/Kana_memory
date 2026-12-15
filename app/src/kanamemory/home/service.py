@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import app_clock
-from ..arrangement.model import RouteFacts
+from ..arrangement.model import CourseBacklog, RouteFacts
 from ..arrangement.rules.review_filter import ends_in_scope_done, waits_within
 from ..arrangement.services.presenters import no_new_content
 from ..home_counts import home_counts
@@ -345,6 +345,18 @@ class HomeOverviewService:
             counts = learning.counts(self._course_kinds(), projection=read)
             courses, _ = self._course_preview(projection=read, round_limited=False)
         return home_counts(course_ready=counts["ready"], unqueued_course_ready=courses["ready"]).course_due
+
+    def course_backlog(self) -> CourseBacklog:
+        """Use the same gates and effective due dates for both the count and the longest wait."""
+        with self._learning.read_operation() as read:
+            now = read.moment()
+            queued = self._learning.counts(self._course_kinds(), projection=read, backlog=True)
+            planned, _ = course_preview(self._store, self._learning, course_kinds=self._course_kinds,
+                                        costs=self._costs, projection=read, round_limited=False, backlog=True)
+        times = queued["review_times"] + planned["review_times"]
+        first = queued["ready"] + planned["ready"] - len(times) - queued["feedback"]
+        earliest = min((datetime.fromisoformat(t) for t in times if t), default=None)
+        return CourseBacklog(now, len(times), earliest, first, queued["feedback"])
 
     def course_ready(self) -> int:
         """The course part of the home's "现在可答 N 题": the overview's own reads (the counts and the unqueued

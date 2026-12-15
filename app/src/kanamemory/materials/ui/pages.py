@@ -77,8 +77,15 @@ def build_share_inbox_page(
 
 # --- Selection, actions, candidate facts, admission, study & enrollment ----------------------------------
 
+def reader_shortcuts(actions):
+    if not actions:
+        return ()
+    return (u.row(*(u.button(caption, action, compact=True, flex=1, multiline=True)
+                    for caption, action in actions)),)
+
+
 def local_reading_form(text, *, active, on_save, on_open):
-    source = u.toga.MultilineTextInput(value=text, placeholder="粘贴有权使用的日文，最多 4000 字",
+    source = u.toga.MultilineTextInput(value=text, placeholder="粘贴有权使用的日文对白、漫画台词或带时间码的字幕，最多 4000 字",
                                        style=u.Pack(height=190, margin_bottom=8))
     message = u.label("", size=13, color=u.MUTED)
     saved = text
@@ -154,6 +161,8 @@ class ClipActions:
     change: Callable
     undo: Callable
     contexts: Callable | None = None
+    original: Callable | None = None
+    sentences: Callable | None = None
 
 
 def _single_reading(text):
@@ -161,7 +170,7 @@ def _single_reading(text):
             and all("ぁ" <= c <= "ゖ" or "ァ" <= c <= "ヺ" or c == "ー" for c in text))
 
 
-def _reader_picker(units, button, search, results):
+def _reader_picker(units, button, picked, results, *, limit=48):
     size = 12
 
     def render(offset, first=None):
@@ -175,7 +184,7 @@ def _reader_picker(units, button, search, results):
             if first is None:
                 render(position, position)
             else:
-                search("".join(units[first:position + 1]))
+                picked(first, position + 1)
 
         stop = min(offset + size, len(units))
         if first is None:
@@ -190,21 +199,73 @@ def _reader_picker(units, button, search, results):
                               for pos in range(start, min(stop, start + 4)))))
         nav = []
         if offset > (first or 0):
-            nav.append(button("前一段", lambda: render(offset - size, first), compact=True, flex=1))
-        if stop < len(units) and (first is None or len("".join(units[first:stop])) < 48):
-            nav.append(button("后一段", lambda: render(stop, first), compact=True, flex=1))
+            nav.append(button("前一段", lambda: panel in results.children and render(offset - size, first),
+                              compact=True, flex=1))
+        if stop < len(units) and (limit is None or first is None or len("".join(units[first:stop])) < limit):
+            nav.append(button("后一段", lambda: panel in results.children and render(stop, first),
+                              compact=True, flex=1))
         if first is not None:
-            nav.append(button("重选", lambda: render(first // size * size), compact=True, flex=1))
+            nav.append(button("重选", lambda: panel in results.children and render(first // size * size),
+                              compact=True, flex=1))
         if nav:
             panel.add(u.row(*nav))
 
     render(0)
 
 
+def _reader_word_hints(extra, groups, button, speak, add, record):
+    """Show one spelling at a time and disclose its dictionary senses separately."""
+    if not groups:
+        return
+    choices = u.col()
+    detail = u.col()
+    extra.add(u.label("词典候选，读音和词义需结合上下文判断。", size=13, color=u.MUTED), choices, detail)
+
+    def select(term, hits):
+        if detail not in extra.children:
+            return
+        detail.clear()
+        card = u.col()
+        detail.add(card)
+        record()
+
+        def live():
+            return detail in extra.children and card in detail.children
+
+        senses = u.col()
+
+        def reveal():
+            if not live() or trigger not in senses.children:
+                return
+            senses.clear()
+            for word in hits:
+                _, reading, gloss = word
+                if len(hits) > 1:
+                    senses.add(u.label(reading, size=14, text_role="study"))
+                senses.add(u.label(gloss or "暂无释义", size=14))
+                if add:
+                    senses.add(button("摘录这个词", lambda w=word: live() and add(w), compact=True))
+
+        for reading in dict.fromkeys(word[1] for word in hits):
+            row = [u.label(f"{term}　{reading}", size=17, text_role="study", flex=1)]
+            if speak and _single_reading(reading):
+                row.append(button("听读音", lambda r=reading: live() and speak(r), compact=True))
+            card.add(u.row(*row))
+        trigger = button("看词义", reveal, compact=True)
+        senses.add(trigger)
+        card.add(senses)
+
+    for term, hits in groups:
+        choices.add(button(f"{term} · 看读音", lambda t=term, h=hits: select(t, h), compact=True,
+                           text_role="study"))
+
+
 def build_reader_page(
     model: ReaderPage, *, active: Callable, on_back: Callable, on_mark: Callable,
     on_speak: Callable | None, on_lookup: Callable, clips: ClipActions | None = None, review=False,
     on_support: Callable | None = None, listen_first=False, on_stop: Callable | None = None,
+    on_word_hints: Callable | None = None, return_caption: str | None = None,
+    on_matching_lines: Callable | None = None, on_grammar_hints: Callable | None = None,
 ) -> list[Any]:
     """One anchored sentence, with optional audio and dictionary help off the main path."""
     panel = u.col()
@@ -212,6 +273,11 @@ def build_reader_page(
     skipped = set()
     review_origin = None
     lookups = ReaderLookups()
+    # Per-visit self reports by line. Never record a voice sample, text or grade.
+    retold: dict[int, bool] = {}
+    # One explicitly chosen dictionary candidate per exact occurrence, for this reader visit only.
+    recall_later = {}
+    listen_later: set[int] = set()
     played = False
 
     def speak(text):
@@ -267,10 +333,53 @@ def build_reader_page(
             panel.add(button("换一句", lambda: try_contexts(options, show_all, item, index + 1), compact=True))
         panel.add(button("回到摘录", lambda: practice(show_all, True, expected=item), compact=True), status)
 
-    def practice(show_all=False, reveal=False, message="", *, form_first=False, expected=None):
+    def listen_clips(queue, resume):
+        marked = set()
+
+        def show(position, revealed=False):
+            item, text, speech = queue[position]
+            button, status = start_page()
+            panel.add(u.label(f"摘录复听 {position + 1} / {len(queue)} · 不改复习日期", size=14, color=u.MUTED))
+
+            def present():
+                if not any(card.item == item for card in clips.cards()):
+                    raise ValueError("这条摘录已变化，请返回摘录复习。")
+                return True
+
+            if revealed:
+                panel.add(u.label(text, size=21, text_role="study"))
+            panel.add(button("听这一句", lambda: present() and speak(speech), primary=True),
+                      button("遮住原句" if revealed else "核对原句",
+                             lambda: (revealed or present()) and show(position, not revealed), compact=True))
+
+            def toggle():
+                if item in marked:
+                    marked.remove(item)
+                else:
+                    marked.add(item)
+                show(position, revealed)
+
+            panel.add(button("取消再听" if item in marked else "标记再听", toggle, compact=True))
+            nav = []
+            if position:
+                nav.append(button("上一句", lambda: show(position - 1), flex=1, compact=True))
+            if position + 1 < len(queue):
+                nav.append(button("下一句", lambda: show(position + 1), flex=1, primary=True))
+            if nav:
+                panel.add(u.row(*nav))
+            if marked:
+                panel.add(button(f"只听标记的 {len(marked)} 句",
+                                 lambda: listen_clips(tuple(row for row in queue if row[0] in marked), resume),
+                                 compact=True))
+            panel.add(button("返回摘录复习", resume, compact=True), status)
+
+        show(0)
+
+    def practice(show_all=False, reveal=False, message="", *, form_first=False, expected=None, in_sentence=False):
         nonlocal review_origin
         cards = clips.cards()
         queue = [c for c in cards if (show_all or c.due) and c.item not in skipped]
+        listen_queue = tuple(queue)
         review_origin = None
         button, status = start_page()
         panel.add(u.label(f"到期 {sum(c.due for c in cards)} 条 · 共 {len(cards)} 条", size=14))
@@ -287,6 +396,10 @@ def build_reader_page(
         if not queue:
             panel.add(u.label("还没有摘录。可在逐句阅读时加入词或原句。" if not cards else
                               "这一轮已结束。跳过的摘录下次仍可练。", size=15))
+            future = [c.item.due for c in cards if not c.due]
+            if future:
+                first = min(future)
+                panel.add(u.label(f"下次到期 {first} · {future.count(first)} 条", size=14, color=u.MUTED))
         else:
             card = queue[0]
             item = card.item
@@ -294,9 +407,20 @@ def build_reader_page(
                 panel.add(u.label("下次复习 " + item.due, size=13))
             audible = bool(card.speech and on_speak)
             word = bool(item.reading and item.reading != item.text)
-            if audible and (reveal or not form_first):
+            source = clips.original(card) if clips.original else None
+            masked = in_sentence and source and not reveal
+            if masked:
+                panel.add(u.label("根据原句想想空缺的词 · 不计分", size=14, color=u.MUTED),
+                          u.label(source.masked, size=21, text_role="study"))
+                if on_speak and source.speech:
+                    panel.add(button("听原句", lambda: speak(source.speech), compact=True))
+                panel.add(button("核对原句和摘录",
+                                 lambda: practice(show_all, True, expected=item, in_sentence=True), primary=True))
+            elif audible and (reveal or not form_first):
                 panel.add(button("听摘录", lambda: speak(card.speech), primary=True))
-            if not reveal and word and (form_first or not audible):
+            if masked:
+                panel.add(button("返回摘录提示", lambda: practice(show_all, expected=item), compact=True))
+            elif not reveal and word and (form_first or not audible):
                 panel.add(u.label(item.text, size=22, text_role="study"),
                           button("核对读音和词义", lambda: practice(show_all, True, expected=item), primary=True))
             elif not reveal and audible:
@@ -304,6 +428,9 @@ def build_reader_page(
                 if word:
                     panel.add(button("先看词形", lambda: practice(show_all, form_first=True, expected=item), compact=True))
             else:
+                if source and in_sentence:
+                    panel.add(u.label(source.sentence, size=20, text_role="study"),
+                              u.label("以下是摘录时选择的词典候选，请结合原句核对。", size=13, color=u.MUTED))
                 panel.add(u.label(item.text, size=22, text_role="study"))
                 if item.reading and item.reading != item.text:
                     panel.add(u.label(item.reading, size=17, text_role="study"))
@@ -316,17 +443,31 @@ def build_reader_page(
                                      compact=True))
                 if card.due:
                     panel.add(button("明天再练", lambda: change("tomorrow"), primary=True))
+                    panel.add(u.row(button("3 天后再练", lambda: change("three_days"), compact=True, flex=1),
+                                    button("一周后再练", lambda: change("week"), compact=True, flex=1)))
                 panel.add(button("移出摘录", lambda: change("remove"), compact=True))
+            if source and not masked:
+                panel.add(button("遮住词，读原句", lambda: practice(show_all, expected=item, in_sentence=True),
+                                 compact=True))
 
             def change(action):
-                clips.change(item, action)
-                practice(False, message="已移出摘录。" if action == "remove" else "已留到下个学习日。")
+                due = clips.change(item, action)
+                practice(False, message="已移出摘录。" if action == "remove" else f"已安排在 {due} 再练。")
 
             def skip():
                 skipped.add(item)
                 practice(show_all)
 
             panel.add(button("跳过这条", skip, compact=True))
+            if on_speak and clips.sentences:
+                def start_listening():
+                    sentences = clips.sentences(listen_queue)
+                    if not sentences:
+                        raise ValueError("没有可朗读的原句。词摘录需要对应的原稿。")
+                    listen_clips(sentences, lambda: practice(show_all, reveal, message, form_first=form_first,
+                                                            expected=item, in_sentence=in_sentence))
+
+                panel.add(button("逐句复听摘录", start_listening, compact=True))
 
         def restart():
             skipped.clear()
@@ -340,7 +481,286 @@ def build_reader_page(
         clips.undo()
         practice(show_all)
 
-    def draw(index, hidden=None):
+    def parse_sentence(index):
+        """Learner-selected spans remain local to this visit. Never infer a missing subject."""
+        units = model.lines[index].units
+        spans = {}
+
+        def rebuild(step=0):
+            """Reveal the learner's main clause first, irrespective of the order on the page."""
+            button, status = start_page()
+            line = model.lines[index]
+            cursor, pieces = 0, []
+            for role, (first, stop) in sorted(spans.items(), key=lambda pair: pair[1]):
+                pieces.append("".join(units[cursor:first]))
+                if step == 2 or (step == 1 and role == "主句"):
+                    pieces.append("【" + "".join(units[first:stop]) + "】")
+                else:
+                    pieces.append("〔" + role + "〕")
+                cursor = stop
+            pieces.append("".join(units[cursor:]))
+            panel.add(u.label(("先想主句 · 不计分", "把修饰语放回去", "对照自己选的两处")[step], size=15),
+                      u.label("".join(pieces), size=21, text_role="study"))
+            if on_speak and line.speech:
+                panel.add(button("听完整句", lambda: speak(line.speech), compact=True))
+            if step < 2:
+                panel.add(button(("核对主句", "核对修饰语")[step], lambda: rebuild(step + 1), primary=True))
+            else:
+                panel.add(button("再还原一次", rebuild, compact=True))
+            panel.add(button("回到拆句", show, compact=True), status)
+
+        def show(picking=None, masked=None, context=False):
+            button, _ = start_page()
+            panel.add(u.label("自己拆句 · 仅本次自查", size=14, bold=True))
+            if masked:
+                start, end = spans[masked]
+                panel.add(u.label("".join(units[:start]) + "＿＿" + "".join(units[end:]),
+                                  size=21, text_role="study"))
+                panel.add(button(f"核对{masked}", show, primary=True))
+            else:
+                panel.add(u.label(model.lines[index].text, size=21, text_role="study"))
+                if picking:
+                    def select(start, end):
+                        spans[picking] = start, end
+                        show()
+
+                    result = u.col()
+                    panel.add(u.label(f"选出{picking}", size=14), result)
+                    _reader_picker(units, button, select, result, limit=None)
+                    panel.add(button("取消选取", show, compact=True))
+                else:
+                    for role, prompt in (("主句", "句子主要说了什么？先找句尾的谓语。"),
+                                         ("修饰语", "哪一段在说明后面的词？试试去掉它。")):
+                        panel.add(u.label(prompt, size=14, color=u.MUTED))
+                        buttons = [button(("重选" if role in spans else "选") + role,
+                                          lambda r=role: show(picking=r), compact=True, flex=1)]
+                        if role in spans:
+                            start, end = spans[role]
+                            panel.add(u.label("".join(units[:start]) + "【" + "".join(units[start:end]) + "】"
+                                              + "".join(units[end:]), size=17, text_role="study"))
+                            buttons.append(button(f"遮住{role}", lambda r=role: show(masked=r),
+                                                  compact=True, flex=1))
+                        panel.add(u.row(*buttons))
+                        if role in spans and on_matching_lines:
+                            phrase = "".join(units[start:end])
+                            matches = on_matching_lines(model.lines, index, phrase)
+                            if matches:
+                                panel.add(button(f"换句回想{role}片段 · {len(matches)} 句",
+                                                 lambda m=matches: compare_lines(index, None, m, on_parse=show),
+                                                 compact=True))
+                    if len(spans) == 2:
+                        (_, stop), (first, _) = sorted(spans.values())
+                        if stop <= first:
+                            panel.add(button("分两步还原原句", rebuild, primary=True))
+                        else:
+                            panel.add(u.label("两处有重叠。重选不重叠的部分后，可以分步还原。", size=13, color=u.MUTED))
+                    if len(model.lines) > 1:
+                        panel.add(button("收起上下句" if context else "看上下句找省略",
+                                         lambda: show(context=not context), compact=True))
+                        if context:
+                            panel.add(u.label("谁做的？对谁说的？原文没交代时可以保留疑问。", size=14))
+                            for i, title in ((index - 1, "上句"), (index + 1, "下句")):
+                                if 0 <= i < len(model.lines):
+                                    panel.add(u.label(title + " · " + model.lines[i].text,
+                                                      size=16, text_role="study"))
+            panel.add(button("结束拆句", lambda: draw(index, False), compact=True))
+
+        show()
+
+    def draw_candidate(button, index, start, word, revealed):
+        form, reading, gloss = word
+        source = model.lines[index].text
+        marked = source[:start] + "【" + form + "】" + source[start + len(form):]
+        panel.add(u.label("想想标记处的读音和意思 · 不计分", size=14, color=u.MUTED),
+                  u.label(marked, size=21, text_role="study"))
+        if revealed:
+            panel.add(u.label("你选择的词典候选，请结合上下文判断。", size=13, color=u.MUTED))
+            if reading and reading != form:
+                panel.add(u.label(reading, size=19, text_role="study"))
+            if gloss:
+                panel.add(u.label(gloss, size=16))
+            if on_speak and _single_reading(reading):
+                panel.add(button("听读音", lambda: speak(reading), compact=True))
+
+    def word_recall(index, lookup, word, revealed=False):
+        """Practice the candidate the reader chose, without asserting its sense in this sentence."""
+        button, _ = start_page()
+        value, _, start = lookup
+        draw_candidate(button, index, start, word, revealed)
+        if revealed:
+            panel.add(button("再遮一次", lambda: word_recall(index, lookup, word), compact=True))
+        else:
+            panel.add(button("核对词典候选", lambda: word_recall(index, lookup, word, True), primary=True))
+        key = index, start, value
+
+        def toggle():
+            if recall_later.get(key) == word:
+                del recall_later[key]
+            else:
+                recall_later[key] = word
+            word_recall(index, lookup, word, revealed)
+
+        caption = ("取消稍后回想" if recall_later.get(key) == word else
+                   "换成这个候选" if key in recall_later else "稍后回想这个词")
+        panel.add(button(caption, toggle, compact=True),
+                  u.label("只在本次阅读保留，离开后清空。", size=13, color=u.MUTED))
+        panel.add(button("回到查词结果", lambda: draw(index, False, lookup=lookup), compact=True))
+
+    def revisit_words(origin):
+        keys = tuple(recall_later)
+
+        def turn(position, revealed=False):
+            button, _ = start_page()
+            if position == len(keys):
+                remaining = len(recall_later)
+                panel.add(u.label(f"已回想 {len(keys)} 处，保留 {remaining} 处。", size=17))
+                if remaining:
+                    panel.add(button(f"再想保留的 {remaining} 处", lambda: revisit_words(origin), primary=True))
+            else:
+                key = keys[position]
+                index, start, _ = key
+                panel.add(u.label(f"本次查词回想 · {position + 1}/{len(keys)} · 第 {index + 1} 句", size=14))
+                draw_candidate(button, index, start, recall_later[key], revealed)
+
+                def advance(remove):
+                    if remove:
+                        del recall_later[key]
+                    turn(position + 1)
+
+                if revealed:
+                    panel.add(u.row(button("想起了，移出", lambda: advance(True), flex=1),
+                                    button("保留再想", lambda: advance(False), flex=1)))
+                else:
+                    panel.add(button("核对词典候选", lambda: turn(position, True), primary=True))
+            panel.add(button("回到刚才读的位置", lambda: draw(origin, False), compact=True))
+
+        if keys:
+            turn(0)
+
+    def recall_fragment(index, location, captions, reveal=False):
+        button, status = start_page()
+        line = model.lines[index]
+        panel.add(u.label("按原句补回画线处 · 不计分", size=14, color=u.MUTED),
+                  u.label(location.marked if reveal else location.masked, size=21, text_role="study"))
+        if reveal:
+            for caption in captions:
+                panel.add(u.label(caption, size=15))
+        if on_speak and line.speech:
+            panel.add(button("听完整句", lambda: speak(line.speech), compact=True))
+        panel.add(button("再遮一次" if reveal else "核对原句",
+                         lambda: recall_fragment(index, location, captions, not reveal), primary=True),
+                  button("回到例句讲解", lambda: draw(index, False, reopen_support=True), compact=True), status)
+
+    def read_marked(index, aid, position=0, reveal=False):
+        button, _ = start_page()
+        parts = aid.reading_locations
+        _, reading = aid.word_readings[position]
+        panel.add(u.label(f"回想标记处的读音 · {position + 1}/{len(parts)} · 不计分", size=14, color=u.MUTED),
+                  u.label(parts[position].marked, size=21, text_role="study"))
+        if reveal:
+            panel.add(u.label(reading, size=20, text_role="study"))
+            if on_speak and _single_reading(reading):
+                panel.add(button("听读音", lambda: speak(reading), compact=True))
+            panel.add(button("再遮一次", lambda: read_marked(index, aid, position), compact=True))
+        else:
+            panel.add(button("核对这一处", lambda: read_marked(index, aid, position, True), primary=True))
+        if position + 1 < len(parts):
+            panel.add(button("下一处", lambda: read_marked(index, aid, position + 1), primary=reveal))
+        if position:
+            panel.add(button("上一处", lambda: read_marked(index, aid, position - 1), compact=True))
+        panel.add(button("回到本句讲解", lambda: draw(index, False, reopen_support=True), compact=True))
+
+    def replay_marked(origin, position=0, reveal=False):
+        """Local listening only. Never move the source bookmark or create a clip."""
+        if not listen_later:
+            draw(origin, True)
+            return
+        queue = sorted(listen_later)
+        if not 0 <= position < len(queue):
+            return
+        button, status = start_page()
+        index = queue[position]
+        line = model.lines[index]
+
+        def remove():
+            listen_later.discard(index)
+            replay_marked(origin, min(position, len(listen_later) - 1))
+
+        panel.add(u.label(f"复听 {position + 1} / {len(queue)} · 原稿第 {index + 1} 句", size=14, color=u.MUTED))
+        if reveal:
+            panel.add(u.label(line.text, size=22, text_role="study"))
+        panel.add(u.row(button("听这一句", lambda: speak(line.speech), flex=1),
+                        button("隐藏原文" if reveal else "看原文",
+                               lambda: replay_marked(origin, position, not reveal), flex=1)))
+        nav = []
+        if position:
+            nav.append(button("上一条复听", lambda: replay_marked(origin, position - 1), flex=1, compact=True))
+        if position + 1 < len(queue):
+            nav.append(button("下一条复听", lambda: replay_marked(origin, position + 1), flex=1, primary=True))
+        if nav:
+            panel.add(u.row(*nav))
+        panel.add(button("移出复听", remove, compact=True),
+                  button(f"回到原稿第 {origin + 1} 句", lambda: draw(origin, True), compact=True),
+                  u.label("复听列表仅本次有效，不会加入摘录。", size=12, color=u.MUTED), status)
+
+    def compare_lines(origin, previous, matches, position=0, reveal=False, *, on_parse=None):
+        button, status = start_page()
+        match = matches[position]
+        panel.add(u.label(f"同一写法 · {position + 1} / {len(matches)} · 原稿第 {match.source + 1} 句", size=14),
+                  u.label("回想遮住的部分。写法相同，读音和意思可能不同。", size=14),
+                  u.label(match.sentence if reveal else match.masked, size=21, text_role="study"))
+        if on_speak and match.speech:
+            panel.add(button("听整句", lambda: speak(match.speech), compact=True))
+
+        def move(i, show=False):
+            compare_lines(origin, previous, matches, i, show, on_parse=on_parse)
+
+        if reveal:
+            source = "刚才拆解" if on_parse else "刚才查词"
+            panel.add(u.label(f"{source}的第 {origin + 1} 句", size=13, color=u.MUTED),
+                      u.label(model.lines[origin].text, size=18, text_role="study"),
+                      button("再遮一次", lambda: move(position), compact=True),
+                      button("到原稿读这句", lambda: draw(match.source, False), compact=True))
+        else:
+            panel.add(button("核对原句", lambda: move(position, True), primary=True))
+        nav = []
+        if position:
+            nav.append(button("前一处", lambda: move(position - 1), flex=1, compact=True))
+        if position + 1 < len(matches):
+            nav.append(button("后一处", lambda: move(position + 1), flex=1, compact=True))
+        if nav:
+            panel.add(u.row(*nav))
+        if on_parse:
+            panel.add(button("回到拆句", on_parse, compact=True), status)
+        else:
+            panel.add(button("回到查词结果", lambda: draw(origin, False, lookup=previous), compact=True), status)
+
+    def retell(index, *, reveal=False):
+        button, status = start_page()
+        line = model.lines[index]
+
+        def rate(got_it):
+            if got_it is None:
+                retold.pop(index, None)
+            else:
+                retold[index] = got_it
+            draw(index, False)
+
+        panel.add(u.label(f"第 {index + 1} 句 · 复述大意", size=16, bold=True))
+        if reveal:
+            panel.add(u.label(line.text, size=22, text_role="study"),
+                      u.label("意思和原句一致吗？留意谁做了什么，有没有否定。不要求逐字一样。", size=15),
+                      u.row(button("说清了", lambda: rate(True), flex=1),
+                            button("还不确定", lambda: rate(False), flex=1)))
+        else:
+            panel.add(u.label("用自己的话说说这句的意思。可以用中文，也可以用日语。", size=16),
+                      button("对照原句", lambda: retell(index, reveal=True), primary=True))
+        if index in retold:
+            panel.add(button("清除这句自评", lambda: rate(None), compact=True))
+        panel.add(u.label("不录音。只在本次阅读保留每句最后的自评，不影响复习。", size=13, color=u.MUTED),
+                  button("返回这句", lambda: draw(index, False), compact=True), status)
+
+    def draw(index, hidden=None, *, lookup=None, reopen_support=False):
         if not 0 <= index < len(model.lines):
             return
         button, status = start_page()
@@ -352,8 +772,12 @@ def build_reader_page(
         extra = u.col()
         notice = u.col()
         summary = u.col()
+        reported = None
 
         def show_lookups():
+            if reported is not None:
+                checked = sum(i in lookups.counts for i in retold)
+                reported.text = f"本次自评 · {len(retold)} 句中说清了 {sum(retold.values())} 句，查过词 {checked} 句。"
             summary.clear()
             if not lookups.counts:
                 return
@@ -401,30 +825,78 @@ def build_reader_page(
             else:
                 status.text = f"已记住第 {index + 1} 句。原文不变时从这里继续。"
 
-        def locate():
+        def locate(*, time_only=False):
             extra.clear()
-            labels = [f"{i + 1}　{part.text[:24]}" for i, part in enumerate(model.lines)]
+            labels = [f"{i + 1}　{part.timestamp}" if time_only else
+                      f"{i + 1}　{part.timestamp + '　' if part.timestamp else ''}{part.text[:24]}"
+                      for i, part in enumerate(model.lines)]
             picker = u.selection(items=labels, value=labels[index])
 
             def jump():
-                if picker.value in labels:
-                    draw(labels.index(picker.value))
+                if picker in extra.children and picker.value in labels:
+                    draw(labels.index(picker.value), True if time_only else None)
 
             extra.add(picker, button("读这一句", jump, compact=True))
+            if time_only:
+                return
             for i in range(max(index - 1, 0), min(index + 2, len(model.lines))):
                 extra.add(u.label(model.lines[i].text, size=18 if i == index else 15,
                                   bold=i == index, text_role="study"))
 
+        def record_lookup(found):
+            lookups.record(index, found=found)
+            show_lookups()
+
         def support():
             extra.clear()
             aid = on_support(line.text)
+
+            def fragment_hint(position, location, title, captions):
+                body = u.col()
+                caption = f"片段 {position + 1} · {location.quote}"
+
+                def toggle():
+                    if body not in extra.children:
+                        return
+                    if body.children:
+                        body.clear()
+                        trigger.text = caption
+                        return
+                    body.add(u.label(location.marked, size=17, text_role="study"))
+                    if title != location.quote:
+                        body.add(u.label(title, size=15, text_role="study"))
+                    for value in captions:
+                        body.add(u.label(value, size=14))
+                    if location.masked:
+                        retry = button("遮住这处再想",
+                                       lambda: body in extra.children and retry in body.children
+                                       and recall_fragment(index, location, captions), compact=True)
+                        body.add(retry)
+                    trigger.text = "收起" + caption
+
+                trigger = button(caption, toggle, compact=True, text_role="study")
+                extra.add(trigger, body)
+
             if not aid:
                 extra.add(u.label("例句库没有这句的讲解。可以用本地词典查词。", size=13, color=u.MUTED))
+                candidates = on_grammar_hints(line.text) if on_grammar_hints else ()
+                if candidates:
+                    extra.add(u.label("课名中有相同写法，具体用法请结合原句判断。", size=13, color=u.MUTED))
+                    for pos, (location, captions) in enumerate(candidates):
+                        fragment_hint(pos, location, location.quote, captions)
+                if on_word_hints and line.terms:
+                    _reader_word_hints(extra, on_word_hints(line.text), button, speak if on_speak else None,
+                                       add if clips else None, lambda: record_lookup(True))
                 return
-            for title, captions in aid.hints:
-                extra.add(u.label(title, size=16, text_role="study"))
-                for caption in captions:
-                    extra.add(u.label(caption, size=14))
+
+            for pos, (title, captions) in enumerate(aid.hints):
+                location = aid.locations[pos] if pos < len(aid.locations) else None
+                if location:
+                    fragment_hint(pos, location, title, captions)
+                else:
+                    extra.add(u.label(title, size=16, text_role="study"))
+                    for caption in captions:
+                        extra.add(u.label(caption, size=14))
 
             def disclosure(title, value, role):
                 if not value:
@@ -442,12 +914,17 @@ def build_reader_page(
                 trigger = button(title, toggle, compact=True)
                 extra.add(trigger, body)
 
+            if (aid.reading_locations and len(aid.reading_locations) == len(aid.word_readings)
+                    and "【" not in line.text and "】" not in line.text):
+                recall = button("逐处回想读音", lambda: recall in extra.children and read_marked(index, aid),
+                                compact=True)
+                extra.add(recall)
             disclosure("句中读音", "\n".join(f"{s}　{r}" for s, r in aid.word_readings), "study")
             disclosure("整句读音", aid.reading, "study")
             disclosure("语序参考（实验）", aid.order, "ui")
             disclosure("整句译文", aid.translation, "ui")
 
-        def dictionary():
+        def dictionary(previous=None):
             extra.clear()
             query = u.toga.TextInput(placeholder="输入日文或假名", style=u.Pack(flex=1))
             results = u.col()
@@ -461,23 +938,31 @@ def build_reader_page(
                                           for term in line.terms[start:start + 2])))
 
             def pick():
+                if results not in extra.children:
+                    return
                 shortcuts.clear()
-                _reader_picker(line.units, button, search, results)
+                def picked(first, stop):
+                    search("".join(line.units[first:stop]), start=len("".join(line.units[:first])))
+                _reader_picker(line.units, button, picked, results)
 
-            def search(value):
+            def search(value, cached=None, start=None):
                 if results not in extra.children:
                     return
                 results.clear()
                 if not shortcuts.children:
                     suggest()
                 query.value = value
-                try:
-                    hits = on_lookup(value)
-                except ValueError as exc:
-                    results.add(u.label(str(exc), size=13))
-                    return
-                lookups.record(index, found=bool(hits))
-                show_lookups()
+                if cached is None:
+                    try:
+                        hits = on_lookup(value)
+                    except ValueError as exc:
+                        results.add(u.label(str(exc), size=13))
+                        return
+                    record_lookup(bool(hits))
+                else:
+                    hits = cached
+                if start is None and value and line.text.find(value) == line.text.rfind(value):
+                    start = line.text.find(value)
                 if not hits:
                     results.add(u.label("没查到。试试原形或假名。", size=13))
                 current = u.col()
@@ -485,6 +970,12 @@ def build_reader_page(
 
                 def live():
                     return results in extra.children and current in results.children
+
+                matches = on_matching_lines(model.lines, index, value) if on_matching_lines else ()
+                if matches:
+                    current.add(button(f"在另 {len(matches)} 句里回想",
+                                       lambda: live() and compare_lines(index, (value, hits, start), matches),
+                                       compact=True))
 
                 for form, reading, gloss in hits:
                     caption = f"{form}　{reading}" if reading and form != reading else form
@@ -498,14 +989,25 @@ def build_reader_page(
                                               compact=True, flex=1))
                     if actions:
                         current.add(u.row(*actions))
+                    if (start is not None and start >= 0 and value and value == form and form != reading
+                            and reading and line.text.startswith(form, start) and "【" not in line.text
+                            and "】" not in line.text):
+                        current.add(button("放回原句回想",
+                            lambda w=(form, reading, gloss): live() and word_recall(index, (value, hits, start), w),
+                            compact=True))
 
             extra.add(u.row(query, button("查词", lambda: search(query.value or ""), compact=True)))
             if line.units:
                 extra.add(button("从原句选词", pick, compact=True))
             suggest()
             extra.add(shortcuts, results)
+            if previous:
+                search(*previous)
 
-        panel.add(u.label(f"第 {index + 1} / {len(model.lines)} 句", size=13, color=u.MUTED))
+        position = f"第 {index + 1} / {len(model.lines)} 句"
+        if line.timestamp:
+            position += f" · {line.timestamp}"
+        panel.add(u.label(position, size=13, color=u.MUTED))
         if not hidden:
             panel.add(u.label(line.text, size=22, text_role="study"))
         if can_speak:
@@ -516,17 +1018,71 @@ def build_reader_page(
                       button("看原文", lambda: draw(index, False)))
         elif listen_first:
             panel.add(button("隐藏原文", lambda: draw(index, True), compact=True))
+        if hidden and on_speak:
+            neighbors = []
+            for pos, title in ((index - 1, "听前一句"), (index + 1, "听后一句")):
+                if 0 <= pos < len(model.lines) and model.lines[pos].speech:
+                    neighbors.append(button(title, lambda i=pos: speak(model.lines[i].speech), flex=1, compact=True))
+            if neighbors:
+                panel.add(u.row(*neighbors))
         previous = button("上一句", lambda: draw(index - 1, listen_first or hidden), flex=1, compact=True)
         following = button("下一句", lambda: draw(index + 1, listen_first or hidden), flex=1, primary=True)
         previous.enabled = index > 0
         following.enabled = index + 1 < len(model.lines)
         panel.add(u.row(previous, following))
+        if hidden and on_speak:
+            later = u.col()
+
+            def render_later():
+                later.clear()
+                row = u.row()
+
+                def toggle_later():
+                    if row not in later.children:
+                        return
+                    if index in listen_later:
+                        listen_later.remove(index)
+                    else:
+                        listen_later.add(index)
+                    render_later()
+
+                if can_speak:
+                    row.add(button("取消复听" if index in listen_later else "稍后复听", toggle_later,
+                                   compact=True, flex=1))
+                if listen_later:
+                    row.add(button(f"只复听 {len(listen_later)} 句",
+                                   lambda: row in later.children and replay_marked(index), compact=True, flex=1))
+                later.add(row)
+
+            if can_speak or listen_later:
+                render_later()
+                panel.add(later)
+        if hidden and line.timestamp:
+            panel.add(button("按时间选句", lambda: locate(time_only=True), compact=True))
         if not hidden:
             panel.add(u.row(button("上下文与选句", locate, flex=1, compact=True),
                             button("本地词典", dictionary, flex=1, compact=True)))
             if on_support:
                 panel.add(button("查本地例句讲解", support, compact=True))
+            practice_actions = []
+            if len(line.units) > 1:
+                practice_actions.append(button("自己拆句", lambda: parse_sentence(index), flex=1, compact=True))
+            practice_actions.append(button("再复述一次" if index in retold else "试着复述",
+                                           lambda: retell(index), flex=1, compact=True))
+            panel.add(u.row(*practice_actions))
+            if retold:
+                reported = u.label("", size=13, color=u.MUTED)
+                panel.add(reported)
+                pending = [i for i, ok in retold.items() if not ok and i != index]
+                if pending:
+                    target = pending[0]
+                    panel.add(button(f"回看没说清的第 {target + 1} 句",
+                                     lambda: draw(target, listen_first), compact=True))
         panel.add(extra)
+        if lookup and not hidden:
+            dictionary(lookup)
+        elif reopen_support and on_support and not hidden:
+            support()
         if review_origin is not None:
             show_all, item = review_origin
             panel.add(button("回到这条摘录", lambda: practice(show_all, True, expected=item), primary=True))
@@ -535,18 +1091,26 @@ def build_reader_page(
                             button("摘录复习", practice, compact=True, flex=1)),
                       u.label("选中的词句会存入个人记录和备份。", size=12, color=u.MUTED))
         show_lookups()
+        if recall_later and not hidden:
+            panel.add(button(f"回想查过的词 · {len(recall_later)} 处", lambda: revisit_words(index), compact=True))
         panel.add(button("记住位置", mark, compact=True), status, notice, summary)
 
     def leave(widget):
+        nonlocal generation
         if active():
+            generation += 1
             silence()
+            listen_later.clear()
+            recall_later.clear()
+            retold.clear()
             on_back(widget)
 
     if review and clips:
         practice()
     else:
         draw(model.initial)
-    return [panel, u.button("返回学习库" if listen_first else "返回原稿", leave, compact=True)]
+    back = return_caption or ("返回学习库" if listen_first else "返回原稿")
+    return [panel, u.button(back, leave, compact=True)]
 
 
 def build_selection_page(

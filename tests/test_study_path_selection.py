@@ -55,6 +55,50 @@ def test_bulk_enrollment_and_removal_keep_optional_choices_independent(key):
     assert selection.toggle(key, line_filter="word") == ["word:a", "grammar:x"]
 
 
+@pytest.mark.parametrize("key", [("stage", "s"), ("unit", "u")])
+def test_review_only_controls_the_same_lessons_as_the_enrollment_column(key):
+    from kanamemory.study_path_selection import StudyPathReviewSelection
+
+    review = StudyPathReviewSelection(mixed_route(), ("word:b",))
+    assert review.toggle_plan(key) == (("grammar:x",), True)
+    assert review.toggle_plan(key, line_filter="word") == ((), False)
+    assert review.node_status(key).paused_count == 0
+    assert review.toggle_plan(("section", "opt")) == (("word:a", "word:b"), False)
+    review.set_paused(("grammar:x", "word:b"))
+    assert review.toggle_plan(key) == (("grammar:x",), False)
+    assert review.node_status(("entry", "word:b")).paused_count == 1
+    route = mixed_route()
+    route["stages"][0]["units"][0]["sections"].pop()
+    review.refresh(route)
+    assert review.toggle_plan(key) == (("word:a", "word:b"), True)
+
+
+def test_grammar_filter_does_not_turn_electives_into_required_lessons():
+    from kanamemory.admission.display import visible_rows
+    from kanamemory.grammar_taxonomy import GRAMMAR_CATEGORY_KIND, GRAMMAR_SECTION_KIND
+    from kanamemory.study_path_selection import StudyPathReviewSelection
+
+    route = mixed_route()
+    optional = route["stages"][0]["units"][0]["sections"][0]
+    for entry in optional["entries"]:
+        entry.update(family="grammar")
+    selection = StudyPathSelection(route)
+    review = StudyPathReviewSelection(route)
+    [group] = selection.grammar_taxonomy
+    [section] = group["sections"]
+    category = GRAMMAR_CATEGORY_KIND, group["id"]
+    part = GRAMMAR_SECTION_KIND, section["id"]
+    rows = {r.key: r for r in visible_rows(selection, {category, part}, review, line_filter="grammar")}
+    for key in (category, part):
+        assert rows[key].status.separate_count == 2
+        assert rows[key].completed_count == 0 and rows[key].review_status.total_count == 1
+        assert review.toggle_plan(key, line_filter="grammar") == (("grammar:x",), True)
+        assert selection.toggle(key, line_filter="grammar") == ["grammar:x"]
+        assert selection.toggle(key, line_filter="grammar") == []
+    assert "选修" in rows["entry", "word:a"].accessibility_label()
+    assert selection.toggle(("entry", "word:a")) == ["word:a"]
+
+
 def test_explicitly_optional_whole_group_still_accepts_a_direct_selection():
     route = mixed_route()
     route["stages"][0]["units"][0]["sections"].pop()
@@ -69,6 +113,9 @@ def test_parent_row_scopes_progress_to_bulk_selection_and_keeps_optional_rows_vi
     parent, unit, section = ("stage", "s"), ("unit", "u"), ("section", "opt")
     rows = {row.key: row for row in visible_rows(selection, {parent, unit})}
     assert rows[parent].completed_count == 0 and rows[section].completed_count == 1
+    assert "选修" in rows[section].compact_caption()
+    assert "选修" in rows[section].accessibility_label()
+    assert "选修" not in rows[("section", "main")].compact_caption()
     assert "另有 2 项选修" in rows[unit].accessibility_label()
     selection.toggle(parent)
     updated = rows[unit].with_status(selection.node_status(unit))

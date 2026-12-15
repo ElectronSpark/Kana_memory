@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from threading import Event
 from typing import Any
 
 from . import swipe_runtime as _swipe_rt
@@ -15,6 +17,7 @@ from .browse_bank.model import (
     COURSE_STATUS_CHOICES,
     HISTORY_SOURCE_CHOICES,
     KANA_STATUS_CHOICES,
+    SENTENCE_CHECK,
     QuestionBankState,
     RecordsBrowseState,
 )
@@ -76,7 +79,71 @@ def records_browse_service(app: Any) -> ReadOnlyRecordsService:
         getattr(app, "learning_store", None),
         getattr(app, "repo", None),
         question_bank=question_bank_service(app),
+        include_course_responses=True,
     )
+
+
+class _BankPage:
+    """Only the mounted controls may navigate. Back remounts the same scroll container."""
+
+    def __init__(self, app):
+        self.app = app
+        self.name = self.scroll = self.token = None
+
+    def show(self, name, title, *children):
+        app = self.app
+        before = getattr(app, "_page_token", None)
+        app.screen(name, title, *children)
+        self.token = getattr(app, "_page_token", None)
+        if before is not None and before == self.token:
+            return False
+        self.scroll = getattr(app, "_page_scroll", None)
+        self.name = name
+        return True
+
+    def guard(self, action):
+        if action is None:
+            return None
+
+        def invoke(*args, **kwargs):
+            if self.name is None or self.app.page != self.name:
+                return False
+            if self.scroll is not None:
+                if self.app._page_scroll is not self.scroll:
+                    return False
+            elif getattr(self.app, "_page_token", None) != self.token:
+                return False
+            return action(*args, **kwargs)
+
+        return invoke
+
+
+@dataclass
+class _BankFilter:
+    options: dict
+    page_token: int
+    status: Any
+    previous_text: str
+    set_cancel: Callable | None
+    cancelled: Event = field(default_factory=Event)
+
+
+def _stop_bank_filter(app):
+    request = getattr(app, "_question_bank_request", None)
+    if request is not None:
+        request.cancelled.set()
+        app._question_bank_request = None
+        request.status.text = request.previous_text
+        if request.set_cancel:
+            request.set_cancel(None)
+    return request
+
+
+def _bank_revision(app):
+    store = getattr(app, "store", None)
+    read = getattr(store, "read_revision", None)
+    return (id(question_bank_service(app)), QuestionBankService.catalogue_generation(),
+            id(store), read() if callable(read) else None)
 
 
 def show_question_bank_lessons(
@@ -88,26 +155,17 @@ def show_question_bank_lessons(
     offset: int | None = None,
 ) -> None:
     st = bank_state(app)
-    app._question_bank_request = None
-    if family is not None:
-        st.family = family
-    if query is not None:
-        st.query = query
-    if selected_kind is not None:
-        st.selected_kind = selected_kind
-    if offset is not None:
-        st.offset = max(0, offset)
-
+    _stop_bank_filter(app)
     model = question_bank_service(app).list_lessons(
-        family=st.family or ALL_FAMILIES,
-        query=st.query,
-        selected_kind=st.selected_kind or ALL_KINDS,
-        offset=st.offset,
+        family=(st.family if family is None else family) or ALL_FAMILIES,
+        query=st.query if query is None else query,
+        selected_kind=(st.selected_kind if selected_kind is None else selected_kind) or ALL_KINDS,
+        offset=st.offset if offset is None else max(0, offset),
     )
     _render_question_bank_lessons(app, model)
 
 
-def _filter_question_bank_lessons(app, status, **changes):
+def _filter_question_bank_lessons(app, status, *, set_cancel=None, **changes):
     from .draft_debounce import create_task_awake
 
     loop = getattr(app, "loop", None)
@@ -115,34 +173,52 @@ def _filter_question_bank_lessons(app, status, **changes):
         show_question_bank_lessons(app, **changes)
         return
     st = bank_state(app)
-    current = getattr(app, "_question_bank_request", None)
-    options = (current[1] if current else {
+    page_token = app._page_token
+    current = _stop_bank_filter(app)
+    if current and current.page_token != page_token:
+        current = None
+    options = (current.options if current else {
         "family": st.family, "query": st.query, "selected_kind": st.selected_kind, "offset": st.offset,
     }) | changes
-    token = (object(), options)
+    token = _BankFilter(options, page_token, status, status.text, set_cancel)
     app._question_bank_request = token
-    page_token = app._page_token
     worker_lock = getattr(app, "_question_bank_worker_lock", None)
     if worker_lock is None:
         worker_lock = app._question_bank_worker_lock = asyncio.Lock()
-    status.text = "正在筛选题库…"
+    status.text = "正在筛选题库，可随时切换条件。"
 
     def still_showing():
         return (app._question_bank_request is token and app.page == "question_bank_lessons"
                 and app._page_token == page_token)
 
+    def cancel():
+        if still_showing():
+            _stop_bank_filter(app)
+            status.text = "已停止筛选，仍显示上次结果。"
+
+    if set_cancel:
+        set_cancel(cancel)
+
     async def run():
         try:
             async with worker_lock:
-                if not still_showing():
-                    return
-                service = question_bank_service(app)
-                items = service.snapshot_items()  # The provider can read the learner database.
-                model = await asyncio.to_thread(service.list_lessons, items=items, **options)
-            if still_showing():
-                st.family, st.query, st.selected_kind = model.family, model.query, model.selected_kind
-                _render_question_bank_lessons(app, model)
+                for _ in range(2):
+                    if not still_showing():
+                        return
+                    before = _bank_revision(app)
+                    service = question_bank_service(app)
+                    items = service.snapshot_items()  # The provider can read the learner database.
+                    model = await asyncio.to_thread(
+                        service.list_lessons, items=items, cancelled=token.cancelled.is_set, **options)
+                    if not still_showing():
+                        return
+                    if before == _bank_revision(app):
+                        _render_question_bank_lessons(app, model)
+                        return
+                status.text = "题库已变化，请重新筛选。"
         except Exception as exc:  # noqa: BLE001 - keep the previous results available for retry
+            if token.cancelled.is_set():
+                return
             from .diagnostic_events import record_error
             record_error("question_bank", "filter", exc)
             if still_showing():
@@ -150,6 +226,10 @@ def _filter_question_bank_lessons(app, status, **changes):
         finally:
             if app._question_bank_request is token:
                 app._question_bank_request = None
+                if set_cancel:
+                    set_cancel(None)
+                if app._page_token != page_token:
+                    status.text = token.previous_text
 
     create_task_awake(loop, run())
 
@@ -158,25 +238,27 @@ def _render_question_bank_lessons(app, model):
     from .browse_bank.ui import pages
 
     st = bank_state(app)
-    st.offset = model.offset
-    st.lesson_ids = model.matched_ids
+    page = _BankPage(app)
     open_lesson = getattr(app, "show_question_bank_item", None)
 
+    @page.guard
     def update(**changes):
-        _filter_question_bank_lessons(app, handles.status_control, **changes)
+        _filter_question_bank_lessons(app, handles.status_control, set_cancel=handles.set_cancel, **changes)
 
     handles = pages.build_question_bank_lessons_page(
         model,
         on_select_family=lambda fam: update(family=fam, offset=0),
         on_filter=lambda q, kind: update(query=q, selected_kind=kind, offset=0),
-        on_open_lesson=(
+        on_open_lesson=page.guard(
             (lambda cid: open_lesson(cid, query="", selected_kind=ALL_KINDS, offset=0))
             if callable(open_lesson)
             else (lambda cid: show_question_bank_item(app, cid, query="", selected_kind=ALL_KINDS, offset=0))
         ),
         on_page_move=lambda off: update(offset=off),
     )
-    app.screen("question_bank_lessons", "学习题库（只读）", *handles.children)
+    if page.show("question_bank_lessons", "学习题库（只读）", *handles.children):
+        st.family, st.query, st.selected_kind = model.family, model.query, model.selected_kind
+        st.offset, st.lesson_ids = model.offset, model.matched_ids
 
 
 def show_question_bank_item(
@@ -190,33 +272,21 @@ def show_question_bank_item(
     from .browse_bank.ui import pages
 
     st = bank_state(app)
-    if st.item_id != content_id:
-        st.item_id = content_id
-        st.item_query = ""
-        st.item_kind = ALL_KINDS
-        st.item_offset = 0
-    if query is not None:
-        st.item_query = query
-    if selected_kind is not None:
-        st.item_kind = selected_kind
-    if offset is not None:
-        st.item_offset = max(0, offset)
-
+    same = st.item_id == content_id
+    page = _BankPage(app)
     svc = question_bank_service(app)
     lesson_ids = st.lesson_ids if content_id in st.lesson_ids else svc.all_lesson_ids()
     try:
         model, entries = svc.list_item_questions(
             content_id,
-            query=st.item_query,
-            selected_kind=st.item_kind or ALL_KINDS,
-            offset=st.item_offset,
+            query=st.item_query if same and query is None else (query or ""),
+            selected_kind=st.item_kind if same and selected_kind is None else (selected_kind or ALL_KINDS),
+            offset=st.item_offset if same and offset is None else max(0, offset or 0),
             lesson_ids=lesson_ids,
         )
     except QuestionBankLessonUnavailable:
         _show_bank_after_lesson_unavailable(app)
         return
-    st.item_offset = model.offset
-    st.item_entries = entries
     open_detail = getattr(app, "show_question_bank_detail", None)
 
     def move_lesson(cid: str) -> None:
@@ -224,34 +294,60 @@ def show_question_bank_item(
 
     handles = pages.build_question_bank_item_page(
         model,
-        on_filter=lambda q, kind: show_question_bank_item(app, content_id, query=q, selected_kind=kind, offset=0),
-        on_open_question=(
+        on_filter=page.guard(lambda q, kind: show_question_bank_item(
+            app, content_id, query=q, selected_kind=kind, offset=0)),
+        on_open_question=page.guard(
             (lambda idx: open_detail(content_id, idx))
             if callable(open_detail)
             else (lambda idx: show_question_bank_detail(app, content_id, idx))
         ),
-        on_page_move=lambda off: show_question_bank_item(app, content_id, offset=off),
-        on_move_lesson=move_lesson,
+        on_page_move=page.guard(lambda off: show_question_bank_item(app, content_id, offset=off)),
+        on_move_lesson=page.guard(move_lesson),
     )
-    app.screen("question_bank_item", f"题库 · {model.item_title}", *handles.children)
+    if not page.show("question_bank_item", f"题库 · {model.item_title}", *handles.children):
+        return
+    _stop_bank_filter(app)
+    st.item_id, st.item_query, st.item_kind = content_id, model.query, model.selected_kind
+    st.item_offset, st.item_entries = model.offset, entries
     _swipe_rt.sync_inplace_view_key(app, "show_question_bank_item", content_id)
-    _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_lesson))
+    _swipe_rt.bind(app, page.guard(_make_id_stepper(model.previous_content_id, model.next_content_id, move_lesson)))
+
+
+def _return_to_bank_list(app, content_id=None):
+    """Rebuild from the current library and consume the superseded retained page."""
+    if content_id is None:
+        show_question_bank_lessons(app)
+        if app.page != "question_bank_lessons":
+            return
+        _swipe_rt.sync_inplace_view_key(app, "show_question_bank", None)
+    else:
+        show_question_bank_item(app, content_id)
+        if app.page != "question_bank_item":
+            return
+    history = getattr(app, "back_stack", None)
+    if history is None:
+        return
+    if content_id is None and history.pages and history.pages[-1].name == "question_bank_item":
+        history.pop()  # The lesson disappeared while its detail page was open.
+    if history.pages and history.pages[-1].key == getattr(app, "_view_key", None):
+        history.pop()
+    sync_back = getattr(app, "_sync_back_handler", None)
+    if callable(sync_back):
+        sync_back()
 
 
 def _show_bank_after_lesson_unavailable(app):
     from .browse_bank.ui import pages
 
     st = bank_state(app)
-    st.item_id, st.item_entries = None, ()
-
-    def return_to_lessons():
-        show_question_bank_lessons(app)
-        _swipe_rt.sync_inplace_view_key(app, "show_question_bank", None)
+    page = _BankPage(app)
 
     children = pages.build_question_bank_unavailable_page(
-        "这门课已不在当前题库。", "返回课程列表", return_to_lessons)
-    app.screen("question_bank_item", "课程暂不可查看", *children)
-    _swipe_rt.bind(app, None)
+        "这门课已不在当前题库。", "返回课程列表", page.guard(lambda: _return_to_bank_list(app)))
+    if page.show("question_bank_item", "课程暂不可查看", *children):
+        _stop_bank_filter(app)
+        st.item_id, st.item_entries = None, ()
+        _swipe_rt.bind(app, None)
 
 
 def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
@@ -259,30 +355,34 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
 
     st = bank_state(app)
     svc = question_bank_service(app)
+    page = _BankPage(app)
+    entries = st.item_entries
     try:
-        if st.item_id != content_id or not st.item_entries:
+        if st.item_id != content_id or not entries:
             _, entries = svc.list_item_questions(content_id)
-            st.item_id = content_id
-            st.item_entries = entries
-        st.detail_index = max(0, min(index, max(0, len(st.item_entries) - 1)))
-        model = svc.question_detail(content_id, st.item_entries, st.detail_index)
+        target = max(0, min(index, max(0, len(entries) - 1)))
+        model = svc.question_detail(content_id, entries, target)
     except QuestionBankLessonUnavailable:
         _show_bank_after_lesson_unavailable(app)
         return
     except QuestionBankQuestionUnavailable as error:
         children = pages.build_question_bank_unavailable_page(
-            str(error), "刷新题目列表", lambda: show_question_bank_item(app, content_id))
-        app.screen("question_bank_detail", "题目暂不可查看", *children)
-        _swipe_rt.bind(app, None)
+            str(error), "刷新题目列表", page.guard(lambda: _return_to_bank_list(app, content_id)))
+        if page.show("question_bank_detail", "题目暂不可查看", *children):
+            _swipe_rt.bind(app, None)
         return
     speak = getattr(app, "speak_text", None)
     children = pages.build_question_bank_detail_page(
         model,
-        on_move_question=lambda idx: show_question_bank_detail(app, content_id, idx),
-        on_back_to_list=lambda: show_question_bank_item(app, content_id),
-        on_speak=speak if callable(speak) else None,
+        on_move_question=page.guard(lambda idx: show_question_bank_detail(app, content_id, idx)),
+        on_back_to_list=page.guard(lambda: _return_to_bank_list(app, content_id)),
+        on_speak=page.guard(speak) if callable(speak) else None,
     )
-    app.screen("question_bank_detail", "题目详情（只读）", *children)
+    if not page.show("question_bank_detail", "题目详情（只读）", *children):
+        return
+    if st.item_id != content_id:
+        st.item_query, st.item_kind, st.item_offset = "", ALL_KINDS, 0
+    st.item_id, st.item_entries, st.detail_index = content_id, entries, target
     if model.has_previous or model.has_next:
         def on_step(direction: int) -> bool:
             if direction == SWIPE_NEXT and model.has_next:
@@ -293,7 +393,7 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
                 return True
             return False
 
-        _swipe_rt.bind(app, on_step)
+        _swipe_rt.bind(app, page.guard(on_step))
     else:
         _swipe_rt.bind(app, None)
 
@@ -301,7 +401,7 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
 def _record_listening_player(app):
     """Report completion for this card only. Do not touch the formal answer session or its draft."""
     from .course_answer_runtime import advance_audio_serial
-    from .draft_debounce import create_task_awake
+    from .answer_autoplay import schedule_manual_audio, stop_playback
     platform = getattr(app, "platform", None)
     if not getattr(platform, "tts_ready", False) or not callable(getattr(platform, "play", None)):
         return None
@@ -333,10 +433,13 @@ def _record_listening_player(app):
 
         def cancel():
             if active():
-                advance_audio_serial(app)
-                platform.stop()
+                stop_playback(app)
 
-        create_task_awake(app.loop, play())
+        def failed():
+            if current():
+                completed(False)
+
+        schedule_manual_audio(app, play(), failed=failed)
         return cancel
 
     return start
@@ -388,7 +491,7 @@ def show_records_browse(
 
     handles = pages.build_records_browse_page(
         model,
-        on_listen=_record_listening_player(app) if model.status_filter == "听词待确认" else None,
+        on_listen=_record_listening_player(app) if model.status_filter in {"听词待确认", "短答后选择", SENTENCE_CHECK} else None,
         on_replay=(getattr(app, "speak_reviewed_parts", None)
                    if getattr(getattr(app, "platform", None), "tts_ready", False) else None),
         active=lambda: mounted is not None and mounted(),
@@ -430,6 +533,7 @@ def show_records_browse_item_detail(app: Any, content_id: str) -> None:
         model,
         on_open_question_bank=open_item,
         on_move_item=move_item,
+        mounted=lambda: bool(mounted and mounted()),
     )
     body = app.screen("records_browse_item_detail", "课程记录详情（只读）", *children)
     mounted = practice_page_guard(app, "records_browse_item_detail", body)

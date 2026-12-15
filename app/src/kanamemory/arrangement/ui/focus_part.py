@@ -66,6 +66,8 @@ class FocusPart:
         """One box, so the screen's own two selections stay its only top-level ones."""
         scope_rows = [u.label(self._model.scope_heading, size=15, bold=True),
                       u.label(self._model.scope_line, size=13)]
+        if self._model.scope_changes:
+            scope_rows.append(self._scope_changes())
         if not self._model.scope_resolves:
             scope_rows.append(u.button(self._model.drop_scope, lambda widget: self._drop_scope(), compact=True))
         switch = self._model.only_switch
@@ -75,6 +77,29 @@ class FocusPart:
             order_rows = self._switch_rows(switch)
         return u.col(u.label(self._model.heading, size=17, bold=True), self._tilt_box, *scope_rows, self.scope,
                      *order_rows, u.label(self._model.change_text, size=13, color=u.MUTED), *self._paused_rows())
+
+    def _scope_changes(self):
+        panel = u.col()
+        lines = self._model.scope_changes
+
+        def show(offset, widget=None):
+            if widget is not None and widget not in panel.children:
+                return
+            panel.clear()
+            if offset is None:
+                panel.add(u.button("核对路线更新后的重点", lambda w: show(0, w), compact=True))
+                return
+            end = min(offset + 6, len(lines))
+            panel.add(u.label("只列原重点与当前分组的差异，查看不会更改范围。", size=13, color=u.MUTED))
+            panel.add(*(u.label(line, size=14) for line in lines[offset:end]))
+            if offset:
+                panel.add(u.button("看上一组变化", lambda w: show(offset - 6, w), compact=True))
+            if end < len(lines):
+                panel.add(u.button("看下一组变化", lambda w: show(end, w), compact=True))
+            panel.add(u.button("收起重点变化", lambda w: show(None, w), compact=True))
+
+        show(None)
+        return panel
 
     def _switch_rows(self, switch) -> list:
         """The pair 先做范围内 / 只做范围内, each with its sentence: 当前使用 on the stored one, a button on the other."""

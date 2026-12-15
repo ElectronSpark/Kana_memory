@@ -60,6 +60,51 @@ def test_the_first_teaching_page_follows_the_switch(card_app, on):
     assert (BOTH if on else UNLEARNED_ONLY) in _texts(app)
 
 
+def test_native_intro_recall_hides_all_clues_until_requested_and_never_rates(card_app, monkeypatch):
+    app = card_app
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    monkeypatch.setattr(component_ui, "speaker_button",
+                        lambda handler, description="播放读音": component_ui.button(description, handler))
+    speech = []
+    app.speak_text = speech.append
+    app.show_learning_instruction(dict(ITEM, reading="きょうしつ"))
+
+    def control(text):
+        return next(v for v in descendants(app.body) if v.text == text)
+
+    def press(text):
+        button = control(text)
+        button.on_press(button)
+        return button
+
+    begin = control("开始练习")
+    press("遮住读音试试")
+    begin.on_press(begin)
+    assert "森生" in _texts(app) and "きょ" not in text_of(app.body) and "学校" not in text_of(app.body)
+    old = press("提示第一拍")
+    assert "きょ・＿・＿・＿" in _texts(app)
+    press("提示下一拍")
+    old.on_press(old)
+    assert "きょ・う・＿・＿" in _texts(app)
+    press("核对完整读音")
+    assert "きょうしつ" in _texts(app)
+    audio = press("听完整读音")
+    press("再遮一次")
+    audio.on_press(audio)
+    assert speech == ["きょうしつ"] and "きょうしつ" not in text_of(app.body)
+    press("回到词卡")
+    assert control("开始练习") is begin and "学校" in text_of(app.body)
+    assert not app.learning_store.history()
+
+    app.show_learning_instruction(dict(ITEM, title="パン", reading="パン", meaning="面包"))
+    press("遮住读音试试")
+    assert "面包" in _texts(app) and "パン" not in text_of(app.body)
+    for changes in (dict(personal_reading={"pending": True}), dict(reading="もり／せい"),
+                    dict(title="パン", reading="パン", meaning="パン")):
+        app.show_learning_instruction(dict(ITEM, **changes))
+        assert "遮住读音试试" not in _texts(app)
+
+
 @pytest.mark.parametrize("on", [False, True])
 def test_the_lesson_detail_page_follows_the_switch(card_app, on):
     app = card_app

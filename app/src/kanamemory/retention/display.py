@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from ..answer_result_ui import asked_text, known_wrong_note, shown_answer, shown_explanation
+from ..answer_result_ui import asked_text, cloze_practice_hint, known_wrong_note, shown_answer, shown_explanation
 from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes
 from .model import (
     CenterMode,
@@ -118,25 +118,87 @@ def format_budget_line(entries: list[dict], *, cap: int, limit_ms: int, used_ms:
     return f"{answers}/{cap} · {seconds // 60}:{seconds % 60:02d} · {purpose_label}"
 
 
-def classify_diagnostic_target(rows: list[dict]) -> str:
-    """Classify one scope target from its answered diagnostic entry rows."""
+def _correct_task_label(question, cue):
+    """Name the action completed on this first attempt, without inferring broader mastery."""
+    mode = question.get("input_mode", question.get("response"))
+    if mode == "choice":
+        return "认识，产出待确认"
+    if mode == "reorder":
+        return "已给句首，重排答对" if cue else "重排答对"
+    if mode == "multi_cloze":
+        return "多空选填答对"
+    if mode == "pitch_identify":
+        return "拍数和调号选对"
+    if mode == "pitch_fill":
+        return "标音高答对"
+    if mode in ("text", "typing", "free_text"):
+        if cue is None:
+            return "输入答对"
+        if cue:
+            return "带线索输入答对"
+        return "独立输入答对"
+    return "本题答对"
+
+
+def _followup(rows, *, correct):
+    """A later result can qualify the first only for the same target and ability."""
+    first = rows[0]["question"]
+    for row in rows[1:]:
+        saved = row["result"]
+        if (saved.get("assessment", {}).get("assessment_eligible") is not True
+                or any(row["question"].get(key) != first.get(key) for key in ("target_id", "ability"))):
+            continue
+        later = result_view(saved)
+        if (later.get("correct") is correct and not later.get("revealed")
+                and later.get("outcome") in (None, "correct" if correct else "incorrect")):
+            return row
+    return None
+
+
+def _diagnostic_conclusion(rows, cue_for):
+    """Return the summary and the exact entry a learner can ask about."""
+    rows = [row for row in rows if row.get("result") is not None]
     if not rows:
-        return "尚未检查"
+        return "尚未检查", None
     first = rows[0]
-    result = result_view(first["result"])
-    if not first["result"].get("assessment", {}).get("assessment_eligible"):
-        return "暂不确定"
-    if result.get("outcome") == "revealed":
-        return "已看答案，掌握待确认"
-    if result.get("correct") is None:
-        return "暂不确定"
-    if not first["result"]["assisted"] and result.get("correct") is True:
-        if (first["result"].get("presentation") or {}).get("translation_opened") is True:
-            return "看中文提示后完成"
-        return "认识，产出待确认" if first["question"].get("input_mode", "choice") == "choice" else "能独立应用"
-    if any(result_view(r["result"]).get("correct") is True for r in rows):
-        return "帮助后完成"
-    return "需要补学"
+    entry = first.get("id")
+    saved, question = first["result"], first["question"]
+    if saved.get("assessment", {}).get("assessment_eligible") is not True:
+        return "暂不确定", entry
+    result = result_view(saved)
+    if result.get("outcome") == "revealed" or result.get("revealed"):
+        return "已看答案，掌握待确认", entry
+    if type(result.get("correct")) is not bool:
+        if result.get("primary_correct") is True and cloze_practice_hint(question, result):
+            return "目标空答对，其他空待核对", entry
+        return "暂不确定", entry
+    if result.get("outcome") not in (None, "correct" if result["correct"] else "incorrect"):
+        return "暂不确定", entry
+    if result["correct"]:
+        if question.get("guided"):
+            return "跟练完成", entry
+        if saved.get("assisted") is True:
+            return "帮助后完成", entry
+        if (saved.get("presentation") or {}).get("translation_opened") is True:
+            return "看中文提示后完成", entry
+        if follow := _followup(rows, correct=False):
+            return "首答正确，再练未答对", follow.get("id")
+        if saved.get("assisted") is not False:
+            return "本题答对", entry
+        return _correct_task_label(question, cue_for(question) if cue_for else None), entry
+    if follow := _followup(rows, correct=True):
+        later = follow["result"]
+        if later.get("assisted") or follow["question"].get("guided"):
+            return "帮助后完成", follow.get("id")
+        if (later.get("presentation") or {}).get("translation_opened") is True:
+            return "看中文提示后完成", follow.get("id")
+        return "首答未对，随后答对", follow.get("id")
+    return "需要补学", entry
+
+
+def classify_diagnostic_target(rows: list[dict], *, cue_for=None) -> str:
+    """Classify one scope target from its answered diagnostic entry rows."""
+    return _diagnostic_conclusion(rows, cue_for)[0]
 
 
 def build_center_model(
@@ -265,6 +327,7 @@ def build_diagnostic_result_model(
         result.get("assessment", {}).get("settlement_channel") == "formal"
         and episode_value["purpose"] == "check_and_adjust"
         and not row["credit_revoked"]
+        and result.get("outcome") in ("correct", "incorrect", "revealed")
     )
     footer = (
         "这次是接受帮助后的练习。"
@@ -284,7 +347,10 @@ def build_diagnostic_result_model(
         explanation=shown_exp,
         option_notes=option_notes,
         footer_note=footer,
-        formal_correct=bool(formal and viewed.get("correct") is True),
+        formal_correct=bool(formal and not result["assisted"] and result["outcome"] == "correct"
+                            and viewed.get("correct") is True),
+        practice_hint=(cloze_practice_hint(q, viewed)
+                       if result.get("assessment", {}).get("assessment_eligible") is True else None),
         answer_text_role=answer_text_role,
         prompt_text_role=prompt_text_role,
     )
@@ -296,6 +362,7 @@ def build_diagnostic_summary_model(
     *,
     material_id: str | None,
     has_material_teaching: bool,
+    cue_for=None,
 ) -> DiagnosticSummaryModel:
     covered = {r["question"]["target_id"] for r in episode_value["entries"] if r["result"] is not None}
     heading = f"本次检查了 {len(covered)}/{len(episode_value['scope_ids'])} 项"
@@ -304,13 +371,13 @@ def build_diagnostic_summary_model(
     rows: list[DiagnosticSummaryRow] = []
     for cid in episode_value["scope_ids"]:
         answered = [r for r in episode_value["entries"] if r["question"]["target_id"] == cid and r["result"] is not None]
-        label = classify_diagnostic_target(answered)
+        label, entry_id = _diagnostic_conclusion(answered, cue_for)
         title = titles.get(cid) or "本次检查内容"
         rows.append(
             DiagnosticSummaryRow(
                 content_id=cid,
                 caption=f"{title} · {label}",
-                last_entry_id=answered[-1]["id"] if answered else None,
+                evidence_entry_id=entry_id,
             )
         )
     unavailable = sum(b["reason"] == "no_eligible_question" for b in episode_value["blocked"])

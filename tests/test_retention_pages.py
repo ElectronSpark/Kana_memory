@@ -141,6 +141,31 @@ def test_center_page_renders_all_modes_and_invokes_callbacks(fake_ui):
     assert "继续掌握检查" in body and "试做 3 项新单词" not in body
 
 
+def test_diagnostic_gap_advice_is_visible_once_without_extra_rating(fake_ui):
+    from kanamemory import multi_cloze
+    from kanamemory.retention.display import build_diagnostic_result_model
+    from support.multi_cloze_support import question
+
+    q = question()
+    answer = multi_cloze.encode_answer(["は", "で"])
+    result = dict(multi_cloze.grade_answer(q, answer), outcome="unresolved", answered_text=answer,
+                  assisted=False, assessment=dict(assessment_eligible=True, settlement_channel="formal"))
+    row = dict(question=q, result=result, credit_revoked=False)
+    model = build_diagnostic_result_model(dict(purpose="check_and_adjust"), row, audio_text="", is_pitch=False,
+                                          pitch_entered_label=None, answer_text_role="study", prompt_text_role="study")
+    events = []
+    widgets = pages.build_diagnostic_result_page(
+        model, budget_widget=u.label("1/6"), permission_widget=u.col(), answer_widget=u.label("私は学校へ行きます。"),
+        near_widget=None, help_widget=u.col(), mid_widgets=[], status_widget=u.label(""),
+        cb=pages.DiagnosticResultCallbacks(on_play_answer=None, on_detail=lambda w: None,
+                                          on_advance=events.append, on_pause=lambda w: None))
+    body = text_of(View(*widgets))
+    assert body.count("目标空已填对") == 1 and "第 2 空" in body and "间隔不变" in body
+    assert "记住了" not in body and "cloze1:" not in body
+    _click_in(widgets, "继续")
+    assert events == [None]
+
+
 def test_check_and_diagnostic_result_wait_done_and_summary_pages(fake_ui):
     events = []
     done_widgets = pages.build_check_done_page(
@@ -223,7 +248,7 @@ def test_check_and_diagnostic_result_wait_done_and_summary_pages(fake_ui):
             heading="本次检查了 1/2 项",
             adjusted_note="复习间隔未改变。",
             rows=(
-                DiagnosticSummaryRow("w1", "先生 · 能独立应用", "entry-1"),
+                DiagnosticSummaryRow("w1", "先生 · 独立输入答对", "entry-1"),
                 DiagnosticSummaryRow("w2", "学生 · 尚未检查", None),
             ),
             unavailable_note="有 1 项这次没有可用的检查题，未计入本次检查。",

@@ -93,6 +93,8 @@ CACHES = {
     "sentence_annotations.py::_lookup": "keyed by text, database path and stamp",
     "word_sound_questions.py::_cohort_rows": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_pool_meta": "pure function of its arguments (the pool is an argument)",
+    "word_sound_questions.py::_spelling_sounds": "keyed by the complete pool, including every attested reading",
+    "word_sound_questions.py::_other_spelling_sounds": "computed only from the complete pool supplied as its key",
     "word_sound_questions.py::_ranked_rows": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_ranked_order": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_reading_options_of": "pure function of its arguments (the pool is an argument)",
@@ -104,6 +106,8 @@ CACHES = {
     "learning_store.py::LearningStore._counts.content_row": "local to one counts() call",
     "learning_store.py::LearningStore._counts.dependency_item": "local to one counts() call",
     "word_blocks.py::structure_diagnostic.unique_order.visit": "local to one call",
+    "course_line/sentence_history.py::_reconstructed_sentence.fits":
+        "local to one retained question, memoizes only the offsets and unused block indices of that reconstruction",
     "ink_renderer.py::_android_path_type": "a platform class, not content",
     "tree_checkbox.py::_ANDROID_TREE_SWITCH": "a platform class cache, not content",
     "app.py::_HEAP_FROZEN": "whether the start-up heap was frozen, not content",

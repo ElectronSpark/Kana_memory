@@ -72,6 +72,8 @@ def _apply_native_state(widget, u, visual, *, checked, enabled, label, status):
         elif u.current_platform == "windows" and getattr(widget, "_impl", None) is not None:
             import System.Windows.Forms as WinForms
             native = widget._impl.native
+            native.AccessibleName = label
+            native.AccessibleDescription = status
             native.ThreeState = True
             native.CheckState = (WinForms.CheckState.Indeterminate if visual == "partial" else
                                  WinForms.CheckState.Checked if widget.value else WinForms.CheckState.Unchecked)

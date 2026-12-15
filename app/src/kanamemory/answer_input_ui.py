@@ -1,6 +1,6 @@
 """One answer composer for course, guides, tutoring and retention checks."""
 from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana, public_characters, japanese_text
-from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, prepare_invalid_romaji_text,
+from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, mixed_script_input, prepare_invalid_romaji_text,
                            reading_input_conversion, romaji_reading_input)
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
@@ -19,6 +19,12 @@ SYSTEM_KEYBOARD = "系统键盘 · 直接输入假名或汉字"
 def kana_only_message(question):
     """Name the romaji switch only where that keypad button exists."""
     return KANA_ONLY if romaji_reading_input(question) else KANA_ONLY_PLAIN
+
+
+def _describe_key(ui, button, description):
+    """Keep symbol-only keys compact while naming their action for TalkBack."""
+    if getattr(ui, "current_platform", None) == "android":
+        button._impl.native.setContentDescription(description)
 
 
 def _refuse(message, status, field, *, near_field=False):
@@ -110,19 +116,31 @@ def _input_placeholder(question, *, native: bool, romaji: bool = False, group: s
 
 
 def _field_scope(question):
-    from .question_presentation import local_transform_cue, question_presentation, recall_input_cue, response_operation
+    from .question_presentation import (local_transform_cue, marked_rewrite_scope, question_presentation, recall_input_cue,
+                                        response_instruction, response_operation, sentence_addressee)
 
     presentation = question_presentation(question)
     operation = response_operation(question, presentation)
     if operation == "word_reading":
+        cue = response_instruction(question, presentation)[0]
+        if cue.startswith("读音 · 整词假名"):
+            return "输入整词的假名"
+        if cue == "写标记处的假名 · 保留句中词尾":
+            return "输入标记处的假名，含词尾"
+        if cue.startswith("读音 · 标记处假名"):
+            return "只输入标记处的假名"
         return "输入假名读音"
     if operation == "fill_gap":
         return "只填括号中的空缺"
     if operation == "write_sentence":
+        if sentence_addressee(question):
+            return "写出改后的整句，不含开头括号"
         return "输入修改后的整句" if question.get("kind") == "grammar_transform" else "输入整句"
     local = local_transform_cue(question)
     if local:
         return local[1]
+    if marked := marked_rewrite_scope(question):
+        return marked[0]
     if question.get("kind") == "vocab_recall":
         recall = recall_input_cue(question)
         if recall:
@@ -135,6 +153,16 @@ def _field_scope(question):
         if cue == "基本形" or cue.startswith(("基本形（", "基本形 · ")):
             return "输入单词原形"
     return None
+
+
+def _gap_scope(parts):
+    """Point to the visible speaker, including a missing first turn or a return to A."""
+    before, _, after = parts
+    if "\n" in before or "\n" in after:
+        line = before.rsplit("\n", 1)[-1].lstrip()
+        if line.startswith(("A：", "B：")):
+            return f"只填 {line[0]} 的空缺"
+    return "空缺"
 
 
 def _short_gap(gap):
@@ -153,7 +181,7 @@ def _short_gap(gap):
 
 
 def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
-                    saved_script=None, on_script_change=None):
+                    saved_script=None, on_script_change=None, submit_control=None):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
@@ -162,11 +190,10 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     """
     native = japanese_text(question) and not system_japanese
     romaji = romaji_reading_input(question)
-    scope = "空缺" if gap is not None else _field_scope(question)
+    scope = _gap_scope(gap[0]) if gap is not None else _field_scope(question)
     compact_gap = gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
     field_layout = {"flex": 1} if compact_gap else {}
     script_saved = saved_script in ("hiragana", "katakana")
-    resume_romaji = script_saved and romaji
     state = {"script": saved_script if script_saved and (native or romaji) else "hiragana",
              "group": "清音", "editing": False}
     # Empty unrestricted reading/grammar answers open Latin input directly.
@@ -180,7 +207,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
     original_change = changed
-    preview = u.label("", size=22, text_role="study", margin_bottom=4)
+    can_fix = getattr(u, "current_platform", None) == "android" and mixed_script_input(question)
+    preview = u.label("", size=22, text_role="study", margin_bottom=4, **({"flex": 1} if can_fix else {}))
     pending = u.label("", size=12, color=u.MUTED, margin_bottom=4)
     typed = u.col()
     answer_widgets = [field]
@@ -199,6 +227,39 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     if romaji:
         bind_keyboard_companion(field, typed, preview, pending)
 
+    def edit(value):
+        if not active() or not field.enabled:
+            return
+        state["editing"] = True
+        try:
+            field.value = value[:10000]
+        finally:
+            state["editing"] = False
+        original_change(field)
+        clear_refusal()
+        refresh_preview(reveal=True)
+
+    def fix_kana(widget):
+        # Freeze only the complete conversion currently on screen. No inference
+        # from the answer, no change to old drafts, no submission.
+        if not active() or not field.enabled or not widget.enabled or preview_row not in typed.children:
+            return
+        current = reading_input_conversion(question, field.value, script=state["script"])
+        if (not current or not current["complete"] or current["text"] != preview.text
+                or not 0 < len(current["text"]) <= 10000 or has_latin(current["text"])):
+            return
+        edit(current["text"])
+        if active() and (not native or not field.readonly):
+            control = field._impl.native
+            control.setSelection(control.length())
+
+    if can_fix:
+        fix = u.button("固定假名", fix_kana, compact=True, font_size=12)
+        _describe_key(u, fix, "把罗马音换成预览的假名，继续输入时保留这些字")
+        preview_row = u.row(preview, fix)
+    else:
+        preview_row = preview
+
     def refresh_preview(*, reveal=False):
         raw = field.value or ""
         result = reading_input_conversion(question, raw, script=state["script"])
@@ -210,8 +271,19 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             pending.text = ""
         if native or romaji:
             # An empty label still takes a line; keep Submit close to the keyboard.
-            show_preview = (state["group"] == "罗马音") if native else romaji
-            wanted = [w for w in (preview, pending) if w.text] if show_preview else []
+            show_preview = (state["group"] == "罗马音" or can_fix) if native else romaji
+            if can_fix:
+                fix.enabled = bool(result and result["complete"] and 0 < len(result["text"]) <= 10000
+                                   and not has_latin(result["text"]))
+            wanted = []
+            if show_preview and preview.text:
+                wanted.append(preview_row)
+            if show_preview and pending.text:
+                wanted.append(pending)
+            # A system keyboard can start a Latin draft too. Keep its switch
+            # inside the preview so Android scrolls it above the IME.
+            if not native and result is not None:
+                wanted.append(script_row)
             if list(typed.children) != wanted:
                 typed.clear()
                 typed.add(*wanted)
@@ -248,46 +320,41 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     if on_submit is not None:
         bind_enter_submit(field, on_submit, active=active)
 
+    def describe_script():
+        current, other = ("片假名", "平假名") if state["script"] == "katakana" else ("平假名", "片假名")
+        _describe_key(u, script, f"当前是{current}，切换到{other}")
+
     def switch_script(widget=None):
-        if active() and field.enabled:
+        if active() and field.enabled and (native or has_latin(field.value)):
             state["script"] = "katakana" if state["script"] == "hiragana" else "hiragana"
             field.kana_script = state["script"]
             script.text = "アイウ" if state["script"] == "katakana" else "あいう"
+            describe_script()
             if native:
                 render()
             else:
-                refresh_preview()
+                refresh_preview(reveal=True)
             if on_script_change is not None:
                 on_script_change(field)
 
-    # A restored Latin draft still needs a visible way to change conversion
-    # after switching from the in-app keypad to the system keyboard.
-    if native or resume_romaji:
+    if native or romaji:
         script = u.button("アイウ" if state["script"] == "katakana" else "あいう", switch_script,
                           compact=True, flex=1, text_role="study")
+        describe_script()
+    # Keep the course action next to the draft. Switching from Latin input to
+    # the full kana table must not push it down by the height of the keypad.
+    actions = [submit_control] if submit_control is not None else []
     if not native:
         if romaji:
+            script_row = u.row(script)
             field.placeholder = _input_placeholder(question, native=False, romaji=True, scope=scope)
             refresh_preview()
-            if resume_romaji:
-                return field, [*answer_widgets, typed, u.row(script)]
-        return field, [*answer_widgets, typed] if romaji else answer_widgets
+            answer_widgets.append(typed)
+        return field, [*answer_widgets, *actions]
     keyboard = u.col()
     key_slot = u.col()
     system_note = u.label("系统键盘" if scope else SYSTEM_KEYBOARD, size=12, color=u.MUTED)
     visible_keys = "".join(public_characters(question))
-
-    def edit(value):
-        if not active() or not field.enabled:
-            return
-        state["editing"] = True
-        try:
-            field.value = value[:10000]
-        finally:
-            state["editing"] = False
-        original_change(field)
-        clear_refusal()
-        refresh_preview(reveal=True)
 
     def render():
         keyboard.clear()
@@ -330,8 +397,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
              u.button("罗马音" if romaji else "ABC", lambda w: select("罗马音" if romaji else "ABC"), compact=True, flex=1)]
     if visible_keys:
         extra.append(u.button("题干用字", lambda w: select("题干用字"), compact=True, flex=1))
-    extra.extend([u.button("⌫", lambda w: edit((field.value or "")[:-1]), compact=True, flex=1),
-                  u.button("清空", lambda w: edit(""), compact=True, flex=1)])
+    backspace = u.button("⌫", lambda w: edit((field.value or "")[:-1]), compact=True, flex=1)
+    _describe_key(u, backspace, "删除最后一个字符")
+    extra.extend([backspace, u.button("清空", lambda w: edit(""), compact=True, flex=1)])
     # Horizontal-only, sized to the whole key table (as the word keypad): a
     # fixed-height inner vertical scroller lost its drags to the scrolling page
     # on Android and showed only the first four rows of 清音.
@@ -340,4 +408,4 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     render()
     # Keep the live kana preview directly under the input field (above the keypad
     # tab rows) so typing with the Android soft keyboard never hides the preview.
-    return field, [*answer_widgets, note_slot, typed, toolbar, u.row(*extra), key_slot]
+    return field, [*answer_widgets, note_slot, typed, *actions, toolbar, u.row(*extra), key_slot]

@@ -185,6 +185,88 @@ def test_transfer_compares_a_completed_gap_without_counting_unanswered_text_as_i
     assert key in course_exposures([row])[0]
     assert not transfer_utterance("grammar_cloze", dict(q, prompt="（ ）も（ ）も。"))
     assert not transfer_utterance("grammar_cloze", dict(q, prompt_visible=False))
+    assert not transfer_utterance("grammar_cloze", dict(q, answer="学校／会社"))
+
+
+def test_only_a_shown_cancelled_transcript_counts_as_reading_beyond_recent_history():
+    from types import SimpleNamespace
+    from kanamemory.course_line.sentence_history import compare, course_exposures
+    from kanamemory.question_sentences import spoken_units
+
+    text = "来週は休みです。明日も休みです。"
+    q = {"kind": "listening_comprehension", "prompt": "听句子回答", "audio_text": text}
+    prior = dict(content_id="word:first", source="question", snapshot_json=json.dumps(q),
+                 draft_json=json.dumps({"transcript_shown": True}), result_json=json.dumps({"outcome": "cancelled"}))
+    for row in [dict(prior, draft_json="{}"), dict(prior, result_json=None),
+                dict(prior, draft_json=json.dumps({"transcript_shown": 1})),
+                dict(prior, result_json=json.dumps({"outcome": "device_failure"}))]:
+        assert not course_exposures([row])[0]
+    later = dict(prior, draft_json="{}")
+    rows = [prior] + [later] * 100
+    key, parts = spoken_units(text)
+    seen = set()
+    assert key in course_exposures(rows, segments=seen)[0] and seen == parts
+    queries = SimpleNamespace(course_sentence_sources=lambda _exclude: iter(rows))
+    full, part = compare(queries, [dict(target_id="grammar:other", audio_text=text),
+                                  dict(target_id="grammar:other", audio_text="明日も休みです。学校に行きません。")])
+    assert full.other_lesson and full.sources == {"阅读自测"}
+    assert not part.sources and part.part_sources == {"阅读自测"} and part.part_numbers == {1}
+
+
+def test_only_finished_reviewed_reorder_exposes_its_verified_sentence_across_lessons():
+    from types import SimpleNamespace
+    from kanamemory.course_line.sentence_history import compare, exposed_utterances
+
+    question = dict(kind="grammar_reorder", input_mode="reorder", prompt="例：犬が来た。",
+                    answer="猫も犬も来た。", choices=["も", "来た。", "犬", "も", "猫"],
+                    practice=dict(schema_version=1, reviewed=True, task_family="sentence_reconstruction"))
+    row = dict(content_id="grammar:other", source="question", snapshot_json=json.dumps(question),
+               draft_json=json.dumps({"presented": True}), result_json=None)
+    key = "猫も犬も来た"
+    assert key not in exposed_utterances([row])
+    row["result_json"] = json.dumps({"outcome": "incorrect"})
+    archived = dict(row, source="practice", snapshot_json=json.dumps({"assessment_question": question}))
+    for event in (row, archived):
+        assert key in exposed_utterances([event])
+        queries = SimpleNamespace(course_sentence_sources=lambda _, e=event: iter([e]))
+        match, = compare(queries, [dict(audio_text=key, target_id="grammar:new")])
+        assert match.lines() == ("相同原句（含其他课） · 重排答案",)
+    for change in (dict(choices=["も", "来た。", "犬", "は", "猫"]), dict(prompt_visible=False),
+                   dict(practice=dict(question["practice"], task_family="verb_group_order"))):
+        assert key not in exposed_utterances([dict(row, snapshot_json=json.dumps(dict(question, **change)))])
+    assert key not in exposed_utterances([dict(row, result_json=json.dumps({"outcome": "unresolved"}))])
+
+
+@pytest.mark.parametrize("kind", ["controlled_sentence_production", "grammar_transform"])
+def test_single_gap_exposure_agrees_before_and_after_archiving_without_shortening_the_sentence(kind):
+    from kanamemory.course_line.sentence_history import course_exposures, transfer_utterance
+
+    prompt = "A：水を（　）ください。"
+    q = dict(kind=kind, input_mode="text", prompt=prompt, answer="のんで", task="补全句子：喝（て形）",
+             target_id="grammar:other", ability="application", practice_source={"template_sha256": "a" * 64})
+    key = "水をのんでください"
+    assert transfer_utterance(kind, q) == key
+    assert transfer_utterance(kind, {k: v for k, v in q.items() if k != "kind"}) == key
+    row = dict(content_id=q["target_id"], source="question", snapshot_json=json.dumps(q),
+               draft_json=json.dumps({"presented": True}), result_json=None)
+    opened, templates = course_exposures([row])
+    assert not opened and templates == {(q["target_id"], "a" * 64)}
+    row["result_json"] = json.dumps({"outcome": "cancelled"})
+    assert not course_exposures([row])[0]
+    row["result_json"] = json.dumps({"outcome": "incorrect"})
+    assert course_exposures([row])[0] == {key}
+
+    def archive(task):
+        return dict(source="practice", content_id=q["target_id"],
+                    snapshot_json=json.dumps({"assessment_question": task}))
+
+    assert course_exposures([archive(q)]) == ({key}, templates)
+    for change in (dict(task="补全句子：请写完整句子。"), dict(prompt_visible=False),
+                   dict(choices=["飲んで"]), dict(answer=" "), dict(prompt="（　）を（　）ください。")):
+        altered = {**q, **change}
+        assert not transfer_utterance(kind, altered)
+        assert not course_exposures([dict(row, snapshot_json=json.dumps(altered)), archive(altered)])[0]
+    assert not course_exposures([archive(dict(q, kind="unknown"))])[0]
 
 
 def test_disputed_pair_is_not_reused_but_new_attempts_can_stand_on_their_own(bank):

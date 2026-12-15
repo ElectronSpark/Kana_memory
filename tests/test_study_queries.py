@@ -245,6 +245,54 @@ def test_spelling_steps_bound_the_history_before_filtering_withdrawn_rows(stores
     assert store._db.total_changes == before
 
 
+@pytest.mark.parametrize("last", ["incorrect", "again", "assisted", "translation", "retracted", "reading",
+                                  "paused", "untrusted", "audio", "preview", "wrong_family", "independent"])
+def test_listening_background_uses_latest_rule_comprehension_not_just_an_introduction(stores, monkeypatch, last):
+    from datetime import timedelta
+    from kanamemory import learning_evidence
+    from support.learning_store_fixtures import ready
+    store, learning = stores
+    cid = "grammar:synthetic:rule"
+    learning.enroll(item(cid, abilities=["understanding"]), now=START)
+    start = ready(learning, cid)
+    query = store.queries.grammar_background_answers
+    assert not query([cid])
+
+    def grade(qid, when, mode):
+        monkeypatch.setattr(learning_evidence, "reviewed_question", lambda _: mode != "untrusted")
+        audio = mode in ("audio", "preview")
+        task = "句中「駅」正确的假名读音是什么？" if mode == "reading" else "选出句意。"
+        q = question(cid, qid, kind="grammar_audio_meaning" if audio else "grammar_meaning",
+                     family="word" if mode == "wrong_family" else "grammar",
+                     task=task, prompt="駅へ行きます。", answer="去车站", choices=["去车站", "回家"],
+                     **({"requires_audio": True, "audio_text": "駅へ行きます。"} if audio else {}))
+        learning.append_questions(q, now=when)
+        presentation = None
+        if audio:
+            learning.save_draft(qid, dict(audio_ok=True, options_before_audio=mode == "preview"))
+            presentation = dict(audio_used=True, options_before_audio=mode == "preview")
+        if mode == "translation":
+            learning.save_draft(qid, {}, translation_opened=True)
+        correct = mode != "incorrect"
+        learning.submit(qid, "去车站" if correct else "回家", correct, assisted=mode == "assisted", now=when,
+                        presentation=presentation)
+        learning.finalize(qid, 1 if mode in ("incorrect", "again", "assisted") else 3, now=when)
+
+    grade("initial-rule", start, "independent")
+    assert query([cid]) == {cid: {"understanding"}}
+    later = start + timedelta(days=90)
+    grade("next-rule", later, last)
+    if last == "retracted":
+        event = learning.practice_history(cid, "understanding")[-1]
+        learning_evidence.LearningEvidenceStore(store).retract("course:" + event["event_id"], "invalid", now=later)
+    if last == "paused":
+        learning.set_suspended(cid, "understanding", True)
+    before = store._db.total_changes
+    assert query([cid, cid]) == ({cid: {"understanding"}} if last in ("independent", "audio") else {})
+    assert not store.queries.word_background_answers([cid])
+    assert store._db.total_changes == before
+
+
 @pytest.mark.parametrize("last", ["incorrect", "assisted", "retracted", "paused", "untrusted", "translation"])
 def test_background_word_needs_current_independent_evidence(stores, monkeypatch, last):
     from datetime import timedelta
@@ -319,6 +367,43 @@ def test_translation_alone_never_claims_an_independent_prerequisite(stores, tmp_
         assert len(history) == 1 and history[0]["translation_opened"] and not history[0]["assisted"]
 
 
+def test_additional_intro_examples_accept_only_the_exact_displayed_study_text():
+    import json
+    from kanamemory.course_line.sentence_history import exposed_utterances
+    from kanamemory.example_catalogue import example_identity
+
+    def seen(draft, extra="水を飲みます。"):
+        snapshot = dict(family="grammar", instruction=dict(example="雨です。", examples=[
+            dict(text=extra), dict(text="見本です。", text_role="ui"), dict(text="休みます。")]))
+        return exposed_utterances([dict(source="lesson", content_id="grammar:g",
+            snapshot_json=json.dumps(snapshot), draft_json=json.dumps(draft))])
+
+    keys = [example_identity(t) for t in ("水を飲みます。", "見本です。")]
+    checkpoint = dict(instruction_exposed_at_utc=START.isoformat(), shown_example_ids=keys)
+    assert seen(checkpoint) == {"雨です", "水を飲みます"}
+    assert seen(checkpoint, "水を飲みません。") == {"雨です"}
+    assert seen({"shown_example_ids": keys}) == set()
+    assert seen({"instruction_exposed_at_utc": START.isoformat()}) == {"雨です"}
+    assert seen(dict(checkpoint, shown_example_ids=[{}])) == {"雨です"}
+
+
+def test_separate_ability_intro_exposure_survives_without_marking_the_original_scope(stores):
+    from kanamemory import ability_teaching
+    from kanamemory.course_line.sentence_history import exposed_utterances
+    store, learning = stores
+    cid = "grammar:separate"
+    learning.enroll(item(cid, abilities=["understanding", "application"],
+                         instruction={"rule": "例句", "example": "雨です。"}), now=START)
+    with learning._db:
+        learning._transaction()
+        ability_teaching.separate_untouched(learning._db, learning.instruction_row(cid, None),
+                                           first_ability="understanding")
+    assert not exposed_utterances(store.queries.course_sentence_sources())
+    learning.mark_instruction_exposed(cid, now=START, instruction_scope="application")
+    assert "instruction_exposed_at_utc" not in learning.instruction_item(cid)["checkpoint"]
+    assert exposed_utterances(store.queries.course_sentence_sources()) == {"雨です"}
+
+
 def test_sentence_history_crosses_lessons_and_lanes_without_turning_queued_text_into_exposure(stores):
     from kanamemory.course_planning import PassFacts
     from kanamemory.course_line.sentence_history import compare
@@ -356,6 +441,73 @@ def test_sentence_history_crosses_lessons_and_lanes_without_turning_queued_text_
     assert "练习记录" not in compare(store.queries, [listening])[0].sources
 
 
+@pytest.mark.parametrize("consolidation", [True, False])
+def test_practice_listening_exposure_requires_playback_and_survives_backup(stores, tmp_path, consolidation):
+    import json
+    from kanamemory.arrangement.model import StateRef
+    from kanamemory.arrangement.sources.practice_exposure import ConsolidationExposure, StorePracticeExposure
+    from kanamemory.course_line.sentence_history import compare, course_exposures
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_evidence import LearningEvidenceStore, validate_backup_rows
+
+    store, learning = stores
+    cid = "grammar:heard-practice"
+    learning.enroll(item(cid), now=START)
+    before = learning.get_unit(cid, "understanding")
+    q = question(cid, "extra", kind="grammar_audio_meaning", audio_text="水を飲みます。",
+                 answer="喝水", choices=["喝水", "买水"])
+    ref = StateRef.course(cid, "understanding")
+    exposure = StorePracticeExposure(store, learning)
+    if consolidation:
+        exposure = ConsolidationExposure(exposure)
+    old = LearningEvidenceStore(store)
+    old.record_course_practice_exposure("legacy", q, dict(outcome="correct"), now=START)
+    assert not compare(store.queries, [q])[0].sources
+    exposure.record(ref, q, START, correct=False, event_id="unconfirmed", answered_text="买水")
+    assert not course_exposures(store.queries.course_sentence_sources())[0]
+    exposure.record(ref, q, START, correct=False, event_id="heard", answered_text="买水", audio_played=True)
+    saved = old.practice_exposure("heard")
+    receipt = json.loads(saved["snapshot_json"])
+    assert receipt["course_audio_played"] is True and "course_audio_played" not in receipt["assessment_question"]
+    assert not saved["eligible"] and learning.get_unit(cid, "understanding") == before
+    assert compare(store.queries, [q])[0].sources == {"练习记录"}
+    assert course_exposures(store.queries.course_sentence_sources())[0] == {"水を飲みます"}
+    with StudyStore(tmp_path / "restored-playback", "UTC") as restored:
+        restored.import_backup(store.export_backup())
+        assert compare(restored.queries, [q])[0].sources == {"练习记录"}
+        assert LearningEvidenceStore(restored).retract("heard", "withdrawn", now=START)
+        assert not compare(restored.queries, [q])[0].sources
+    with store._db:
+        for bad in ({"course_audio_played": 1}, {"course_audio_played": "true"},
+                    {"assessment_question": dict(receipt["assessment_question"], audio_text="")}):
+            store._db.execute("UPDATE learning_evidence SET snapshot_json=? WHERE event_id='heard'",
+                              (json.dumps({**receipt, **bad}),))
+            with pytest.raises(ValueError, match="playback"):
+                validate_backup_rows(store._db)
+        store._db.execute("UPDATE learning_evidence SET snapshot_json=? WHERE event_id='heard'",
+                          (saved["snapshot_json"],))
+
+
+@pytest.mark.parametrize("played", [False, True])
+def test_saved_playback_precedes_a_stale_presentation_claim(stores, played):
+    from kanamemory.course_line.sentence_history import compare
+    from support.learning_store_fixtures import ready
+
+    store, learning = stores
+    cid = "grammar:heard-formal"
+    learning.enroll(item(cid), now=START)
+    now = ready(learning, cid)
+    q = question(cid, "formal-audio", kind="grammar_audio_meaning", audio_text="水を飲みます。",
+                 answer="喝水", choices=["喝水", "买水"])
+    learning.append_questions(q, now=now)
+    if played:
+        learning.save_draft(q["id"], {"audio_ok": True})
+    saved = learning.submit(q["id"], "喝水", True, presentation={"audio_used": not played}, now=now)
+    assert saved["outcome"] == ("correct" if played else "device_failure")
+    assert saved["presentation"]["audio_used"] is played
+    assert bool(compare(store.queries, [q])[0].sources) is played
+
+
 def test_sentence_history_uses_the_whole_retained_feed_and_marks_context_without_claiming_novelty():
     import json
     from kanamemory.course_line.sentence_history import compare
@@ -385,11 +537,22 @@ def test_sentence_history_uses_the_whole_retained_feed_and_marks_context_without
     hits = compare(queries, candidates)
     assert hits[0].sources == {"阅读题"}
     assert hits[2].shared_part and not hits[2].sources
+    assert hits[2].lines() == ("第 1 句也出现在阅读题中，整段不同。",)
     assert hits[3].shared_context and not hits[3].sources
     for i in (1, 4, 5, 6):
         assert hits[i].lines() == ("保留的课程记录中未找到相同原句。",)
     assert hits[7].sources == {"练习记录"} and hits[8].sources == {"听力播放"}
     queries.course_sentence_sources.assert_called_once_with("")
+
+
+def test_history_numbers_the_current_audio_with_short_turns_without_printing_personal_quotes():
+    from kanamemory.course_line.sentence_history import compare
+
+    queries = Mock()
+    queries.course_sentence_sources.return_value = iter(())
+    hit, = compare(queries, [dict(audio_text="A：はい！\nB：もう帰ります。\nA：もう帰ります？")],
+                   personal_quotes=["私だけのメモ。もう帰ります。"])
+    assert hit.lines() == ("第 2、3 句也出现在个人摘录中，整段不同。",)
 
 
 def test_visible_headers_and_eligible_pending_have_different_reservation_filters(stores):

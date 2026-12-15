@@ -476,7 +476,8 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         # One read per question: words the learner has not learned keep their kana (display only).
         known, raw_prefs, sys_ja = _ret_rt.service(self).prompt_context()
         prefs = clean_prompt_preferences(raw_prefs)
-        if q.get("audio_text"):
+        from .question_presentation import has_public_prompt
+        if not has_public_prompt(q):
             # Old audio snapshots can carry the transcript as the prompt.
             # Retain only the reporting hook, never draw a text fallback.
             prompt = u.col()
@@ -662,7 +663,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
 
     def diagnostic_word_blocks(self, context, labels=None, *, fragment=None):
         """labels: raw block -> caption with kana (option_labels); drafts and answers keep the raw blocks."""
-        from .word_blocks import proposed_blocks, reorder_blanks_left, reorder_cue_index, reorder_filled_prompt, reorder_labels
+        from .word_blocks import can_undo_block, proposed_blocks, reorder_cue_index, reorder_filled_prompt, reorder_labels
         row = context["row"]
         q = row["question"]
         used = list(row["draft"].get("used", []))
@@ -675,19 +676,19 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
 
         def render():
             parts = [q["choices"][i] for i in used]
+            self._show_reorder_remaining(submit, q, used)
             if fixed is not None:
                 composed.text = reorder_filled_prompt(q, parts, labels=labels, used=used)
-                self._show_reorder_remaining(submit, reorder_blanks_left(q, used))
             else:
-                composed.text = "".join(labels.get(part, part) for part in parts) or "点击词块组成句子"
+                composed.text = "".join(labels.get(part, part) for part in parts) or "按顺序点选词块"
             for i, button in zip(indices, chip_buttons):
                 button.enabled = i not in used
-            undo.enabled = bool(used)
+            undo.enabled = can_undo_block(used, fixed)
 
         def edit(index=None):
             if self.page != "diagnostic_question" or _ret_rt.diagnostic_context(self) is not context:
                 return
-            proposed = proposed_blocks(q["choices"], {"used": used}, index)
+            proposed = proposed_blocks(q["choices"], {"used": used}, index, fixed=fixed)
             if proposed is None:
                 return
             draft = {key: proposed[key] for key in ("used", "answer")}
@@ -701,7 +702,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             render()
 
         def send(widget):
-            if fixed is None or submit.enabled:
+            if submit.enabled:
                 self.submit_diagnostic(context, "".join(q["choices"][i] for i in used))
 
         specs = [(labels.get(q["choices"][i], q["choices"][i]), lambda w, index=i: edit(index), i not in used)

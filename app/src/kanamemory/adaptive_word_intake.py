@@ -39,8 +39,10 @@ def fresh_word_head(head):
 class IntakeHistory:
     last_word: str | None = None
     deferred: set[str] = field(default_factory=set)
+    last_rated_word: str | None = None
 
     def taught(self, item):
+        self.last_rated_word = None
         if fresh_word(item):
             self.last_word = item["id"]
         else:
@@ -52,6 +54,24 @@ class IntakeHistory:
 
     def interrupt(self):
         self.last_word = None
+        self.last_rated_word = None
+
+
+def short_word(head):
+    """An untouched due learning step, outside first teaching and relearning."""
+    if (not head or head.get("type") != "question" or head.get("input_recovery")
+            or head.get("protected_unassessed_ability") or head.get("draft") or head.get("result") is not None
+            or len(head.get("dispatch_priority") or ()) != 2 or head["dispatch_priority"][0] != 2):
+        return None
+    item, question = head["content"], head["question"]
+    if (item.get("family") != "word" or item.get("stage") != "done"
+            or question.get("target_id") != item.get("id") or question.get("guided")):
+        return None
+    for unit in item.get("units", ()):
+        if (unit and unit.get("ability") == question.get("ability") and not unit.get("suspended")
+                and (unit.get("scheduler_state") or {}).get("state") == 1):
+            return item["id"]
+    return None
 
 
 @dataclass
@@ -70,6 +90,8 @@ class Intake:
     difficult_words: Callable[[tuple[str, ...]], Iterable[str]] | None = None
     _difficult: dict[frozenset[str], int] = field(default_factory=dict, init=False)
     difficult_count: int = field(default=0, init=False)
+    active_count: int = field(default=0, init=False)
+    due_first: bool = field(default=False, init=False)
 
     @cached_property
     def active(self):
@@ -81,6 +103,20 @@ class Intake:
 
     def same_scope(self, member, other):
         return self.scope is None or (member in self.scope) == (other in self.scope)
+
+    def alternate_step(self, current, read_head):
+        """Borrow one already due step. The original stays at the front of the frozen queue."""
+        last = self.history.last_rated_word
+        if not last or short_word(current) != last or last not in self.active or last in self.manual:
+            return None
+        peers = frozenset(cid for cid in self.active - self.manual - {last} if self.same_scope(last, cid))
+        if not peers:
+            return None
+        other = read_head(peers)
+        if (short_word(other) not in peers or bool(other.get("recent_unit")) != bool(current.get("recent_unit"))
+                or abs(other["dispatch_priority"][1] - current["dispatch_priority"][1]) > SHORT_WAIT.total_seconds()):
+            return None
+        return other
 
     def _pressure(self, member):
         due = [priority[1] for review, priority in self.reviews
@@ -94,6 +130,8 @@ class Intake:
 
     def prefers_existing(self, head, *, requires_due=False):
         self.difficult_count = 0
+        self.active_count = 0
+        self.due_first = False
         if not fresh_word_head(head):
             return False
         member = head["content"]["id"]
@@ -104,8 +142,11 @@ class Intake:
             return False
         previous = self.history.last_word
         if due and previous is not None and self.same_scope(member, previous):
+            self.due_first = True
             return True
         active = frozenset(word for word in self.active if self.same_scope(member, word))
+        self.active_count = len(active)
+        self.due_first = due and capacity < CAPACITIES[self.mode]
         if len(active) >= capacity:
             return True
         # Reserve one extra slot per difficult word, never per missed question.

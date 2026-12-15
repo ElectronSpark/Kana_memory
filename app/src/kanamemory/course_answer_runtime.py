@@ -19,14 +19,18 @@ on the app object at the moment of the call.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
+import sqlite3
 
-from .answer_autoplay import autoplay_answer
+from .answer_autoplay import autoplay_answer, stop_playback
 from .draft_notice_runtime import notices
 from .course_line import answer_display
-from .course_line.answer import CourseAnswering
-from .course_line.answer_model import AnswerActionKind, AnswerSession, Busy, OpenAnswered, OpenCancelled, Refused
+from .course_line.answer import CourseAnswering, RATING_NUMBERS
+from .course_line.answer_model import (AnswerActionKind, AnswerSession, Busy, EditKept, Edited,
+                                       OpenAnswered, OpenCancelled, Refused)
 from .new_dispatch import study_path_available
+from .learning_store import CourseInputPaused
 
 
 def answer_session(app) -> AnswerSession:
@@ -164,6 +168,40 @@ def service(app) -> CourseAnswering:
                            record_error=_record_error, enabled_kinds=_enabled_kinds(app))
 
 
+def observe_reading(app, question, *, shown=False, cancelled=False):
+    """The page token changes on navigation, audio serial on playback and backgrounding."""
+    if question.get("kind") != "grammar_meaning":
+        return
+    from time import monotonic_ns
+    from .practice_round import operation_sample
+    sample = operation_sample(app.store)
+    if sample is None:
+        return
+    page, serial = getattr(app, "_page_token", None), getattr(app, "_audio_serial", None)
+    if shown:
+        sample.begin_reading(question, page, serial, monotonic_ns())
+    elif cancelled:
+        sample.stop_reading(question.get("id"), None, None, 0)
+    else:
+        sample.stop_reading(question.get("id"), page, serial, monotonic_ns())
+
+
+def reading_detail(app, question, result):
+    """Optional feedback detail only. Never turn the timer into a grade."""
+    if (question.get("kind") != "grammar_meaning"
+            or question.get("selection_reason") != "later_day_grammar"):
+        return None
+    from .practice_round import operation_sample
+    sample = operation_sample(app.store)
+    reading = sample.reading_observation(question["id"], result) if sample else None
+    if not reading:
+        return None
+    changed, ms, correct = reading
+    if not changed or not correct or ms < 100:
+        return None
+    return f"跨日换句 · 本题无提示选对，用时 {ms / 1000:.1f} 秒。含读题和看选项的时间，不影响复习安排。"
+
+
 def instruction_tracker(app, question_id):
     """Bind the displayed button to this sitting only, never to a replacement round."""
     from .practice_round import operation_sample
@@ -171,6 +209,68 @@ def instruction_tracker(app, question_id):
     if sample is None or not sample.pending or sample.pending[0] != question_id:
         return None
     return lambda opened: sample.note_instruction(question_id, opened)
+
+
+@dataclass(frozen=True)
+class QuestionBinding:
+    """Identity of one drawing, even if settings reopen the very same snapshot.
+
+    Look up the live session on each action. Playback, aids and block edits can
+    replace it without replacing this drawing. Never keep an old draft here.
+    """
+    app: object
+    question: dict
+    status: object
+
+    def active(self) -> bool:
+        return (self.app.page == "learning_question" and answer_session(self.app).question is self.question
+                and status_label(self.app) is self.status)
+
+    def guard(self, callback):
+        def guarded(widget=None):
+            if self.active():
+                return callback(widget)
+        return guarded
+
+    def submit(self, answer) -> bool:
+        """Return a terminal receipt only after leaving this exercise (multi-cloze)."""
+        if not self.active():
+            return False
+        self.app.submit_learning_answer(answer, question_id=self.question["id"])
+        return self.app.page != "learning_question" or answer_session(self.app).question is not self.question
+
+    def submit_blocks(self, *, enabled: bool):
+        if enabled and self.active():
+            self.submit("".join(answer_session(self.app).parts))
+
+    def save_script(self, field):
+        if self.active() and input_control(self.app) is field:
+            answer_session(self.app).state["kana_script"] = field.kana_script
+            self.app.save_learning_input(field)
+
+    def save_cloze(self, updated: dict) -> bool:
+        """The editor owns its proposal. Publish a private copy only after the write."""
+        if not self.active():
+            return False
+        saved = service(self.app).save_draft(self.question["id"], updated)
+        if saved is False or not self.active():
+            return False
+        if isinstance(saved, dict) and (saved.get("status", "pending") != "pending" or saved.get("result")):
+            return False
+        answer_session(self.app).state.update(deepcopy(updated))
+        return True
+
+    def edit_blocks(self, index, *, move=None):
+        """Publish both token text and positions together, only on an Edited receipt."""
+        if not self.active():
+            return EditKept()
+        edited = service(self.app).edit_parts(answer_session(self.app), index, **({"move": move} if move else {}))
+        if not self.active():
+            return EditKept()
+        if isinstance(edited, Edited):
+            assign(self.app, state=edited.draft, parts=list(edited.draft.get("parts", [])),
+                   used=list(edited.draft.get("used", [])))
+        return edited
 
 
 def open_question(app, current) -> bool:
@@ -202,14 +302,22 @@ def open_question(app, current) -> bool:
     return True
 
 
-def assist(app) -> bool:
+def assist(app, *, revealing=False) -> bool:
     """An aid is about to be shown (the teaching reference, the card, the answer): the draft is marked assisted
     and saved before anything is shown."""
     previous = answer_session(app)
     if not previous.question or previous.feedback_view[0] == previous.question["id"]:
         return False
     try:
+        if revealing:
+            from .day0_practice import is_day0_question
+            if not is_day0_question(previous.question):
+                app.learning_store.require_answer_input(previous.question["kind"], previous.question)
         session = service(app).save_assistance(previous)
+    except CourseInputPaused as exc:
+        if (status := status_label(app)) is not None:
+            status.text = exc.notice
+        return False
     except (KeyError, ValueError):
         session = None
     except Exception as exc:
@@ -227,6 +335,72 @@ def assist(app) -> bool:
     return True
 
 
+def skip_question(app, *, listening=False) -> bool:
+    """Only leave a question once the cancellation is saved and finalized."""
+    from .draft_debounce import is_database_locked
+
+    answering = service(app)
+    try:
+        skip = answering.skip_audio if listening else answering.skip
+        if skip(answer_session(app)):
+            return True
+        notice = "这题已变化，可返回后继续。"
+    except CourseInputPaused as exc:
+        notice = exc.notice
+    except (KeyError, ValueError):
+        notice = "这题已变化，可返回后继续。"
+    except Exception as exc:
+        if not is_database_locked(exc):
+            raise
+        _record_error("learning_audio" if listening else "learning_draft", "save", exc)
+        notice = "数据库正忙，暂未跳过。请再试一次。"
+    if (status := status_label(app)) is not None:
+        status.text = notice
+    return False
+
+
+def offer_reading(app, question) -> None:
+    redraw = getattr(app, "_learning_listening_options", None)
+    if redraw is not None:
+        redraw(question, failed=True)
+
+
+def offer_playback_save_retry(app, question) -> None:
+    """Only a completed playback can offer another attempt to save its mark."""
+    redraw = getattr(app, "_learning_listening_options", None)
+    if redraw is not None and not answer_session(app).audio_ok:
+        redraw(question, save_failed=True)
+
+
+def start_reading_instead(app, check) -> None:
+    from .course_line.ui.answer_pages import reading_instead_page
+    from .draft_debounce import is_database_locked
+    from .extra_practice_runtime import practice_page_guard
+    from .learning_evidence import LearningEvidenceStore
+
+    source_id = answer_session(app).question["id"]
+    if not skip_question(app, listening=True):
+        return
+    stop_playback(app)
+    set_listening_options(app, None)
+    mounted = None
+
+    def mark_shown():
+        try:
+            return LearningEvidenceStore(app.store).record_reading_instead(source_id, check.sentence)
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            _record_error("learning_draft", "save", exc)
+            return None
+
+    rows, observe = reading_instead_page(check, active=lambda: mounted is not None and mounted(),
+                                         on_record=mark_shown, on_continue=app.continue_added_learning)
+    body = app.screen("learning_wait", "阅读自测", *rows)
+    mounted = practice_page_guard(app, "learning_wait", body)
+    observe()
+
+
 def audio_played(app, question) -> None:
     """The audio of ``question`` has played on the question page: the mark is saved, then kept. A failing save
     raises with nothing changed."""
@@ -242,18 +416,36 @@ def keep_draft(app, question_id, draft) -> None:
     set_draft(app, draft)
 
 
+def note_input_check(app, question, *, returned):
+    """Only count an explicit attempt on the same in-memory review, without recording any input."""
+    from .practice_round import operation_sample
+    if not question or question.get("audio_text") or question.get("guided"):
+        return
+    sample = operation_sample(app.store)
+    if sample is not None:
+        sample.note_input_check(question["id"], returned=returned)
+
+
 def submit(app, answer, *, revealed):
     """Submit ``answer`` (as the answer field prepared it) for the question on the page. Returns the text to
     show under the answer controls when the answer was not taken or could not be saved; None once it is
     recorded and its result page is shown. Playing speech stops between the judgment and the record."""
     answering = service(app)
-    graded = answering.grade(answer_session(app), answer, revealed=revealed)
+    session = answer_session(app)
+    graded = answering.grade(session, answer, revealed=revealed)
     if isinstance(graded, Refused):
+        if not revealed:
+            note_input_check(app, session.question, returned=True)
         return graded.message
     app.platform.stop()
-    recorded = answering.record(answer_session(app), answer, graded)
+    try:
+        recorded = answering.record(answer_session(app), answer, graded)
+    except CourseInputPaused as exc:
+        return exc.notice
     if isinstance(recorded, Busy):
         return answer_display.BUSY_SUBMIT
+    if not revealed:
+        note_input_check(app, session.question, returned=False)
     app.show_learning_feedback(recorded.result)
     return None
 
@@ -328,6 +520,7 @@ def show_feedback(app, result):
         return
     question = model.question
     generation = 0
+    display_experience = None
 
     def on_cover(value):
         nonlocal covered, generation
@@ -335,8 +528,9 @@ def show_feedback(app, result):
             return
         covered = value
         generation += 1
-        advance_audio_serial(app)
-        app.platform.stop()
+        if display_experience:
+            display_experience(value)
+        stop_playback(app)
 
     speaker = app._learning_answer_speaker(question, visible=visible)
     answer = app._learning_answer_control(model, speaker)
@@ -369,7 +563,35 @@ def show_feedback(app, result):
                     app.speak_text(part)
             return replay
 
-        if (model.meaning_recheck or model.spelling_recheck) and (word := marked_recall_audio(question, audio)):
+        if (model.meaning_recheck and model.meaning_recheck.focus in ("听词", "听句", "听音选词")
+                and callable(getattr(app.platform, "play", None))):
+            from .answer_autoplay import schedule_manual_audio
+
+            def listen_recall(visible, complete):
+                if not covered or not active() or not visible():
+                    if visible():
+                        complete(False)
+                    return
+                stop_playback(app)
+                serial = app._audio_serial
+
+                def playing():
+                    return serial == app._audio_serial and covered and active() and visible()
+
+                async def replay_stimulus():
+                    if not playing():
+                        return
+                    try:
+                        await app.platform.play(question["audio_text"])
+                    except Exception:
+                        if playing():
+                            complete(False)
+                    else:
+                        if playing():
+                            complete(True)
+
+                schedule_manual_audio(app, replay_stimulus(), failed=lambda: complete(False))
+        elif (model.meaning_recheck or model.spelling_recheck) and (word := marked_recall_audio(question, audio)):
             def listen_recall(visible):
                 def playing():
                     return covered and active() and visible()
@@ -377,12 +599,16 @@ def show_feedback(app, result):
                 if playing():
                     app.speak_reviewed_parts((word,), (), current=playing)
 
-        if model.spelling_recheck:
+        heard_word = model.meaning_recheck and model.meaning_recheck.focus == "听音选词"
+        if heard_word:
+            from .question_support import selected_word_utterance
+            entered = selected_word_utterance(model.meaning_recheck, model.result, audio)
+        elif model.spelling_recheck:
             from .question_support import selected_spelling_utterance
             entered = selected_spelling_utterance(question, model.result, audio)
         else:
             entered = entered_reading_utterance(question, model.result, standard=audio)
-        if entered and audio and (model.spelling_recheck or audio == question.get("answer")):
+        if entered and audio and (heard_word or model.spelling_recheck or audio == question.get("answer")):
             def compare(_widget):
                 _compare_readings(app, entered, audio, playback_guard())
 
@@ -392,7 +618,7 @@ def show_feedback(app, result):
         replays = tuple(segment_player(part) for part in course_replay_segments(question, audio))
         try:
             row = reviewed_audio.find_row(question, audio)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
             _record_error("learning_audio", "segments", exc)
             row = None
         if row:
@@ -402,7 +628,20 @@ def show_feedback(app, result):
                 if current():
                     app.speak_reviewed_parts(parts, pauses, current=playback_guard())
 
-            chunks = (row["target"], tuple(("・".join(morae(p)), segment_player(p)) for p in parts), together)
+            def recall_audio(index, shown):
+                started = generation
+
+                def playing():
+                    return started == generation and covered and active() and shown()
+
+                if not playing():
+                    return False
+                sounds, breaks = (parts, pauses) if index is None else ((parts[index],), ())
+                app.speak_reviewed_parts(sounds, breaks, current=playing)
+                return True
+
+            chunks = (row["target"], tuple(("・".join(morae(p)), segment_player(p)) for p in parts),
+                      together, recall_audio)
     def open_check(question_id, checked):
         if visible():
             app.show_learning_reading_recheck(question_id, on_checked=checked)
@@ -411,6 +650,38 @@ def show_feedback(app, result):
                                       on_recheck=open_check,
                                       on_action=on_result_action, entered_speaker=entered_speaker,
                                       replays=replays, chunks=chunks, listen_recall=listen_recall, on_cover=on_cover)
+    from .practice_round import operation_sample
+    sample = operation_sample(app.store)
+    if sample and (options := sample.experience_options(question["id"])):
+        from .course_line.ui.operation_experience import operation_experience
+
+        def save_experience(value):
+            return (operation_sample(app.store) is sample
+                    and sample.note_experience(question["id"], value))
+
+        def guidance(selected):
+            from .course_operation_group import OPERATION_LABELS
+            from .question_control_help import control_help, instruction_view
+
+            if not sample.experience_options(question["id"]):
+                return ""
+            operation = sample.pending[2]
+            if selected == "切换费力":
+                first, second = OPERATION_LABELS.get(sample.previous[1]), OPERATION_LABELS.get(operation)
+                return f"上题是{first}，本题改成{second}。" if first and second else ""
+            return control_help(question, instruction_view(question)[0]) or {
+                "choice": "选一个答案，点选后直接提交。",
+                "listen_choice": "先听完，再点选一个答案。想再听一遍可以重听。",
+                "word_reading": "只写题目要求的假名读音，无需抄整句。",
+                "fill_gap": "只写空缺处，前后给出的文字不用再写。",
+                "write_sentence": "写出完整的句子，保留题目要求的语体。",
+                "reorder": "按顺序点词块，排好后再提交。",
+                "multi_cloze": "按编号逐处填写，填完再提交。",
+            }.get(operation, "")
+
+        panel, display_experience = operation_experience(options, sample.experience, save_experience, visible,
+                                                       guidance=guidance)
+        rows.append(panel)
     body = app.screen(model.page, model.title, *rows, subtitle=progress)
     mounted = practice_page_guard(app, model.page, body)
     autoplay_answer(app, audio, ("learning", question["id"]))
@@ -492,12 +763,31 @@ def show_reading_recheck(app, question_id, *, on_checked=None):
             on_checked(check.self_report)
         return result
 
-    def on_recognition():
+    def on_recognition(report):
         nonlocal check
         next_mode = reading_recheck.switch_to_recognition(check) if active() else None
         if next_mode is not None:
+            # Commit the replacement before retiring the editable field.
+            try:
+                saved = reading_recheck.save_draft(store, next_mode, "", None, report)
+            except Exception as exc:
+                if not is_database_locked(exc):
+                    raise
+                saved = False
+            if not saved:
+                return None
             check = next_mode
         return next_mode
+
+    def on_draft(question, text, script, report):
+        if not active() or check.question is not question or check.answered is not None:
+            return False
+        try:
+            return reading_recheck.save_draft(store, check, text, script, report)
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            return False
 
     def on_play(result, entered):
         if (active() and check is result and check.answered is not None
@@ -514,12 +804,11 @@ def show_reading_recheck(app, question_id, *, on_checked=None):
 
     def on_hide_audio():
         if active():
-            advance_audio_serial(app)
-            app.platform.stop()
+            stop_playback(app)
 
     app.screen(answer_display.DETAIL_PAGE, "读音短练",
                *reading_recheck_page(check, compose=app._reading_recheck_composer,
-                                     on_submit=on_submit, on_recognition=on_recognition,
+                                     on_submit=on_submit, on_recognition=on_recognition, on_draft=on_draft,
                                      on_play=on_play if getattr(app.platform, "tts_ready", False) else None,
                                      on_compare=on_compare, on_hide_audio=on_hide_audio,
                                      on_return=app.go_back, active=active, system_japanese=system_japanese))
@@ -612,7 +901,7 @@ def _probe_again_explanation_item(app, session, rating, *, was_probing=False):
     return item if item is not None and teaching_allowed(item, store=app.store) else None
 
 
-def rate(app, rating):
+def rate(app, rating, *, pause_retry=False):
     """Finish the question on the result page with ``rating``, queue what its lesson needs next and hand the
     line back; a locked database only says so."""
     from .day0_practice import is_day0_question
@@ -623,17 +912,24 @@ def rate(app, rating):
         else:
             app.continue_learning()
         return
-    rated = service(app).rate(session, rating)
+    rated = service(app).rate(session, rating, **({"pause_retry": True} if pause_retry else {}))
+    if isinstance(rated, Refused):
+        app.alert(rated.message)
+        return
     if isinstance(rated, Busy):
         app.alert(answer_display.BUSY_RATING)
         return
-    from .practice_round import operation_group, operation_sample
+    from .practice_round import operation_group, operation_sample, word_intake_history
+    intake = word_intake_history(app.store)
+    if intake is not None:
+        intake.last_rated_word = (rated.item["id"] if rated.item and rated.item.get("family") == "word"
+                                  and not session.question.get("guided") else None)
     sample = operation_sample(app.store)
     if sample is not None:
         qid = session.question["id"]
         view = session.feedback_view
         result = view[1] if view and view[0] == qid and not session.question.get("guided") else None
-        sample.complete(qid, result=result)
+        sample.complete(qid, result=result, rating=RATING_NUMBERS.get(rating))
     grouping = operation_group(app.store)
     if grouping is not None:
         grouping.complete(session.question["id"])
@@ -650,7 +946,8 @@ def run_answer_action(app, action, widget=None):
     """Make the call a button of the result pages stands for (AnswerAction's docstring)."""
     kind = action.kind
     if kind is AnswerActionKind.RATE:
-        return app.finish_learning_question(action.rating, question_id=action.question_id)
+        return app.finish_learning_question(action.rating, question_id=action.question_id,
+                                            **({"pause_retry": True} if action.pause_retry else {}))
     if kind is AnswerActionKind.TUTOR:
         return app.open_tutor_question(source="learning", question_id=action.question_id, after_answer=True)
     if kind is AnswerActionKind.DETAIL:

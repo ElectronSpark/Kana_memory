@@ -14,7 +14,7 @@ from collections.abc import Mapping
 import re
 
 from .question_kind_registry import KindPresentation
-from .question_kinds import REGISTRY, grammar_audio_meaning
+from .question_kinds import REGISTRY, grammar_audio_meaning, grammar_production
 from .question_kinds.vocab_context import CONTEXT_CHOICE_TASK, CONTEXT_WORD_BANK_TASK
 from .question_kinds.vocab_text import READING as READING_CUE
 
@@ -22,7 +22,7 @@ from .question_kinds.vocab_text import READING as READING_CUE
 _RESPONSE_LABELS = frozenset({
     "读音", "选读音", "补一处", "选填空", "整句", "重排", "改错", "听音", "听句", "听对话", "选义", "选句意", "选作用",
     "只写动词", "只写动词到句尾", "只写改后的部分", "只写地点和助词", "写整个名词短语",
-    "选写法", "写原形", "写整词",
+    "选写法", "写原形", "写整词", "写本课词", "选关系", "选语气",
 })
 
 
@@ -137,6 +137,8 @@ def _folded_translation(question, presentation, task):
     """(cue, hint) when a known cue is only a translation, otherwise None."""
     if not presentation.folds_translation or not task:
         return None
+    if scene := choice_gap_scene(question):
+        return FILL_GAP, scene
     for pattern, cue in _HINT_PATTERNS:
         match = re.fullmatch(pattern, task, re.DOTALL)
         if match:
@@ -287,6 +289,83 @@ def has_public_prompt(question):
             and not any(question.get(key) for key in ("audio_only", "has_hidden_transcript", "audio_text")))
 
 
+def practice_goal(question):
+    """Describe only the task being attempted. No answer, difficulty or history is inferred."""
+    if (not isinstance(question, Mapping) or question.get("guided") or question.get("ai_generated")
+            or question.get("personal_rubric")):
+        return ""
+    kind, mode = question.get("kind"), question.get("input_mode")
+    if not isinstance(kind, str):
+        return ""
+    if mode == "choice" and question.get("audio_text"):
+        if kind == "grammar_audio_meaning":
+            if not grammar_audio_meaning.tests_expression_reading(question):
+                return "听句子时能否认出关键表达的意思或作用？"
+        return {
+            "vocab_audio_word": "听到词音，能否认出对应的写法？",
+            "vocab_audio_meaning": "听到词音，能否直接想起词义？",
+            "listening_comprehension": "听完一句话，能否抓住所问的信息？",
+        }.get(kind, "")
+    if not has_public_prompt(question):
+        return ""
+    meta = question.get("practice")
+    if not isinstance(meta, Mapping) or meta.get("reviewed") is not True or meta.get("schema_version") != 1:
+        return ""
+    family = meta.get("task_family")
+    if not isinstance(family, str):
+        return ""
+    if meta.get("scaffold") == "cued":
+        if mode == "reorder":
+            if kind == "grammar_reorder" and family in ("sentence_reconstruction", "grammar_sentence_reorder"):
+                return "给出词块时，能否按自然语序把句子连起来？"
+            if kind == "vocab_usage" and family == "translation_wordbank":
+                return "能否用给出的词块表达指定的意思？"
+        if mode == "multi_cloze" and family == "multi_gap" and kind in ("grammar_cloze", "vocab_usage"):
+            return "能否根据各处的上下文，分别补出合适的表达？"
+        if mode == "text" and kind == "grammar_transform" and family == "form_transformation":
+            return "有提示时，能否把原来的形式改成题目要求的形式？"
+    if mode == "choice" and meta.get("scaffold") == "recognition":
+        if kind == "grammar_meaning":
+            if family == "information_extraction":
+                return "读完原文，能否找出问题所问的细节？"
+            if family == "grammar_in_context":
+                return "换到具体句子里，能否认出这条语法的用法？"
+            if family == "usage_judgment":
+                return "能否判断这种说法在当前场合是否合适？"
+            if family == "nuance_contrast":
+                return "能否分辨两种说法在语气或用法上的差别？"
+        if kind == "reading_comprehension" and family in ("reading_comprehension", "sentence_interpretation"):
+            return "能否把词语连起来，读懂整句的意思？"
+        if kind == "grammar_cloze" and family in ("contextual_completion", "dialogue_response", "sentence_cloze",
+                                                   "low_vocab_grammar_cloze", "grammar_contextual_cloze"):
+            return "能否根据前后文认出合适的语法形式？"
+        if kind == "vocab_usage" and family in ("vocab_usage", "contextual_completion"):
+            return "能否认出这个词在句子里怎么用？"
+        if kind == "vocab_meaning":
+            return "看到日文，能否认出本课的词义？"
+        if kind == "vocab_orthography":
+            return "知道读音时，能否认出对应的写法？"
+    if mode in ("text", "typing", "free_text") and meta.get("scaffold") == "retrieval":
+        if kind == "targeted_correction" and family == "targeted_correction":
+            return "能否发现句中的用法问题，自己写出合适的形式？"
+        if kind == "grammar_transform" and family in ("grammar_transform", "form_transformation"):
+            return "能否按要求变形，自己写出改后的表达？"
+        if kind == "controlled_sentence_production" and family == "controlled_sentence_production":
+            return "能否用指定的语法组织表达？"
+        if kind == "grammar_cloze" and family in ("contextual_completion", "dialogue_response"):
+            return "能否根据前后文自己想起合适的语法形式？"
+        if kind == "vocab_usage":
+            if family in ("vocab_usage", "contextual_completion", "polite_form_completion"):
+                return "能否在句中想起并写出合适的词形？"
+            if family in _PARTIAL_COMPLETION_FAMILIES and reviewed_partial_completion_cue(question):
+                return "给出一部分读音时，能否补回缺少的那一段？"
+        if kind == "vocab_reading" and family in ("vocab_reading", "contextual_reading"):
+            return "看到日文，能否自己想起读音？"
+        if kind == "vocab_recall" and family == "kana_reading_recall" and recall_input_cue(question):
+            return "能否想起日语读音并写出假名？"
+    return ""
+
+
 def reviewed_kana_span(question, task_family):
     """One public, reviewed kana target at its original position in a choice task."""
     if (not has_public_prompt(question) or question.get("input_mode") != "choice"
@@ -348,6 +427,54 @@ def nuance_instruction(question):
     return None
 
 
+def _reply_expression_focus(question, span):
+    """A quoted word shared by A and B must be marked in B's actual reply."""
+    prompt = question.get("prompt")
+    if not isinstance(prompt, str):
+        return None
+    dialogue = re.fullmatch(r"A[：:]([^\r\n]+)\r?\nB[：:]([^\r\n]+)", prompt)
+    start, end = span.get("start"), span.get("end")
+    if (not dialogue or not dialogue[1].strip() or any(re.search(r"[A-ZＡ-Ｚ]\s*[：:]", turn) for turn in dialogue.groups())
+            or type(start) is not int or type(end) is not int
+            or not dialogue.start(2) <= start < end <= dialogue.end(2)
+            or prompt[start:end] != span["quote"]):
+        return None
+    word, task = span["quote"], question.get("task")
+    if task == f"句中 B 的「{word}」对应本课的什么作用？":
+        return "作用"
+    if task in (f"B 的「{word}」在这里表达什么？", f"B 的「{word}」在这句话里表达什么？",
+                f"句中B的「{word}」在这句话里表达什么？", f"B 句中「{word}」在这句话里表达什么？",
+                f"B 用「{word}」表达什么？", f"B句中「{word}」表达什么？",
+                f"B说的「{word}」是什么意思？", f"B说的「{word}」表达什么？",
+                f"B 的「{word}」是什么意思？", f"B 的「{word}」在这里是什么意思？",
+                f"句中 B 说的「{word}」对应本课的什么意思？"):
+        return "含义"
+    return None
+
+
+def contextual_reading_span(question, presentation):
+    """One reviewed surface with a written kana ending. Never locate it by the answer."""
+    meta = question.get("practice")
+    spans = presentation.get("target_spans")
+    prompt = question.get("prompt")
+    if (question.get("kind") != "vocab_reading" or question.get("ability") != "reading"
+            or question.get("family") != "word" or question.get("input_mode") != "text"
+            or not has_public_prompt(question) or not isinstance(prompt, str)
+            or any(question.get(k) for k in ("guided", "ai_generated", "personal_rubric", "requires_audio"))
+            or not isinstance(meta, Mapping) or meta.get("reviewed") is not True
+            or meta.get("schema_version") != 1 or meta.get("task_family") != "contextual_reading"
+            or meta.get("scaffold") != "retrieval" or not isinstance(spans, list)
+            or len(spans) != 1 or spans != meta.get("target_spans") or not isinstance(spans[0], Mapping)):
+        return None
+    span = spans[0]
+    start, end, word = span.get("start"), span.get("end"), span.get("quote")
+    if (type(start) is int and type(end) is int and 0 <= start < end <= len(prompt)
+            and word == prompt[start:end] and word != prompt
+            and re.fullmatch(r"[一-鿿々]+[ぁ-ゖ]+", word)):
+        return start, end, word
+    return None
+
+
 def grammar_context_focus(question, presentation):
     """Match the reviewed expression, including explicitly paired, non-adjacent parts."""
     meta = question.get("practice")
@@ -377,8 +504,17 @@ def grammar_context_focus(question, presentation):
                 f"句中「{word}」有什么作用？", f"句中「{word}」对应本课的什么作用？"):
         return "作用"
     if task in (f"句中「{word}」是什么意思？", f"句中「{word}」表达什么？", f"句中「{word}」表达什么意思？",
-                f"句中「{word}」表示什么意思？", f"句中「{word}」在这句话里表达什么？"):
+                f"句中「{word}」表示什么意思？", f"句中「{word}」在这句话里表达什么？",
+                f"句中「{word}」表示什么？", f"句中「{word}」在这里表达什么？"):
         return "含义"
+    if len(spans) == 1:
+        if task in (f"句中「{word}」对应本课的什么意思？", f"「{word}」在这里是什么意思？"):
+            return "含义"
+        if task in (f"句中「{word}」表达什么关系？", f"句中「{word}」表示什么关系？"):
+            return "关系"
+        if task == f"句中「{word}」表达什么语气？":
+            return "语气"
+        return _reply_expression_focus(question, spans[0])
     return None
 
 
@@ -427,6 +563,40 @@ def marked_spelling_prompt(question):
     return sentence[:span["start"]] + "【" + word + "】" + sentence[span["end"]:], word
 
 
+def context_meaning_prompt(question):
+    """Carry the reviewed occurrence into a plain-text, choice-free sentence."""
+    if (not has_public_prompt(question) or question.get("kind") != "vocab_meaning"
+            or question.get("family") != "word" or question.get("strict") is not True
+            or question.get("input_mode") != "choice" or question.get("requires_audio")
+            or question.get("guided") or question.get("personal_rubric") or question.get("ai_generated")):
+        return None
+    meta = question.get("practice")
+    if (not isinstance(meta, dict) or meta.get("schema_version") != 1 or meta.get("reviewed") is not True
+            or meta.get("task_family") not in ("word_in_context", "sentence_word_meaning")
+            or meta.get("scaffold") != "recognition"):
+        return None
+    view = question_presentation(question)
+    spans = view["target_spans"]
+    if len(spans) != 1 or spans != meta.get("target_spans") or view["folded_hint"]:
+        return None
+    start, end, word = (spans[0][key] for key in ("start", "end", "quote"))
+    sentence, task = question["prompt"], question.get("task")
+    options = question.get("choices")
+    if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(sentence)
+            or sentence[start:end] != word or sentence.strip() == word or not word.strip()
+            or "【" in sentence or "】" in sentence or not isinstance(options, (list, tuple))
+            or not options or any(not isinstance(value, str) or value in sentence for value in options)):
+        return None
+    if task == "标记部分在这里是什么意思？":
+        cue = "选标记处的词义"
+    elif task in (f"句中「{word}」对应本课的哪个意思？", f"句中「{word}」表达的本课义项是？",
+                  f"「{word}」在本课中的意思是？"):
+        cue = "选标记处的本课词义"
+    else:
+        return None
+    return cue, sentence[:start] + "【" + word + "】" + sentence[end:], word
+
+
 def kana_meaning_prompt(question):
     """Keep the original sentence and reviewed occurrence for panels without span rendering."""
     cue = kana_meaning_cue(question)
@@ -473,6 +643,11 @@ def kana_meaning_cue(question):
             or (unique and task in ("标记部分在这里是什么意思？", "句中画线部分在本句中的意思是？"))):
         return f"选句中词义 ·「{word}」"
     return None
+
+
+def _covers_prompt(spans, prompt):
+    return (len(spans) == 1 and spans[0].get("start") == 0
+            and spans[0].get("end") == len(prompt) and spans[0].get("quote") == prompt)
 
 
 def question_presentation(question):
@@ -526,13 +701,7 @@ def question_presentation(question):
             continue
         word = match["word"]
         spans = result["target_spans"]
-        whole_prompt_span = (
-            len(spans) == 1
-            and spans[0].get("start") == 0
-            and spans[0].get("end") == len(prompt)
-            and spans[0].get("quote") == prompt
-        )
-        if public and (not spans or whole_prompt_span):
+        if public and (not spans or _covers_prompt(spans, prompt)):
             positions = [m.start() for m in re.finditer("(?=" + re.escape(word) + ")", prompt)]
             if len(positions) == 1:
                 start = positions[0]
@@ -661,11 +830,12 @@ def reviewed_segment_parts(question):
 
 
 _FULL_SENTENCE_TASK = re.compile(
-    r"(?:(?P<detail>.+?)[，。；]\s*)?写出(?:改后的|修改后的)?"
-    r"(?:整句(?:表达)?|完整句子|连好的句子|合成后的句子)(?P<note>（[^（）\n]+）)?。?"
+    r"(?:(?P<detail>.+?)[，。；]\s*)?写(?:出(?:改后的|修改后的)?|(?=整句))"
+    r"(?:整句(?:表达)?|完整(?:日语)?句子|连好的句子|合成后的句子)(?P<note>（[^（）\n]+）|并调助词)?。?"
 )
 _REWRITE_SCOPES = {
     "只写动词": "只写动词",
+    "只写句末动词": "只写动词",
     "写出动词即可": "只写动词",
     "只写动词部分": "只写动词",
     "只写出改后的动词": "只写动词",
@@ -673,18 +843,83 @@ _REWRITE_SCOPES = {
     "只写出改后的动词（汉字或平假名均可）": "只写动词 · 汉字或平假名",
     "只写动词到句尾": "只写动词到句尾",
     "只写改后部分": "只写改后的部分",
+    "只写改后": "只写改后的部分",
+    "请用平假名写出改后的动词以确认读音": "只写动词 · 平假名",
     "只写改后的部分": "只写改后的部分",
     "写出改后的部分": "只写改后的部分",
     "写出替换后的部分": "只写改后的部分",
     "只写地点和助词": "只写地点和助词",
+    "只写“地点＋助词”": "只写地点和助词",
     "写出整个名词短语": "写整个名词短语",
 }
 _REWRITE_TASK = re.compile(r"(?P<rule>[^\n]{1,150})[，；](?P<scope>[^，；。\n]+)。")
+_QUOTED_CHANGE = re.compile(r"只写(?:出)?改后的「(?P<old>[一-鿿々ぁ-ゖァ-ヺー]{1,40})」(?:部分)?")
 _TE_JOIN_TASK = re.compile(r"用て形把两句连成一句[。，]只写「(?P<verb>[^「」\n]{1,60})」改成的形式。")
+_POLITE_VERB = re.compile(
+    r"把句末动词「(?P<verb>[^「」\r\n]{1,40})」改成礼貌非过去形（ます形），只写出改后的动词（汉字或平假名均可）。"
+)
 _SENTENCE_PARTS = re.compile(
     r"(?P<terms>[ぁ-ゖァ-ヺー一-鿿々]{1,32}(?:／[ぁ-ゖァ-ヺー一-鿿々]{1,32}){1,5})。"
     r"(?P<rule>(?:用|句末用|句尾用|以「|表达|把两个时间作对比)[^。\n]{1,90})。"
 )
+
+
+_SUBJECT_GAP_TASKS = (
+    re.compile(r"根据 A 的提问「誰が…」，把原句中的「([^「」\n]+は)」改写后填入（　）（只填改后的主语＋助词）。"),
+    re.compile(r"按 A 的提问改写原句的「([^「」\n]+は)」填入（　）（只写主语＋助词）。"),
+)
+_FOCUS_REPLY = re.compile(
+    r"B 在回答 A 的提问，指出“[^“”\n]+”。请把 B 句中的话题助词「は」改成标出答案焦点的助词"
+    r"（写「(?P<term>[^「」…\n]+)…」部分或完整 B 句均可）。"
+)
+
+
+def _reviewed_dialogue(question):
+    meta = question.get("practice")
+    return (isinstance(meta, Mapping) and meta.get("schema_version") == 1 and meta.get("reviewed") is True
+            and meta.get("task_family") == "form_transformation" and meta.get("scaffold") == "retrieval"
+            and isinstance(question.get("prompt"), str))
+
+
+_TURN_PREFIX = re.compile(r"^(?:（[^（）\r\n]+）)?(?:A|B|先生|学生|母|子供|山田|田中)：")
+
+
+def gap_line_parts(parts):
+    """Public text around the blank on its own line, without a dialogue label or rewrite arrow."""
+    before, gap, after = parts
+    if "\n" not in before and "\n" not in after:
+        return parts
+    left = before.rsplit("\n", 1)[-1].lstrip()
+    right = after.split("\n", 1)[0].rstrip()
+    if left.startswith("→ "):
+        left = left[2:]
+    else:
+        left = _TURN_PREFIX.sub("", left, count=1)
+    return left, gap, right
+
+
+def _subject_reply_parts(parts):
+    """Check that the source sentence repeats the fixed ending of B's reply."""
+    before, gap, after = parts
+    if not re.fullmatch(r"A：誰が[^\n]+か。\nB：", before):
+        return None
+    tail, sep, original = after.partition("\n")
+    if sep and tail and re.fullmatch(r"（原句：[^\n]+）", original) and original.endswith(tail + "）"):
+        return "", gap, tail
+    return None
+
+
+def _subject_reply_gap(question, task):
+    if not _reviewed_dialogue(question) or not isinstance(task, str):
+        return False
+    prompt = question["prompt"]
+    if len(_ONE_GAP.findall(prompt)) != 1 or "（　）" not in prompt:
+        return False
+    reply = _subject_reply_parts(prompt.partition("（　）"))
+    if not reply:
+        return False
+    return any((match := pattern.fullmatch(task)) and prompt.endswith("（原句：" + match[1] + reply[2] + "）")
+               for pattern in _SUBJECT_GAP_TASKS)
 
 
 def local_transform_cue(question, *, annotated=None):
@@ -694,6 +929,15 @@ def local_transform_cue(question, *, annotated=None):
     task = question.get("task")
     if not isinstance(task, str):
         return None
+    if (focus := _FOCUS_REPLY.fullmatch(task)) and _reviewed_dialogue(question):
+        term = focus["term"]
+        prompt = question["prompt"]
+        if (_ONE_GAP.search(prompt) or not re.fullmatch(r"A：[^\n]+\nB：" + re.escape(term) + r"は[^\n]+", prompt)):
+            return None
+        marked = _FOCUS_REPLY.fullmatch(annotated) if annotated else None
+        if marked and re.sub(r"（[ぁ-ゖァ-ヺー]+）", "", marked["term"]) == term:
+            term = marked["term"]
+        return f"改 B 的「は」，突出「{term}」\n写「{term}」加助词或完整 B 句", "短语或完整 B 句均可"
     if task == "て形；只写标出的动词。":
         # The optional retry shows plain text without the original highlight.
         # Carry just the single public source verb across both presentations.
@@ -722,17 +966,50 @@ def local_transform_cue(question, *, annotated=None):
         if marked and re.sub(r"（[ぁ-ゖァ-ヺー]+）", "", marked["verb"]) == verb:
             verb = marked["verb"]
         return f"只写动词 · 「{verb}」的て形", "只写动词的て形"
+    polite = _POLITE_VERB.fullmatch(task)
+    if polite:
+        verb, prompt = polite["verb"], question.get("prompt")
+        if (isinstance(prompt, str) and re.fullmatch("[一-鿿々ぁ-ゖァ-ヺー]+", verb)
+                and prompt.count(verb) == 1 and prompt.rstrip("。！？!?").endswith(verb)):
+            marked = _POLITE_VERB.fullmatch(annotated) if annotated else None
+            if marked and re.sub(r"（[ぁ-ゖァ-ヺー]+）", "", marked["verb"]) == verb:
+                verb = marked["verb"]
+            return f"只写动词 · 汉字或平假名\n{verb} → ます形（礼貌非过去）", "只写动词 · 汉字或平假名"
     match = _REWRITE_TASK.fullmatch(task)
-    if not match or match["scope"] not in _REWRITE_SCOPES:
+    if not match:
         return None
     rule = match["rule"]
-    if any(word in rule for word in ("整句", "完整句", "不用写", "不必写", "不要写", "或只写")):
+    if (any(word in rule for word in ("整句", "完整句", "不用写", "不必写", "不要写", "或只写"))
+            or rule.endswith(("或", "也可以", "可以"))):
+        return None
+    if quoted := _QUOTED_CHANGE.fullmatch(match["scope"]):
+        old = quoted["old"]
+        prompt = question.get("prompt")
+        if (not isinstance(prompt, str) or prompt.count(old) != 1 or _ONE_GAP.search(prompt)
+                or "只写" in rule):
+            return None
+        marked = _REWRITE_TASK.fullmatch(annotated) if annotated else None
+        if marked and re.sub(r"（[ぁ-ゖァ-ヺー]+）", "", annotated) == task:
+            rule = marked["rule"]
+            old = marked["scope"].partition("「")[2].partition("」")[0]
+        detail = f"「{old}」{rule}" if rule.startswith(("改为", "改成")) else f"{rule}（原文「{old}」）"
+        return f"只写改后的部分 · {detail}", "只写改后的部分"
+    if match["scope"] not in _REWRITE_SCOPES:
         return None
     tail = task[len(rule):]
     if annotated and annotated.endswith(tail):
         rule = annotated[:-len(tail)]
     scope = _REWRITE_SCOPES[match["scope"]]
     return f"{scope} · {rule}", scope
+
+
+def sentence_addressee(question):
+    """Recognize a public addressee note for a sentence-final change, never a gap or a reading."""
+    if (question.get("kind") != "grammar_transform" or not _typed_production(question)
+            or not _reviewed_dialogue(question) or not isinstance(question.get("task"), str)
+            or not re.fullmatch(r"改成提醒[^，。：\n]+的说法：在句末加上终助词，写出整句。", question["task"])):
+        return False
+    return bool(re.fullmatch(r"（[一-鿿々ぁ-ゖァ-ヺー]{1,12}に）[^（）。\r\n]+。", question["prompt"]))
 
 
 def _sentence_recipe(question, task, annotated):
@@ -797,6 +1074,104 @@ def sentence_substitution_cue(question, *, annotated=None):
     return f"整句 · 把「{match['old']}」换成「{match['new']}」"
 
 
+def _writing_target(question, *, allow_cue=False):
+    from .learning_questions import validate_practice
+    try:
+        meta = validate_practice(question, target_id=question.get("target_id"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (meta and meta.get("reviewed") is True and (meta["scaffold"] == "retrieval"
+                                                  or allow_cue and meta["scaffold"] == "cued")
+            and len(meta["target_spans"]) == 1):
+        return meta["task_family"], meta["target_spans"][0]
+    return None
+
+
+def _marked_reply_blank(question, text):
+    """Only the marked blank in the reply, even when the task describes a scene instead of saying 填空."""
+    if (question.get("kind") != "controlled_sentence_production" or not isinstance(text, str)
+            or not re.fullmatch(r"[^。\n]{1,60}请用本课表达礼貌回答“[^”\n]+”（可用汉字或平假名）。", text)
+            or re.search(r"整句|全句|完整|原句|重写|翻译", text)
+            or any(question.get(k) for k in ("guided", "personal_rubric", "ai_generated"))):
+        return False
+    prompt = question.get("prompt")
+    if not isinstance(prompt, str) or not re.fullmatch(r"A：[^\n]+\nB：[^\n]*", prompt):
+        return False
+    gaps = list(_ONE_GAP.finditer(prompt))
+    if len(gaps) != 1 or gaps[0].start() < prompt.index("\nB：") + 3:
+        return False
+    gap = gaps[0]
+    return _writing_target(question) == (
+        "novel_dialogue_application", dict(start=gap.start(), end=gap.end(), quote=gap.group()))
+
+
+def marked_rewrite_scope(question):
+    """Field and example only. Keep the original task, including its writing constraints."""
+    if (question.get("kind") != "grammar_transform" or not _typed_production(question)
+            or any(question.get(k) for k in ("guided", "personal_rubric", "ai_generated"))):
+        return None
+    task, prompt = question.get("task"), question.get("prompt")
+    if (not isinstance(task, str) or not isinstance(prompt, str) or _ONE_GAP.search(prompt)
+            or re.search(r"整句|全句|完整|不必写|不用写|不要写|也可|可以只|或只|\n", task)):
+        return None
+    target = _writing_target(question, allow_cue=True)
+    if not target:
+        if (question.get("practice") is None and task == "写出て形＋います。"
+                and re.fullmatch(r"[^「」\n]+：把「[一-鿿々ぁ-ゖァ-ヺー]+」变成礼貌的状态表达。", prompt)):
+            return "只写动词表达", "写出动词的て形，再接上います，不用打加号。"
+        return None
+    family, span = target
+    marked = span["quote"]
+    if question["practice"]["scaffold"] == "cued":
+        if family in ("form_transformation", "grammar_transform"):
+            return grammar_production.rewrite_bounds(task, prompt, marked)
+        return None
+    if family == "focus_subject_particle_rewrite":
+        if (re.fullmatch(r"［[一-鿿々ぁ-ゖァ-ヺー]+は］", marked) and prompt.count(marked) == 1
+                and re.fullmatch(r"A：[^\n]+\nB：" + re.escape(marked) + r"[^\n]+", prompt)
+                and f"方括号里的「{marked[1:-1]}」" in task and f"只输出改后的「{marked[1:-2]}＋助词」" in task):
+            return "只写主语和助词", "只改 B 句方括号里的部分。例如「［○は］△」，输入○和改后的助词，不抄△。"
+        return None
+    if family not in ("form_transformation", "grammar_transform"):
+        return None
+    if (re.fullmatch(r"[一-鿿々ぁ-ゖァ-ヺー]+", marked) and prompt[span["end"]:] in ("", "。", "！", "？")
+            and (task.startswith(("只把动词改成", "只改动词（"))
+                 or (marked.startswith("し") and task.endswith("只写「する」对应的部分。")))):
+        return "只写改后的动词", "只写标记处变化后的动词，包含新词尾。前面的内容不用抄。"
+    if marked == prompt and task.endswith("写出改后的“名词＋が＋动词”部分。"):
+        return "写名词、が和动词", "从换好的名词写到动词。名词前面的内容不用抄，不打加号。"
+    quoted = re.search(r"[，；]只写「([一-鿿々ぁ-ゖァ-ヺー]+)」部分。$", task)
+    if quoted and prompt.count(quoted[1]) == 1 and marked in (prompt, quoted[1]):
+        return "只写改后的部分", "只写指令中引号里的部分改成了什么，不抄引号和前后文。"
+    return grammar_production.rewrite_bounds(task, prompt, marked)
+
+
+def _writing_extent(question, text):
+    """Recognize a blank or complete sentence only after more specific rules have declined."""
+    prompt = question.get("prompt")
+    if (not isinstance(text, str) or not isinstance(prompt, str) or text != question.get("task")
+            or any(question.get(k) for k in ("guided", "personal_rubric", "ai_generated"))):
+        return None
+    target = _writing_target(question, allow_cue=True)
+    if not target:
+        return None
+    family, span = target
+    if _ONE_GAP.search(prompt):
+        if (question.get("kind") == "grammar_transform" and family == "form_transformation"
+                and re.fullmatch(r"[一-鿿々ぁ-ゖァ-ヺー]+", span["quote"])
+                and re.fullmatch(re.escape(span["quote"]) + r" *→ *（　）", prompt)
+                and re.fullmatch(r"(?:把[^，。\n]+改为|只把[^，。\n]+变成)て形，(?:只写变换后的词|写完整表达)。", text)):
+            return "fill_gap"
+        return None
+    if span["quote"] != prompt or question["practice"]["scaffold"] != "retrieval":
+        return None
+    if (question.get("kind") == "grammar_transform" and family in ("form_transformation", "grammar_transform")
+            or question.get("kind") == family == "controlled_sentence_production"):
+        if grammar_production.complete_writing_task(text, prompt, family):
+            return "write_sentence"
+    return None
+
+
 def writing_cue(question, text, *, annotated=None):
     """Keep the decision tied to the original public text, never to the answer or added furigana."""
     if question.get("kind") not in ("grammar_transform", "controlled_sentence_production") or not _typed_production(question):
@@ -804,6 +1179,11 @@ def writing_cue(question, text, *, annotated=None):
     if text == FILL_GAP and gap_sentence_task(question):
         frame = question["task"].strip().partition("：")[0]
         return _PRODUCTION_GAPS.get(frame, "补一处"), "ui", "fill_gap"
+    if text == question.get("task") and _marked_reply_blank(question, text):
+        return f"补一处 · {annotated or text}", "ui", "fill_gap"
+    if (question.get("kind") == "grammar_transform" and text == question.get("task")
+            and _subject_reply_gap(question, text)):
+        return "补一处 · 按 A 的提问改写主语和助词", "ui", "fill_gap"
     if text == question.get("task") and (cue := sentence_substitution_cue(question, annotated=annotated)):
         return cue, "ui", "write_sentence"
     local = local_transform_cue(question, annotated=annotated)
@@ -814,10 +1194,18 @@ def writing_cue(question, text, *, annotated=None):
         return recipe, "ui", "write_sentence"
     match = _FULL_SENTENCE_TASK.fullmatch(text)
     if match:
+        if match["detail"] and re.search(r"不用写|不必写|不要写|只写|(?:或|也可以|可以)$", match["detail"]):
+            return None
         if annotated:
             match = _FULL_SENTENCE_TASK.fullmatch(annotated) or match
-        constraints = "".join(part for part in (match["detail"], match["note"]) if part)
+        note = "（注意调整助词）" if match["note"] == "并调助词" else match["note"]
+        constraints = "".join(part for part in (match["detail"], note) if part)
+        if sentence_addressee(question):
+            return f"整句 · {constraints}\n开头括号说明听话人，不用写。", "ui", "write_sentence"
         return (f"整句 · {constraints}" if constraints else "整句"), "ui", "write_sentence"
+    if extent := _writing_extent(question, text):
+        label = "补一处" if extent == "fill_gap" else "整句"
+        return f"{label} · {annotated or text}", "ui", extent
     return None
 
 
@@ -830,6 +1218,73 @@ def response_instruction(question, presentation=None, *, reading_focus=None):
 def response_operation(question, presentation=None):
     """The recognized answer scope, independent of the displayed wording."""
     return _response_description(question, presentation)[2]
+
+
+def choice_gap_scene(question):
+    """An explicit public situation is part of the question, including on a local retry."""
+    meta = question.get("practice")
+    task, prompt = question.get("task"), question.get("prompt")
+    if (question.get("kind") != "grammar_cloze" or question.get("input_mode") != "choice"
+            or not has_public_prompt(question) or question.get("requires_audio")
+            or not isinstance(meta, Mapping) or meta.get("reviewed") is not True
+            or meta.get("schema_version") != 1 or meta.get("scaffold") != "recognition"
+            or meta.get("task_family") not in ("contextual_completion", "dialogue_response")
+            or not isinstance(task, str) or not isinstance(prompt, str)):
+        return ""
+    match = re.fullmatch(r"选出填入（　）最合适的一项。\n(场景：[^\r\n]{1,100})", task)
+    if not match or not match[1][3:].strip():
+        return ""
+    gaps = list(_ONE_GAP.finditer(prompt))
+    if len(gaps) != 1 or meta.get("target_spans") != [
+            dict(start=gaps[0].start(), end=gaps[0].end(), quote=gaps[0].group())]:
+        return ""
+    return match[1]
+
+
+def choice_gap_parts(question):
+    """One reviewed choice blank. Its location never depends on the right answer."""
+    kind = question.get("kind")
+    if (kind not in ("grammar_cloze", "vocab_usage", "vocab_context_choice") or question.get("input_mode") != "choice"
+            or not has_public_prompt(question) or question.get("requires_audio")
+            or question.get("audio_text") or question.get("ai_generated") or question.get("personal_rubric")):
+        return None
+    meta, prompt = question.get("practice"), question.get("prompt")
+    if (not isinstance(meta, Mapping) or not isinstance(prompt, str)
+            or meta.get("schema_version") != 1 or meta.get("reviewed") is not True
+            or meta.get("scaffold") != "recognition"):
+        return None
+    task = question.get("task")
+    if kind == "vocab_context_choice":
+        if task != CONTEXT_CHOICE or meta.get("task_family") != "context_choice":
+            return None
+    else:
+        word = kind == "vocab_usage"
+        families = (("contextual_completion", "vocab_usage") if word else
+                    ("contextual_completion", "sentence_cloze", "dialogue_response",
+                     "low_vocab_grammar_cloze", "grammar_contextual_cloze"))
+        if (meta.get("task_family") == "dialogue_response"
+                and not re.fullmatch(r"A：[^\r\n]+\nB：[^\r\n]+", prompt)):
+            return None
+        scene = choice_gap_scene(question)
+        if meta.get("task_family") not in families or not isinstance(task, str) or not (
+                task == "选出填入（　）最合适的一项。" or
+                scene or (not word and task == "补全括号中的部分。") or
+                (word and re.fullmatch(r"填入表示“[^“”\r\n]+”的本课单词。", task)) or
+                (task == "" and meta.get("task_family") == "sentence_cloze") or
+                any(re.fullmatch(pattern, task, re.DOTALL) for pattern in _GAP_SENTENCE_TASKS)):
+            return None
+        cue, _, operation = _response_description(question, None)
+        if cue not in ("选填空", "选填空 · 否定", "选填空 · 过去", "选填空 · 否定・过去") or operation != "choose_gap":
+            return None
+    gaps = list(_ONE_GAP.finditer(prompt))
+    if len(gaps) != 1:
+        return None
+    gap = gaps[0]
+    if ("\n" in gap.group() or "\r" in gap.group() or meta.get("target_spans") != [
+            {"start": gap.start(), "end": gap.end(), "quote": gap.group()}]):
+        return None
+    before, after = prompt[:gap.start()], prompt[gap.end():]
+    return (before, gap.group(), after) if any(ch.isalnum() for ch in before + after) else None
 
 
 def typed_gap_parts(question):
@@ -894,10 +1349,57 @@ def _word_gap_instruction(text):
     return None
 
 
+def _explicit_gap_requirement(question, view):
+    """Separate an authored writing constraint from a visible meaning or scene."""
+    text, _, hint, folded = view
+    task = question.get("task")
+    meta = question.get("practice")
+    if (text != "补一处" or folded or not isinstance(hint, str) or not hint
+            or not isinstance(task, str) or not _typed_production(question)
+            or any(question.get(k) for k in ("audio_text", "personal_rubric", "ai_generated"))
+            or not isinstance(meta, Mapping) or meta.get("schema_version") != 1
+            or meta.get("reviewed") is not True or meta.get("scaffold") != "retrieval"
+            or not isinstance(meta.get("task_family"), str) or not typed_gap_parts(question)):
+        return None
+    family = meta.get("task_family")
+    if (question.get("kind") == "vocab_usage"
+            and family in {"vocab_usage", "contextual_completion", "polite_form_completion"}):
+        # The compact meaning line already contains any required tense and scene.
+        # Only restore an explicit script instruction, never infer it from the answer.
+        match = _WORD_BY_MEANING.fullmatch(task.strip())
+        segments = _rest_segments(match["rest"]) if match else None
+        if (segments and segments[-1] in _FREE_INSTRUCTIONS
+                and word_by_meaning_task(task, choice=False) == (FILL_GAP, hint)):
+            return "补一处 · 本课写法或假名", "ui", hint, False
+    if question.get("kind") == "vocab_usage" and family in {"vocab_usage", "contextual_completion"}:
+        word = re.fullmatch(r"用本课表示“([^“”\r\n]+)”的单词补全（可用汉字或平假名作答）。", task)
+        if word and hint == word[1] + " · 可用汉字或平假名作答":
+            return "补一处 · 可用汉字或平假名", "ui", word[1], False
+        suffix = "（可用汉字或平假名作答）"
+        if task == "补全句子：" + hint and hint.endswith(suffix) and hint[:-len(suffix)].strip():
+            return "补一处 · 可用汉字或平假名", "ui", hint[:-len(suffix)], False
+    if (question.get("kind") != "grammar_cloze" or family not in {"dialogue_response", "contextual_completion"}
+            or hint != task):
+        return None
+    for prefix, cue in (("用一个假名补全句子。\n", "补一处 · 一个假名"),
+                        ("用假名补全句子。\n", "补一处 · 假名"),
+                        ("用假名补全句子：", "补一处 · 假名"),
+                        ("补全句子（用礼貌体）。\n", "补一处 · 礼貌体"),
+                        ("补全句子（礼貌体）。\n", "补一处 · 礼貌体"),
+                        ("补全句子。\n", "补一处")):
+        if hint.startswith(prefix):
+            scene = hint[len(prefix):]
+            if scene.strip() and not re.search(r"整句|改写|翻译|不(?:用|要)填|两处|多处", scene):
+                return cue, "ui", scene, False
+    return None
+
+
 def typed_gap_instruction(question, view):
     """Put known inflection requirements on the native course cue and retain any separate hint."""
     text, role, hint, folded = view
     task = question.get("task")
+    if explicit := _explicit_gap_requirement(question, view):
+        return explicit
     if (question.get("kind") == "vocab_usage" and text == "补一处" and not folded and hint == task
             and isinstance(task, str) and task.endswith("（只用平假名作答）。")
             and _reviewed_completion(question, task, contextual=True)):
@@ -925,7 +1427,6 @@ _RECALL_TASKS = {
     "写出对应的日语假名读音。": ("读音 · 假名", "输入假名读音"),
     "写出本课单词，用假名作答。": ("写整词 · 假名", "输入整个词的假名"),
     "写出本课学的单词。": ("写整词", "输入整个词"),
-    "写出本课所学的单词基本形，可用本课汉字写法或假名。": ("写原形 · 汉字或假名", "输入单词原形"),
 }
 
 
@@ -939,6 +1440,10 @@ def recall_input_cue(question):
         return None
     if task in _RECALL_TASKS:
         return _RECALL_TASKS[task]
+    from .question_kinds.vocab_text import recall_base_constraint
+    note = recall_base_constraint(task)
+    if note is not None:
+        return "写本课词 · 汉字或假名" + note, "输入本课基本形"
     practice = question.get("practice")
     if (not isinstance(practice, Mapping) or practice.get("schema_version") != 1
             or practice.get("reviewed") is not True or practice.get("task_family") != "kana_reading_recall"
@@ -985,6 +1490,60 @@ def _reviewed_completion(question, text, *, contextual=False):
     return bool(re.search(r"补全|填入|填空|填假名|填“|^填四拍假名", text))
 
 
+def reorder_scope(question):
+    """Short instruction and record label for the original public task, without reading the answer."""
+    if (not has_public_prompt(question) or question.get("requires_audio")
+            or question.get("kind") != "grammar_reorder" or question.get("input_mode") != "reorder"):
+        return None
+    prompt, task = question.get("prompt"), question.get("task")
+    if not isinstance(prompt, str):
+        return None
+    if (task == "依次点击词块，拼出句子。" and question.get("target_id") == "grammar:te_form:godan_mu"
+            and re.fullmatch(r"五段动词[一-龯ぁ-ゖ]+む去掉む，加んで。", prompt)):
+        return "重排 · 拼出て形", "拼て形"
+    meta = question.get("practice")
+    if (not isinstance(meta, Mapping) or meta.get("reviewed") is not True or meta.get("schema_version") != 1
+            or meta.get("scaffold") != "cued"
+            or meta.get("target_spans") != [{"start": 0, "end": len(prompt), "quote": prompt}]):
+        return None
+    if (meta.get("task_family") == "verb_group_order" and task == "按给定的变形归类。"
+            and prompt == "五段 → 一段 → 不規則"):
+        return "重排 · 按动词类别", "动词分类"
+    if (meta.get("task_family") == "sentence_reconstruction" and task == "排成一句话。"
+            and re.fullmatch(r"例：[^\r\n_＿]+", prompt)):
+        return "重排 · 另组一句", "重排（有例句）"
+    return None
+
+
+_HEARD_GOALS = {
+    "这里的表达是什么意思？": "选义",
+    "这里的表达在这里是什么意思？": "选义",
+    "这里的表达在这里表示什么？": "选义",
+    "这里的表达起什么作用？": "选作用",
+    "是什么意思？": "选义",
+    "A 说的表达是什么意思？": "A 是什么意思？",
+    "A 最后说的表达是什么意思？": "A 最后一句是什么意思？",
+    "B 的意思是？": "B 是什么意思？",
+    "B 说的表达是什么意思？": "B 是什么意思？",
+    "B 说的表达表达什么？": "B 是什么意思？",
+    "B 这样说，是什么意思？": "B 是什么意思？",
+    **{goal: goal for goal in (
+        "A 是什么意思？", "A 想做什么？", "A 想知道什么？", "B 的回答是什么意思？",
+        "他想知道什么？", "他想要什么？", "他要做什么？", "这个学生想要什么？",
+        "你最好怎么做？", "你最自然的反应是？", "你该怎么做？", "整句话在问什么？", "这说明什么？",
+    )},
+}
+
+
+def heard_scene_goal(text):
+    """Only repeat a recognized public goal after the optional reply, never its scene."""
+    if text.startswith("听句 · "):
+        goal = text.removeprefix("听句 · ").partition(" · ")[0]
+        if goal in _HEARD_GOALS.values():
+            return goal
+    return None
+
+
 def _response_description(question, presentation, *, reading_focus=None):
     """Use approved cues and exact frames, retaining the original text for unfamiliar tasks."""
     if presentation is None:
@@ -1011,9 +1570,11 @@ def _response_description(question, presentation, *, reading_focus=None):
             if nuance and not presentation.get("folded_hint"):
                 return nuance[0], "ui", "compare_usage"
             if focus := grammar_context_focus(question, presentation):
-                cue = "选作用" if focus == "作用" else "选义"
+                cue = "选义" if focus == "含义" else f"选{focus}"
                 if len(presentation["target_spans"]) == 2:
                     cue += " · 两处合看"
+                elif _reply_expression_focus(question, presentation["target_spans"][0]):
+                    cue += " · 看 B 的话"
                 return cue, "ui", "choose_meaning"
             meta = question.get("practice")
             if (isinstance(meta, Mapping) and meta.get("task_family") == "reading_recognition"
@@ -1048,6 +1609,9 @@ def _response_description(question, presentation, *, reading_focus=None):
                     return "选写法 · 常用", "ui", "choose_spelling"
         if kind in {"vocab_meaning", "grammar_meaning"} and text == "意味":
             if kind == "vocab_meaning" and presentation["target_spans"]:
+                if (has_public_prompt(question) and isinstance(prompt, str) and prompt
+                        and _covers_prompt(presentation["target_spans"], prompt)):
+                    return "选义", "ui", "choose_meaning"
                 return "选义 · 标记处", "ui", "choose_meaning"
             if kind == "grammar_meaning" and "作用" in (question.get("task") or ""):
                 return "选作用", "ui", "choose_meaning"
@@ -1064,11 +1628,13 @@ def _response_description(question, presentation, *, reading_focus=None):
             if kind == "vocab_audio_meaning" and text == "意味":
                 return "听音 · 选义", "ui", "listen_choice"
             if kind == "grammar_audio_meaning":
-                tail = "听录音，这里的表达是什么意思？"
-                if text.endswith(tail):
-                    scene = text[:-len(tail)].strip()
-                    if not scene or scene.endswith("。"):
-                        return ("听句 · 选义 · " + scene if scene else "听句 · 选义"), "ui", "listen_choice"
+                scene, marker, tail = text.partition("听录音，")
+                scene = scene.strip()
+                if marker and (not scene or scene.endswith("。")) and (goal := _HEARD_GOALS.get(tail)):
+                    cue = "听句 · " + goal
+                    if scene and grammar_audio_meaning.shown_before_answer(question, scene):
+                        cue += " · " + scene
+                    return cue, "ui", "listen_choice"
                 cue = {
                     "听录音，选出句中关键表达的意思。": "听句 · 选义",
                     "听录音，选出句中关键表达的作用。": "听句 · 选作用",
@@ -1085,17 +1651,25 @@ def _response_description(question, presentation, *, reading_focus=None):
         if presentation["target_spans"]:
             if reading_focus == "":
                 return question.get("task") or text, "ui", "word_reading"
+            if (reading_focus is None and not detail and question.get("task") == "标记部分怎么读？"
+                    and contextual_reading_span(question, presentation)):
+                return "写标记处的假名 · 保留句中词尾", "ui", "word_reading"
             cue = "读音 · 标记处假名" if reading_focus is None else f"读音 · {reading_focus}的假名"
+            meta = question.get("practice")
+            if (reading_focus is None and kind == "vocab_reading" and has_public_prompt(question)
+                    and isinstance(meta, Mapping) and meta.get("task_family") == "vocab_reading"
+                    and meta.get("reviewed") is True and _covers_prompt(presentation["target_spans"], question["prompt"])):
+                cue = "读音 · 整词假名"
         else:
             cue = "读音 · 假名"
         return (f"{cue} · {detail}" if detail else cue), "ui", "word_reading"
-    if (mode == "reorder" and kind == "grammar_reorder"
-            and any(text == cue for _, cue in _kind_presentation(kind).plain_tasks)):
+    if mode == "reorder" and kind == "grammar_reorder":
         from .learning_questions import reorder_cue
-        choices = question.get("choices")
-        source = dict(question, choices=list(choices)) if isinstance(choices, tuple) else question
-        cue = "重排 · 第一个词块已给出" if reorder_cue(source) else "重排"
-        return cue, "ui", "reorder"
+        if scope := reorder_scope(question):
+            return scope[0], "ui", "reorder"
+        if any(text == cue for _, cue in _kind_presentation(kind).plain_tasks):
+            cue = "重排 · 第一个词块已给出" if reorder_cue(question) else "重排"
+            return cue, "ui", "reorder"
     if mode == "reorder" and kind == "vocab_usage" and not text and has_public_prompt(question):
         practice = question.get("practice")
         blocks = question.get("choices")

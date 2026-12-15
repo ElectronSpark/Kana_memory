@@ -99,8 +99,11 @@ def build_reorder_controls(
     undo = u.button("撤回末项", lambda w: on_delete_part(), compact=True)
     undo.enabled = model.has_used
     caption = f"提交（还差 {model.remaining} 块）" if model.remaining else "提交"
-    submit = u.button(caption, lambda w: on_submit(model.submit_text) if not model.remaining else None, primary=True)
-    submit.enabled = not model.remaining
+    if model.undo_notice:
+        caption = model.undo_notice
+    allowed = not model.remaining and not model.undo_notice
+    submit = u.button(caption, lambda w: on_submit(model.submit_text) if allowed else None, primary=True)
+    submit.enabled = allowed
     widgets.extend([undo, submit])
     return widgets
 
@@ -135,6 +138,8 @@ def build_feedback_page(
     ]
     if model.wrong_answer_line:
         children.append(u.label(model.wrong_answer_line, size=12, color=u.MUTED))
+    if model.practice_hint and near_miss_widget is None and not model.known_wrong_text:
+        children.append(u.label(model.practice_hint, size=13, color=u.MUTED))
     if model.known_wrong_text:
         children.append(u.label(model.known_wrong_text, size=15))
     if near_miss_widget is not None:

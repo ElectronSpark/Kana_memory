@@ -67,6 +67,64 @@ def test_heard_word_options_come_only_from_known_words():
         assert sound.known_variant_template(sound.AUDIO_WORD, TARGET, POOL, number) == raw
 
 
+def test_generated_reading_options_explain_the_action_without_requiring_an_authored_binding(pool):
+    from kanamemory.question_control_help import control_help, instruction_view
+
+    for number in (0, sound._encode([2, 1, 0])):
+        q = lq.build_learning_question(TARGET, sound.READING_CHOICE, variant=number)
+        cue = instruction_view(q)[0]
+        assert cue == "选读音" and not q.get("practice")
+        help_text = control_help(q, cue)
+        assert "点一项就提交" in help_text and not any(v in help_text for v in q["choices"])
+        assert control_help(dict(q, answer="别的"), cue) == help_text
+        for change in (dict(task="另一个任务"), dict(guided=True), dict(audio_text="音"),
+                       dict(prompt_visible=False), dict(ability="listening"), dict(ai_generated=True)):
+            assert not control_help(dict(q, **change), cue)
+
+
+@pytest.mark.parametrize("kind", [sound.AUDIO_WORD, sound.READING_CHOICE])
+def test_another_sense_of_a_spelling_can_make_a_distractor_correct(pool, monkeypatch, kind):
+    # The same written option is now also read like the target, or the same
+    # prompt now admits another reading. Old ordinals must still rebuild.
+    number = sound._encode([2, 1, 0])
+    original = lq.build_learning_question(TARGET, kind, variant=number)
+    bank = lq.build_learning_question(TARGET, kind, variant=0)
+    extra = next(iter(distractors(original) & distractors(bank)))
+    assert not lq.retired_queued_question(TARGET, original)
+    assert lq.grade_learning_answer(original, extra)["status"] == "incorrect"
+    title, reading = (extra, TARGET["reading"]) if kind == sound.AUDIO_WORD else (TARGET["title"], extra)
+    expanded = sound.word_pool([*ITEMS, lesson("other", title, reading)])
+    monkeypatch.setattr(lq, "_word_pool", lambda: expanded)
+    assert lq.build_learning_question(TARGET, kind, variant=number) == original
+    assert lq.build_learning_question(TARGET, kind, variant=0) == bank
+    for saved in (original, bank):
+        assert lq.retired_queued_question(TARGET, saved)
+        assert not lq.matches_current_word_template(TARGET, saved)
+        assert not lq.retired_queued_question(dict(TARGET, personal_revision=1), saved)
+        assert lq.grade_learning_answer(saved, saved["answer"])["correct"] is True
+        other = next(iter(distractors(saved) - {extra}))
+        assert lq.grade_learning_answer(saved, other)["status"] == "incorrect"
+        ambiguous = lq.grade_learning_answer(saved, extra)
+        assert ambiguous["status"] == "unresolved" and not ambiguous["scorable"]
+        assert ambiguous["correct"] is None and ambiguous["unresolved_reason"] == "retired_ambiguous"
+    for known in (None, set(), set(TITLES) | {"other"}):
+        variants = lq.sound_variants(TARGET, kind, known)
+        assert variants
+        for index, raw in variants:
+            assert extra not in raw["choices"]
+            assert lq.variant_template(TARGET, kind, index) == raw
+    if kind == sound.AUDIO_WORD:
+        assert sound.audio_word_template_count(TARGET, expanded) == len(lq.sound_variants(TARGET, kind))
+    # Swapping back in this process must restore the original choices without
+    # any external cache reset. Repeat to exercise hits for both pool keys.
+    for current, ambiguous in ((POOL, False), (expanded, True), (POOL, False)):
+        monkeypatch.setattr(lq, "_word_pool", lambda current=current: current)
+        assert lq.retired_queued_question(TARGET, original) is ambiguous
+        assert lq.grade_learning_answer(original, extra)["status"] == ("unresolved" if ambiguous else "incorrect")
+        if kind == sound.AUDIO_WORD:
+            assert sound.audio_word_template_count(TARGET, current) == len(lq.sound_variants(TARGET, kind))
+
+
 def test_a_group_equal_to_a_bank_variant_keeps_the_bank_number():
     everyone = {item["id"] for item in ITEMS}
     variants = sound.known_audio_word_variants(TARGET, POOL, everyone)
@@ -136,6 +194,23 @@ def test_sound_variants_need_a_known_set_with_three_candidates(pool, monkeypatch
     # The reading kind (written word shown, kana options) keeps its bank when the known words are few.
     assert lq.sound_variants(TARGET, lq.READING_CHOICE_KIND, {"t", "a", "b"}) == list(enumerate(
         lq._sound_templates(TARGET, lq.READING_CHOICE_KIND)))
+
+
+@pytest.mark.parametrize("kind", [lq.AUDIO_WORD_KIND, lq.READING_CHOICE_KIND])
+def test_record_recall_checks_generated_bank_and_encoded_variants_without_modulo_fallback(pool, kind):
+    import json
+    from kanamemory.browse_bank.service import _listening_recall_card, _visual_word_card
+
+    audio = kind == lq.AUDIO_WORD_KIND
+    recall = _listening_recall_card if audio else _visual_word_card
+    variants = lq.sound_variants(TARGET, kind, {"c", "e", "g", "h"})
+    encoded = next(i for i, _ in variants if sound.is_known_variant(i))
+    for variant in (0, encoded):
+        q = lq.build_learning_question(TARGET, kind, variant=variant)
+        row = dict(kind=kind, ability=q["ability"], played=True, snapshot_json=json.dumps(q))
+        assert recall(row, TARGET)
+        for bad in (False, -1, 12345, sound.KNOWN_VARIANT_BASE + 5, sound.KANA_VARIANT_BASE + 999):
+            assert not recall(dict(row, snapshot_json=json.dumps(dict(q, variant=bad))), TARGET)
 
 
 def test_a_known_variant_builds_and_rebuilds_the_same_snapshot(pool):

@@ -81,7 +81,8 @@ def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
     assert fields(model.Batch) == [] and fields(model.Done) == []
     assert fields(model.Paused) == [("reason", MISSING), ("text", MISSING)]
     assert fields(model.Diagnostic) == [("episode_id", MISSING)]
-    assert fields(model.Wait) == [("due", None), ("adaptive_intake", False), ("difficult_count", 0)]
+    assert fields(model.Wait) == [("due", None), ("adaptive_intake", False), ("difficult_count", 0),
+                                  ("intake_mode", ""), ("active_count", 0), ("due_first", False)]
     assert fields(model.Prerequisite) == [("content", MISSING), ("due", None), ("taught", ()), ("readable", ())]
     assert fields(model.Teach) == [("content", MISSING)]
     assert fields(model.Ask) == [("current", MISSING)]
@@ -132,8 +133,8 @@ def test_every_fixed_text_of_the_line_pages():
     assert display.MATERIAL_TEXT == "相关说明已更新，部分旧题仍需核对。"
     assert display.MATERIAL_KEPT == "原题、草稿和复习时间均已保留。"
     assert display.VOICE_TITLE == "需要日语语音"
-    assert display.VOICE_TEXT == "听词选词需要设备上的日语语音，安装后即可继续。"
-    assert display.VOICE_NOTE == "未完成题目与复习时间已保留；也可在题型设置中关闭听词选词。"
+    assert display.VOICE_TEXT == "听力已开启，设备上的日语语音暂不可用。"
+    assert display.VOICE_NOTE == "可以先做阅读。听力草稿和复习时间会保留。"
     assert display.DEVICE_SETTINGS_CAPTION == "语音与手写"
     assert display.KINDS_TITLE == "题型已关闭"
     assert display.KIND_SETTINGS == "题型设置"
@@ -193,8 +194,8 @@ def test_the_material_and_done_models():
 def test_the_paused_model_in_both_variants():
     kinds = CourseButton("题型设置", CourseAction(Kind.LEARNING_SETTINGS))
     assert paused_model("甲", voice=True) == PausedModel(
-        page="learning_wait", title="需要日语语音", text="听词选词需要设备上的日语语音，安装后即可继续。",
-        note="未完成题目与复习时间已保留；也可在题型设置中关闭听词选词。",
+        page="learning_wait", title="需要日语语音", text="听力已开启，设备上的日语语音暂不可用。",
+        note="可以先做阅读。听力草稿和复习时间会保留。",
         buttons=(CourseButton("语音与手写", CourseAction(Kind.DEVICE_SETTINGS)), kinds), home=HOME)
     assert paused_model("甲", voice=False) == PausedModel(
         page="learning_wait", title="题型已关闭", text="甲", note=None, buttons=(kinds,), home=HOME)
@@ -211,6 +212,9 @@ def test_only_an_intake_wait_offers_the_single_new_word_override():
     assert "2 个新词" in narrowed.note and "有些困难" in narrowed.note
     assert narrowed.open_word == intake.open_word and narrowed.home == intake.home
     assert wait_model("soon", difficult_count=2) == wait_model("soon")
+    due = wait_model("soon", adaptive_intake=True, intake_mode="normal", active_count=1, due_first=True)
+    assert "新词穿插 · 普通" in due.note and "到期复习" in due.note and "正在初学" not in due.note
+    assert wait_model("soon", intake_mode="short", active_count=4, due_first=True) == wait_model("soon")
 
 
 def test_the_wait_model_with_without_due_time_and_short_variant():
@@ -313,8 +317,8 @@ def test_the_paused_page_asking_for_the_voice(fake_ui):
     rows = [View(text="下一内容")]
     pressed, on_action = recorder()
     children = line_pages.paused_page(paused_model("甲", voice=True), next_content_rows=rows, on_action=on_action)
-    assert drawn(children) == [("label", "听词选词需要设备上的日语语音，安装后即可继续。", {}),
-                               ("label", "未完成题目与复习时间已保留；也可在题型设置中关闭听词选词。", MUTED),
+    assert drawn(children) == [("label", "听力已开启，设备上的日语语音暂不可用。", {}),
+                               ("label", "可以先做阅读。听力草稿和复习时间会保留。", MUTED),
                                ("button", "语音与手写", {"primary": True}),
                                ("button", "题型设置", {}),
                                *rows,

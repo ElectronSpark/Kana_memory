@@ -46,26 +46,46 @@ class PassFacts:
         self._known = self._ids = self._count = None
         self._non_typing = None
         self._word_answers = None
+        self._grammar_answers = {}
         self._exposures = None
+        self._segments = set()
 
     def course_exposures(self):
         """Scan only when a listening or cross-word preference can apply, once per pass."""
         if self._exposures is None:
             from .course_line.sentence_history import course_exposures
             reader = getattr(self._queries, "course_sentence_sources", None)
-            self._exposures = course_exposures(reader() if callable(reader) else ())
+            self._exposures = course_exposures(reader() if callable(reader) else (), segments=self._segments)
         return self._exposures
 
     def exposed_audio(self):
         return self.course_exposures()[0]
 
+    def exposed_segments(self):
+        self.course_exposures()
+        return self._segments
+
     def word_answers(self):
-        """One read per pass for grammar introductions or a cross-word check."""
+        """Share current word evidence across introductions, listening and transfer checks."""
         if self._word_answers is None:
             reader = getattr(self._queries, "word_background_answers", None)
             words = {cid for cid in self.known() if cid.startswith("word:")}
             self._word_answers = reader(words) if words and callable(reader) else {}
         return self._word_answers
+
+    def listening_background(self, required):
+        """Require both word directions and a rule comprehension answer for a reserved sentence."""
+        rules = {cid for cid in required if cid.startswith("grammar:")}
+        missing = rules - self._grammar_answers.keys()
+        if missing:
+            reader = getattr(self._queries, "grammar_background_answers", None)
+            found = reader(missing) if callable(reader) else {}
+            self._grammar_answers.update((cid, found.get(cid, ())) for cid in missing)
+        if any("understanding" not in self._grammar_answers[cid] for cid in rules):
+            return False
+        words = {cid for cid in required if cid.startswith("word:")}
+        answers = self.word_answers() if words else {}
+        return all({"understanding", "reading"}.issubset(answers.get(cid, ())) for cid in words)
 
     def non_typing(self, learning_store):
         if self._non_typing is None:
@@ -353,7 +373,11 @@ def carry_selection_reason(plan, question):
     """Carry display provenance only, never a learner's answers or an evidence marker."""
     reason = plan.get("selection_reason")
     if reason in ("grammar_transfer", "segment_followup", "kana_recovery", "cued_step", "after_cue", "context_retrieval",
-                  "meaning_in_context", "meaning_alone", "word_sentence_change"):
+                  "meaning_in_context", "meaning_alone", "word_sentence_change", "requested_again",
+                  "reading_in_context", "reading_alone", "reading_context_return", "reading_uncertain",
+                  "listening_background_wait", "listening_background_practice",
+                  "background_reading", "background_word", "listening_sentence_change", "listening_part_change",
+                  "later_day_grammar", "later_day_word"):
         question["selection_reason"] = reason
 
 
@@ -376,7 +400,8 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     facts: the caller's PassFacts (one pass over many lessons): the known set, the opening and the
     enrolled ids are read once for the pass; None reads them for this lesson.
     """
-    if item["id"] in frozenset(unavailable_ids):
+    unavailable_ids = frozenset(unavailable_ids)
+    if item["id"] in unavailable_ids:
         return
     enabled = set(enabled_kinds)
     pending = queries.pending_abilities(item["id"])
@@ -431,6 +456,8 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         if (not count and not state.get("review_count") and item.get("family") == "grammar"
                 and item.get("domain") not in {"pronunciation", "expression"}):
             policy_state["word_answers"] = background.word_answers
+            if avoid_templates is None:
+                policy_state["explain_selection"] = True
         if facts is not None:
             # early_rules.in_opening of exactly this known set, counted once for the pass.
             policy_state["early_opening"] = facts.opening(item["id"])
@@ -444,6 +471,15 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             policy_state["gloss_allowance"] = True
             policy_state["enrolled_ids"] = enrolled
         history = sentences.history(ability)
+        if (history and ability == "understanding" and item.get("family") == "grammar"
+                and item.get("domain") not in {"pronunciation", "expression"}
+                and "grammar_meaning" in kinds and avoid_templates is None):
+            policy_state["due_on_later_day"] = getattr(learning_store, "due_on_later_day", None)
+            policy_state["grammar_exposures"] = getattr(background, "course_exposures", None)
+            policy_state["exposed_segments"] = getattr(background, "exposed_segments", None)
+            policy_state["explain_selection"] = True
+        if history and avoid_templates is None and history[-1].get("rating") == 1:
+            policy_state["explain_selection"] = True
         if ability == "use" and item.get("family") == "word" and history:
             policy_state["segment_attempt"] = getattr(queries, "word_segment_attempt", None)
             policy_state["word_recovery_attempts"] = getattr(queries, "word_recovery_attempts", None)
@@ -455,16 +491,23 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         if history and ability in ("application", "use"):
             policy_state["transfer_exposures"] = getattr(background, "course_exposures", None)
             policy_state["explain_selection"] = True
-        if (history and ability in ("reading", "use") and item.get("family") == "word"
+        if (history and ability in ("reading", "use", "understanding") and item.get("family") == "word"
                 and avoid_templates is None and not item.get("personal_reading") and not item.get("ai_generated")):
             policy_state["word_sentence_exposures"] = getattr(background, "course_exposures", None)
+            policy_state["due_on_later_day"] = getattr(learning_store, "due_on_later_day", None)
             policy_state["explain_selection"] = True
         if history and ability == "understanding" and item.get("family") == "word" and avoid_templates is None:
             policy_state["alternate_meaning"] = True
             policy_state["explain_selection"] = True
         policy_state["met_sentences"] = sentences.reader(ability)
+        if "listening_comprehension" in kinds and avoid_templates is None:
+            policy_state["listening_background"] = getattr(background, "listening_background", None)
+            policy_state["unavailable_background"] = unavailable_ids
         if "listening_comprehension" in kinds or "grammar_audio_meaning" in kinds:
             policy_state["exposed_audio"] = getattr(background, "exposed_audio", None)
+            policy_state["exposed_segments"] = getattr(background, "exposed_segments", None)
+            if avoid_templates is None:
+                policy_state["explain_selection"] = True
         # avoid_templates ({ability: (kind, variant)}): only the consolidation deck passes it (design 12 N5).
         selected = select_practice_plan(item, ability, kinds, policy_state, history,
                                         templates=templates, shared=True,

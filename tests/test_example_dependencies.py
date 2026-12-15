@@ -76,6 +76,52 @@ def test_grammar_intro_limits_short_examples_and_preserves_unmapped_or_personal_
     assert item == before
 
 
+def test_available_word_is_still_optional_help_until_independent_in_both_directions(monkeypatch):
+    from kanamemory import learning_content
+    from kanamemory.question_support import grammar_example_words
+    senses = {"a": ("駅", "えき", "车站"), "b": ("学校", "がっこう", "学校"),
+              "c": ("雨", "あめ", "雨"), "d": ("雪", "ゆき", "雪")}
+    monkeypatch.setattr(ed, "example_requirements", lambda _: {"words": list(senses)})
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda k: dict(
+        id=k, family="word", title=senses[k][0], reading=senses[k][1], meaning=senses[k][2]))
+    text = "駅と学校、雨と雪。"
+    known = {"a", "b", "c"}
+    evidence = {"a": {"understanding"}, "b": {"reading"}, "c": {"understanding", "reading"}}
+    assert grammar_example_words(text, known) == (senses["d"],)
+    assert grammar_example_words(text, known, word_answers=lambda ids: evidence) == (
+        senses["a"], senses["b"], senses["d"])
+    assert grammar_example_words(text, known, limit=1, word_answers=lambda ids: {}) == (senses["d"],)
+    assert not grammar_example_words(text, set(senses), word_answers=lambda ids: {i: evidence["c"] for i in ids})
+
+
+def test_short_companion_uses_independent_background_preserving_the_primary_and_references(monkeypatch):
+    from kanamemory.example_catalogue import example_identity
+    from kanamemory.structured_lessons import grammar_intro_selection
+
+    texts = ["駅で待ちます。", "家で待ちます。", "店で待ちます。", "海で待ちます。"]
+    words = ["word:station", "word:home", "word:shop", "word:sea"]
+    deps = {example_identity(text): {"words": [word]} for text, word in zip(texts, words)}
+    item = {"id": "grammar:place", "instruction": {"example": texts[0]},
+            "examples": [{"text": text} for text in texts[1:]]}
+    monkeypatch.setattr(ed, "example_requirements", deps.get)
+    calls = []
+
+    def select(evidence):
+        visible, rest, _ = grammar_intro_selection(
+            item, authored=True, known_ids=words[:3] + ["word:friend"],
+            reference_targets=lambda _, text: ["word:friend"] if text == texts[1] else [],
+            word_answers=lambda ids: calls.append(ids) or evidence)
+        return tuple([row["example"] for row in group] for group in (visible, rest))
+
+    both = {"understanding", "reading"}
+    # With no scores, the second sentence's additional explicit link still costs a word.
+    assert select({}) == ([texts[0], texts[2]], [texts[1], texts[3]])
+    assert select({words[0]: {"reading"}, words[1]: both, words[2]: both}) == (
+        [texts[2], texts[0]], [texts[1], texts[3]])
+    assert select({w: both for w in calls[0]}) == (texts[:2], texts[2:])
+    assert calls == [set(words[:3] + ["word:friend"])] * 3
+
+
 def test_teaching_links_must_still_match_the_displayed_text():
     from types import SimpleNamespace
     from kanamemory.example_store import ExampleStore

@@ -1093,7 +1093,7 @@ class StudyPathService:
             return None
         from .arrangement.services.preferences import ArrangementPreferences
         from .new_course_recommendation import MAX_OPTIONAL_PROBES, MAX_OPTIONAL_WORDS, MIN_READY, near_frontier
-        from .study_lines import BackgroundAnswers, OptionalWord, Recommendation
+        from .study_lines import BackgroundAnswers, BackgroundReview, OptionalWord, Recommendation
         preferences = ArrangementPreferences(self.store)
         review = preferences.review_filter()
         if preferences.focus().scope is not None or review.only:
@@ -1182,31 +1182,52 @@ class StudyPathService:
             # opens application tasks is still useful, even with typing off.
             enrolled = set(self.learning.queries.course_ids()) if optional else frozenset()
             extras = []
+            pending = []
             ranked = sorted(optional, key=lambda word_id: (-len(optional[word_id] - direct), word_id))
             for word_id in ranked[:MAX_OPTIONAL_PROBES]:
                 word_entry = self.entries.get(self.learning_entries.get(word_id))
-                if not word_entry or word_id in enrolled or word_id in self.unavailable_ids:
+                if not word_entry or word_id in self.unavailable_ids:
                     continue
-                gains = stimuli(eligible(known | {word_id}, strict, selected_kinds + application_kinds)) - direct
+                gains = {}
+                for row in eligible(known | {word_id}, strict, selected_kinds + application_kinds):
+                    key = KIND_ABILITIES[row["kind"]], row["fingerprint"]
+                    if key not in direct:
+                        gains.setdefault(key, row)
                 if gains:
-                    meaning = sum(ability == "understanding" for ability, _ in gains)
-                    extras.append(OptionalWord(word_entry["id"], word_entry["title"], meaning, len(gains) - meaning))
-            extras.sort(key=lambda word: (-(word.more_questions + word.more_applications), word.entry_id))
+                    target = pending if word_id in enrolled else extras
+                    target.append(OptionalWord.from_gains(word_entry["id"], word_entry["title"], gains))
+            for group in (extras, pending):
+                group.sort(key=lambda word: (-(word.more_questions + word.more_applications), word.entry_id))
             prerequisites = tuple(self.items.get(row["id"], {}).get("title", row["title"])
                                   for row in status["dependencies"])
             # Only the usable, unguided tasks of this recommendation contribute.
             # Keep this evidence separate from the introduction-based admission gate.
-            words = set()
+            uses = {}
             if templates is None:
                 templates = practice_templates(item)
             for row in (*meaning_rows, *rows):
                 raw = variant_template(item, row["kind"], row["variant"], templates)
-                words.update(cid for cid in template_requires(item, row["kind"], raw) or ()
-                             if cid.startswith("word:"))
+                for cid in template_requires(item, row["kind"], raw) or ():
+                    if cid.startswith("word:"):
+                        uses.setdefault(cid, set()).add((KIND_ABILITIES[row["kind"]], row["fingerprint"]))
+            words = set(uses)
             answers = self.learning.queries.word_background_answers(words - self.unavailable_ids) if words else {}
+            reviews = []
+            for cid in sorted(words - paused - self.unavailable_ids, key=lambda key: (-len(uses[key]), key)):
+                missing = tuple(label for ability, label in (("understanding", "词义"), ("reading", "读音"))
+                                if ability not in answers.get(cid, ()))
+                word_entry = self.entries.get(self.learning_entries.get(cid))
+                if missing and word_entry:
+                    from .new_course_recommendation import background_recall
+                    title = word_entry["title"]
+                    recall = background_recall(self.learning, self.items.get(cid), title, missing)
+                    reviews.append(BackgroundReview(title, len(uses[cid]), missing, recall))
+                    if len(reviews) == 3:
+                        break
             return Recommendation(entry["id"], entry["title"], len(available), prerequisites,
                                   tuple(extras[:MAX_OPTIONAL_WORDS]), application, non_typing,
-                                  BackgroundAnswers.for_words(words, answers))
+                                  BackgroundAnswers.for_words(words, answers), tuple(reviews),
+                                  tuple(pending[:MAX_OPTIONAL_WORDS]))
         return None
 
     @staticmethod

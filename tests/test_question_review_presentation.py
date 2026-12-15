@@ -16,6 +16,25 @@ OLD_TASK = "Choose the spelling of the synthetic practice token."
 NEW_TASK = "Use the provided romanization kakka to choose its spelling."
 
 
+@pytest.mark.parametrize("hidden", [
+    {"audio_text": "ほん"}, {"prompt_visible": False}, {"audio_only": True},
+    {"has_hidden_transcript": True}, {"has_hidden_transcript": 1},
+])
+def test_hidden_prompt_never_enters_the_public_annotation_or_optional_speech_plan(hidden):
+    text = "本です。"
+    public = dict(id="synthetic", revision="r", kind="grammar_meaning", ability="understanding",
+                  input_mode="choice", prompt=text, support=dict(reviewed=True, content_revision="r",
+                  prompt=text, audio_safe=True, has_gap=False))
+    assert prompt_audio_text(public) == text
+    question = dict(public, **hidden)
+    original = deepcopy(question)
+    plan = prompt_support(question, {"furigana": True, "number": True}, known_ids=set())
+    assert not plan["prompt"] and not plan["segments"] and not plan["audio_text"]
+    assert not plan["furigana_visible"] and not plan["accent_visible"]
+    assert prompt_audio_text(question) is None
+    assert question == original
+
+
 def synthetic_item():
     return {
         "id": "pronunciation:test-review-presentation", "revision": "test-v1",

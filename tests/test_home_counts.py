@@ -138,6 +138,44 @@ def test_records_page_names_kana_characters_and_course_questions(path_app):
     app.show_learning_records.assert_called_once()
 
 
+def test_records_split_first_check_feedback_and_due_reviews(path_app):
+    from kanamemory.home_runtime import home_service
+    from support.learning_store_fixtures import item, question, ready
+
+    app = path_app
+    app.show_cards = app.show_learning_records = Mock()
+    learning = app.learning_store
+    start = app._test_clock[0]
+    lesson = item(abilities=["understanding"])
+    learning.enroll(lesson, now=start)
+    when = ready(learning, when=start)
+    app._test_clock[0] = when
+    q = question()
+    learning.append_questions(q, now=when)
+
+    def progress():
+        KanaMemory.show_progress.__wrapped__(app)
+        return next(view.text for view in descendants(app.body) if str(view.text).startswith("课程复习：到期未答"))
+
+    assert "到期未答 0 题 · 初练可答 1 题" in progress()
+    learning.submit(q["id"], q["answer"], True, now=when)
+    assert "到期未答 0 题 · 已答待确认 1 题" in progress()
+    learning.finalize(q["id"], 3, now=when)
+    app._test_clock[0] += timedelta(days=30)
+    service = home_service(app)
+    planned = service.course_backlog()
+    assert planned.reviews == 1 and planned.earliest is not None
+    app._test_clock[0] = planned.earliest + timedelta(minutes=15)
+    assert "到期未答 1 题 · 最久已等 15 分钟" in progress()
+    learning.append_questions(question(qid="second"), now=app._test_clock[0])
+    assert service.course_backlog().earliest == planned.earliest
+    app._test_clock[0] += timedelta(hours=4)
+    assert "到期未答 1 题 · 最久已等 4 小时" in progress()
+    learning.submit("second", q["answer"], True, now=app._test_clock[0])
+    line = progress()
+    assert "到期未答 0 题 · 已答待确认 1 题" in line and "最久" not in line
+
+
 def test_records_page_without_a_course_store_and_without_kana_records(path_app, monkeypatch):
     app = path_app
     monkeypatch.setattr(app, "learning_store", None)

@@ -40,6 +40,55 @@ def reader_ranges(text):
     return rows
 
 
+_CLOCK = r"(?:[0-9]{2,3}:)?[0-5][0-9]:[0-5][0-9][.,][0-9]{3}"
+_TIMING = re.compile(rf"({_CLOCK})[ \t]+-->[ \t]+({_CLOCK})")
+
+
+def _cue_time(value):
+    clock, millis = value.replace(",", ".").split(".")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds * 1000 + int(millis)
+
+
+def reader_passages(text, *, subtitles=False):
+    """Keep original source offsets. Only plain, complete timestamp blocks are a transcript."""
+    rows = reader_ranges(text)
+    plain = [(a, b, "") for a, b in rows]
+    if not subtitles or "-->" not in text:
+        return plain
+    blocks = []
+    block = []
+    for match in re.finditer(r"[^\r\n]*(?:\r\n|\r|\n|$)", text):
+        raw = match[0]
+        if raw.strip():
+            block.append((match.start() + len(raw) - len(raw.lstrip()), raw.strip()))
+        elif block:
+            blocks.append(block)
+            block = []
+    if blocks and len(blocks[0]) == 1 and blocks[0][0][1].lstrip("\ufeff") == "WEBVTT":
+        blocks.pop(0)
+    cues = {}
+    for block in blocks:
+        index = 1 if re.fullmatch(r"[0-9]+", block[0][1].lstrip("\ufeff")) else 0
+        if len(block) < index + 2:
+            return plain
+        timing = _TIMING.fullmatch(block[index][1].lstrip("\ufeff"))
+        body = block[index + 1:]
+        if (not timing or _cue_time(timing[1]) >= _cue_time(timing[2])
+                or any("-->" in value for _, value in body)):
+            return plain
+        cues[block[0][0]] = ""
+        cues[body[0][0]] = timing[1].replace(",", ".")
+    result, clock = [], ""
+    for a, b in rows:
+        clock = cues.get(a, clock)
+        if clock:
+            result.append((a, b, clock))
+    return result or plain
+
+
 def reader_units(text):
     """Keep voiced marks and variation selectors with the source character."""
     units = []

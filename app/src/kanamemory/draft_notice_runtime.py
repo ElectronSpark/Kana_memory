@@ -16,6 +16,12 @@ def notices(app) -> DraftNotices:
     return state
 
 
+def record_other_failure(app, failed: bool):
+    """A successful flush with no prior notice must leave the page state alone."""
+    if failed or getattr(app, "_draft_notices", None) is not None:
+        notices(app).other_failed = failed
+
+
 def bind_banner(app, label):
     """The banner belongs to the retained page, unlike the live pending targets."""
     app._draft_notice_label = label

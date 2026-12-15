@@ -130,6 +130,30 @@ def test_local_reader_keeps_help_optional_hides_context_and_disarms_old_actions(
     assert calls == ["先生。", 3]
 
 
+def test_subtitle_time_picker_keeps_all_dialogue_hidden_until_reveal(fake_ui):
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+    model = ReaderPage((ReaderLine(40, 43, "学校。", "学校。", (), timestamp="00:10.000"),
+                        ReaderLine(90, 93, "秘密。", "秘密。", (), timestamp="00:25.000")), 0)
+    calls = []
+    widgets = pages.build_reader_page(model, active=lambda: True, on_back=lambda _: None,
+                                      on_mark=calls.append, on_speak=calls.append,
+                                      on_lookup=None, listen_first=True)
+    root = View(*widgets)
+    _click_in(widgets, "按时间选句")
+    picker = next(w for w in descendants(root) if getattr(w, "items", None))
+    assert picker.items == ["1　00:10.000", "2　00:25.000"]
+    picker.value = picker.items[1]
+    _click_in(widgets, "读这一句")
+    assert "00:25.000" in text_of(root)
+    assert "学校" not in text_of(root) and "秘密" not in text_of(root)
+    _click_in(widgets, "听这一句")
+    _click_in(widgets, "记住位置")
+    assert calls == ["秘密。", 90]
+    _click_in(widgets, "看原文")
+    _click_in(widgets, "上下文与选句")
+    assert "学校。" in text_of(root) and "秘密。" in text_of(root)
+
+
 def test_listening_first_keeps_silent_lines_hidden_and_stops_audio_on_navigation(fake_ui):
     from kanamemory.materials.model import ReaderLine, ReaderPage
 
@@ -155,6 +179,123 @@ def test_listening_first_keeps_silent_lines_hidden_and_stops_audio_on_navigation
     _click_in(widgets, "听这一句")
     _click_in(widgets, "返回学习库")
     assert calls == ["学校。", "stop", "学校。", "stop", "back"]
+
+
+def test_listen_later_replays_only_marked_lines_and_returns_blind_without_writing(fake_ui):
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    model = ReaderPage((ReaderLine(0, 3, "学校。", "学校。", ("学校",)),
+                        ReaderLine(3, 6, "静か。", "", ()),
+                        ReaderLine(6, 9, "先生。", "先生。", ("先生",))), 2)
+    calls = []
+    widgets = pages.build_reader_page(model, active=lambda: True, on_back=lambda w: calls.append("back"),
+        on_mark=lambda *_: pytest.fail("bookmark write"), on_speak=calls.append,
+        on_stop=lambda: calls.append("stop"), on_lookup=None, listen_first=True)
+    root = View(*widgets)
+
+    def click(text):
+        node = next(n for n in descendants(root) if getattr(n, "text", None) == text)
+        node.on_press(node)
+        return node
+
+    click("听这一句")
+    old = click("稍后复听")
+    old.on_press(old)
+    assert calls == ["先生。"] and "只复听 1 句" in text_of(root)
+    click("上一句")
+    assert calls == ["先生。", "stop"] and "稍后复听" not in text_of(root)
+    click("上一句")
+    click("稍后复听")
+    click("取消复听")
+    click("稍后复听")
+    click("下一句")
+    click("只复听 2 句")
+    assert "复听 1 / 2 · 原稿第 1 句" in text_of(root) and "学校。" not in text_of(root)
+    stale = click("听这一句")
+    click("看原文")
+    assert "学校。" in text_of(root)
+    click("下一条复听")
+    stale.on_press(stale)
+    assert "先生。" not in text_of(root) and "学校。" not in text_of(root)
+    click("听这一句")
+    click("回到原稿第 2 句")
+    assert "静か。" not in text_of(root) and "第 2 / 3 句" in text_of(root)
+    click("只复听 2 句")
+    drop = click("移出复听")
+    drop.on_press(drop)
+    assert "复听 1 / 1 · 原稿第 3 句" in text_of(root)
+    click("移出复听")
+    assert "第 2 / 3 句" in text_of(root) and "复听" not in text_of(root)
+    click("下一句")
+    click("稍后复听")
+    click("只复听 1 句")
+    last = click("听这一句")
+    click("返回学习库")
+    last.on_press(last)
+    assert calls == ["先生。", "stop", "学校。", "stop", "先生。", "stop", "先生。", "stop", "back"]
+
+
+@pytest.mark.parametrize("listen_first", [False, True])
+def test_reader_retell_is_optional_per_line_blind_and_only_for_one_visit(fake_ui, listen_first):
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    model = ReaderPage((ReaderLine(0, 3, "学校。", "学校。", ("学校",)),
+                        ReaderLine(3, 6, "先生。", "先生。", ("先生",))), 0)
+    calls = []
+
+    def session():
+        return pages.build_reader_page(model, active=lambda: True, on_back=lambda _: calls.append("back"),
+                                       on_mark=calls.append, on_speak=calls.append if listen_first else None,
+                                       on_stop=lambda: calls.append("stop"), on_lookup=lambda _: (),
+                                       listen_first=listen_first)
+
+    widgets = session()
+    root = View(*widgets)
+
+    def click(caption):
+        _click_in(widgets, caption)
+
+    if listen_first:
+        assert "试着复述" not in text_of(root)
+        click("听这一句")
+        click("看原文")
+    click("试着复述")
+    assert "学校" not in text_of(root) and "说清了" not in text_of(root)
+    click("返回这句")
+    assert "本次自评" not in text_of(root)
+    click("试着复述")
+    click("对照原句")
+    assert "学校。" in text_of(root)
+    stale = next(v for v in descendants(root) if getattr(v, "text", "") == "说清了")
+    click("还不确定")
+    stale.on_press(stale)
+    assert "1 句中说清了 0 句，查过词 0 句" in text_of(root)
+    click("本地词典")
+    click("学校")
+    click("查词")
+    assert "查过词 1 句" in text_of(root)
+    click("下一句")
+    if listen_first:
+        assert "本次自评" not in text_of(root) and "先生" not in text_of(root)
+        click("看原文")
+    click("试着复述")
+    click("对照原句")
+    click("说清了")
+    assert "2 句中说清了 1 句，查过词 1 句" in text_of(root)
+    click("回看没说清的第 1 句")
+    if listen_first:
+        assert "学校" not in text_of(root)
+        click("看原文")
+    click("再复述一次")
+    click("对照原句")
+    click("说清了")
+    assert "2 句中说清了 2 句" in text_of(root)
+    click("再复述一次")
+    click("清除这句自评")
+    assert "1 句中说清了 1 句，查过词 0 句" in text_of(root)
+    click("返回学习库" if listen_first else "返回原稿")
+    assert calls == (["学校。", "stop", "back"] if listen_first else ["back"])
+    assert "本次自评" not in text_of(View(*session()))
 
 
 def test_reader_lookup_summary_counts_completed_searches_and_can_return_blind(fake_ui):
@@ -204,6 +345,182 @@ def test_lookup_summary_only_retains_numbers_and_limits_return_buttons():
     assert lookups.frequent() == [4, 1, 2]
 
 
+def test_local_parse_keeps_exact_spans_hides_all_other_cues_and_never_records_them(fake_ui):
+    from kanamemory.material_input import reader_units
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    lines = ("何を食べた？", "昨日買ったパンを昨日食べた。", "どうだった？")
+    model = ReaderPage(tuple(ReaderLine(i, i + len(s), s, s, (), reader_units(s))
+                             for i, s in enumerate(lines)), 1)
+    calls = []
+    widgets = pages.build_reader_page(model, active=lambda: True, on_back=None, on_mark=calls.append,
+                                      on_speak=calls.append, on_lookup=calls.append, listen_first=True)
+    root = View(*widgets)
+    assert "自己拆句" not in text_of(root)
+    for caption in ("看原文", "自己拆句", "选主句", "日", "取消选取",
+                    "选主句", "食", "た", "选修饰语", "昨", "た"):
+        _click_in(widgets, caption)
+    assert "【食べた】" in text_of(root) and "【昨日買った】パン" in text_of(root)
+    assert lines[0] not in text_of(root)
+    _click_in(widgets, "看上下句找省略")
+    assert lines[0] in text_of(root) and lines[2] in text_of(root)
+    stale = next(n for n in descendants(root) if getattr(n, "text", "") == "收起上下句")
+    _click_in(widgets, "遮住修饰语")
+    stale.on_press(stale)
+    assert "＿＿パンを昨日食べた。" in text_of(root)
+    assert "買" not in text_of(root) and lines[0] not in text_of(root)
+    _click_in(widgets, "核对修饰语")
+    _click_in(widgets, "遮住主句")
+    assert "食" not in text_of(root)
+    _click_in(widgets, "结束拆句")
+    assert lines[1] in text_of(root) and "【" not in text_of(root)
+    assert not calls
+
+
+def test_rebuild_own_clause_then_modifier_and_transfer_without_moving_or_saving(fake_ui):
+    from kanamemory.material_input import reader_units
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+    from kanamemory.materials.clips import matching_lines
+
+    lines = ("昨日買ったパンを食べた。", "朝ごはんを食べた。")
+    model = ReaderPage(tuple(ReaderLine(i, i + len(s), s, s, (), reader_units(s))
+                             for i, s in enumerate(lines)), 0)
+    writes, speech = [], []
+    widgets = pages.build_reader_page(model, active=lambda: True, on_back=None, on_mark=writes.append,
+                                      on_speak=speech.append, on_lookup=writes.append, on_matching_lines=matching_lines)
+    root = View(*widgets)
+
+    def press(*titles):
+        for title in titles:
+            _click_in(widgets, title)
+
+    press("自己拆句", "选主句", "食", "た", "选修饰语", "食", "た")
+    assert "两处有重叠" in text_of(root) and "分两步还原原句" not in text_of(root)
+    press("重选修饰语", "昨", "た", "分两步还原原句")
+    assert "〔修饰语〕パンを〔主句〕。" in text_of(root) and "買" not in text_of(root)
+    stale = next(v for v in descendants(root) if v.text == "听完整句")
+    press("核对主句")
+    assert "〔修饰语〕パンを【食べた】。" in text_of(root)
+    stale.on_press(stale)
+    press("核对修饰语", "听完整句")
+    assert "【昨日買った】パンを【食べた】。" in text_of(root) and speech == [lines[0]]
+    press("再还原一次", "回到拆句", "换句回想主句片段 · 1 句")
+    assert "朝ごはんを＿＿。" in text_of(root) and "食" not in text_of(root)
+    press("核对原句")
+    assert all(line in text_of(root) for line in lines)
+    press("回到拆句")
+    assert "分两步还原原句" in text_of(root) and not writes
+
+
+def test_reader_can_compare_an_unlisted_phrase_and_return_without_persisting_or_counting_twice(fake_ui):
+    from kanamemory.material_input import reader_units
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+    from kanamemory.materials.clips import matching_lines
+
+    texts = ("学校に行く。", "学校から学校まで。", "駅に行く。", "昔の学校。")
+    model = ReaderPage(tuple(ReaderLine(i, i + len(s), s, s, ("学校",), reader_units(s))
+                             for i, s in enumerate(texts)), 0)
+    calls = []
+    widgets = pages.build_reader_page(model, active=lambda: True, on_back=None, on_mark=calls.append,
+                                      on_speak=calls.append, on_stop=lambda: calls.append("stop"),
+                                      on_lookup=lambda term: calls.append(term) or (), on_matching_lines=matching_lines)
+    root = View(*widgets)
+    for label in ("本地词典", "学校", "在另 2 句里回想"):
+        _click_in(widgets, label)
+    assert "＿＿から＿＿まで。" in text_of(root) and "学校" not in text_of(root)
+    old = next(n for n in descendants(root) if getattr(n, "text", "") == "核对原句")
+    _click_in(widgets, "听整句")
+    _click_in(widgets, "后一处")
+    old.on_press(old)
+    assert "昔の＿＿。" in text_of(root) and "学校" not in text_of(root)
+    _click_in(widgets, "核对原句")
+    assert texts[0] in text_of(root) and texts[3] in text_of(root)
+    _click_in(widgets, "回到查词结果")
+    assert "本次查词 1 次" in text_of(root) and "没查到" in text_of(root)
+    for label in ("在另 2 句里回想", "核对原句", "到原稿读这句"):
+        _click_in(widgets, label)
+    assert "第 2 / 4 句" in text_of(root) and texts[1] in text_of(root)
+    assert calls == ["学校", texts[1], "stop"]
+    voiced = ReaderLine(0, 5, "食べた。", "", ())
+    assert not matching_lines((voiced,), 1, "へ")
+    assert matching_lines((voiced,), 1, "べ")[0].masked == "食＿＿た。"
+    assert matching_lines((ReaderLine(0, 4, "ははは。", "", ()),), 1, "はは")[0].masked == "＿＿。"
+
+
+def test_dictionary_can_cover_the_chosen_sense_in_the_exact_original_occurrence(fake_ui):
+    from kanamemory.material_input import reader_units
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    s = "学校の前を通って駅まで歩き、学校へ戻る。"
+    model = ReaderPage((ReaderLine(0, len(s), s, s, ("学校",), reader_units(s)),), 0)
+    calls = []
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_back=None, on_mark=None, on_speak=calls.append,
+        on_lookup=lambda term: calls.append(term) or [("学校", "がっこう", "学校机构"), ("学校名", "がっこうめい", "校名")])
+    root = View(*widgets)
+    for caption in ("本地词典", "学校"):
+        _click_in(widgets, caption)
+    assert "放回原句回想" not in text_of(root)
+    for caption in ("从原句选词", "后一段", "学", "校"):
+        _click_in(widgets, caption)
+    assert text_of(root).count("放回原句回想") == 1
+    old = next(n for n in descendants(root) if getattr(n, "text", "") == "听读音")
+    _click_in(widgets, "放回原句回想")
+    old.on_press(old)
+    assert "学校の前を通って駅まで歩き、【学校】へ戻る。" in text_of(root)
+    assert not any(x in text_of(root) for x in ("がっこう", "学校机构", "校名"))
+    _click_in(widgets, "核对词典候选")
+    assert "学校机构" in text_of(root) and "校名" not in text_of(root)
+    _click_in(widgets, "听读音")
+    _click_in(widgets, "再遮一次")
+    assert "学校机构" not in text_of(root)
+    _click_in(widgets, "回到查词结果")
+    assert "校名" in text_of(root) and "本次查词 2 次" in text_of(root)
+    assert calls == ["学校", "学校", "がっこう"]
+    _click_in(widgets, "隐藏原文")
+    assert "学校" not in text_of(root)
+
+
+def test_reader_can_recall_chosen_lookup_occurrences_without_requery_or_saving(fake_ui):
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    lines = ("駅まで歩く。", "学校に着いた。", "家に帰る。")
+    model = ReaderPage(tuple(ReaderLine(i, i + len(text), text, text, (term,))
+                             for i, (text, term) in enumerate(zip(lines, ("駅", "学校", "家")))), 0)
+    calls = []
+    words = {"駅": ("えき", "车站"), "学校": ("がっこう", "学校机构")}
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_back=lambda _: calls.append("left"), on_mark=calls.append,
+        on_lookup=lambda term: calls.append(term) or [(term, *words[term])],
+        on_speak=calls.append, on_stop=lambda: calls.append("stopped"))
+    root = View(*widgets)
+
+    def click(*labels):
+        for label in labels:
+            _click_in(widgets, label)
+
+    for term in ("駅", "学校"):
+        click("本地词典", term, "放回原句回想", "稍后回想这个词", "取消稍后回想", "稍后回想这个词",
+              "回到查词结果", "下一句")
+    assert "本次查词 2 次" in text_of(root)
+    click("隐藏原文")
+    assert "回想查过的词" not in text_of(root)
+    click("看原文", "回想查过的词 · 2 处")
+    assert "【駅】まで歩く。" in text_of(root) and "えき" not in text_of(root)
+    click("核对词典候选", "听读音")
+    old = next(w for w in descendants(root) if getattr(w, "text", "") == "想起了，移出")
+    click("保留再想")
+    old.on_press(old)
+    assert "【学校】に着いた。" in text_of(root) and "学校机构" not in text_of(root)
+    click("核对词典候选", "想起了，移出", "再想保留的 1 处")
+    assert "【駅】まで歩く。" in text_of(root)
+    click("回到刚才读的位置")
+    assert lines[2] in text_of(root) and "本次查词 2 次" in text_of(root)
+    click("回想查过的词 · 1 处", "核对词典候选", "想起了，移出", "回到刚才读的位置")
+    assert "回想查过的词" not in text_of(root)
+    assert calls == ["駅", "学校", "えき", "stopped"]
+
+
 def test_reader_dictionary_picks_without_typing_and_keeps_original_voicing_marks(fake_ui):
     from kanamemory.material_input import reader_units
     from kanamemory.materials.model import ReaderLine, ReaderPage
@@ -229,6 +546,162 @@ def test_reader_dictionary_picks_without_typing_and_keeps_original_voicing_marks
     assert "从原句选词" not in text_of(View(*widgets))
 
 
+def test_local_hints_are_optional_and_never_show_senses_or_clip_until_requested(fake_ui):
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    source = "明日、駅で。"
+    line = ReaderLine(0, len(source), source, source, ("明日", "駅"))
+    model = ReaderPage((line,), 0)
+    calls = []
+    groups = (("明日", (("明日", "あした／あす", "明天"),)), ("駅", (("駅", "えき", "车站"),)))
+    actions = pages.ClipActions(None, lambda src, word: calls.append((src, word)) or True,
+                                None, lambda: calls.append("undo"))
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_mark=None, on_back=None, on_speak=calls.append, clips=actions,
+        on_lookup=None, listen_first=True, on_support=lambda _: None,
+        on_word_hints=lambda text: calls.append(text) or groups)
+    root = View(*widgets)
+    assert not calls and "看读音" not in text_of(root)
+    _click_in(widgets, "看原文")
+    assert not calls
+    _click_in(widgets, "查本地例句讲解")
+    assert calls == [source] and "词典候选" in text_of(root)
+    assert all(s not in text_of(root) for s in ("えき", "车站", "本次查词", "整句译文"))
+    _click_in(widgets, "駅 · 看读音")
+    assert "えき" in text_of(root) and "车站" not in text_of(root) and "摘录这个词" not in text_of(root)
+    _click_in(widgets, "听读音")
+    _click_in(widgets, "看词义")
+    assert "车站" in text_of(root)
+    old = [n for n in descendants(root) if getattr(n, "text", "") in ("听读音", "摘录这个词")]
+    _click_in(widgets, "摘录这个词")
+    _click_in(widgets, "撤销加入")
+    _click_in(widgets, "明日 · 看读音")
+    assert "听读音" not in text_of(root) and "车站" not in text_of(root)
+    assert "本次查词 2 次" in text_of(root)
+    for node in old:
+        node.on_press(node)
+    assert calls == [source, "えき", (line, groups[1][1][0]), "undo"]
+    _click_in(widgets, "隐藏原文")
+    assert not any(s in text_of(root) for s in ("明日", "駅", "あした", "词典候选"))
+
+
+def test_fragment_hints_reveal_only_the_selected_occurrence_and_hide_on_return(fake_ui):
+    from kanamemory.materials.model import ReaderFragment, ReaderLine, ReaderPage, ReaderSupport
+
+    text = "雨でも雪でも行く。"
+    aid = ReaderSupport((("でも…でも", ("列举两种情况",)), ("行く", ("去",))), "", "下雨下雪都去。", "",
+                        locations=(ReaderFragment("でも…でも", "雨【でも】雪【でも】行く。"),
+                                   ReaderFragment("行く", "雨でも雪でも【行く】。")))
+    model = ReaderPage((ReaderLine(0, len(text), text, text, ()),), 0)
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_mark=None, on_back=None, on_speak=lambda _: None, on_lookup=None,
+        on_support=lambda _: aid)
+    root = View(*widgets)
+    _click_in(widgets, "查本地例句讲解")
+    assert "列举两种情况" not in text_of(root) and "【" not in text_of(root)
+    _click_in(widgets, "片段 1 · でも…でも")
+    assert aid.locations[0].marked in text_of(root) and "列举两种情况" in text_of(root)
+    assert "【行く】" not in text_of(root) and "去" not in text_of(root)
+    _click_in(widgets, "收起片段 1 · でも…でも")
+    _click_in(widgets, "片段 2 · 行く")
+    assert "【行く】" in text_of(root) and "列举两种情况" not in text_of(root)
+    assert aid.translation not in text_of(root)
+    _click_in(widgets, "隐藏原文")
+    assert not any(part in text_of(root) for part in ("片段", "行く", "【", "去"))
+
+
+def test_reader_can_restore_discontinuous_fragments_without_showing_the_rest_of_the_hints(fake_ui):
+    from kanamemory.materials.model import ReaderLine, ReaderPage, ReaderSupport
+    from kanamemory.materials.service import _reader_fragment
+
+    text = "雨でも雪でも行く。"
+    ranges = [dict(start=i, end=i+2, quote="でも") for i in (1, 4)]
+    fragment = _reader_fragment(text, ranges)
+    assert fragment.masked == "雨＿＿雪＿＿行く。"
+    assert _reader_fragment(text, ranges[1:]).masked == "雨でも雪＿＿行く。"
+    assert not _reader_fragment(text, [dict(start=0, end=len(text), quote=text)]).masked
+    assert not _reader_fragment(text + "【注】", ranges).masked
+    aid = ReaderSupport((("でも…でも", ("列举两种情况",)),), "", "下雨下雪都去。", "", locations=(fragment,))
+    model = ReaderPage((ReaderLine(0, len(text), text, text, ()),), 0)
+    calls = []
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_mark=None, on_back=None, on_speak=calls.append, on_lookup=None,
+        on_support=lambda _: aid)
+    root = View(*widgets)
+    for caption in ("查本地例句讲解", "整句译文", "片段 1 · でも…でも", "遮住这处再想"):
+        _click_in(widgets, caption)
+    assert fragment.masked in text_of(root)
+    assert not any(value in text_of(root) for value in ("でも", "列举", "下雨", "摘录"))
+    _click_in(widgets, "听完整句")
+    assert calls == [text]
+    _click_in(widgets, "核对原句")
+    assert fragment.marked in text_of(root) and "列举两种情况" in text_of(root)
+    _click_in(widgets, "再遮一次")
+    assert "でも" not in text_of(root)
+    _click_in(widgets, "回到例句讲解")
+    assert "片段 1 · でも…でも" in text_of(root) and "列举" not in text_of(root) and "下雨" not in text_of(root)
+
+
+def test_recall_each_reading_separately_in_a_reviewed_reader_sentence(fake_ui):
+    from kanamemory.materials.model import ReaderFragment, ReaderLine, ReaderPage, ReaderSupport
+
+    text = "駅へ行く。"
+    aid = ReaderSupport((), "えきへいく。", "去车站。", "", (("駅", "えき"), ("行", "い")),
+                        reading_locations=(ReaderFragment("駅", "【駅】へ行く。"), ReaderFragment("行", "駅へ【行】く。")))
+    model = ReaderPage((ReaderLine(0, len(text), text, text, ()),), 0)
+    calls = []
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_mark=None, on_back=None, on_speak=calls.append,
+        on_stop=lambda: calls.append("stop"), on_lookup=None, on_support=lambda s: aid)
+    root = View(*widgets)
+    for caption in ("查本地例句讲解", "整句译文", "句中读音", "逐处回想读音"):
+        _click_in(widgets, caption)
+    assert "【駅】へ行く。" in text_of(root)
+    assert all(part not in text_of(root) for part in ("えき", "去车站", "听读音"))
+    _click_in(widgets, "核对这一处")
+    old = next(n for n in descendants(root) if getattr(n, "text", "") == "听读音")
+    _click_in(widgets, "听读音")
+    _click_in(widgets, "下一处")
+    old.on_press(old)
+    assert "駅へ【行】く。" in text_of(root) and "えき" not in text_of(root)
+    assert calls == ["えき", "stop"]
+    for caption in ("核对这一处", "再遮一次", "上一处", "回到本句讲解"):
+        _click_in(widgets, caption)
+    assert "逐处回想读音" in text_of(root) and "去车站" not in text_of(root)
+    assert "えき" not in text_of(root) and "本次查词" not in text_of(root)
+    _click_in(widgets, "隐藏原文")
+    assert "逐处回想读音" not in text_of(root) and "駅" not in text_of(root)
+
+
+def test_unlisted_dialogue_keeps_course_matches_optional_and_can_hide_the_form(fake_ui):
+    from kanamemory.materials.model import ReaderFragment, ReaderLine, ReaderPage
+
+    example = "また忘れてしまう。"
+    location = ReaderFragment("てしまう", "また忘れ【てしまう】。", "また忘れ＿＿。")
+    candidates = ("てしまう：完成", "てしまう：意外与遗憾")
+    model = ReaderPage((ReaderLine(0, len(example), example, example, ()),), 0)
+    searches = []
+    widgets = pages.build_reader_page(
+        model, active=lambda: True, on_back=None, on_mark=None, on_speak=lambda _: None,
+        on_lookup=None, on_support=lambda _: None, listen_first=True,
+        on_grammar_hints=lambda text: searches.append(text) or ((location, candidates),))
+    root = View(*widgets)
+    assert not searches and "てしまう" not in text_of(root)
+    _click_in(widgets, "看原文")
+    assert not searches
+    _click_in(widgets, "查本地例句讲解")
+    assert searches == [example] and "具体用法请结合原句判断" in text_of(root)
+    assert "完成" not in text_of(root) and "遗憾" not in text_of(root)
+    _click_in(widgets, "片段 1 · てしまう")
+    assert all(c in text_of(root) for c in candidates) and location.marked in text_of(root)
+    _click_in(widgets, "遮住这处再想")
+    assert location.masked in text_of(root) and "てしまう" not in text_of(root)
+    _click_in(widgets, "核对原句")
+    assert location.marked in text_of(root)
+    _click_in(widgets, "回到例句讲解")
+    assert example in text_of(root) and "遗憾" not in text_of(root)
+
+
 def test_exact_sentence_aids_never_show_whole_translation_before_request(fake_ui):
     from kanamemory.materials.model import ReaderLine, ReaderPage, ReaderSupport
 
@@ -238,7 +711,8 @@ def test_exact_sentence_aids_never_show_whole_translation_before_request(fake_ui
                         ReaderLine(4, 8, "猫です。", "猫です。", ())), 0)
     widgets = pages.build_reader_page(
         model, active=lambda: True, on_mark=None, on_back=None, on_speak=lambda _: None, on_lookup=None,
-        on_support=lambda s: lookups.append(s) or (aid if s == "駅です。" else None))
+        on_support=lambda s: lookups.append(s) or (aid if s == "駅です。" else None),
+        on_word_hints=lambda _: pytest.fail("No dictionary fallback for reviewed sentences or empty terms"))
     root = View(*widgets)
     assert not lookups
     _click_in(widgets, "查本地例句讲解")
@@ -300,6 +774,80 @@ def test_word_review_can_recall_from_form_without_speech_or_a_grade(fake_ui, aud
     _click_in(widgets, "核对读音和词义")
     assert "えき" in text_of(root) and "车站" in text_of(root)
     assert not calls
+
+
+@pytest.mark.parametrize("audio", [True, False])
+def test_clip_context_hides_all_word_occurrences_and_never_advances_the_schedule(fake_ui, audio):
+    from kanamemory.materials.clips import Clip, original_context
+    from kanamemory.materials.model import ClipCard, ReaderLine, ReaderPage
+
+    item = Clip("a" * 64, 0, "駅", "えき", "车站", "2026-01-02")
+    model = ReaderPage((ReaderLine(0, 7, "駅から駅まで。", "えきからえきまで", ()),), 0)
+    cards = [ClipCard(item, True, "えき", 0)]
+    calls = []
+    actions = pages.ClipActions(lambda: tuple(cards), None, None, None,
+                                original=lambda card: original_context(card, model.lines))
+    widgets = pages.build_reader_page(model, active=lambda: True, on_mark=None, on_back=None,
+                                      on_lookup=None, on_speak=calls.append if audio else None,
+                                      clips=actions, review=True)
+    root = View(*widgets)
+    _click_in(widgets, "遮住词，读原句")
+    assert "＿＿から＿＿まで。" in text_of(root)
+    assert not any(x in text_of(root) for x in ("駅", "えき", "车站", "明天再练", "移出摘录"))
+    if audio:
+        _click_in(widgets, "听原句")
+    _click_in(widgets, "核对原句和摘录")
+    assert all(x in text_of(root) for x in ("駅から駅まで。", "えき", "车站", "明天再练"))
+    _click_in(widgets, "遮住词，读原句")
+    cards.clear()
+    _click_in(widgets, "核对原句和摘录")
+    assert "已变化" in text_of(root) and "车站" not in text_of(root)
+    assert calls == (["えきからえきまで"] if audio else [])
+
+
+def test_listen_to_clips_filters_skips_repeats_marks_and_returns_to_same_card(fake_ui):
+    from kanamemory.materials.clips import Clip, listening_sources
+    from kanamemory.materials.model import ClipCard, ReaderPage
+
+    def card(text, due=True):
+        return ClipCard(Clip("a" * 64, 0, text, "", "", "2026-12-14"), due, text, None)
+
+    cards = [card("春です。"), card("夏です。"), card("秋です。"), card("冬です。", False)]
+    calls = []
+    actions = pages.ClipActions(lambda: tuple(cards), None, None, None,
+                                sentences=lambda rows: listening_sources(rows, ()))
+    widgets = pages.build_reader_page(ReaderPage((), 0), active=lambda: True, on_mark=None, on_back=None,
+                                      on_lookup=None, on_speak=calls.append, on_stop=lambda: calls.append("stop"),
+                                      clips=actions, review=True)
+    root = View(*widgets)
+    _click_in(widgets, "跳过这条")
+    _click_in(widgets, "看摘录")
+    _click_in(widgets, "逐句复听摘录")
+    assert "摘录复听 1 / 2" in text_of(root) and "夏です" not in text_of(root)
+    stale = next(n for n in descendants(root) if getattr(n, "text", "") == "听这一句")
+    _click_in(widgets, "听这一句")
+    _click_in(widgets, "核对原句")
+    assert calls == ["夏です。", "stop"] and "夏です。" in text_of(root)
+    _click_in(widgets, "标记再听")
+    _click_in(widgets, "下一句")
+    stale.on_press(stale)
+    assert "秋です。" not in text_of(root)
+    _click_in(widgets, "听这一句")
+    _click_in(widgets, "只听标记的 1 句")
+    assert "摘录复听 1 / 1" in text_of(root) and "夏です" not in text_of(root)
+    _click_in(widgets, "听这一句")
+    cards.insert(0, card("今日です。"))
+    _click_in(widgets, "返回摘录复习")
+    assert "夏です。" in text_of(root) and "今日です。" not in text_of(root)
+    assert calls == ["夏です。", "stop", "秋です。", "stop", "夏です。", "stop"]
+    _click_in(widgets, "查看全部摘录")
+    _click_in(widgets, "逐句复听摘录")
+    assert "摘录复听 1 / 5" in text_of(root)
+    cards.pop(0)
+    _click_in(widgets, "核对原句")
+    assert "已变化" in text_of(root) and "今日です。" not in text_of(root)
+    _click_in(widgets, "返回摘录复习")
+    assert "这条摘录已变化" in text_of(root)
 
 
 def test_clip_reveal_and_context_return_track_the_item_not_the_head_of_the_queue(fake_ui):

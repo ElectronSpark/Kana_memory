@@ -1,5 +1,6 @@
 """Optional reviewed, exact short replies. Never use free text as a course grade."""
 from collections.abc import Mapping
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import re
@@ -36,17 +37,43 @@ def optional_row(question):
         return None
 
 
-def feedback_example(question, presentation):
+@dataclass(frozen=True)
+class ReplyCheck:
+    """A read-only comparison with the short prompt that was actually shown."""
+    example: tuple[str, str]
+    entries: tuple[tuple[str, str], ...]
+    alternate: str = ""
+
+    def tier(self, text):
+        if not isinstance(text, str) or not _text(text.strip(), 64) or not _key(text):
+            return None
+        return dict(self.entries).get(_key(text), "unlisted")
+
+    def label(self, text):
+        return LABELS.get(self.tier(text))
+
+
+def feedback_check(question, presentation):
     """A content update must not silently rewrite the earlier observation."""
     if not report(presentation) or not presentation.get("reply_identity"):
         return None
     try:
         row = optional_row(question)
         if row and reply_identity(row) == presentation["reply_identity"]:
-            return row["question"], row["accepted"][0]
+            entries = tuple(_lookup(row).items())
+            first, *others = row["accepted"]
+            # Prefer one authored kana-bearing form beside a gloss. No translation or inferred reading.
+            kana = re.compile("[ぁ-ゖァ-ヺ]")
+            alternate = "" if kana.search(first) else next((text for text in others if kana.search(text)), "")
+            return ReplyCheck((row["question"], first), entries, alternate)
     except (ValueError, KeyError, IndexError, TypeError, OSError):
         return None
     return None
+
+
+def feedback_example(question, presentation):
+    check = feedback_check(question, presentation)
+    return check.example if check else None
 
 
 def _key(text):

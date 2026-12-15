@@ -109,6 +109,61 @@ def test_dialogue_fallback_requires_a_single_spoken_gap_and_complete_known_turns
     assert not completed_dialogue_utterance(prompt, "私です")
 
 
+@pytest.mark.parametrize("family,prompt,target,expected", [
+    ("grammar_in_context", "（友達に）好きな映画だ。", "映画だ", "好きな映画だ。"),
+    ("information_extraction", "先生：テストは明日ではありません。来週です。", "来週です",
+     "テストは明日ではありません。来週です。"),
+    ("information_extraction", "（電話で）学生A：来ますか。\n学生B：行きます。", "行きます",
+     "来ますか。 行きます。"),
+    ("grammar_in_context", "田中：駅からですか。\n李：家からです。", "家から", "駅からですか。 家からです。"),
+])
+def test_meaning_replay_keeps_target_and_skips_stage_directions(family, prompt, target, expected):
+    from kanamemory.question_support import course_answer_audio_text
+    from support.learning_practice_policy_support import raw
+
+    question = dict(raw("scene", family=family), family="grammar", kind="grammar_meaning", prompt=prompt,
+                    text_roles={"prompt": "study", "answer": "ui"})
+    start = prompt.index(target)
+    question["practice"]["target_spans"] = [dict(start=start, end=start + len(target), quote=target)]
+    before = deepcopy(question)
+    assert course_answer_audio_text(question) == expected
+    assert question == before
+    for changes in (dict(guided=True), dict(prompt_visible=False), dict(requires_audio=True),
+                    dict(ai_generated=True), dict(personal_rubric=True), dict(practice=None),
+                    dict(practice=dict(question["practice"], reviewed=False)),
+                    dict(practice=dict(question["practice"], task_family="dialogue_response"))):
+        assert course_answer_audio_text(dict(question, **changes)) == ""
+
+
+def test_information_question_can_target_the_entire_passage_but_not_a_label_or_partial_turn():
+    from kanamemory.question_support import course_answer_audio_text
+    from support.learning_practice_policy_support import raw
+
+    prompt = "店員：お金は出口で払います。\n学生：分かりました。"
+    question = dict(raw("fact", family="information_extraction"), family="grammar", kind="grammar_meaning",
+                    prompt=prompt, text_roles={"prompt": "study", "answer": "ui"})
+    for quote in ("店員", prompt[:-2], prompt):
+        question["practice"]["target_spans"] = [dict(start=0, end=len(quote), quote=quote)]
+        expected = "お金は出口で払います。 分かりました。" if quote == prompt else ""
+        assert course_answer_audio_text(question) == expected
+    question["practice"]["task_family"] = "grammar_in_context"
+    assert not course_answer_audio_text(question)
+
+
+@pytest.mark.parametrize("prompt,target", [
+    ("先生：来ます。", "先生"), ("（友達に）来ます。", "友達"), ("説明：来ます。", "来ます"),
+    ("先生：来ます。\n答えを選んでください。", "来ます"), ("先生：来ます。\n学生：明天到达。", "来ます"),
+    ("（　）先生：来ます。", "来ます"), ("先生：来ます。\n学生：（　）です。", "来ます"),
+    ("先生：来ます。 · 作者说明", "来ます"), ("先生：来ます", "来ます"),
+    ("先生：来ます。\n学生：行きます。", "ます。\n学生"),
+])
+def test_meaning_scene_rejects_partial_or_ambiguous_speech(prompt, target):
+    from kanamemory.answer_speech import meaning_scene_utterance
+
+    start = prompt.index(target)
+    assert not meaning_scene_utterance(prompt, [dict(start=start, end=start + len(target), quote=target)])
+
+
 @pytest.mark.parametrize("entered,fields,spoken", [
     ("はなち", {}, "はなち"),
     ("はなじ", {}, ""),
@@ -132,6 +187,9 @@ def test_user_reading_speech_requires_a_saved_safe_kana_comparison(entered, fiel
     ("手紙", "てがみ", ""), ("てかみ", "字", ""), ("てかみ", "っかみ", ""),
     ("っかみ", "てがみ", ""), ("きっ", "きって", ""), ("きっゃ", "きって", ""),
     ("きーー", "きって", ""), ("う" * 33, "きって", ""), ("てかみ", "う" * 33, ""),
+    ("きっーて", "きって", ""), ("ハンー", "パン", ""), ("あっあ", "あった", ""),
+    ("てっん", "てん", ""), ("きて", "きっーて", ""), ("バッグ", "バック", "バッグ"),
+    ("サッカー", "サッカ", "サッカー"), ("マッチ", "マチ", "マッチ"),
 ])
 def test_choice_audio_only_compares_the_two_distinct_playable_saved_readings(entered, standard, expected):
     q = dict(family="word", ability="reading", kind="vocab_reading_choice", input_mode="choice",

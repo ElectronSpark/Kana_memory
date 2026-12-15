@@ -186,30 +186,8 @@ def near_miss_candidates(question, normal):
     return [x for x in dict.fromkeys(values) if near_miss.is_kana(x)]
 
 
-def graded_near_miss(question, value, normal):
-    """Rule P2 for the judge: the near miss of a typed kana answer to a word question that is not strict.
-
-    ``question``: the policy view the judge reads; ``value``: the answer normalised with ``normal``.
-    None for grammar questions, strict ones and an answer that is a form of this same lesson the judge
-    knows (its readings, the question's alternative answers). Another lesson's word one or two kana
-    away IS a near miss: that confusion is judged wrong and shown.
-    """
-    if (question.get("family") != "word" or question.get("input_mode") != "text" or question.get("strict")
-            or not near_miss.is_kana(value)):
-        return None
-    alternatives = question.get("alternative_answers")
-    exempt = {normal(x) for x in (alternatives if isinstance(alternatives, list) else ()) if isinstance(x, str)}
-    exempt |= word_readings(question.get("target_id"))
-    return near_miss.find(value, near_miss_candidates(question, normal), exempt=exempt)
-
-
-def shown_near_miss(question, answered_text):
-    """Result pages: the near miss of a typed kana answer by P2's distance alone (no exemptions), or None.
-
-    The caller shows it only under a stored WRONG verdict, whatever gave it (this rule, a strict row, a
-    known-wrong row; grammar answers too). Display only, from the stored answer and the question snapshot
-    when the page is drawn: nothing is stored and the stored verdict never changes.
-    """
+def shown_near_miss(question, answered_text, *, unconfirmed=False):
+    """Display only. For unconfirmed answers, omit known alternatives and dictionary readings."""
     if (not isinstance(question, Mapping) or question.get("input_mode") != "text"
             or not isinstance(answered_text, str) or not answered_text.strip()):
         return None
@@ -217,7 +195,14 @@ def shown_near_miss(question, answered_text):
     try:
         view = overlay.view(question, policy_for(question))
         normal = typed_answer_normal(view)
-        return near_miss.find(normal(answered_text), near_miss_candidates(view, normal))
+        exempt = set()
+        if unconfirmed:
+            if view.get("family") != "word" or view.get("strict") or view.get("personal_rubric"):
+                return None
+            alternatives = view.get("alternative_answers") or ()
+            exempt.update(normal(x) for x in alternatives if isinstance(x, str))
+            exempt.update(word_readings(view.get("target_id")))
+        return near_miss.find(normal(answered_text), near_miss_candidates(view, normal), exempt=exempt)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         return None
 

@@ -74,14 +74,15 @@ def test_answer_controls_places_kana_preview_directly_below_input_above_keypad_t
     assert controls[typed_index].children == []
 
 
-def test_system_japanese_answer_controls_groups_kana_preview_directly_below_input(setup_app):
+def test_system_japanese_answer_controls_groups_kana_preview_directly_below_input(setup_app, monkeypatch):
     q = _synthetic_cloze_question()
+    live = True
     field, controls = answer_controls(
         ui_components,
         q,
         "",
         lambda w: None,
-        lambda: True,
+        lambda: live,
         system_japanese=True,
     )
     assert len(controls) == 2 and controls[0] is field
@@ -90,11 +91,23 @@ def test_system_japanese_answer_controls_groups_kana_preview_directly_below_inpu
 
     field.value = "arigatou"
     field.on_change(field)
-    assert [w.text for w in typed.children] == ["ありがとう"]
+    preview, script_row = typed.children
+    assert preview.text == "ありがとう"
+    switch, = script_row.children
+    assert switch.text == "あいう"
+    switch.on_press(switch)
+    assert preview.text == "アリガトウ" and switch.text == "アイウ"
+    assert field.value == "arigatou" and list(typed.children) == [preview, script_row]
 
     field.value = ""
     field.on_change(field)
     assert typed.children == []
+    live = False
+    from kanamemory import answer_input_ui
+    stale = Mock(side_effect=AssertionError("old view must not inspect the input"))
+    monkeypatch.setattr(answer_input_ui, "has_latin", stale)
+    switch.on_press(switch)
+    stale.assert_not_called()
 
 
 def test_romaji_composer_places_kana_preview_directly_below_source_input(setup_app):
@@ -120,7 +133,7 @@ def test_android_keyboard_companion_binding_and_reveal_calls_native_bridge(setup
     def attach_native(factory):
         def wrapped(*args, **kwargs):
             widget = factory(*args, **kwargs)
-            widget._impl = SimpleNamespace(native=object())
+            widget._impl = SimpleNamespace(native=SimpleNamespace(setContentDescription=Mock()))
             return widget
         return wrapped
 
@@ -138,7 +151,7 @@ def test_android_keyboard_companion_binding_and_reveal_calls_native_bridge(setup
     monkeypatch.setattr(
         ui_components,
         "button",
-        lambda text, handler, **kw: attach_native(FakeView)(text, on_press=handler),
+        lambda text, handler, **kw: attach_native(FakeView)(text=text, on_press=handler),
     )
 
     # 1. Romaji-enabled answer_controls registers preview companions and reveals on edit.
@@ -148,6 +161,14 @@ def test_android_keyboard_companion_binding_and_reveal_calls_native_bridge(setup
     assert (field._impl.native, typed._impl.native) in registered_pairs
     assert len(registered_pairs) == 3  # typed, preview, pending
     bridge.ensureVisible.assert_not_called()
+
+    keys = {v.text: v for node in controls for v in descendants(node) if callable(getattr(v, "on_press", None))}
+    switch = keys["あいう"]
+    label = switch._impl.native.setContentDescription
+    label.assert_called_once_with("当前是平假名，切换到片假名")
+    switch.on_press(switch)
+    label.assert_called_with("当前是片假名，切换到平假名")
+    keys["⌫"]._impl.native.setContentDescription.assert_called_once_with("删除最后一个字符")
 
     field.value = "doumo"
     field.on_change(field)

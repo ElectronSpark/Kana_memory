@@ -108,6 +108,15 @@ class StoreScopeCatalog:
         return scope.kind == "node" and self._cached(
             "preserves_node_members", scope, lambda reads: KINDS["node"].preserves_members(scope.id, reads))
 
+    def preserved_changes(self, scope: FocusScope):
+        if scope.kind != "node":
+            return None
+        return self._cached("preserved_changes", scope, lambda reads: KINDS["node"].preserved_changes(scope.id, reads))
+
+    def preserved_counts(self, scope: FocusScope) -> tuple[int, int, int | None] | None:
+        result = self.preserved_changes(scope)
+        return result[0] if result is not None else None
+
     def live_route_members(self, route_id: str) -> frozenset[str] | None:
         """All members on an enabled route tree plus enrolled lessons; None when the route is unusable."""
         reads = self._state()

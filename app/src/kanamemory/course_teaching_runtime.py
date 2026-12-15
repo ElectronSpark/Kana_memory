@@ -112,6 +112,11 @@ def service(app) -> CourseTeaching:
 
 # --- what a teaching head becomes ---------------------------------------------------------------------------------
 
+def background_answers(app, word_ids):
+    """Read independent answers for the words linked to this lesson's examples."""
+    return app.learning_store.queries.word_background_answers(word_ids)
+
+
 def teaching_page_active(app, page):
     """Bind to this drawing's teaching session, including when returning from a detail page."""
     session, store = teaching_session(app), app.store

@@ -123,8 +123,12 @@ class DeckQuestions(Protocol):
 class PracticeExposure(Protocol):
     """Registers that a practice answer showed a question's answer (design 12 E5, 10 (6), AC17)."""
 
+    def new_ungraded_id(self) -> str:
+        """One id per voluntary card, reused if saving that same answer fails."""
+
     def record(self, ref: StateRef, question: Mapping[str, object], now: datetime, *, correct: bool,
-               answered_text: str = "", assisted: bool = False, event_id: str | None = None) -> None:
+               answered_text: str = "", assisted: bool = False, event_id: str | None = None,
+               audio_played: bool = False) -> None:
         """One evidence row "见过" (role exposure, weight 0) and whatever the lane's existing exposure
         guard reads, so that no formal question of that content is asked within the existing interval.
         ``event_id``: a deterministic id (an existing id writes nothing again); None: a new one."""

@@ -1606,7 +1606,7 @@ def simulate_course_question(
             builder.add_button("choice_button", labels.get(choice, choice), text_role=learning_text_role(shown, "choice"))
     elif mode == "reorder":
         if cue_idx is None:
-            comp = "".join(labels.get(p, p) for p in parts) or "点击词块组成句子"
+            comp = "".join(labels.get(p, p) for p in parts) or "按顺序点选词块"
             builder.add_label("prompt_text", comp, size=20.0, text_role="study" if parts else "ui")
         for idx, choice in enumerate(choices):
             if idx == cue_idx:
@@ -2086,7 +2086,7 @@ def simulate_deck_question(
         builder.add_button("button", "不会，看答案")
     elif deck_mode == "reorder":
         if cue_idx is None:
-            comp = "".join(labels.get(p, p) for p in parts) or "点击词块组成句子"
+            comp = "".join(labels.get(p, p) for p in parts) or "按顺序点选词块"
             builder.add_label("prompt_text", comp, size=20.0, text_role="study" if parts else "ui")
         for idx, opt in enumerate(choices):
             if idx == cue_idx:

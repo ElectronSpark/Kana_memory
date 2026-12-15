@@ -86,6 +86,7 @@ class TutorReorderModel:
     options: tuple[TutorReorderOption, ...]
     submit_text: str
     remaining: int | None = None
+    undo_notice: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class TutorFeedbackModel:
     known_wrong_text: str | None
     explanation_text: str | None
     has_detail_item: bool
+    practice_hint: str | None = None
 
 
 @dataclass(frozen=True)

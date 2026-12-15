@@ -68,6 +68,17 @@ NODE_SEPARATOR = "|"
 
 
 @dataclass(frozen=True)
+class CourseBacklog:
+    """One dispatch read, split into disjoint groups for the records page."""
+
+    now: datetime
+    reviews: int
+    earliest: datetime | None
+    first_checks: int
+    feedback: int
+
+
+@dataclass(frozen=True)
 class FocusScope:
     """What the learner concentrates on: one route, route node, library or family.
 
@@ -405,6 +416,7 @@ class DeckItem:
 
     ref: StateRef
     question: Mapping[str, object] | None = field(default=None, compare=False)
+    exposure_only: bool = False  # explicit, single-pass review without rating or moving the next review
 
 
 @dataclass(frozen=True)
@@ -491,6 +503,7 @@ class DeckTexts:
     result_audio_text: str = ""
     option_labels: tuple[tuple[str, str], ...] = ()
     reorder_cue_index: int | None = None
+    reorder_all_required: bool = field(default=False, kw_only=True)
     # Optional callable (parts: Sequence[str]) -> str filling chosen reorder blocks inline into prompt blanks.
     reorder_prompt: object = field(default=None, compare=False)
     # A callable giving the answer's (surface, kana or "") cells, called only when the answer is shown

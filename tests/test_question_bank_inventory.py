@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from threading import get_ident
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -336,5 +336,114 @@ def test_filter_worker_reads_provider_on_app_thread_and_drops_old_page_result(mo
         assert read_items == [(main_id, True)]
         assert worker_calls and all(thread_id != main_id for thread_id in worker_calls)
         assert render == [("local:dog-worker",)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("leave", [False, True, "cancel"])
+def test_replacing_a_filter_stops_the_running_scan_before_the_next_lesson(monkeypatch, leave):
+    async def scenario():
+        began, resume = Event(), Event()
+        calls, rendered = [], []
+        catalogue = [_lesson(f"local:dog-{n}", f"犬{n}", "犬") for n in range(6)]
+        app = SimpleNamespace(loop=asyncio.get_running_loop(), _background_assembly=True, _page_token=1,
+                              page="question_bank_lessons", learning_items_available=lambda **kw: catalogue)
+        bank = browse_bank_runtime.question_bank_service(app)
+        actual = bank._counts
+
+        def held(item, kind=None):
+            calls.append(item["id"])
+            if len(calls) == 1:
+                began.set()
+                assert resume.wait(3)
+            return actual(item, kind)
+
+        monkeypatch.setattr(bank, "_counts", held)
+        monkeypatch.setattr(browse_bank_runtime, "_render_question_bank_lessons", lambda _, m: rendered.append(m))
+        status = SimpleNamespace(text="上次结果")
+        label = questions.KIND_LABELS["vocab_meaning"]
+        callbacks = []
+        browse_bank_runtime._filter_question_bank_lessons(
+            app, status, selected_kind=label, set_cancel=callbacks.append)
+        try:
+            while not began.is_set():
+                await asyncio.sleep(0.001)
+            first_cancel = callbacks[-1]
+            if leave == "cancel":
+                first_cancel()
+            elif leave:
+                browse_bank_runtime._stop_bank_filter(app)
+                app.page = "question_bank_item"
+            else:
+                browse_bank_runtime._filter_question_bank_lessons(app, status, query="犬5", set_cancel=callbacks.append)
+                first_cancel()
+                assert callbacks[-1] is not None
+        finally:
+            resume.set()
+        async with app._question_bank_worker_lock:
+            pass
+        while app._question_bank_request is not None:
+            await asyncio.sleep(0.001)
+        assert callbacks[-1] is None
+        if leave:
+            assert not rendered and calls == ["local:dog-0"]
+            assert status.text == ("已停止筛选，仍显示上次结果。" if leave == "cancel" else "上次结果")
+        else:
+            assert calls == ["local:dog-0", "local:dog-5"]
+            assert len(rendered) == 1 and rendered[0].matched_ids == ("local:dog-5",)
+            assert rendered[0].selected_kind == label
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("change", ["edit", "library", "repeated", "superseded", "error", "back"])
+def test_bank_filter_rechecks_its_inputs_and_keeps_last_good_page(monkeypatch, change):
+    runtime = browse_bank_runtime
+
+    async def scenario():
+        revision, rendered, calls = [0], [], []
+        items = [_lesson("local:old", "犬", "犬")]
+        app = SimpleNamespace(loop=asyncio.get_running_loop(), _background_assembly=True, _page_token=1,
+                              page="question_bank_lessons", store=SimpleNamespace(read_revision=lambda: tuple(revision)),
+                              learning_items_available=lambda **kw: items)
+        state = runtime.bank_state(app)
+        state.query = "原列表"
+        status = SimpleNamespace(text="原有统计")
+        monkeypatch.setattr(runtime, "_render_question_bank_lessons", lambda _, model: rendered.append(model))
+
+        async def run_worker(function, **options):
+            calls.append(options["query"])
+            model = function(**options)
+            if len(calls) == 1 or (change == "repeated" and len(calls) == 2):
+                items[:] = [_lesson("local:new", "犬", "新")]
+                if change == "library":
+                    content_caches.clear_all()
+                elif change == "superseded":
+                    runtime._filter_question_bank_lessons(app, status, query="犬")
+                elif change == "error":
+                    raise OSError("synthetic filter failure")
+                elif change == "back":
+                    app._page_token += 2
+                else:
+                    revision[0] += 1
+            return model
+
+        monkeypatch.setattr(runtime.asyncio, "to_thread", run_worker)
+
+        async def search(query):
+            runtime._filter_question_bank_lessons(app, status, query=query)
+            while app._question_bank_request is not None:
+                await asyncio.sleep(0)
+
+        await search("")
+        if change in ("repeated", "error", "back"):
+            assert not rendered and state.query == "原列表"
+            assert len(calls) == (2 if change == "repeated" else 1)
+            assert status.text == {"repeated": "题库已变化，请重新筛选。", "error": "筛选未完成，请重试。",
+                                   "back": "原有统计"}[change]
+            await search("犬")
+        assert len(rendered) == 1 and rendered[0].matched_ids == ("local:new",)
+        assert rendered[0].query == ("" if change in ("edit", "library") else "犬")
+        assert len(calls) == (3 if change == "repeated" else 2)
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))

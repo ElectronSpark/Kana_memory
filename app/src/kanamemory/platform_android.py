@@ -31,6 +31,11 @@ class ModelNotReady(PlatformError):
     pass
 
 
+class AudioFocusDenied(PlatformError):
+    """The system denied this request before the engine could queue any speech."""
+    audio_focus_denied = True
+
+
 class PlaybackStopped(PlatformError):
     """A playback that ended because the app itself stopped it (stop(): a page change, a submit, leaving; or a
     new playback that took its place). Not a failure of the voice: ``app_stopped`` lets callers that must not
@@ -1457,7 +1462,7 @@ class AndroidPlatform:
                                .build())
         if self._audio_manager.requestAudioFocus(self._focus_request) != 1:
             self._focus_request = self._focus_listener = None
-            raise PlatformError("暂时无法获得音频播放权限，请稍后重播。")
+            raise AudioFocusDenied("暂时无法获得音频播放权限，请稍后重播。")
 
     def _clear_utterance_steps(self, group_id):
         steps = getattr(self, "_utterance_steps", None)

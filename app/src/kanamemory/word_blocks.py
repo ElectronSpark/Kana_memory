@@ -18,9 +18,18 @@ def structure_diagnostic(question, answer):
     """
     practice = question.get("practice", {})
     if (question.get("input_mode") != "reorder" or not isinstance(practice, dict)
-            or practice.get("task_family") != "translation_wordbank"
+            or question.get("personal_rubric") or question.get("assessment_blocked_reason")
+            or question.get("prompt_visible") is False or any(question.get(key) for key in
+                ("audio_only", "audio_text", "has_hidden_transcript", "requires_audio"))
             or practice.get("schema_version") != 1 or practice.get("reviewed") is not True):
         return None
+    fixed = reorder_cue_index(question)
+    if practice.get("task_family") != "translation_wordbank":
+        if (question.get("kind") != "grammar_reorder" or practice.get("scaffold") != "cued"
+                or practice.get("task_family") not in {"sentence_reconstruction", "grammar_sentence_reorder",
+                                                       "sentence_reorder"}
+                or (fixed is None and not requires_all_blocks(question))):
+            return None
     choices = question.get("choices")
     if not isinstance(choices, list) or not 2 <= len(choices) <= 12:
         return None
@@ -30,11 +39,21 @@ def structure_diagnostic(question, answer):
 
     blocks = tuple(compact(value) for value in choices)
     canonical, entered = compact(question.get("answer")), compact(answer)
-    accepted = [compact(value) for value in question.get("accepted_answers", ())]
+    accepted = [compact(value) for field in ("accepted_answers", "retired_ambiguous_answers")
+                for value in question.get(field, ())]
     if (not canonical or not entered or entered in [canonical, *accepted]
             or any(not block for block in blocks) or len(set(blocks)) != len(blocks)
             or len(entered) > 4000 or sum(map(len, blocks)) > 4000):
         return None
+    if fixed is not None:
+        # New controls omit the printed block. Legacy answers may already include it.
+        first = blocks[fixed]
+        if not canonical.startswith(first):
+            return None
+        if len(entered) + len(first) == sum(map(len, blocks)):
+            entered = first + entered
+        if not entered.startswith(first) or entered in [canonical, *accepted]:
+            return None
     # Quotes, dialogue, multiple sentences and explicit afterthought notation
     # do not support this narrowly written-sentence conclusion.
     if any(char in "「」『』（）()[]【】〈〉《》\"“”‘’…‥—.:：!?！？" for char in "".join(blocks)):
@@ -73,21 +92,66 @@ def structure_diagnostic(question, answer):
     return None
 
 
-def proposed_blocks(choices, draft, index=None):
+def can_undo_block(used, fixed):
+    """An old draft containing just the printed prefix has no visible edit to undo."""
+    return bool(used) and (len(used) != 1 or used[0] != fixed)
+
+
+def _editable_order(choices, used, fixed):
+    """Assign a legacy leading copy to the fixed chip on the next explicit edit.
+
+    Never guess from text alone. If the fixed chip isn't in the draft, the
+    identical first chip is a normal, movable choice in the first blank.
+    """
+    order = list(used)
+    if (fixed is not None and fixed in order[1:] and type(order[0]) is int
+            and 0 <= order[0] < len(choices) and choices[order[0]] == choices[fixed]):
+        other = order.index(fixed, 1)
+        order[0], order[other] = fixed, order[0]
+    return order
+
+
+def movable_blocks(question, used):
+    """Indices in the draft, excluding a fixed prefix still present in an old save."""
+    cue = reorder_cue_index(question)
+    if cue is not None and cue in used:
+        if reorder_undo_notice(question, used):
+            return ()
+        return tuple(range(1, len(used)))
+    return tuple(range(len(used)))
+
+
+def proposed_move(question, draft, source, target):
+    """Move to a final position or return one block to the tray (target=None)."""
+    used = list(draft.get("used", ()))
+    allowed = movable_blocks(question, used)
+    if type(source) is not int or source not in allowed or source == target:
+        return None
+    used = _editable_order(question["choices"], used, reorder_cue_index(question))
+    index = used.pop(source)
+    if target is not None:
+        if type(target) is not int or target not in allowed:
+            return None
+        used.insert(target, index)
+    parts = [question["choices"][i] for i in used]
+    return {**deepcopy(draft), "used": used, "parts": parts, "answer": "".join(parts)}
+
+
+def proposed_blocks(choices, draft, index=None, *, fixed=None):
     """Return a detached draft, or None for a repeated/empty edit.
 
     Duplicate text is legal: choices are distinguished by position. Persist the
     proposal before replacing the active draft; a failed save leaves it retryable.
     """
-    used = list(draft.get("used", []))
+    used = _editable_order(choices, draft.get("used", []), fixed)
     if index is None:
-        if not used:
+        if not can_undo_block(used, fixed):
             return None
         used.pop()
     else:
         if type(index) is not int or not 0 <= index < len(choices):
             raise ValueError("Invalid word-block position")
-        if index in used:
+        if index == fixed or index in used:
             return None
         used.append(index)
     parts = [choices[i] for i in used]
@@ -133,6 +197,44 @@ def reorder_cue_index(question) -> int | None:
     return None
 
 
+def reorder_undo_notice(question, used) -> str:
+    """An old editor allowed the fixed first block to be selected in a later slot."""
+    cue = reorder_cue_index(question)
+    if cue is None or not isinstance(used, (tuple, list)) or cue not in used[1:]:
+        return ""
+    choices = question["choices"]
+    if _editable_order(choices, used, cue)[0] == cue:
+        # Identical chips may trade positions without changing the actual submission.
+        return ""
+    count = len(used) - used.index(cue, 1)
+    return f"句首已固定，请撤回 {count} 块"
+
+
+def requires_all_blocks(question) -> bool:
+    """Recognise reviewed whole-sentence tasks with no printed first block.
+
+    Do not infer this from the answer length. Other layouts may include spare
+    choices, separators, or an alternative that uses only some of the blocks.
+    """
+    if (not isinstance(question, dict) or question.get("input_mode") != "reorder"
+            or question.get("prompt_visible") is False or question.get("personal_rubric")
+            or any(question.get(key) for key in ("audio_only", "has_hidden_transcript", "audio_text",
+                                                  "requires_audio", "ai_generated"))):
+        return False
+    prompt, choices, meta = question.get("prompt"), question.get("choices"), question.get("practice")
+    if (not isinstance(prompt, str) or not prompt.strip() or _REORDER_BLANK.search(prompt)
+            or not isinstance(choices, (list, tuple)) or len(choices) < 2
+            or not all(isinstance(c, str) and c.strip() for c in choices)
+            or not isinstance(meta, dict) or meta.get("reviewed") is not True
+            or meta.get("schema_version") != 1 or meta.get("scaffold") != "cued"
+            or meta.get("target_spans") != [{"start": 0, "end": len(prompt), "quote": prompt}]):
+        return False
+    if question.get("kind") == "vocab_usage":
+        return meta.get("task_family") == "translation_wordbank" and not question.get("task")
+    return (question.get("kind") == "grammar_reorder" and meta.get("task_family") == "sentence_reconstruction"
+            and question.get("task") == "排成一句话。" and bool(re.fullmatch(r"例：[^\r\n_＿]+", prompt)))
+
+
 def reorder_blanks_left(question, used) -> int | None:
     """Count unfilled public slots, without inspecting an answer or assuming all tasks use every chip.
 
@@ -141,12 +243,12 @@ def reorder_blanks_left(question, used) -> int | None:
     response-only drafts and unrelated reorder layouts to their own grader.
     """
     cue = reorder_cue_index(question)
-    if cue is None or not isinstance(used, (tuple, list)):
+    if not isinstance(used, (tuple, list)) or (cue is None and not requires_all_blocks(question)):
         return None
     size = len(question["choices"])
     if any(type(i) is not int or not 0 <= i < size for i in used) or len(set(used)) != len(used):
         return None
-    return size - 1 - len(set(used) - {cue})
+    return size - len(used) if cue is None else size - 1 - len(set(used) - {cue})
 
 
 def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:
@@ -164,7 +266,10 @@ def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:
     label_map = labels if isinstance(labels, dict) else {}
     blanks = list(_REORDER_BLANK.finditer(prompt))
     placed = list(parts or ())
-    if used is not None and used and used[0] == cue_idx and placed:
+    if reorder_undo_notice(question, used):
+        # Filling the new slots would silently duplicate the cue and clip the last block.
+        return "原草稿 · " + "".join(label_map.get(part, part) for part in placed)
+    if used is not None and cue_idx in used and placed and placed[0] == cue:
         placed = placed[1:]
     elif used is None and len(placed) > len(blanks) and placed[0] == cue:
         placed = placed[1:]

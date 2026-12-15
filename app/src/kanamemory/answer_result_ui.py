@@ -1,6 +1,38 @@
 """Shared result typography; grading, revelation and scheduling stay in callers."""
 
 
+def cloze_practice_hint(question, result):
+    """Give one concrete next step, without inferring which gap caused an unreviewed combination."""
+    from .multi_cloze import retained_alternatives, verified_slot_results
+    if result.get("correct") is True and result.get("answered_text") == question.get("answer"):
+        return None
+    rows = verified_slot_results(question, result)
+    if not rows:
+        return None
+    retained = retained_alternatives(question, rows)
+    if result["correct"] is True:
+        return "你的填法也正确。这里展示的是另一种填法。" if retained else None
+
+    def wrong_slots(role):
+        numbers = [str(i) for i, row in enumerate(rows, 1) if row["correct"] is False and row["role"] == role]
+        return f"第 {'、'.join(numbers)} 空" if numbers else None
+
+    target, background = wrong_slots("primary"), wrong_slots("background")
+    if retained and (target or background):
+        keep = "、".join(map(str, retained))
+        check = "，再看".join(part for part in (target, background) if part)
+        return f"核对{check}。第 {keep} 空可以保留你的选择。"
+    if target and background:
+        return f"先核对{target}，再看{background}。"
+    if target:
+        return f"{target}是本题要练的空。先对照示范核对这里的用法。"
+    if background and result["primary_correct"] is True:
+        return f"目标空已填对。对照示范，看看{background}在句中的用法。"
+    if background:
+        return f"{background}需核对。目标空暂不能判断。"
+    return "这次无法定位到某一空。把整句和示范对照。"
+
+
 def answer_text(question, answer=None):
     """Display structured answers as ordinary Japanese, never their encoding."""
     from .multi_cloze import is_cloze_question, answer_label
@@ -70,6 +102,8 @@ def asked_text(question, explanation=""):
     shown = [str(explanation or "")]
     if answers_in_japanese(question):
         shown.append(answer_text(question))
+    if question.get("kind") == "grammar_audio_meaning" and text_contains_echo(shown[0], question.get("audio_text")):
+        return None
     if any(text_contains_echo(text, base) for text in shown):
         return None
     return annotate(question, base)

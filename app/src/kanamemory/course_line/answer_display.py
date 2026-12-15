@@ -27,9 +27,25 @@ def practice_reason(current, *, day0=False, early=False, started=False):
         return "这是今天学过的内容。再练一次，看看离开讲解后还能否认出来。"
     if early:
         return "你开启了加练，这次在通常的复习时间前练习。"
-    if current.get("service_reason") == "first_ability_check" and current.get("protected_unassessed_ability"):
-        return "这节课已经学过，这个方向还没有正式评分。先做一次，看看能否独立完成。"
     reason = (current.get("question") or {}).get("selection_reason")
+    first = current.get("service_reason") == "first_ability_check" and current.get("protected_unassessed_ability")
+    prefix = "这个方向还没有正式评分。" if first else ""
+    if reason == "listening_background_wait":
+        return prefix + "复测句里的词或语法还需要确认。这次先练另一题。"
+    if reason == "listening_background_practice":
+        return prefix + "这句里的词或语法还需要确认。先听大意，听不清可以重听。"
+    if reason == "listening_sentence_change":
+        return prefix + "另一句在课程里出现过。这次换一句听，练习同一项任务。"
+    if reason == "listening_part_change":
+        return prefix + "另一段里有一句在课程里出现过。这次换段内容听，练习同一项任务。"
+    if reason == "later_day_grammar":
+        return prefix + "上次独立答对了。这次换一句，看看还能不能认出同一条语法。"
+    if reason == "background_reading":
+        return prefix + "和另一题相比，待确认的词义和读音总数相同。先练读音待确认较少的一题。"
+    if reason == "background_word":
+        return prefix + "先练这道语法题，因为其中待确认的词义和读音合计较少。"
+    if first:
+        return "这节课已经学过，这个方向还没有正式评分。先做一次，看看能否独立完成。"
     if reason == "grammar_transfer":
         return TRANSFER_DISPUTED if (current.get("draft") or {}).get("transfer_disputed") else TRANSFER_REASON
     if reason == "segment_followup":
@@ -38,6 +54,18 @@ def practice_reason(current, *, day0=False, early=False, started=False):
         return "上次写的假名和本课的整词读音不同。中间两题已答对，再试一次。"
     if reason == "word_sentence_change":
         return "上次答对了这个词。这次保留同一词形，换个句子再试一次。"
+    if reason == "later_day_word":
+        return "上次独立答对了这个词。隔天换个句子，看看还记不记得。"
+    if reason == "reading_alone":
+        return "上次在句子里写对了读音。这次单独看词，试试能否想起读法。"
+    if reason == "reading_in_context":
+        return "上次单独看词写对了读音。这次放进句子里，再读一次这个词。"
+    if reason == "reading_context_return":
+        return "句子里和单独看词时都写对了读音。这次换一句再试。"
+    if reason == "requested_again":
+        return "上次答对后，你选了「再学一次」。这次再巩固一下。"
+    if reason == "reading_uncertain":
+        return "上次选对了，但你说还不确定。这次换组选项，再确认一下读音。"
     if reason == "cued_step":
         return "这次题面会给一点提示，试着自己写出来。"
     if reason == "after_cue":
@@ -78,8 +106,8 @@ BUSY_RATING = "数据库正忙，评级尚未保存。请稍后再点一次。"
 # 作答结果
 NEEDS_TEACHING = "先补学这项内容，再安排独立练习。"
 PROBE_REDUCED_NOTE = "还有待测项，暂不展开讲解。"
-STRUCTURE_WORD = "句末词块后还有内容；本次不调整单词复习。"
-STRUCTURE_OTHER = "句末词块后还有内容；本次不调整复习。"
+STRUCTURE_WORD = "把带句号「。」的词块放在最后。本次不调整单词复习。"
+STRUCTURE_OTHER = "把带句号「。」的词块放在最后。本次不调整复习。"
 SPELLING_UNRESOLVED = "本次不调整读音复习。"
 ASK_AI = "问 AI"
 DETAIL = "详细"
@@ -113,6 +141,22 @@ class LocalChoice:
     solution: str
     focus: str = ""
     contrast_note: str = ""
+    context_hint: str = ""
+
+
+@dataclass(frozen=True)
+class OrderRecall:
+    prefix: str
+    pieces: tuple[str, ...]
+    examples: tuple[str, ...]
+    other_starts: tuple[str, ...] = ()
+    full_bank: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CorrectionRecall:
+    original: str
+    example: str
 
 
 @dataclass(frozen=True)
@@ -155,6 +199,11 @@ class FeedbackModel:
     expression_reading: LocalChoice | None = None
     meaning_recheck: LocalChoice | None = None
     spelling_recheck: LocalChoice | None = None
+    correction_recall: CorrectionRecall | None = None
+    accepted_order: str | None = None
+    order_recall: OrderRecall | None = None
+    reply_alternate: str = ""
+    pause_retry: AnswerButton | None = None
 
 
 @dataclass(frozen=True)

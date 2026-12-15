@@ -44,6 +44,7 @@ Display rules
    application abilities, whose options are Japanese the learner selects or arranges; the options
    of an understanding question are Chinese meanings and get nothing (a cognate meaning such as
    学校 must never be marked by kana). The stored and submitted value stays the raw string.
+   If even one visible kanji lacks a reliable span, keep the whole set of buttons plain.
 5. Reviewed annotations win (merged in question_support.prompt_support): a reviewed segment keeps
    its reading and accent data, and with the switch off it still shows its reading where it
    covers an UNLEARNED span. Readings from this module never carry accent numbers.
@@ -287,17 +288,38 @@ def _checked(entry, raw):
     return result
 
 
+def binding_issues(entry, raw):
+    """Diagnose a rejected reading record without returning any question or option text."""
+    if _checked(entry, raw) is not None:
+        return ()
+    if not isinstance(entry, Mapping) or _checked({"ids": entry.get("ids", [])}, raw) is None:
+        return ("entry",)
+    count = len(entry.get("ids", []))
+    fields, options = entry.get("fields", {}), entry.get("options", {})
+    if not isinstance(fields, Mapping) or not isinstance(options, Mapping):
+        return ("entry",)
+    issues = [name if name in {"task", "prompt", "hint", "answer", "feedback"} else "field"
+              for name, spans in fields.items() if _checked_spans(raw.get(name), spans, count) is None]
+    if any(_checked_spans(text, spans, count) is None for text, spans in options.items()):
+        issues.append("options")
+    return tuple(issues) or ("entry",)
+
+
 def _locate(question, target_id, templates):
     """(sha256, lesson revision, prompt, answer, checked entry) of the question's raw template, or None."""
     from .learning_content import get_learning_item
-    from .learning_questions import question_template, template_fingerprint
+    from .learning_questions import question_template, source_template, template_fingerprint
     item = get_learning_item(target_id)
     located = question_template(item, question) if item is not None else None
     if located is None or not isinstance(located[1], Mapping):
         return None
     lesson, raw = located
     sha = template_fingerprint(raw)
-    return sha, lesson.get("revision"), raw.get("prompt"), raw.get("answer"), _checked(templates.get(sha), raw)
+    # The frozen snapshot names the heard twin. Readings belong to its written
+    # source, including the original task rather than the listening cue.
+    _, original = source_template(question["kind"], raw)
+    lookup = sha if original is raw else template_fingerprint(original)
+    return sha, lesson.get("revision"), raw.get("prompt"), raw.get("answer"), _checked(templates.get(lookup), original)
 
 
 # (namespace, question key, located) of the last question: one display asks for it several times.
@@ -330,18 +352,21 @@ def question_entry(question):
     target_id, kind = question.get("target_id"), question.get("kind")
     if not isinstance(target_id, str) or not isinstance(kind, str):
         return None
-    kind = _ENTRY_KINDS.get(kind, kind)
+    variant = question.get("variant")
+    if type(variant) is not int or variant < 0:
+        return None
+    source_kind = _ENTRY_KINDS.get(kind, kind)
     namespace = _READINGS
     try:
         if namespace.get("schema_version") != 1:
             return None
         templates = namespace["items"].get(target_id)
-        templates = templates.get(kind) if isinstance(templates, Mapping) else None
+        templates = templates.get(source_kind) if isinstance(templates, Mapping) else None
         if not isinstance(templates, Mapping) or not templates:
             return None
         source = question.get("practice_source")
         frozen = source.get("template_sha256") if isinstance(source, Mapping) else None
-        key = (target_id, kind, question.get("variant"), frozen)
+        key = (target_id, kind, variant, frozen)
         memo = _ENTRY_MEMO
         if memo[0] is namespace and memo[1] == key:
             located = memo[2]
@@ -353,6 +378,10 @@ def question_entry(question):
         sha, revision, prompt, answer, entry = located
         if entry is None or answer != question.get("answer"):
             return None
+        if source_kind != kind:
+            from .learning_questions import heard_expression_prompt
+            if not prompt or prompt != heard_expression_prompt(question):
+                return None
         # After a lesson revision a variant number may name another template: then only the same sentence.
         own = (frozen == sha if frozen is not None else
                revision == question.get("content_revision", question.get("revision"))
@@ -507,7 +536,8 @@ def prompt_readings(question, known_ids, *, furigana=True):
     furigana is the 日文假名注音 switch: off, only unlearned words are listed.
     """
     if (known_ids is None or not isinstance(question, Mapping) or not _active()
-            or question.get("prompt_visible") is False or question.get("audio_only")):
+            or question.get("prompt_visible") is False or question.get("audio_only")
+            or question.get("kind") == grammar_audio_meaning.KIND):
         return []
     shown = question.get("prompt")
     if not isinstance(shown, str) or not shown:
@@ -522,6 +552,16 @@ def prompt_readings(question, known_ids, *, furigana=True):
     else:
         spans = _sentence_spans(question, "prompt", shown, rules, furigana, reserved=reserved)
     return [(start, end, reading) for start, end, reading in spans if not _GAP.search(shown[start:end])]
+
+
+def _complete_option_spans(text, spans):
+    """A partial reading can single out an option, even inside a compound."""
+    cursor = 0
+    for start, end, *_ in spans:
+        if _KANJI.search(text, cursor, start):
+            return False
+        cursor = end
+    return not _KANJI.search(text, cursor)
 
 
 def option_labels(question, known_ids, shown=None):
@@ -548,14 +588,27 @@ def option_labels(question, known_ids, shown=None):
     if not any(not rules.learned(raw[start:end], reading, ref, ids)
                for raw, spans in entry["options"].items() for start, end, reading, ref in spans):
         return {}
+    # An older template can have an option missing entirely from the reading table.
+    # Use the actual buttons (including any shortened fragments), not just table keys.
+    options = entry["options"]
+    if shown is None:
+        choices = question.get("choices")
+        if choices is not None and (not isinstance(choices, (list, tuple))
+                                    or not all(isinstance(raw, str) for raw in choices)):
+            return {}
+        shown = {raw: raw for raw in (choices or options)}
+    elif not isinstance(shown, Mapping):
+        return {}
     labels = {}
-    for raw, spans in entry["options"].items():
-        text = raw if shown is None else shown.get(raw)
-        if not isinstance(text, str):
+    for raw, text in shown.items():
+        if not isinstance(text, str) or not _KANJI.search(text):
             continue
-        visible = [(start, end, reading) for start, end, reading, _ in transfer_spans(raw, spans, text)]
-        if visible:
-            labels[raw] = inline_kana(text, visible)
+        if not isinstance(raw, str) or text not in raw:
+            return {}
+        visible = transfer_spans(raw, options.get(raw, ()), text)
+        if not _complete_option_spans(text, visible):
+            return {}
+        labels[raw] = inline_kana(text, [(a, b, reading) for a, b, reading, _ in visible])
     return labels
 
 

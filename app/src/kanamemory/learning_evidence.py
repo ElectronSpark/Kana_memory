@@ -43,6 +43,10 @@ def recheck_event_id(question_id):
     return "reading-recheck:" + sha256(question_id.encode()).hexdigest()
 
 
+def recheck_draft_key(event_id):
+    return "reading_draft_v1:" + event_id
+
+
 def tables_present(db):
     from .record_schema import object_present
     return object_present(db, "evidence_meta")
@@ -147,6 +151,16 @@ def ensure_schema(db):
         if not has_index:
             semantic_errors.rebuild(db)
     mark_schema_verified("evidence", db)
+
+
+def rule_comprehension_snapshot(snapshot, target_id, revision):
+    """A kana recognition task can be stored under a meaning kind."""
+    from .question_kinds.grammar_audio_meaning import tests_expression_reading
+    question = json.loads(snapshot)
+    return (question.get("target_id") == target_id and question.get("revision") == revision
+            and question.get("ability") == "understanding" and question.get("family") == "grammar"
+            and question.get("kind") in ("grammar_meaning", "grammar_audio_meaning")
+            and not tests_expression_reading(question))
 
 
 def reviewed_question(question):
@@ -385,12 +399,80 @@ class LearningEvidenceStore:
         self.store = store
         self._connection = store._db
 
+    def frozen_error_question(self, target_id, example):
+        """Local display only. Never attach the full stored question to the context projection."""
+        row = self._connection.execute(
+            "SELECT snapshot_json, ability, kind FROM learning_evidence WHERE event_id=? AND target_id=? "
+            "AND eligible=1 AND retracted=0 AND outcome='incorrect'",
+            (example["event_id"], target_id),
+        ).fetchone()
+        if row is None:
+            return None
+        snap = json.loads(row["snapshot_json"])
+        question = snap.get("assessment_question")
+        if (not isinstance(question, dict) or question.get("target_id") != target_id
+                or question.get("ability") != row["ability"] or question.get("kind") != row["kind"]
+                or snap.get("answered_text") != example.get("answered_text")
+                or snap.get("answer") != example.get("answer") or question.get("answer") != snap.get("answer")
+                or question.get("prompt") != snap.get("prompt")):
+            return None
+        return question
+
     def practice_exposure(self, event_id):
         row = self._connection.execute(
             "SELECT * FROM learning_evidence WHERE event_id=? AND source='course' AND role='exposure'",
             (event_id,),
         ).fetchone()
         return dict(row) if row is not None else None
+
+    def record_reading_instead(self, question_id, sentence):
+        """Remember a displayed transcript, not a playback, answer or scored attempt."""
+        from .question_sentences import reading_transcript
+        db = self._connection
+        if db.in_transaction:
+            raise RuntimeError("A displayed transcript requires its own transaction")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT snapshot_json,draft_json,result_json FROM learning_question
+                                WHERE question_id=? AND status='completed'""", (question_id,)).fetchone()
+            if not row or not row["result_json"]:
+                return False
+            question, draft, result = (json.loads(row[k]) for k in ("snapshot_json", "draft_json", "result_json"))
+            if (result.get("outcome") != "cancelled" or draft.get("audio_ok") or not question.get("audio_text")
+                    or not isinstance(sentence, str) or not sentence.strip() or question.get("id") != question_id):
+                return False
+            if reading_transcript(question) != sentence:
+                return False
+            if draft.get("transcript_shown") is not True:
+                draft["transcript_shown"] = True
+                db.execute("UPDATE learning_question SET draft_json=? WHERE question_id=?", (_json(draft), question_id))
+            return True
+
+    def clear_recheck_draft(self, event_id):
+        """Share the transaction that closes the check or rates the original."""
+        if not self._connection.in_transaction:
+            raise RuntimeError("A draft must be cleared within its closing transaction")
+        self._connection.execute("DELETE FROM app_setting WHERE key=?", (recheck_draft_key(event_id),))
+
+    def save_recheck_draft(self, question_id, draft):
+        """Never write practice input into the frozen first response or create an exposure."""
+        db = self._connection
+        event_id = recheck_event_id(question_id)
+        if db.in_transaction:
+            raise RuntimeError("A reading draft requires its own transaction")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("""SELECT 1 FROM learning_question WHERE question_id=?
+                                 AND status='pending' AND result_json IS NOT NULL""", (question_id,)).fetchone()
+            if not pending or self.practice_exposure(event_id):
+                return False
+            if draft is None:
+                self.clear_recheck_draft(event_id)
+            else:
+                db.execute("""INSERT INTO app_setting VALUES (?,?)
+                              ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json""",
+                           (recheck_draft_key(event_id), _json(draft)))
+        return True
 
     def record_course_practice_exposure(self, event_id, question, result, *, now=None):
         """Keep a short practice receipt without writing a lesson or due date."""
@@ -399,7 +481,9 @@ class LearningEvidenceStore:
             raise RuntimeError("A course practice receipt requires its own transaction")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            return self.record_attempt(event_id, question, result, source="course", role="exposure", now=now)
+            receipt = self.record_attempt(event_id, question, result, source="course", role="exposure", now=now)
+            self.clear_recheck_draft(event_id)
+            return receipt
 
     def record_attempt(self, event_id, question, result, *, source, role="auxiliary", now=None,
                        trusted=False, adjust=False, opportunity_id=None, budget_scope="shared",
@@ -475,6 +559,10 @@ class LearningEvidenceStore:
         frozen_question = json.loads(_json(question))
         if len(_json(frozen_question).encode('utf-8')) <= 64 * 1024:
             snapshot['assessment_question'] = frozen_question
+            if (source == "course" and role == "exposure" and isinstance(presentation, dict)
+                    and presentation.get("audio_used") is True and isinstance(question.get("audio_text"), str)
+                    and question["audio_text"].strip() and outcome in {"correct", "incorrect", "unresolved", "revealed"}):
+                snapshot["course_audio_played"] = True
         snapshot["opportunity"] = opportunities.metadata(opportunity_id, role=requested_role,
             budget_scope=budget_scope, weight=weight, part_ids=part_ids)
         if trusted and source in {'course', 'tutor'}:
@@ -728,9 +816,9 @@ def validate_backup_rows(db, *, kana_routes=None):
         snapshot = json.loads(row["snapshot_json"])
         if (not isinstance(snapshot, dict) or len(row["snapshot_json"].encode()) > 128 * 1024 or _SECRET.search(row["snapshot_json"])
                 or not {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason"} <= set(snapshot)
-                or set(snapshot) - {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason", "condition_source", "condition_revision", "opportunity", "semantic_errors", "episode_id", "assessment_question", "reading_self_report"}
+                or set(snapshot) - {"question_id", "prompt", "answer", "answered_text", "error_category", "trusted", "selection_reason", "condition_source", "condition_revision", "opportunity", "semantic_errors", "episode_id", "assessment_question", "reading_self_report", "course_audio_played"}
                 or type(snapshot.get("trusted")) is not bool
-                or any(not isinstance(v, str) or len(v) > 1000 for k, v in snapshot.items() if k not in {"trusted", "opportunity", "semantic_errors", "assessment_question"})):
+                or any(not isinstance(v, str) or len(v) > 1000 for k, v in snapshot.items() if k not in {"trusted", "opportunity", "semantic_errors", "assessment_question", "course_audio_played"})):
             raise ValueError("Invalid evidence snapshot")
         if "reading_self_report" in snapshot:
             check_report(snapshot["reading_self_report"], source=row["source"], role=row["role"],
@@ -744,6 +832,12 @@ def validate_backup_rows(db, *, kana_routes=None):
                     or _text(q.get('id', q.get('question_id')), 256) != snapshot['question_id']
                     or _text(q.get('answer')) != snapshot['answer'] or _text(q.get('prompt')) != snapshot['prompt']):
                 raise ValueError('Invalid frozen assessment provenance')
+        if "course_audio_played" in snapshot:
+            audio = snapshot.get("assessment_question", {}).get("audio_text")
+            if (snapshot["course_audio_played"] is not True or row["source"] != "course" or row["role"] != "exposure"
+                    or not isinstance(audio, str) or not audio.strip()
+                    or row["outcome"] not in {"correct", "incorrect", "unresolved", "revealed"}):
+                raise ValueError("Invalid course playback receipt")
         if 'semantic_errors' in snapshot:
             from .semantic_errors import validate_snapshot
             validate_snapshot(snapshot['semantic_errors'], row, snapshot)

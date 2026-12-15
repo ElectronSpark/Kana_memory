@@ -65,6 +65,9 @@ class Wait:
     due: object = None   # the head's due time: an ISO string or None
     adaptive_intake: bool = False
     difficult_count: int = 0
+    intake_mode: str = ""
+    active_count: int = 0
+    due_first: bool = False
 
 
 @dataclass(frozen=True)

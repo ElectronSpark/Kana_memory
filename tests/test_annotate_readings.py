@@ -12,6 +12,32 @@ from kanamemory import card_quote_readings as cards
 from kanamemory import sentence_annotations
 
 
+def test_reading_audit_rejects_stale_auxiliary_spans_without_disclosing_text(monkeypatch):
+    import validate_learning_curriculum as audit
+    from kanamemory import content_pack, learning_questions as questions
+    from kanamemory.question_readings import binding_issues
+
+    raw = dict(prompt="猫です", task="请选择", hint="かな", answer="猫")
+    record = {"ids": [], "fields": {"prompt": [[0, 1, "ねこ", -1]], "hint": [[1, 2, "か", -1]],
+                                     "task": [[9, 10, "あ", -1]]}}
+    assert binding_issues(record, raw) == ("hint", "task")
+    assert binding_issues({"options": {"あ": [[0, 1, "あ", -1]]}}, raw) == ("options",)
+    assert binding_issues({"ids": [False]}, raw) == ("entry",)
+    kind = "grammar_meaning"
+    digest = questions.template_fingerprint(raw)
+    namespace = {"schema_version": 1, "items": {"g": {kind: {digest: record}, "grammar_audio_meaning": {digest: record}}}}
+    monkeypatch.setattr(audit, "learning_items", lambda: [{"id": "g"}, {"id": "no-readings"}])
+    monkeypatch.setattr(audit, "practice_templates", lambda _: {kind: [raw, raw, dict(raw, hint="other")],
+                                                              "grammar_audio_meaning": [raw]})
+    monkeypatch.setattr(questions, "retired_practice_variants", lambda *_: {(kind, 1)})
+    monkeypatch.setattr(content_pack, "load_namespace", lambda *_: namespace)
+    report = audit.inspect_reading_bindings()
+    assert report == {"passed": False, "bindings_checked": 1, "failures": [
+        dict(content_id="g", kind=kind, variant=0, template_sha256=digest, fields=["hint", "task"])]}
+    record["fields"] = {"prompt": record["fields"]["prompt"]}
+    assert audit.inspect_reading_bindings() == {"passed": True, "bindings_checked": 1, "failures": []}
+
+
 class FakeAnalyser(AnalyserAdapter):
     """Tokens from a fixed table: {text: [(surface, lemma, katakana reading, pos, pos1), ...]}."""
 

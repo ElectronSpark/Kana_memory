@@ -87,21 +87,21 @@ def block_widget(u, block, index=0, readings=None):
             children.append(u.col(lesson_label(u, shown(f"rows.{n}.0", title), size=16, bold=True, color=u.GREEN,
                                               margin_bottom=3),
                                   lesson_label(u, shown(f"rows.{n}.1", text), size=16, margin_bottom=2),
-                                  margin_top=5 if n else 0, padding_left=8))
+                                  margin_top=5 if n else 0, margin_left=8))
     elif kind == "beats":
         # Keep a beat in its own tile. A joined text line may wrap a separator
         # onto the next line and make a small-kana combination look ambiguous.
-        cells = block["cells"]
-        columns = 2 if u.font_scale() > 1.3 else 3
+        cells = [shown(f"cells.{i}", text) for i, text in enumerate(block["cells"])]
+        large = u.font_scale() > 1.3
+        columns = 2 if large else 3
         if max(map(len, cells)) > 9:
-            columns = 1 if u.font_scale() > 1.3 else 2
+            columns = 1 if large else 2
         for start in range(0, len(cells), columns):
             tiles = []
             for offset, cell in enumerate(cells[start:start + columns]):
                 tiles.append(u.col(u.label(str(start + offset + 1), size=11, color=u.MUTED, margin_bottom=2),
-                    lesson_label(u, shown(f"cells.{start + offset}", cell), size=19, bold=True, color=u.GREEN,
-                                 margin_bottom=0),
-                    flex=1, padding=5, margin_right=4, background_color=u.WHITE))
+                    lesson_label(u, cell, size=19, bold=True, color=u.GREEN, margin_bottom=0),
+                    flex=1, margin=5, background_color=u.WHITE))
             tiles.extend(u.col(flex=1, margin_right=4) for _ in range(columns - len(tiles)))
             children.append(u.row(*tiles, margin_bottom=5))
     else:
@@ -109,7 +109,7 @@ def block_widget(u, block, index=0, readings=None):
             children.append(lesson_label(u, "• " + shown(f"items.{j}", value), size=16, margin_bottom=5))
     if block.get("caption"):
         children.append(lesson_label(u, shown("caption", block["caption"]), size=14, color=u.MUTED, margin_top=5))
-    result = u.col(*children, padding=12, margin_bottom=10,
+    result = u.col(*children, margin=12,
                    background_color=u.ENTRY_BACKGROUNDS[index % len(u.ENTRY_BACKGROUNDS)])
     result._lesson_block_kind = kind
     result._feedback_fragment = {"kind": "teaching_block", "index": index, "block": deepcopy(block)}
@@ -185,30 +185,106 @@ def original_notes(u, item, *, furigana=True, known_ids=None):
     return result
 
 
-def _example_word_help(u, words, speak, active):
+def word_intro_recall(u, item, children, *, speak, active, on_cover):
+    """Hide the entire introduction, including inline readings, while recalling a just-taught word."""
+    from .pitch_accent import morae
+
+    if (item.get("family") != "word" or item.get("personal_reading", {}).get("pending")
+            or item.get("read_only") or item.get("ai_generated")):
+        return children
+    reading = item.get("reading")
+    parts = morae(reading)
+    if not parts or len(parts) > 24 or "".join(parts) != reading:
+        return children
+    title, meaning = item.get("title"), item.get("meaning")
+    if not isinstance(title, str) or not title.strip():
+        return children
+    # A written kana word can give away the whole answer. Use its short gloss instead.
+    written = bool(re.search(r"[㐀-䶿一-鿿々]", title)) and reading not in title
+    if not written and (not isinstance(meaning, str) or not meaning.strip() or len(meaning) > 120
+                        or re.search(r"[ぁ-ヿ]", meaning)):
+        return children
+    panel = u.col()
+
+    def show(widget=None, step=None):
+        if widget is not None and (widget not in panel.children or not active()):
+            return
+        panel.clear()
+        on_cover(step is not None)
+        if step is None:
+            panel.add(*children[:2], u.button("遮住读音试试", lambda w: show(w, 0), compact=True), *children[2:])
+            return
+        panel.add(u.label(("看词读一遍" if written else "看词义想读音") + " · 不计分", size=15, color=u.MUTED),
+                  u.label(title if written else meaning, size=23, text_role="study" if written else "ui"))
+        if step == len(parts):
+            panel.add(u.label(reading, size=22, text_role="study"))
+            if not written:
+                panel.add(u.label(title, size=18, text_role="study"))
+            if len(parts) > 1:
+                panel.add(u.label("・".join(parts), size=18, text_role="study"))
+            if speak:
+                panel.add(u.button("听完整读音", lambda w: speak(reading) if active() and w in panel.children
+                                   else None, compact=True))
+            panel.add(u.button("再遮一次", lambda w: show(w, 0), compact=True))
+        else:
+            if step:
+                hint = parts[:step] + ("＿",) * (len(parts) - step)
+                panel.add(u.label("・".join(hint), size=20, text_role="study"))
+            panel.add(u.button("核对完整读音", lambda w: show(w, len(parts)), primary=True))
+            if step + 1 < len(parts):
+                panel.add(u.button("提示下一拍" if step else "提示第一拍", lambda w: show(w, step + 1), compact=True))
+        panel.add(u.button("回到词卡", lambda w: show(w), compact=True))
+
+    show()
+    return [panel]
+
+
+def _example_word_help(u, words, speak, active, *, parent=None, subject="例句"):
     body = u.col()
+
+    def visible():
+        return active() and (parent is None or panel in parent.children)
+
+    def draw(mask=False):
+        body.clear()
+        can_cover = False
+        rows = []
+        for title, reading, meaning in words:
+            can_cover |= title != reading
+            label = title if mask or title == reading else f"{title}（{reading}）"
+
+            def listen(button, value=reading, **_kwargs):
+                if visible() and any(row in body.children and button in row.children for row in rows):
+                    speak(value)
+
+            controls = [u.speaker_button(listen, f"播放「{title}」的读音")] if speak and not mask else []
+            row = u.row(u.label(label, size=17, text_role="study", flex=1), *controls)
+            rows.append(row)
+            body.add(row)
+            if not mask and meaning not in (title, reading):
+                body.add(u.row(u.label(meaning, size=14, flex=1)))
+        if can_cover:
+            def change(button, **_kwargs):
+                if visible() and button in body.children:
+                    draw(not mask)
+
+            body.add(u.button("核对词义和读音" if mask else "只看词，试着读", change, compact=True))
+
     def toggle(widget, **_kwargs):
-        if not active():
+        if not visible():
             return
         if body.children:
             body.clear()
-            widget.text = "看例句词义和读音"
+            widget.text = f"看{subject}词义和读音"
             return
-        for title, reading, meaning in words:
-            label = title if title == reading else f"{title}（{reading}）"
-            def listen(button, value=reading, **_kwargs):
-                if active() and any(button in row.children for row in body.children):
-                    speak(value)
-            controls = [u.speaker_button(listen, f"播放「{title}」的读音")] if speak else []
-            body.add(u.row(u.label(label, size=17, text_role="study", flex=1), *controls))
-            if meaning not in (title, reading):
-                body.add(u.row(u.label(meaning, size=14, flex=1)))
-        widget.text = "收起例句词义和读音"
-    return u.col(u.button("看例句词义和读音", toggle, compact=True, multiline=True, height=48), body)
+        draw()
+        widget.text = f"收起{subject}词义和读音"
+    panel = u.col(u.button(f"看{subject}词义和读音", toggle, compact=True, multiline=True, height=48), body)
+    return panel
 
 
 def grammar_introduction(u, item, *, example_rows, speak=None, furigana=True, known_ids=None, active=lambda: True,
-                         reference_targets=None, reviewed_identity=None):
+                         reference_targets=None, reviewed_identity=None, word_answers=None):
     """Native first-contact grammar. Opening details changes only this page's widgets."""
     view = lesson_view(item)
     readings = CardReadings(item.get("id"), None, furigana=furigana, known_ids=known_ids)
@@ -217,53 +293,188 @@ def grammar_introduction(u, item, *, example_rows, speak=None, furigana=True, kn
     if not isinstance(rule, str):
         rule = ""
     core = [lesson_label(u, readings.text("focus", view["focus"]), size=18, margin_bottom=6)]
-    if rule.strip() and rule != view["focus"]:
-        core.append(lesson_label(u, rule, size=16, margin_bottom=6))
+    # One read per word on this drawing, including absent evidence. A fresh
+    # visit gets a fresh answer map. This never creates a review event.
+    evidence = {}
+
+    def answers(ids):
+        missing = set(ids) - evidence.keys()
+        if missing:
+            found = word_answers(missing)
+            evidence.update((cid, found.get(cid, ())) for cid in missing)
+        return evidence
+
+    reader = answers if callable(word_answers) else None
+    fields = None
+
+    def quote_help(rows, prefix, *, diagram=None, parent=None):
+        nonlocal fields
+        if not view.get("authored") or known_ids is None:
+            return
+        from .card_quote_readings import card_fields
+        from .question_support import grammar_quote_words
+        if fields is None:
+            fields = card_fields(view, original_sections(item))
+        visible = fields if diagram else [(k, t) for k, t in fields if k.startswith(prefix)
+                                           and not (k.startswith("notes.") and t == rule)]
+        words = grammar_quote_words(item, visible, known_ids, word_answers=reader, diagram=diagram)
+        if words:
+            rows.append(_example_word_help(u, words, speak, active, parent=parent,
+                                           subject="图中" if diagram else "这段的"))
+
+    quote_help(core, "focus")
     examples, extra_examples, support = grammar_intro_selection(
         item, authored=view.get("authored"), known_ids=known_ids, reference_targets=reference_targets,
-        reviewed_identity=reviewed_identity)
+        reviewed_identity=reviewed_identity, word_answers=reader)
+    # A second long paragraph can push the first sentence off a phone.
+    # Keep the author's focus intact and move the whole rule, never a clipped
+    # fragment, to the first topic. Older cards keep their existing rule.
+    separate_rule = bool(view.get("authored") and examples and view["focus"].strip()
+                         and len(rule.strip()) > 80 and len(view["focus"]) < len(rule.strip()))
+    if rule.strip() and rule != view["focus"] and not separate_rule:
+        core.append(lesson_label(u, rule, size=16, margin_bottom=6))
+
+    def help_for(example):
+        from .question_support import grammar_example_words
+        if (not view.get("authored") or item.get("personal_revision") or item.get("ai_generated")
+                or example.get("example_text_role") != "study"):
+            return ()
+        return grammar_example_words(example["example"], known_ids, reviewed_identity=reviewed_identity,
+                                     word_answers=reader)
+
     for index, example in enumerate(examples):
         if support and index == len(examples) - 1:
             core.append(u.label(support, size=13, color=u.MUTED))
         core.extend(example_rows(example))
-        if support and index == len(examples) - 1:
-            from .question_support import grammar_example_words
-            words = grammar_example_words(example["example"], known_ids, reviewed_identity=reviewed_identity)
-            if words:
-                core.append(_example_word_help(u, words, speak, active))
+        if words := help_for(example):
+            core.append(_example_word_help(u, words, speak, active))
     blocks, prerequisites, notes = grammar_intro_details(item, view, rule)
     capture = {"kind": "teaching_plan", "target_id": item.get("id"), "content_revision": item.get("revision"),
                "item_snapshot": deepcopy(item), "plan": deepcopy(view), "compact": True, "visible_block_count": 0}
-    if not (blocks or prerequisites or notes or view.get("diagram") or extra_examples):
+    if not (separate_rule or blocks or prerequisites or notes or view.get("diagram") or extra_examples):
         result = u.col(*core)
         result._feedback_fragment = capture
         return result
 
     details = u.col()
+    topics = []
+    if separate_rule:
+        topics.append(("rule", "规则详解", rule))
+    if view.get("diagram"):
+        topics.append(("diagram", "图解", view["diagram"]))
+    topics.extend(("block", block["label"], (index, block)) for index, block in blocks)
+    if prerequisites:
+        topics.append(("prerequisite", "先掌握", prerequisites))
+    topics.extend(("notes", label, (index, values)) for label, index, values in notes)
+    if extra_examples:
+        topics.append(("examples", "更多例句", extra_examples))
+    trial = [row for row in extra_examples if row.get("example_text_role") == "study"
+             and isinstance(row.get("translation"), str) and row["translation"].strip()
+             and row["translation"].strip() != row["example"].strip()] if view.get("authored") else []
 
-    def toggle(widget, **_kwargs):
-        if details.children:
-            details.clear()
-            widget.text = "完整讲解"
-            capture.update(compact=True, visible_block_count=0)
-            return
-        from .lesson_diagram_ui import diagram_widget
-        diagram = view.get("diagram")
-        if diagram:
-            details.add(diagram_widget(u, diagram, speak=speak))
-        details.add(*[block_widget(u, block, index, readings) for index, block in blocks])
-        if prerequisites:
-            details.add(u.col(u.label("先掌握", size=12, bold=True, color=u.MUTED),
-                              *[lesson_label(u, text, size=15) for text in prerequisites]))
-        for label, index, values in notes:
-            lines = [readings.text(f"notes.{index}.{position}", text) for position, text in values]
+    def render(topic):
+        kind, label, data = topic
+        helpers = []
+        if kind == "rule":
+            details.add(lesson_label(u, data, size=16, margin_bottom=6))
+        elif kind == "diagram":
+            from .lesson_diagram_ui import diagram_widget
+            details.add(diagram_widget(u, data, speak=speak))
+            quote_help(helpers, "", diagram=data, parent=details)
+        elif kind == "block":
+            index, block = data
+            details.add(block_widget(u, block, index, readings))
+            quote_help(helpers, f"blocks.{index}.", parent=details)
+        elif kind == "examples":
+            for example in data:
+                details.add(*example_rows(example))
+                if words := help_for(example):
+                    details.add(_example_word_help(u, words, speak, active, parent=details))
+        else:
+            lines = data
+            if kind == "notes":
+                index, values = data
+                lines = [readings.text(f"notes.{index}.{position}", text) for position, text in values]
+                quote_help(helpers, f"notes.{index}.", parent=details)
             details.add(u.col(u.label(label, size=12, bold=True, color=u.MUTED),
                               *[lesson_label(u, text, size=15) for text in lines]))
-        for example in extra_examples:
-            details.add(*example_rows(example))
+        for helper in helpers:
+            details.add(helper)
+
+    mode = None
+
+    def collapse():
+        nonlocal mode
+        mode = None
+        details.clear()
+        full.text = "完整讲解"
+        if picker is not None:
+            picker.text = "分项查看"
+        capture.update(compact=True, visible_block_count=0)
+
+    def select(widget, position):
+        if not active() or widget not in details.children:
+            return
+        details.clear()
+        topic = topics[position]
+        render(topic)
+        capture.update(compact=True, visible_block_count=int(topic[0] == "block"))
+        if position + 1 < len(topics):
+            details.add(u.button("下一项", lambda w: select(w, position + 1), compact=True))
+        details.add(u.button("改看其他项", menu, compact=True))
+
+    def try_read(widget, position=0, revealed=False):
+        if not active() or widget not in details.children:
+            return
+        details.clear()
+        example = trial[position]
+        details.add(u.label(f"例句 {position + 1}/{len(trial)} · 先读日文，想想句意。不计分。", size=13, color=u.MUTED))
+        details.add(*example_rows(example, show_translation=revealed))
+        if words := help_for(example):
+            details.add(_example_word_help(u, words, speak, active, parent=details))
+        details.add(u.button("再读一次" if revealed else "核对句意",
+                             lambda w: try_read(w, position, not revealed), compact=True))
+        if position:
+            details.add(u.button("上一句", lambda w: try_read(w, position - 1), compact=True))
+        if position + 1 < len(trial):
+            details.add(u.button("下一句", lambda w: try_read(w, position + 1), compact=True))
+        details.add(u.button("改看其他项", menu, compact=True))
+
+    def menu(widget, **_kwargs):
+        nonlocal mode
+        if not active() or (widget is not picker and widget not in details.children):
+            return
+        closing = widget is picker and mode == "topic"
+        collapse()
+        if closing:
+            return
+        mode = "topic"
+        picker.text = "收起分项"
+        if trial:
+            details.add(u.button(f"逐句试读 · {len(trial)} 句", try_read, compact=True, height=48))
+        for i, (_, label, _) in enumerate(topics):
+            details.add(u.button(f"{i + 1} · {label}", lambda w, pos=i: select(w, pos),
+                                 compact=True, multiline=True, height=48, start_aligned=True))
+
+    def toggle(widget, **_kwargs):
+        nonlocal mode
+        if not active():
+            return
+        closing = mode == "full"
+        collapse()
+        if closing:
+            return
+        mode = "full"
+        for topic in topics:
+            render(topic)
         widget.text = "收起讲解"
         capture.update(compact=False, visible_block_count=len(blocks))
 
-    result = u.col(*core, u.button("完整讲解", toggle, compact=True, multiline=True, height=48), details)
+    picker = None
+    split = view.get("authored") and (len(topics) > 1 or bool(trial))
+    full = u.button("完整讲解", toggle, compact=True, multiline=True, height=48, **({"flex": 1} if split else {}))
+    if split:
+        picker = u.button("分项查看", menu, compact=True, multiline=True, height=48, flex=1)
+    result = u.col(*core, u.row(picker, full) if picker is not None else full, details)
     result._feedback_fragment = capture
     return result

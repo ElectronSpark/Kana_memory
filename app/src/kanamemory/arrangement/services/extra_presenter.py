@@ -25,6 +25,11 @@ class ExtraPresenter:
         return ExtraButtonModel() if available else None
 
     @staticmethod
+    def ungraded() -> DeckPresenter:
+        return DeckPresenter("只记录本次练习，答错也不改变复习日期。", header="补练 · 不评分",
+                             leave_caption="返回加练", last_caption="查看小结")
+
+    @staticmethod
     def deck() -> DeckPresenter:
         """The presenter of a practice deck inside extra practice (after its last question 再来一组, N13)."""
         return DeckPresenter(EXTRA_DECK_NOTE, header=EXTRA_HEADER, leave_caption=EXTRA_END, last_caption=DECK_AGAIN)

@@ -1,9 +1,7 @@
-"""A typed kana answer one or two kana from an accepted answer of a word question is wrong (design 03).
+"""A nearby spelling alone cannot establish a wrong answer or a learning difficulty.
 
 Made-up words only: the catalogue lookups are replaced at their source modules and the answer overlay
-is the test's own. The pure rule (answer_policy.near_miss), the judge (learning_questions.
-grade_learning_answer through answer_policy.source.graded_near_miss), the result page (spelling_display.
-near_miss_block on the course result page) and an old record whose verdict stays what it was.
+is the test's own. Exercise grading, neutral comparison, confirmed mistakes and old records.
 """
 from copy import deepcopy
 from datetime import timedelta
@@ -137,14 +135,14 @@ def judged(question, answer):
 
 
 @pytest.mark.parametrize("raw,kind", [(RECALL, "vocab_recall"), (USAGE, "vocab_usage")])
-def test_a_near_miss_of_a_word_question_without_a_strict_row_is_an_ordinary_wrong_answer(course, raw, kind):
+def test_distance_alone_cannot_grade_a_word_question(course, raw, kind):
     question = built(raw, kind=kind)
     result = judged(question, "もりせ")
-    assert result["status"] == "incorrect" and result["correct"] is False and result["scorable"] is True
-    assert result["message"].split("\n")[0] == "长音：少了「い」"
-    assert "unresolved_reason" not in result
+    assert result["status"] == "unresolved" and result["correct"] is None and result["scorable"] is False
+    assert result["unresolved_reason"] == "other_form"
+    assert "长音" not in result["message"] and "error_category" not in result
     romaji = judged(question, convert_romaji("morise", final=True)["text"])
-    assert romaji["status"] == "incorrect"
+    assert romaji == result
     assert judged(question, "もりせい")["status"] == "correct"
 
 
@@ -156,17 +154,46 @@ def test_a_far_answer_and_the_same_lessons_forms_stay_as_today(course):
     assert judged(question, "モリスイ")["status"] == "unresolved"
     listed = built(dict(RECALL, alternative_answers=["もりさい"]))
     assert judged(listed, "もりさい")["status"] == "unresolved"            # the question's own alternative
-    assert judged(listed, "もりそい")["status"] == "incorrect"
+    assert judged(listed, "もりそい")["status"] == "unresolved"
+    assert source.shown_near_miss(listed, "もりさい", unconfirmed=True) is None
+    assert source.shown_near_miss(question, "モリスイ", unconfirmed=True) is None
     course["vocab_recall"] = {"accepted": ["もりしい"]}
     assert judged(question, "もりしい")["status"] == "correct"             # an overlay row's accepted form
 
 
-def test_another_lessons_word_one_kana_away_is_wrong_with_its_line(course):
+def test_another_lessons_word_is_not_evidence_of_a_specific_confusion(course):
+    from kanamemory.course_line.gap_feedback import unconfirmed_kana_hint
     question = built(RECALL)
     for typed in ("もりせん", "モリセン"):
         result = judged(question, typed)
-        assert result["status"] == "incorrect" and result["correct"] is False
-        assert result["message"].split("\n")[0] == f"「{typed[-1]}」应为「い」"
+        assert result["status"] == "unresolved" and result["correct"] is None
+        frozen = dict(result, outcome="unresolved", answered_text=typed)
+        assert unconfirmed_kana_hint(question, frozen) == f"和示范「もりせい」相比，「い」处写了「{typed[-1]}」。"
+        for extra in (dict(unresolved_reason="alternative_reading"), dict(initial_diagnostic=True),
+                      dict(presentation={"translation_opened": True})):
+            assert not unconfirmed_kana_hint(question, {**frozen, **extra})
+
+
+@pytest.mark.parametrize("expected,given", [("はし", "わし"), ("へや", "えや")])
+def test_an_unlisted_noun_is_not_a_particle_diagnosis(course, expected, given):
+    q = built(USAGE, kind="vocab_usage", answer=expected, accepted_answers=[expected])
+    assert judged(q, given)["unresolved_reason"] == "other_form"
+
+
+def test_a_particle_hint_can_still_explain_the_kana_without_diagnosing_a_cause(course):
+    from kanamemory.assessment_policy import unresolved_message
+    q = built(TRANSFORM, target=GRAMMAR, kind="grammar_cloze", answer="は", accepted_answers=["は"])
+    grade = judged(q, "わ")
+    assert grade["unresolved_reason"] == "particle_ha_typed_wa"
+    assert "ha" in unresolved_message(grade) and not grade["scorable"]
+
+
+def test_edit_distance_is_never_consulted_by_the_judge(course, monkeypatch):
+    monkeypatch.setattr(near_miss, "find", lambda *_a, **_kw: pytest.fail("display policy entered the judge"))
+    for raw, given in ((RECALL, "もりせ"), (dict(RECALL, answer="もりせいです",
+                        accepted_answers=["もりせいです"]), "もりせで")):
+        assert judged(built(raw), given)["status"] == "unresolved"
+        assert judged(built(raw, strict=True), given)["status"] == "incorrect"
 
 
 def test_strict_and_known_wrong_rows_and_grammar_answers_keep_their_verdicts(course):
@@ -190,7 +217,7 @@ def test_the_judge_stores_nothing_new_on_the_question(course):
     before = deepcopy(question)
     result = judged(question, "もりせ")
     assert question == before
-    assert set(result) == {"status", "correct", "message", "scorable"}
+    assert set(result) == {"status", "correct", "message", "scorable", "unresolved_reason"}
 
 
 # ---------------------------------------------------------------- the result page (P4, P5)
@@ -262,18 +289,39 @@ def recall_page(learning_app, monkeypatch):  # noqa: F811
     content_caches.clear_all()
 
 
-def test_the_course_result_page_shows_the_marked_answers_and_the_lines(recall_page):
+def test_the_course_result_page_compares_an_unlisted_spelling_without_blame(recall_page):
     app, question, _ = recall_page
     app.submit_learning_answer("もりせ")
     saved = app.learning_store.get_question(question["id"])
-    assert saved["result"]["outcome"] == "incorrect" and saved["result"]["correct"] is False
+    assert saved["result"]["outcome"] == "unresolved" and saved["result"]["correct"] is None
     assert saved["result"]["answered_text"] == "もりせ"
     assert not any(key.startswith("near") for key in saved["result"])  # nothing new is stored
     text = text_of(app.body)
-    assert text.count("我的回答：") == 1 and "长音：少了「い」" in text
+    assert text.count("我的回答：") == 1 and "和示范「もりせい」相比，少了「い」。" in text
+    assert "长音" not in text and "应为" not in text
     before = tuple(app.store._db.iterdump())
     app.show_learning_feedback(saved["result"])  # drawn again from the stored answer: nothing changes
     assert tuple(app.store._db.iterdump()) == before and app.learning_store.get_question(question["id"]) == saved
+    event = app.learning_store.finalize(question["id"], 1)
+    assert event["answer"]["outcome"] == "unresolved" and not event["scheduled"]
+    evidence, = app.store._db.execute(
+        "SELECT role,eligible,outcome FROM learning_evidence WHERE target_id=?", (ITEM["id"],))
+    assert tuple(evidence) == ("exposure", 0, "unresolved")
+    assert not app.store._db.execute(
+        "SELECT 1 FROM learning_evidence_pattern WHERE target_id=?", (ITEM["id"],)).fetchall()
+    unit, = app.learning_store.get_item(ITEM["id"])["units"]
+    assert unit["review_count"] == 0
+
+
+def test_old_wrong_answer_is_not_regraded_when_opened_after_the_policy_change(recall_page):
+    app, question, _ = recall_page
+    assert judged(question, "もりせ")["correct"] is None
+    old = app.learning_store.submit(question["id"], "もりせ", False, outcome="incorrect")
+    before = tuple(app.store._db.iterdump())
+    app.show_learning_feedback(old)
+    assert "长音：少了「い」" in text_of(app.body)
+    assert tuple(app.store._db.iterdump()) == before
+    assert app.learning_store.get_question(question["id"])["result"]["outcome"] == "incorrect"
 
 
 def test_a_rows_own_feedback_stays_before_the_lines(recall_page):

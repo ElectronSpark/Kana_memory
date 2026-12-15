@@ -9,12 +9,12 @@ from datetime import datetime
 import json
 import math
 import os
-import re
 import sqlite3
 from uuid import uuid4
 
 from fsrs import Card, Scheduler
 from . import record_transport, backup_stage
+from .backup.validation import fail as _fail
 from .record_schema import TABLES
 
 FORMAT = record_transport.FORMAT
@@ -34,10 +34,6 @@ def _empty_teaching_tables():
     result["evidence_meta"] = [{"key": "schema_version", "value": "1"}, {"key": "revision", "value": "0"}]
     result["tutor_memory_meta"] = [{"key": "version", "value": "1"}, {"key": "revision", "value": "0"}]
     return result
-
-
-def _fail(message):
-    raise ValueError("备份无效：" + message)
 
 
 def _library_rules():
@@ -367,9 +363,322 @@ def _validated(store, data, *, cancel_check=None):
         payload["tables"].close()
 
 
+def _validate_settings(temporary, tables):
+    from .backup.validation import validate_setting
+    from .course_operation_group import BASELINE, validate_baseline
+    meta = dict(temporary.execute("SELECT key,value FROM learner_record_meta"))
+    if meta != {"schema_version": "1"}:
+        _fail("学习记录存储版本不正确。")
+    scheduler = temporary.execute("SELECT value_json FROM app_setting WHERE key='scheduler'").fetchone()
+    if scheduler is None:
+        _fail("备份缺少复习算法设置。")
+    for row in tables["app_setting"]:
+        if not isinstance(row["key"], str) or not 0 < len(row["key"]) <= 256:
+            _fail("设置名称不正确。")
+        setting = _json(row["value_json"])
+        if row["key"] == BASELINE:
+            validate_baseline(setting)
+        if row["key"] == "daily_new_limit":
+            # Historical setting only: old backups stay readable, and a
+            # restored value must never reintroduce a practice quota.
+            if type(setting) is not int or setting <= 0:
+                _fail("每日新增历史设置须为正整数。")
+        if row["key"] == "study_item_controls_v1":
+            validate_content_controls(setting)
+        validate_setting(row["key"], setting)
+    Scheduler.from_dict(_json(scheduler[0]))
+
+
+def _validate_session_records(temporary, tables, store, check):
+    from .domain import ALGORITHM_VERSION, _validate_key
+    sessions = {}
+    for row in tables["study_session"]:
+        _date(row["started_at_utc"])
+        sessions[row["session_id"]] = record_transport.QuestionIndex(
+            temporary, row["session_id"], _questions, cancel_check=check)
+    cards = record_transport.RowIndex(temporary, "study_card", "card_id")
+    for row in tables["study_card"]:
+        _validate_key(row["content_id"], row["skill"], row["script"])
+        if row["skill"] == "word_romaji":
+            _fail("反向词例练习不能建立独立记忆卡片。")
+        if row["card_id"] != store._card_key(row["content_id"], row["skill"], row["script"]):
+            _fail("复习卡片标识不匹配。")
+        if row["scheduler_version"] != ALGORITHM_VERSION:
+            _fail("卡片复习算法不兼容。")
+        card = Card.from_dict(_json(row["scheduler_state_json"]))
+        _date(row["due_at_utc"])
+        if card.due != datetime.fromisoformat(row["due_at_utc"]):
+            _fail("卡片到期时间不一致。")
+        _date(row["introduced_at_utc"], optional=True)
+        _integer(row["review_count"])
+        _integer(row["suspended"], maximum=1)
+    events = record_transport.RowIndex(temporary, "review_event", "event_id")
+    for row in tables["review_event"]:
+        _date(row["occurred_at_utc"])
+        _integer(row["rating"], 1, 4)
+        _integer(row["assisted"], maximum=1)
+        _integer(row["duration_ms"])
+        if row["algorithm_version"] != ALGORITHM_VERSION:
+            _fail("复习记录算法不兼容。")
+        Card.from_dict(_json(row["state_before_json"]))
+        Card.from_dict(_json(row["state_after_json"]))
+        review_log = _json(row["review_log_json"])
+        if not isinstance(review_log, dict):
+            _fail("复习记录格式不正确。")
+        if "finalized_at_utc" in review_log:
+            _date(review_log["finalized_at_utc"])
+            if datetime.fromisoformat(review_log["finalized_at_utc"]) < datetime.fromisoformat(row["occurred_at_utc"]):
+                _fail("保存时间不能早于实际作答时间。")
+    for row in tables["practice_attempt"]:
+        _validate_key(row["content_id"], row["skill"], row["script"])
+        _date(row["occurred_at_utc"])
+    from .kana_routing import validate_database as validate_kana_routes, validate_review_route
+    kana_routes = validate_kana_routes(temporary)
+    for row in tables["session_answer"]:
+        questions = sessions[row["session_id"]]
+        _integer(row["question_index"], maximum=len(questions) - 1)
+        _integer(row["correct"], maximum=1)
+        event = events[row["event_id"]]
+        question, card = questions[row["question_index"]], cards[event["card_id"]]
+        if question.get("metadata", {}).get("word_romaji_drill") is True:
+            _fail("独立词例练习不能包含正式卡片评分。")
+        routed = validate_review_route(event, card, question, kana_routes)
+        if event["session_id"] != row["session_id"] or (not routed and (question["content_id"], question["kind"], question["script"]) != (card["content_id"], card["skill"], card["script"])):
+            _fail("已完成题目与复习记录不一致。")
+    _validate_spelling_attempts(temporary, tables, sessions, cards, events)
+    _validate_session_checkpoints(temporary, tables, sessions)
+    return kana_routes
+
+
+def _validate_spelling_attempts(temporary, tables, sessions, cards, events):
+    from .domain import WORD_SKILLS, WORD_ROMAJI_POLICY, _validate_key, normalize_answer, word_kana_answer
+    adjusted_readings = set()
+    for row in tables["word_spelling_attempt"]:
+        _validate_key(row["content_id"], row["skill"], row["script"])
+        if row["skill"] not in WORD_SKILLS:
+            _fail("词例练习的题型不正确。")
+        _date(row["occurred_at_utc"])
+        _integer(row["assisted"], maximum=1)
+        _integer(row["correct"], maximum=1)
+        _integer(row["duration_ms"])
+        if not isinstance(row["answered_text"], str) or len(row["answered_text"]) > 10000:
+            _fail("词例练习的答案不正确。")
+        questions = sessions[row["session_id"]]
+        _integer(row["question_index"], maximum=len(questions) - 1)
+        question = questions[row["question_index"]]
+        if (question["content_id"], question["kind"], question["script"]) != (row["content_id"], row["skill"], row["script"]):
+            _fail("词例作答与题目不一致。")
+        if temporary.execute("SELECT 1 FROM session_answer WHERE session_id=? AND question_index=?",
+                (row["session_id"], row["question_index"])).fetchone():
+            _fail("同一题目包含重复的完成记录。")
+        evidence = _json(row["evidence_json"])
+        unit_fields = {"romaji_unit_version", "romaji_parts", "romaji_unit_plan"}
+        unit_record = isinstance(evidence, dict) and bool(unit_fields & set(evidence))
+        if unit_record:
+            if (question["kind"] != "word_romaji"
+                    or not unit_fields <= set(evidence)
+                    or type(evidence["romaji_unit_version"]) is not int or evidence["romaji_unit_version"] != 1
+                    or not isinstance(evidence["romaji_parts"], list)):
+                _fail("逐假名作答证据不正确。")
+        # A saved observation is authoritative; current grading policy must
+        # not rewrite or reject an earlier valid judgement.
+        accepted = bool(row["correct"])
+        if row["assisted"] and accepted:
+            _fail("提示作答不能记为独立答对。")
+        required = {"version", "expected", "actual", "script", "assisted", "correct", "units", "errors",
+                    "ambiguous", "evidence_limited", "source_content_id", "source_kind", "source_question_index"}
+        if (not isinstance(evidence, dict) or not required <= set(evidence)
+                or type(evidence["version"]) is not int or evidence["version"] != 1
+                or evidence["expected"] != word_kana_answer(question)
+                or evidence["actual"] != normalize_answer(row["answered_text"])
+                or evidence["script"] != row["script"]
+                or evidence["source_content_id"] != row["content_id"]
+                or evidence["source_kind"] != row["skill"]
+                or type(evidence["source_question_index"]) is not int
+                or evidence["source_question_index"] != row["question_index"]
+                or any(type(evidence[key]) is not bool for key in ("assisted", "correct", "ambiguous", "evidence_limited"))
+                or evidence["assisted"] != bool(row["assisted"])
+                or not row["assisted"] and evidence["correct"] != accepted
+                or not isinstance(evidence["units"], list) or not isinstance(evidence["errors"], list)
+                or row["assisted"] and evidence["units"]):
+            _fail("词例假名证据不一致。")
+        reverse = question["kind"] == "word_romaji"
+        if "used_conversion" in evidence or "input_method" in evidence:
+            if (evidence.get("used_conversion") is not True
+                    or evidence.get("input_method") != "romaji_conversion_v1" or reverse
+                    or not evidence["evidence_limited"] or evidence["units"]
+                    or evidence.get("schedule_adjustments")):
+                _fail("罗马音转换作答不能记为独立回忆。")
+        if reverse:
+            if (evidence.get("answer_direction") != "romaji"
+                    or evidence.get("expected_romaji") != question["answer"]
+                    or evidence["correct"] != accepted):
+                _fail("反向词例证据与题目不一致。")
+        elif "answer_direction" in evidence or "expected_romaji" in evidence:
+            _fail("词例证据的方向不正确。")
+        drill = question.get("metadata", {}).get("word_romaji_drill") is True
+        context_marker = question.get("metadata", {}).get("kana_context_v1")
+        context = context_marker is not None
+        if context:
+            from .kana_context_words import validate_context_marker
+            validate_context_marker(context_marker)
+            if (drill or question["kind"] not in {"word_meaning_kana", "word_kana"}
+                    or question.get("metadata", {}).get("not_before_utc")
+                    or evidence.get("kana_context_v1") != context_marker):
+                _fail("假名词例证据与来源题目不一致。")
+        elif "kana_context_v1" in evidence:
+            _fail("假名词例证据缺少来源标记。")
+        if (((drill or context) and evidence.get("practice_policy") != WORD_ROMAJI_POLICY)
+                or (not (drill or context) and "practice_policy" in evidence)):
+            _fail("词例练习权重与来源题目不一致。")
+        _validate_saved_units(evidence["units"])
+        if reverse and unit_record:
+            from .word_romaji_units import validate_romaji_unit_plan, compose_romaji_parts
+            validate_romaji_unit_plan(evidence["expected"], evidence["romaji_unit_plan"])
+            if compose_romaji_parts(evidence["romaji_unit_plan"], evidence["romaji_parts"]) != evidence["actual"]:
+                _fail("逐假名作答与原始选择不一致。")
+        _validate_interval_adjustments(row, evidence, drill=drill or context,
+            cards=cards, events=events,
+            adjusted_readings=adjusted_readings)
+
+
+def _validate_session_checkpoints(temporary, tables, sessions):
+    from .domain import session_practice_lane
+    checkpoint_lanes = set()
+    for row in tables["session_checkpoint"]:
+        lane = session_practice_lane(sessions[row["session_id"]])
+        if lane in checkpoint_lanes:
+            _fail("同一练习入口包含多个当前练习。")
+        checkpoint_lanes.add(lane)
+        count = len(sessions[row["session_id"]])
+        _date(row["updated_at_utc"])
+        _integer(row["question_index"], maximum=count - 1)
+        _integer(row["session_right"], maximum=row["question_index"])
+        assisted = _json(row["assisted_indices_json"])
+        if not isinstance(assisted, list):
+            _fail("提示记录不正确。")
+        for index in assisted:
+            _integer(index, maximum=count - 1)
+        state = _json(row["state_json"])
+        validate_session_state(state, sessions[row["session_id"]][row["question_index"]])
+        if temporary.execute("SELECT 1 FROM session_answer WHERE session_id=? AND question_index>=?", (row["session_id"], row["question_index"])).fetchone():
+            _fail("练习进度指向已完成的题目。")
+        if temporary.execute("SELECT 1 FROM word_spelling_attempt WHERE session_id=? AND question_index>=?", (row["session_id"], row["question_index"])).fetchone():
+            _fail("练习进度指向已完成的词例。")
+    if temporary.execute("PRAGMA foreign_key_check").fetchone():
+        _fail("数据关系不完整。")
+    from .domain import WORD_KIND_PAUSE
+    checkpoints_by_session = {row["session_id"]: row for row in tables["session_checkpoint"]}
+    for sid, questions in sessions.items():
+        parked = [index for index, question in enumerate(questions)
+                  if WORD_KIND_PAUSE in question.get("metadata", {})]
+        if not parked:
+            continue
+        checkpoint = checkpoints_by_session.get(sid)
+        # An explicitly abandoned/replaced queue may keep its ungraded
+        # draft in history. Only a live checkpoint can reactivate it.
+        if checkpoint is not None and any(index < checkpoint["question_index"] for index in parked):
+            _fail("暂停词例不属于当前未完成题单。")
+        answered = {row[0] for row in temporary.execute(
+            "SELECT question_index FROM session_answer WHERE session_id=? UNION ALL "
+            "SELECT question_index FROM word_spelling_attempt WHERE session_id=?", (sid, sid))}
+        if answered.intersection(parked):
+            _fail("已完成的词例不能保留暂停草稿。")
+
+
+def _validate_learning_links(temporary, tables, kana_routes):
+    from . import learning_evidence, tutor_memory
+    from .learning_store import validate_backup_rows
+    try:
+        validate_backup_rows(temporary)
+        learning_evidence.validate_backup_rows(temporary, kana_routes=kana_routes)
+        tutor_memory.validate_database(temporary)
+        from .retention_session import validate_database as validate_diagnostics
+        validate_diagnostics(temporary)
+        from .retention_schedule import validate_database as validate_confirmations
+        validate_confirmations(temporary)
+        from .material_workflow import validate_database as validate_material_tasks
+        validate_material_tasks(temporary)
+        from .material_budget import validate_database as validate_material_budgets
+        validate_material_budgets(temporary)
+        from .material_verification import validate_database as validate_material_reports
+        validate_material_reports(temporary)
+        from .material_reference import validate_database as validate_material_references
+        validate_material_references(temporary)
+        from .material_revision import validate_database as validate_material_revisions
+        validate_material_revisions(temporary)
+        from .material_usage import validate_database as validate_material_usage
+        validate_material_usage(temporary)
+        from .material_source_resolution import validate_database as validate_material_sources
+        validate_material_sources(temporary)
+        from .material_study import validate_database as validate_material_learning
+        validate_material_learning(temporary)
+        from .material_pretest import validate_database as validate_material_pretests
+        validate_material_pretests(temporary)
+        from .material_senses import validate_database as validate_material_senses
+        validate_material_senses(temporary)
+        from .material_validity import validate_database as validate_material_validity
+        validate_material_validity(temporary)
+        from .material_admission import validate_database as validate_material_admissions
+        validate_material_admissions(temporary)
+        from .retention_ai import validate_database as validate_retention_ai
+        validate_retention_ai(temporary)
+        from .retention_scope_form import validate_database as validate_scope_forms
+        validate_scope_forms(temporary)
+        from .retention_scope_ai import validate_database as validate_scope_ai
+        validate_scope_ai(temporary)
+        from .retention_dialogue import validate_database as validate_diagnostic_dialogue
+        validate_diagnostic_dialogue(temporary)
+        from .feedback_analysis import validate_database as validate_feedback_analysis
+        validate_feedback_analysis(temporary)
+        from .feedback_batch import validate_database as validate_feedback_batch
+        validate_feedback_batch(temporary)
+        from .feedback_review import validate_database as validate_feedback_review
+        from .feedback_sources import validate_database as validate_feedback_sources
+        validate_feedback_sources(temporary)
+        validate_feedback_review(temporary)
+        from .feedback_revision import validate_database as validate_feedback_revision
+        validate_feedback_revision(temporary)
+        from .feedback_impact import validate_database as validate_feedback_impact
+        validate_feedback_impact(temporary)
+        from .feedback_field_review import validate_database as validate_feedback_field_review
+        validate_feedback_field_review(temporary)
+        from .content_correction_plan import validate_database as validate_correction_plans
+        validate_correction_plans(temporary)
+        from .personal_content_notes import validate_database as validate_personal_notes
+        validate_personal_notes(temporary)
+        from .feedback_field_support import validate_database as validate_field_support
+        validate_field_support(temporary)
+        from .personal_content_versions import validate_database as validate_personal_versions
+        validate_personal_versions(temporary)
+        from .content_history import validate_database as validate_content_history
+        validate_content_history(temporary)
+        from .content_queue import validate_database as validate_content_queues
+        validate_content_queues(temporary)
+        from .diagnostic_replacement import validate_database as validate_diagnostic_replacements
+        validate_diagnostic_replacements(temporary)
+        from .kana_rule_evidence import validate_probe_history
+        validate_probe_history(temporary)
+        from .retention_sources import validate_database as validate_retention_sources
+        validate_retention_sources(temporary)
+        from .material_share import validate_database as validate_material_shares
+        validate_material_shares(temporary)
+        for row in tables["word_spelling_attempt"]:
+            for adjustment in _json(row["evidence_json"]).get("schedule_adjustments", []):
+                evidence_id = adjustment.get("evidence_event_id")
+                if evidence_id is not None:
+                    actual = temporary.execute("SELECT * FROM learning_aux_adjustment WHERE event_id=? AND card_id=?",
+                        (evidence_id, adjustment["card_id"])).fetchone()
+                    if actual is None or any(actual[key] != adjustment[key] for key in
+                            ("anchor_event_id", "before_due_at_utc", "after_due_at_utc", "base_due_at_utc", "weight")):
+                        raise ValueError("词例辅助记录没有对应的证据账本")
+    except (ValueError, TypeError, KeyError) as exc:
+        _fail("词汇／语法学习数据损坏：" + str(exc))
+
+
 def _validated_payload(store, payload, *, cancel_check=None):
-    from .domain import ALGORITHM_VERSION, WORD_SKILLS, WORD_ROMAJI_POLICY, _validate_key, normalize_answer, session_practice_lane, word_kana_answer
-    from .learning_store import TABLES as LEARNING_TABLES, ensure_schema, validate_backup_rows
+    from .domain import ALGORITHM_VERSION, WORD_SKILLS
+    from .learning_store import TABLES as LEARNING_TABLES, ensure_schema
     from .record_validation import validate_row
     check = cancel_check or (lambda: None)
     check()
@@ -381,7 +690,6 @@ def _validated_payload(store, payload, *, cancel_check=None):
     _date(payload.get("created_at_utc"))
     tables = payload["tables"]
     from . import learning_evidence, tutor_memory
-    from .arrangement.services import preferences as arrangement_preferences
     from .record_schema import create_base
     all_tables = (*TABLES, *LEARNING_TABLES, *_teaching_tables())
     if not isinstance(tables, dict) or set(tables) != set(all_tables):
@@ -417,555 +725,9 @@ def _validated_payload(store, payload, *, cancel_check=None):
                         or len(row["snapshot_json"].encode("utf-8")) > SESSION_SNAPSHOT_LIMIT):
                     _fail("单题快照超过安全大小限制。")
                 temporary.execute("INSERT INTO " + name + " (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ")", [row[c] for c in columns])
-        meta = dict(temporary.execute("SELECT key,value FROM learner_record_meta"))
-        if meta != {"schema_version": "1"}:
-            _fail("学习记录存储版本不正确。")
-        scheduler = temporary.execute("SELECT value_json FROM app_setting WHERE key='scheduler'").fetchone()
-        if scheduler is None:
-            _fail("备份缺少复习算法设置。")
-        for row in tables["app_setting"]:
-            if not isinstance(row["key"], str) or not 0 < len(row["key"]) <= 256:
-                _fail("设置名称不正确。")
-            setting = _json(row["value_json"])
-            if row["key"] == "daily_new_limit":
-                # Historical setting only: old backups stay readable, and a
-                # restored value must never reintroduce a practice quota.
-                if type(setting) is not int or setting <= 0:
-                    _fail("每日新增历史设置须为正整数。")
-            if row["key"] == "study_item_controls_v1":
-                validate_content_controls(setting)
-            if row["key"] == "history_compaction_v1":
-                from .record_management import validate_compaction_setting
-                validate_compaction_setting(setting)
-            if row["key"] == "new_dispatch_v1":
-                from .new_dispatch import validate
-                validate(setting)
-            if row["key"] == "explicit_learning_start_v1":
-                from .explicit_learning_start import validate
-                validate(setting)
-            from . import intro_batch
-            if row["key"] == intro_batch.SIZE_SETTING:
-                intro_batch.validate_sizes(setting)
-            if row["key"] == intro_batch.STATE_SETTING:
-                intro_batch.validate_state(setting)
-            if row["key"] == "study_path_v1":
-                from .study_path import validate_path_state
-                validate_path_state(setting)
-            if row["key"] == _library_rules().RESTORED_HINT_SETTING:
-                # Read-only hint of another registry (review B-02): shape only.
-                _library_rules().validate_registry(setting)
-            if row["key"] in arrangement_preferences.KEYS:
-                # Study orientation and focus (design 12 section 10): strict shape.
-                arrangement_preferences.validate_stored(row["key"], setting)
-            if row["key"] == "study_routes_v1":
-                # Shape only: a route whose library is not installed here stays
-                # (design 10 section 7.2); the page reads it as unavailable.
-                from .study_routes import validate_routes_state
-                validate_routes_state(setting)
-            if row["key"] == "kana_context_words_v1":
-                from .kana_context_words import validate_state
-                validate_state(setting)
-            if row["key"] == "kana_rule_probes_v1":
-                from .kana_rule_evidence import validate_rule_probe_state
-                validate_rule_probe_state(setting)
-            if row["key"] == "shared_examples_v1":
-                from .example_store import validate_pack
-                if validate_pack(setting)['status'] != 'reviewed':
-                    _fail("备份中的例句必须是已启用的材料。")
-            if row["key"] == "ai_materials_v1":
-                from .ai_materials import validate_ai_material_state
-                validate_ai_material_state(setting)
-            if row["key"].startswith("material_input_"):
-                from .material_input import SETTING as MATERIAL_INPUT_SETTING, validate_origin
-                if row["key"] != MATERIAL_INPUT_SETTING:
-                    _fail("材料输入版本无效。")
-                validate_origin(setting)
-            if row["key"] == "material_reader_local_v1":
-                from .material_input import validate_local_source
-                validate_local_source(setting)
-            elif row["key"] == "material_reader_clips_v1":
-                from .materials.clips import validate as validate_clips
-                validate_clips(setting)
-            elif row["key"].startswith("material_reader_"):
-                from .material_input import READER_SETTING, validate_reader_mark
-                if row["key"] != READER_SETTING:
-                    _fail("原文书签版本无效。")
-                validate_reader_mark(setting)
-            if row["key"].startswith("material_selection_"):
-                from .material_input import SELECTION_SETTING, validate_selection
-                if row["key"] != SELECTION_SETTING and re.fullmatch(re.escape(SELECTION_SETTING) + r":[a-f0-9]{64}", row["key"]) is None:
-                    _fail("材料选择版本无效。")
-                validate_selection(setting)
-            if row["key"].startswith("material_share_"):
-                from .material_share import PREFIX as SHARE_PREFIX, validate_record as validate_share_record
-                share = validate_share_record(setting)
-                if row["key"] != SHARE_PREFIX + share["id"]:
-                    _fail("分享材料版本或标识无效。")
-            if row['key'].startswith('material_budget_'):
-                from .material_budget import SETTINGS, PREFIX as BUDGET_PREFIX, validate_settings, validate_ledger
-                if row['key'] == SETTINGS:
-                    validate_settings(setting)
-                else:
-                    ledger = validate_ledger(setting)
-                    if row['key'] != BUDGET_PREFIX + ledger['id']:
-                        _fail('材料预算版本或标识无效。')
-            if row["key"].startswith("material_workflow_"):
-                from .material_workflow import validate_job, PREFIX as MATERIAL_WORKFLOW_PREFIX
-                job = validate_job(setting)
-                if row["key"] != MATERIAL_WORKFLOW_PREFIX + job["id"]:
-                    _fail("材料任务版本或标识无效。")
-            if row["key"].startswith("material_verification_"):
-                from .material_verification import validate_report, PREFIX as MATERIAL_VERIFICATION_PREFIX
-                report = validate_report(setting)
-                if row["key"] != MATERIAL_VERIFICATION_PREFIX + report["id"]:
-                    _fail("材料核验版本或标识无效。")
-            if row["key"].startswith("material_revision_"):
-                from .material_revision import validate_record, PREFIX as MATERIAL_REVISION_PREFIX
-                revision = validate_record(setting)
-                if row["key"] != MATERIAL_REVISION_PREFIX + revision["id"]:
-                    _fail("材料修订版本或标识无效。")
-            if row['key'] == 'material_usage_v1':
-                from .material_usage import validate as validate_material_usage
-                validate_material_usage(setting)
-            if row['key'] == 'material_source_decisions_v1':
-                from .material_source_resolution import validate as validate_material_sources
-                validate_material_sources(setting)
-            if row["key"].startswith("material_study_"):
-                from .material_study import validate_state as validate_material_study, PREFIX as MATERIAL_STUDY_PREFIX
-                study = validate_material_study(setting)
-                if row["key"] != MATERIAL_STUDY_PREFIX + study["id"]:
-                    _fail("材料学习记录版本或标识无效。")
-            if row['key'].startswith('material_pretest_'):
-                from .material_pretest import validate, receipt_key
-                receipt = validate(setting)
-                if row['key'] not in {receipt_key(receipt, first=True), receipt_key(receipt)}:
-                    _fail('材料先测回执版本或标识无效。')
-            if row['key'].startswith('material_admission_'):
-                from .material_admission import validate, PREFIX as ADMISSION_PREFIX
-                receipt = validate(setting)
-                if row['key'] != ADMISSION_PREFIX + receipt['id']:
-                    _fail('材料能力入学回执版本或标识无效。')
-            if row['key'].startswith('retention_ai_'):
-                from .retention_ai import validate, PREFIX as RETENTION_AI_PREFIX
-                plan = validate(setting)
-                if row['key'] != RETENTION_AI_PREFIX + plan['id']:
-                    _fail('AI 检查建议记录版本或标识无效。')
-            if row['key'].startswith('retention_scope_form_'):
-                from .retention_scope_form import validate, PREFIX as SCOPE_FORMS
-                form = validate(setting)
-                if row['key'] != SCOPE_FORMS + form['id']: _fail('检查范围草稿标识无效。')
-            if row['key'].startswith('retention_scope_ai_'):
-                from .retention_scope_ai import validate, PREFIX as SCOPE_AI
-                plan = validate(setting)
-                if row['key'] != SCOPE_AI + plan['id']: _fail('范围建议标识无效。')
-            if row['key'].startswith('retention_source_guard_'):
-                from .retention_sources import validate_guard, guard_key
-                guard = validate_guard(setting)
-                if row['key'] != guard_key(guard['question_id']):
-                    _fail('词典检查来源约束标识无效。')
-            if row['key'].startswith('retention_dialogue_'):
-                from .retention_dialogue import validate, validate_form, PREFIX as DIALOGUE, FORM_PREFIX as DIALOGUE_FORM
-                form = row['key'].startswith('retention_dialogue_form_')
-                checked = validate_form(setting) if form else validate(setting)
-                if row['key'] != (DIALOGUE_FORM if form else DIALOGUE) + checked['id']:
-                    _fail('检查问答记录版本或标识无效。')
-            if row['key'].startswith('feedback_analysis_'):
-                from .feedback_analysis import validate, PREFIX as FEEDBACK_ANALYSIS
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_ANALYSIS + checked['id']:
-                    _fail('反馈核查记录版本或标识无效。')
-            if row['key'].startswith('feedback_batch_'):
-                from .feedback_batch import validate, PREFIX as FEEDBACK_BATCH
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_BATCH + checked['id']:
-                    _fail('反馈批次版本或标识无效。')
-            if row['key'].startswith('content_correction_plan_'):
-                from .content_correction_plan import validate, PREFIX as CORRECTION_PLAN
-                checked = validate(setting)
-                if row['key'] != CORRECTION_PLAN + checked['id']:
-                    _fail('内容修订计划身份无效。')
-            if row['key'].startswith('personal_content_note_v'):
-                from .personal_content_notes import validate, PREFIX as PERSONAL_NOTE
-                checked = validate(setting)
-                if row['key'] != PERSONAL_NOTE + checked['id']:
-                    _fail('个人注释版本或身份无效。')
-            if row['key'].startswith('feedback_field_support_'):
-                from .feedback_field_support import validate, PREFIX as FIELD_SUPPORT
-                checked = validate(setting)
-                if row['key'] != FIELD_SUPPORT + checked['id']:
-                    _fail('字段支持记录版本或身份无效。')
-            if row['key'].startswith('personal_content_version_v'):
-                from .personal_content_versions import validate, PREFIX as PERSONAL_VERSION
-                checked = validate(setting)
-                if row['key'] != PERSONAL_VERSION + checked['id']:
-                    _fail('个人内容版本或身份无效。')
-            if row['key'].startswith('personal_content_version_withdrawal_'):
-                from .personal_content_compensation import validate, PREFIX as WITHDRAWAL
-                checked = validate(setting)
-                if row['key'] != WITHDRAWAL + checked['id']:
-                    _fail('内容补偿版本或身份无效。')
-            if row['key'].startswith('feedback_review_'):
-                from .feedback_review import validate, PREFIX as FEEDBACK_REVIEW
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_REVIEW + checked['id']:
-                    _fail('反馈复核记录版本或标识无效。')
-            if row['key'].startswith('feedback_revision_'):
-                from .feedback_revision import validate, PREFIX as FEEDBACK_REVISION
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_REVISION + checked['id']:
-                    _fail('反馈修订记录版本或标识无效。')
-            if row['key'].startswith('feedback_impact_'):
-                from .feedback_impact import validate, PREFIX as FEEDBACK_IMPACT
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_IMPACT + checked['id']:
-                    _fail('反馈影响报告版本或标识无效。')
-            if row['key'].startswith('feedback_sources_'):
-                from .feedback_sources import validate, PREFIX as FEEDBACK_SOURCES
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_SOURCES + checked['parent_id']:
-                    _fail('反馈核据资料版本或标识无效。')
-            if row['key'].startswith('feedback_field_review_'):
-                from .feedback_field_review import validate, PREFIX as FEEDBACK_FIELD_REVIEW
-                checked = validate(setting)
-                if row['key'] != FEEDBACK_FIELD_REVIEW + checked['id']:
-                    _fail('字段核对回执版本或标识无效。')
-            if row["key"].startswith("retention_check_v1:"):
-                from .retention_check import validate_episode, PREFIX
-                checked = validate_episode(setting)
-                if row["key"] != PREFIX + checked["id"]:
-                    _fail("检查记录标识不匹配。")
-            if row["key"].startswith("retention_check_v2:"):
-                from .retention_session import validate_episode as validate_diagnostic, PREFIX as DIAGNOSTIC_PREFIX
-                checked = validate_diagnostic(setting)
-                if row['key'] != DIAGNOSTIC_PREFIX + checked['id']:
-                    _fail('检查记录标识不匹配。')
-            if row['key'].startswith('retention_reservation_v1:'):
-                from .retention_session import validate_reservation, RESERVATION_PREFIX
-                checked = validate_reservation(setting)
-                if row['key'] != RESERVATION_PREFIX + checked['unit_id']:
-                    _fail('检查预约标识不匹配。')
-            if row['key'] == 'retention_active_v2':
-                from .retention_session import _identity
-                if setting is not None and not _identity(setting):
-                    _fail('当前检查标识不合法。')
-            if row['key'].startswith('retention_handoff_v1:'):
-                from .retention_session import validate_handoff, handoff_key
-                checked = validate_handoff(setting)
-                if row['key'] != handoff_key(checked['question_id']):
-                    _fail('检查转交标识不匹配。')
-            if row['key'] == 'retention_activity_v1':
-                from .retention_schedule import validate_activity
-                validate_activity(setting)
-            if row['key'] == 'retention_schedule_policy_v1':
-                from .retention_schedule import validate_policy
-                validate_policy(setting)
-            if row['key'].startswith('retention_confirmation_v1:'):
-                from .retention_schedule import validate_confirmation, PREFIX as CONFIRMATIONS
-                checked = validate_confirmation(setting)
-                if row['key'] != CONFIRMATIONS + checked['id']: _fail('确认安排标识不匹配。')
-            if row['key'].startswith(('retention_activity_', 'retention_confirmation_', 'retention_schedule_policy_')):
-                if row['key'] not in {'retention_activity_v1', 'retention_schedule_policy_v1'} and not row['key'].startswith('retention_confirmation_v1:'):
-                    _fail('不支持这个版本的复学安排。')
-            if row['key'].startswith(('retention_check_', 'retention_reservation_', 'retention_active_', 'retention_exposure_', 'retention_handoff_')):
-                if row['key'] != 'retention_active_v2' and not row['key'].startswith((
-                        'retention_check_v1:', 'retention_check_v2:', 'retention_reservation_v1:', 'retention_exposure_v1:', 'retention_handoff_v1:')):
-                    _fail('不支持这个版本的检查记录。')
-            if row["key"].startswith("retention_exposure_v1:"):
-                from .retention_check import validate_exposure, EXPOSURE_PREFIX
-                from hashlib import sha256
-                checked = validate_exposure(setting)
-                if row["key"] != EXPOSURE_PREFIX + sha256(checked['target_id'].encode()).hexdigest():
-                    _fail("检查曝光记录标识不匹配。")
-            if row["key"] == "ai_practice_v1":
-                from .ai_practice_store import validate_ai_practice_value
-                validate_ai_practice_value(setting)
-            if row["key"] == "ai_tutor_v1":
-                from .tutor_store import validate_tutor_value
-                validate_tutor_value(setting)
-            if row["key"] == "ai_question_preview_v1":
-                from .ai_ui_state import validate_ai_preview_value
-                validate_ai_preview_value(setting)
-            if row["key"] == "ai_form_drafts_v1":
-                from .ai_ui_state import validate_ai_form_value
-                validate_ai_form_value(setting)
-            if row["key"] == "word_drill_preferences" and isinstance(setting, dict) and "direction" in setting:
-                # Like the other persisted picker preferences, this stores a
-                # display label; question config keeps the internal enum.
-                from .word_romaji_practice import WORD_DRILL_DIRECTIONS
-                if setting["direction"] not in WORD_DRILL_DIRECTIONS:
-                    _fail("单词练习方向设置不正确。")
-            if row["key"] == "learning_steps_preset_v1":
-                from .domain import LEARNING_STEPS_BY_PRESET
-                if not isinstance(setting, str) or setting not in LEARNING_STEPS_BY_PRESET:
-                    _fail("新内容当日复习步骤设置不正确。")
-        Scheduler.from_dict(_json(scheduler[0]))
-        sessions = {}
-        for row in tables["study_session"]:
-            _date(row["started_at_utc"])
-            sessions[row["session_id"]] = record_transport.QuestionIndex(
-                temporary, row["session_id"], _questions, cancel_check=check)
-        cards = record_transport.RowIndex(temporary, "study_card", "card_id")
-        for row in tables["study_card"]:
-            _validate_key(row["content_id"], row["skill"], row["script"])
-            if row["skill"] == "word_romaji":
-                _fail("反向词例练习不能建立独立记忆卡片。")
-            if row["card_id"] != store._card_key(row["content_id"], row["skill"], row["script"]):
-                _fail("复习卡片标识不匹配。")
-            if row["scheduler_version"] != ALGORITHM_VERSION:
-                _fail("卡片复习算法不兼容。")
-            card = Card.from_dict(_json(row["scheduler_state_json"]))
-            _date(row["due_at_utc"])
-            if card.due != datetime.fromisoformat(row["due_at_utc"]):
-                _fail("卡片到期时间不一致。")
-            _date(row["introduced_at_utc"], optional=True)
-            _integer(row["review_count"])
-            _integer(row["suspended"], maximum=1)
-        events = record_transport.RowIndex(temporary, "review_event", "event_id")
-        for row in tables["review_event"]:
-            _date(row["occurred_at_utc"])
-            _integer(row["rating"], 1, 4)
-            _integer(row["assisted"], maximum=1)
-            _integer(row["duration_ms"])
-            if row["algorithm_version"] != ALGORITHM_VERSION:
-                _fail("复习记录算法不兼容。")
-            Card.from_dict(_json(row["state_before_json"]))
-            Card.from_dict(_json(row["state_after_json"]))
-            review_log = _json(row["review_log_json"])
-            if not isinstance(review_log, dict):
-                _fail("复习记录格式不正确。")
-            if "finalized_at_utc" in review_log:
-                _date(review_log["finalized_at_utc"])
-                if datetime.fromisoformat(review_log["finalized_at_utc"]) < datetime.fromisoformat(row["occurred_at_utc"]):
-                    _fail("保存时间不能早于实际作答时间。")
-        for row in tables["practice_attempt"]:
-            _validate_key(row["content_id"], row["skill"], row["script"])
-            _date(row["occurred_at_utc"])
-        from .kana_routing import validate_database as validate_kana_routes, validate_review_route
-        kana_routes = validate_kana_routes(temporary)
-        for row in tables["session_answer"]:
-            questions = sessions[row["session_id"]]
-            _integer(row["question_index"], maximum=len(questions) - 1)
-            _integer(row["correct"], maximum=1)
-            event = events[row["event_id"]]
-            question, card = questions[row["question_index"]], cards[event["card_id"]]
-            if question.get("metadata", {}).get("word_romaji_drill") is True:
-                _fail("独立词例练习不能包含正式卡片评分。")
-            routed = validate_review_route(event, card, question, kana_routes)
-            if event["session_id"] != row["session_id"] or (not routed and (question["content_id"], question["kind"], question["script"]) != (card["content_id"], card["skill"], card["script"])):
-                _fail("已完成题目与复习记录不一致。")
-        adjusted_readings = set()
-        for row in tables["word_spelling_attempt"]:
-            _validate_key(row["content_id"], row["skill"], row["script"])
-            if row["skill"] not in WORD_SKILLS:
-                _fail("词例练习的题型不正确。")
-            _date(row["occurred_at_utc"])
-            _integer(row["assisted"], maximum=1)
-            _integer(row["correct"], maximum=1)
-            _integer(row["duration_ms"])
-            if not isinstance(row["answered_text"], str) or len(row["answered_text"]) > 10000:
-                _fail("词例练习的答案不正确。")
-            questions = sessions[row["session_id"]]
-            _integer(row["question_index"], maximum=len(questions) - 1)
-            question = questions[row["question_index"]]
-            if (question["content_id"], question["kind"], question["script"]) != (row["content_id"], row["skill"], row["script"]):
-                _fail("词例作答与题目不一致。")
-            if temporary.execute("SELECT 1 FROM session_answer WHERE session_id=? AND question_index=?",
-                    (row["session_id"], row["question_index"])).fetchone():
-                _fail("同一题目包含重复的完成记录。")
-            evidence = _json(row["evidence_json"])
-            unit_fields = {"romaji_unit_version", "romaji_parts", "romaji_unit_plan"}
-            unit_record = isinstance(evidence, dict) and bool(unit_fields & set(evidence))
-            if unit_record:
-                if (question["kind"] != "word_romaji"
-                        or not unit_fields <= set(evidence)
-                        or type(evidence["romaji_unit_version"]) is not int or evidence["romaji_unit_version"] != 1
-                        or not isinstance(evidence["romaji_parts"], list)):
-                    _fail("逐假名作答证据不正确。")
-            # A saved observation is authoritative; current grading policy must
-            # not rewrite or reject an earlier valid judgement.
-            accepted = bool(row["correct"])
-            if row["assisted"] and accepted:
-                _fail("提示作答不能记为独立答对。")
-            required = {"version", "expected", "actual", "script", "assisted", "correct", "units", "errors",
-                        "ambiguous", "evidence_limited", "source_content_id", "source_kind", "source_question_index"}
-            if (not isinstance(evidence, dict) or not required <= set(evidence)
-                    or type(evidence["version"]) is not int or evidence["version"] != 1
-                    or evidence["expected"] != word_kana_answer(question)
-                    or evidence["actual"] != normalize_answer(row["answered_text"])
-                    or evidence["script"] != row["script"]
-                    or evidence["source_content_id"] != row["content_id"]
-                    or evidence["source_kind"] != row["skill"]
-                    or type(evidence["source_question_index"]) is not int
-                    or evidence["source_question_index"] != row["question_index"]
-                    or any(type(evidence[key]) is not bool for key in ("assisted", "correct", "ambiguous", "evidence_limited"))
-                    or evidence["assisted"] != bool(row["assisted"])
-                    or not row["assisted"] and evidence["correct"] != accepted
-                    or not isinstance(evidence["units"], list) or not isinstance(evidence["errors"], list)
-                    or row["assisted"] and evidence["units"]):
-                _fail("词例假名证据不一致。")
-            reverse = question["kind"] == "word_romaji"
-            if "used_conversion" in evidence or "input_method" in evidence:
-                if (evidence.get("used_conversion") is not True
-                        or evidence.get("input_method") != "romaji_conversion_v1" or reverse
-                        or not evidence["evidence_limited"] or evidence["units"]
-                        or evidence.get("schedule_adjustments")):
-                    _fail("罗马音转换作答不能记为独立回忆。")
-            if reverse:
-                if (evidence.get("answer_direction") != "romaji"
-                        or evidence.get("expected_romaji") != question["answer"]
-                        or evidence["correct"] != accepted):
-                    _fail("反向词例证据与题目不一致。")
-            elif "answer_direction" in evidence or "expected_romaji" in evidence:
-                _fail("词例证据的方向不正确。")
-            drill = question.get("metadata", {}).get("word_romaji_drill") is True
-            context_marker = question.get("metadata", {}).get("kana_context_v1")
-            context = context_marker is not None
-            if context:
-                from .kana_context_words import validate_context_marker
-                validate_context_marker(context_marker)
-                if (drill or question["kind"] not in {"word_meaning_kana", "word_kana"}
-                        or question.get("metadata", {}).get("not_before_utc")
-                        or evidence.get("kana_context_v1") != context_marker):
-                    _fail("假名词例证据与来源题目不一致。")
-            elif "kana_context_v1" in evidence:
-                _fail("假名词例证据缺少来源标记。")
-            if (((drill or context) and evidence.get("practice_policy") != WORD_ROMAJI_POLICY)
-                    or (not (drill or context) and "practice_policy" in evidence)):
-                _fail("词例练习权重与来源题目不一致。")
-            _validate_saved_units(evidence["units"])
-            if reverse and unit_record:
-                from .word_romaji_units import validate_romaji_unit_plan, compose_romaji_parts
-                validate_romaji_unit_plan(evidence["expected"], evidence["romaji_unit_plan"])
-                if compose_romaji_parts(evidence["romaji_unit_plan"], evidence["romaji_parts"]) != evidence["actual"]:
-                    _fail("逐假名作答与原始选择不一致。")
-            _validate_interval_adjustments(row, evidence, drill=drill or context,
-                cards=cards, events=events,
-                adjusted_readings=adjusted_readings)
-        checkpoint_lanes = set()
-        for row in tables["session_checkpoint"]:
-            lane = session_practice_lane(sessions[row["session_id"]])
-            if lane in checkpoint_lanes:
-                _fail("同一练习入口包含多个当前练习。")
-            checkpoint_lanes.add(lane)
-            count = len(sessions[row["session_id"]])
-            _date(row["updated_at_utc"])
-            _integer(row["question_index"], maximum=count - 1)
-            _integer(row["session_right"], maximum=row["question_index"])
-            assisted = _json(row["assisted_indices_json"])
-            if not isinstance(assisted, list):
-                _fail("提示记录不正确。")
-            for index in assisted:
-                _integer(index, maximum=count - 1)
-            state = _json(row["state_json"])
-            validate_session_state(state, sessions[row["session_id"]][row["question_index"]])
-            if temporary.execute("SELECT 1 FROM session_answer WHERE session_id=? AND question_index>=?", (row["session_id"], row["question_index"])).fetchone():
-                _fail("练习进度指向已完成的题目。")
-            if temporary.execute("SELECT 1 FROM word_spelling_attempt WHERE session_id=? AND question_index>=?", (row["session_id"], row["question_index"])).fetchone():
-                _fail("练习进度指向已完成的词例。")
-        if temporary.execute("PRAGMA foreign_key_check").fetchone():
-            _fail("数据关系不完整。")
-        from .domain import WORD_KIND_PAUSE
-        checkpoints_by_session = {row["session_id"]: row for row in tables["session_checkpoint"]}
-        for sid, questions in sessions.items():
-            parked = [index for index, question in enumerate(questions)
-                      if WORD_KIND_PAUSE in question.get("metadata", {})]
-            if not parked:
-                continue
-            checkpoint = checkpoints_by_session.get(sid)
-            # An explicitly abandoned/replaced queue may keep its ungraded
-            # draft in history. Only a live checkpoint can reactivate it.
-            if checkpoint is not None and any(index < checkpoint["question_index"] for index in parked):
-                _fail("暂停词例不属于当前未完成题单。")
-            answered = {row[0] for row in temporary.execute(
-                "SELECT question_index FROM session_answer WHERE session_id=? UNION ALL "
-                "SELECT question_index FROM word_spelling_attempt WHERE session_id=?", (sid, sid))}
-            if answered.intersection(parked):
-                _fail("已完成的词例不能保留暂停草稿。")
-        try:
-            validate_backup_rows(temporary)
-            learning_evidence.validate_backup_rows(temporary, kana_routes=kana_routes)
-            tutor_memory.validate_database(temporary)
-            from .retention_session import validate_database as validate_diagnostics
-            validate_diagnostics(temporary)
-            from .retention_schedule import validate_database as validate_confirmations
-            validate_confirmations(temporary)
-            from .material_workflow import validate_database as validate_material_tasks
-            validate_material_tasks(temporary)
-            from .material_budget import validate_database as validate_material_budgets
-            validate_material_budgets(temporary)
-            from .material_verification import validate_database as validate_material_reports
-            validate_material_reports(temporary)
-            from .material_reference import validate_database as validate_material_references
-            validate_material_references(temporary)
-            from .material_revision import validate_database as validate_material_revisions
-            validate_material_revisions(temporary)
-            from .material_usage import validate_database as validate_material_usage
-            validate_material_usage(temporary)
-            from .material_source_resolution import validate_database as validate_material_sources
-            validate_material_sources(temporary)
-            from .material_study import validate_database as validate_material_learning
-            validate_material_learning(temporary)
-            from .material_pretest import validate_database as validate_material_pretests
-            validate_material_pretests(temporary)
-            from .material_senses import validate_database as validate_material_senses
-            validate_material_senses(temporary)
-            from .material_validity import validate_database as validate_material_validity
-            validate_material_validity(temporary)
-            from .material_admission import validate_database as validate_material_admissions
-            validate_material_admissions(temporary)
-            from .retention_ai import validate_database as validate_retention_ai
-            validate_retention_ai(temporary)
-            from .retention_scope_form import validate_database as validate_scope_forms
-            validate_scope_forms(temporary)
-            from .retention_scope_ai import validate_database as validate_scope_ai
-            validate_scope_ai(temporary)
-            from .retention_dialogue import validate_database as validate_diagnostic_dialogue
-            validate_diagnostic_dialogue(temporary)
-            from .feedback_analysis import validate_database as validate_feedback_analysis
-            validate_feedback_analysis(temporary)
-            from .feedback_batch import validate_database as validate_feedback_batch
-            validate_feedback_batch(temporary)
-            from .feedback_review import validate_database as validate_feedback_review
-            from .feedback_sources import validate_database as validate_feedback_sources
-            validate_feedback_sources(temporary)
-            validate_feedback_review(temporary)
-            from .feedback_revision import validate_database as validate_feedback_revision
-            validate_feedback_revision(temporary)
-            from .feedback_impact import validate_database as validate_feedback_impact
-            validate_feedback_impact(temporary)
-            from .feedback_field_review import validate_database as validate_feedback_field_review
-            validate_feedback_field_review(temporary)
-            from .content_correction_plan import validate_database as validate_correction_plans
-            validate_correction_plans(temporary)
-            from .personal_content_notes import validate_database as validate_personal_notes
-            validate_personal_notes(temporary)
-            from .feedback_field_support import validate_database as validate_field_support
-            validate_field_support(temporary)
-            from .personal_content_versions import validate_database as validate_personal_versions
-            validate_personal_versions(temporary)
-            from .content_history import validate_database as validate_content_history
-            validate_content_history(temporary)
-            from .content_queue import validate_database as validate_content_queues
-            validate_content_queues(temporary)
-            from .diagnostic_replacement import validate_database as validate_diagnostic_replacements
-            validate_diagnostic_replacements(temporary)
-            from .kana_rule_evidence import validate_probe_history
-            validate_probe_history(temporary)
-            from .retention_sources import validate_database as validate_retention_sources
-            validate_retention_sources(temporary)
-            from .material_share import validate_database as validate_material_shares
-            validate_material_shares(temporary)
-            for row in tables["word_spelling_attempt"]:
-                for adjustment in _json(row["evidence_json"]).get("schedule_adjustments", []):
-                    evidence_id = adjustment.get("evidence_event_id")
-                    if evidence_id is not None:
-                        actual = temporary.execute("SELECT * FROM learning_aux_adjustment WHERE event_id=? AND card_id=?",
-                            (evidence_id, adjustment["card_id"])).fetchone()
-                        if actual is None or any(actual[key] != adjustment[key] for key in
-                                ("anchor_event_id", "before_due_at_utc", "after_due_at_utc", "base_due_at_utc", "weight")):
-                            raise ValueError("词例辅助记录没有对应的证据账本")
-        except (ValueError, TypeError, KeyError) as exc:
-            _fail("词汇／语法学习数据损坏：" + str(exc))
+        _validate_settings(temporary, tables)
+        kana_routes = _validate_session_records(temporary, tables, store, check)
+        _validate_learning_links(temporary, tables, kana_routes)
         active_card_ids = {row["card_id"] for row in tables["study_card"] if row["skill"] not in WORD_SKILLS}
         summary = {"created_at_utc": payload["created_at_utc"], "cards": len(active_card_ids),
                    "reviews": sum(row["card_id"] in active_card_ids for row in tables["review_event"]),

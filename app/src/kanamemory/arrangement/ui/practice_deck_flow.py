@@ -109,6 +109,8 @@ class DeckFlow:
 
             def complete(success):
                 if current == attempt:
+                    if success is True and text == model.audio_text:
+                        deck.note_playback(card)
                     panel.completed(success)
 
             if self._play_listening is None:

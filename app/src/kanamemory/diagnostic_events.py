@@ -10,7 +10,7 @@ from time import time
 MAX_EVENTS = 64
 MAX_COUNT = 9999
 OPERATIONS = frozenset({
-    "learning_audio", "tutor_audio", "content_adoption", "diagnostic_plan",
+    "learning_audio", "tutor_audio", "content_adoption", "diagnostic_plan", "dialog",
     "material_revision", "material_review", "ai_generation",
     "material_input", "example_import", "learning_pitch", "diagnostic_permission",
     "feedback_analysis", "feedback_revision", "feedback_batch", "feedback_impact",
@@ -48,7 +48,7 @@ STAGES = frozenset({"play", "restart", "save", "commit", "sync", "refresh", "req
                     "submit"})
 ERROR_TYPES = frozenset({"Exception", "RuntimeError", "ValueError", "TypeError",
     "KeyError", "AttributeError", "OSError", "IOError", "PermissionError",
-    "FileNotFoundError", "TimeoutError", "CancelledError", "OperationalError",
+    "FileNotFoundError", "TimeoutError", "CancelledError", "OperationalError", "AudioFocusDenied",
     "IntegrityError", "DatabaseError", "AIServiceError", "PlatformError", "JavaException"})
 
 

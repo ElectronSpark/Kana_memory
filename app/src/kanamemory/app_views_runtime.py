@@ -653,9 +653,15 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
 
     browse = getattr(app, "show_records_browse", None)
     shortcuts = ()
+    records = None
+
+    def reading_week():
+        return records.reading_week_detail() if records is not None and current() else None
+
     if model.has_course_store and callable(browse):
         from .browse_bank_runtime import records_browse_service
-        shortcuts = records_browse_service(app).check_shortcuts()
+        records = records_browse_service(app)
+        shortcuts = records.check_shortcuts()
 
     def open_check(name):
         if current():
@@ -671,6 +677,7 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         on_open_cards=app.show_cards,
         on_open_records_browse=browse,
         course_checks=shortcuts,
+        on_reading_week=reading_week if records is not None else None,
         on_open_check=open_check,
         on_manage_records=getattr(app, "show_record_manager", None),
     )

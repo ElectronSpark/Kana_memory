@@ -9,8 +9,8 @@ from .. import course_planning
 from ..answer_input import available as answer_input_available
 from ..answer_input import system_japanese_enabled
 from ..learning_content import get_learning_item
-from ..learning_practice_policy import not_relaxed, practice_candidates
-from ..learning_questions import build_learning_question
+from ..learning_practice_policy import not_relaxed, practice_candidates, practice_metadata_view, question_scaffold
+from ..learning_questions import build_learning_question, reorder_cue
 from ..material_eligibility import pretest_targets
 from ..pitch_practice import answer_label as pitch_answer_label
 from ..pitch_practice import is_pitch_question
@@ -35,6 +35,16 @@ from .model import (
     DiagnosticSummaryModel,
     RetentionCenterModel,
 )
+
+
+def diagnostic_response_cue(question):
+    """Whether a fixed initial block or a documented text cue was part of this task."""
+    mode = question.get("input_mode", question.get("response"))
+    if mode == "reorder":
+        return bool(reorder_cue(question))
+    if mode in ("text", "typing", "free_text") and practice_metadata_view(question):
+        return question_scaffold(question) != "retrieval"
+    return None
 
 
 class RetentionService:
@@ -316,4 +326,5 @@ class RetentionService:
             titles,
             material_id=material["id"] if material else None,
             has_material_teaching=has_material_teaching,
+            cue_for=diagnostic_response_cue,
         )

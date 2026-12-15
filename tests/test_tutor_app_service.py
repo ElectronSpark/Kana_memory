@@ -7,6 +7,9 @@ Imports neither Toga nor fake UI widgets: exercises pure display helpers,
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 from kanamemory import tutor_runtime as rt
 from kanamemory.domain import StudyStore
@@ -22,6 +25,57 @@ from kanamemory.tutor.model import (
 from kanamemory.tutor.service import TutorAppService, presented_attempt, profile_target_ids
 from kanamemory.tutor_memory import TutorMemoryStore
 from kanamemory.tutor_store import AITutorStore
+
+
+@pytest.mark.parametrize("source", ["ai", "tutor"])
+def test_chat_assistance_checks_the_origin_and_the_saved_flags_before_exposure(source):
+    tutor, practice = Mock(), Mock()
+    service = TutorAppService(None, tutor_store_getter=lambda: tutor, ai_practice_store_getter=lambda: practice)
+    origin = dict(source=source, question_id="row", target_id="word:book", after_answer=False)
+    row = dict(id="row", question={"target_id": "word:book"}, status="pending", draft={"answer": "ほ"})
+    store = practice if source == "ai" else tutor
+    for stale in (None, dict(row, id="other"), dict(row, status="retired"),
+                  dict(row, question={"target_id": "word:day"}), dict(row, result={"correct": True})):
+        with pytest.raises(ValueError):
+            service.mark_origin_assisted(origin, stale)
+    store.save_draft.assert_not_called()
+    store.save_draft.return_value = {"hint_used": True}
+    with pytest.raises(ValueError):
+        service.mark_origin_assisted(origin, row)
+    tutor.mark_exposed.assert_not_called()
+    store.save_draft.return_value = {"hint_used": True, "assisted": True}
+    service.mark_origin_assisted(origin, row)
+    store.save_draft.assert_called_with("row", {"answer": "ほ", "assisted": True, "hint_used": True})
+    tutor.mark_exposed.assert_called_once_with("word:book")
+    service.mark_origin_assisted(dict(origin, after_answer=True), dict(row, result={"correct": True}))
+    service.mark_origin_assisted({"source": "general"}, None)
+    tutor.mark_exposed.assert_called_once()
+
+
+def test_structured_feedback_uses_only_frozen_display_labels_and_handles_missing_history():
+    from kanamemory import pitch_practice as pitch
+    from kanamemory.tutor.service import _profile_error_text
+    from support.pitch_practice_support import perform, question
+
+    q = question(mode="pitch_identify")
+    draft = pitch.set_selection(q, pitch.initial_draft(q), "mora_count", 2)
+    entered = pitch.set_selection(q, draft, "accent", 0)["answer"]
+    evidence = SimpleNamespace(frozen_error_question=lambda *_: q)
+    event = dict(prompt=q["prompt"], answered_text=entered, answer=q["answer"])
+    shown = _profile_error_text(evidence, q["target_id"], event)
+    assert "2 拍 · 0 型" in shown and "2 拍 · 1 型" in shown and "pp1:" not in shown
+    q = question()
+    attempted = perform(q, ["H", "H", "H"])["answer"]
+    event = dict(prompt=q["prompt"], answered_text=attempted, answer=q["answer"])
+    shown = _profile_error_text(evidence, q["target_id"], event)
+    assert "きょ 高" in shown and "う 低" in shown and "pp1:" not in shown
+    assert "无法显示对照" in _profile_error_text(evidence, "w", dict(event, answered_text=attempted[:-1]))
+    missing = SimpleNamespace(frozen_error_question=lambda *_: None)
+    for tag in ("cloze1:", "pp1:", "pp2:", "pp3:"):
+        event = dict(prompt="例题", answered_text=tag + "broken", answer=tag + "broken")
+        text = _profile_error_text(missing, "w", event)
+        assert text.startswith("例题") and "无法显示对照" in text and tag not in text
+    assert _profile_error_text(None, "w", dict(prompt="雨", answered_text="あむ", answer="あめ")) == "雨\nあむ → あめ"
 
 
 def test_split_history_center_wait_and_loading_models():

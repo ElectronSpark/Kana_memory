@@ -29,7 +29,8 @@ import sqlite3
 from typing import Any
 
 from .. import admission_workload
-from ..study_lines import GRAMMAR, LINES, WORD, Recommendation, SectionNames, next_sections, readiness_ids, route_lines
+from ..study_lines import (GRAMMAR, LINES, WORD, Recommendation, SectionNames, next_sections, readiness_ids,
+                           route_lines, route_sections)
 from ..study_path import SELECTION_CHANGED, selection_change_key
 from ..study_path_display import active_route, closure_text, has_other_routes, route_key, route_kwargs, route_title
 from ..study_path_selection import NodeKey, StudyPathReviewSelection, StudyPathSelection
@@ -61,6 +62,20 @@ def _section_choices(sections):
     return tuple((s, ()) if isinstance(s, str) else
                  (s["id"], tuple(e["id"] for e in s["entries"] if e.get("state") == "new"))
                  for s in sections)
+
+
+def _selected_supplements(overview, plan):
+    """Only direct new word choices in optional sections. Never offer to undo automatic prerequisites."""
+    if not plan:
+        return ()
+    direct = set(plan.get("selected_entry_ids", ())) - set(plan.get("prerequisite_entry_ids", ()))
+    if not direct:
+        return ()
+    return tuple((entry["id"], entry["title"])
+                 for section in route_sections(overview) if section.get("optional")
+                 for entry in section.get("entries", ())
+                 if entry.get("id") in direct and entry.get("state", "new") == "new"
+                 and entry.get("kind") == "learning" and entry.get("family") == "word" and entry.get("title"))
 
 
 class AddSession:
@@ -352,8 +367,19 @@ class AddContentService:
         changed = session.selection.select_many(("entry", entry_id) for entry_id in entry_ids)
         return self._replan(session, changed_keys=session.selection.related_keys(changed))
 
-    def select_optional_word(self, session: AddSession, entry_id: str) -> AddDelta:
-        """Only tick an optional word still offered for the displayed recommendation."""
+    def unselect_supplement(self, session: AddSession, entry_id: str) -> AddDelta:
+        """Withdraw one explicit choice, even when its row is outside the visible line filter."""
+        selection = session.selection
+        if (entry_id not in selection.selected_entry_ids
+                or entry_id not in dict(_selected_supplements(selection.overview, session.plan))):
+            return AddDelta(rejection=RECOMMENDATION_CHANGED)
+        selection.select(("entry", entry_id), False)
+        if session.selected_recommendation == entry_id:
+            session.selected_recommendation = None
+        return self._replan(session, changed_keys=selection.related_keys({entry_id}))
+
+    def select_optional_word(self, session: AddSession, entry_id: str, *, selected: bool = True) -> AddDelta:
+        """Change an explicit tick only while the displayed offer is current."""
         shown = session.recommendation
         if not shown or session.line_filter is not None or not any(w.entry_id == entry_id for w in shown.optional_words):
             return AddDelta(rejection=RECOMMENDATION_CHANGED)
@@ -361,7 +387,15 @@ class AddContentService:
             overview = read.overview(**route_kwargs(session.route_id))
             if self._recommendation(read.service, session, overview) != shown:
                 return AddDelta(rejection=RECOMMENDATION_CHANGED)
-            changed = session.selection.select_many((("entry", entry_id),))
+            if selected:
+                changed = session.selection.select_many((("entry", entry_id),))
+            else:
+                if (entry_id not in session.selection.selected_entry_ids or not session.plan
+                        or entry_id not in session.plan["selected_entry_ids"]
+                        or entry_id in session.plan["prerequisite_entry_ids"]):
+                    return AddDelta(rejection=RECOMMENDATION_CHANGED)
+                session.selection.select(("entry", entry_id), False)
+                changed = {entry_id}
             return self._replan(session, read, changed_keys=session.selection.related_keys(changed))
 
     def select_recommendation(self, session: AddSession, entry_id: str) -> AddDelta:
@@ -677,7 +711,8 @@ class AddContentService:
                      if callable(known) else None)
         ticked = (*session.selection.selected_entry_ids, *plan.get("prerequisite_entry_ids", ()))
         lines = route_lines(overview, readiness=readiness, ticked=ticked, breadth=session.breadth, behind=session.behind)
-        return LinesModel.of(lines, show_suggestion=session.recommendation is None or session.line_filter is not None)
+        return LinesModel.of(lines, show_suggestion=session.recommendation is None or session.line_filter is not None,
+                             selected_words=_selected_supplements(overview, plan))
 
     def _orientation(self) -> bool:
         return bool(self._breadth()) if self._breadth is not None else False
@@ -768,8 +803,11 @@ class AddOperations:
     def select_entries(self, entry_ids) -> AddDelta:
         return self._service.select_entries(self.session, entry_ids)
 
-    def select_optional_word(self, entry_id: str) -> AddDelta:
-        return self._service.select_optional_word(self.session, entry_id)
+    def unselect_supplement(self, entry_id: str) -> AddDelta:
+        return self._service.unselect_supplement(self.session, entry_id)
+
+    def select_optional_word(self, entry_id: str, *, selected: bool = True) -> AddDelta:
+        return self._service.select_optional_word(self.session, entry_id, selected=selected)
 
     def select_recommendation(self, entry_id: str) -> AddDelta:
         return self._service.select_recommendation(self.session, entry_id)

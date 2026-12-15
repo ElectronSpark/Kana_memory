@@ -61,9 +61,15 @@ reviews. This flag is derived from actual events, never from FSRS due dates.
 
 
 def has_started_answer(draft):
-    """Only actual typed/composed input counts; audio and view flags do not."""
+    """A submitted short reply also counts as input, even though its text is not stored."""
     if not isinstance(draft, dict):
         return False
+    reply = draft.get("reply_before_choices")
+    if (isinstance(reply, str) and draft.get("audio_ok") is True
+            and draft.get("options_before_audio") is False):
+        from .listening_replies import LABELS
+        if reply in LABELS:
+            return True
     has_text = lambda value: isinstance(value, str) and bool(value.strip())
     parts = draft.get("parts")
     cloze = draft.get('cloze_state')

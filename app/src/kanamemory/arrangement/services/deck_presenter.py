@@ -47,6 +47,7 @@ class DeckPresenter:
             options=texts.options if with_options else (),
             option_labels=texts.option_labels if card.mode is DeckAnswerMode.REORDER else (),
             reorder_cue_index=texts.reorder_cue_index if card.mode is DeckAnswerMode.REORDER else None,
+            reorder_all_required=card.mode is DeckAnswerMode.REORDER and texts.reorder_all_required,
             reorder_prompt=texts.reorder_prompt if card.mode is DeckAnswerMode.REORDER else None,
             audio_text=texts.audio_text,
             answer=_answer_line(texts.answer) if card.mode is DeckAnswerMode.SELF_CHECK else "",
@@ -65,14 +66,16 @@ class DeckPresenter:
         explanation = ((texts.explanation_for(picked) if callable(texts.explanation_for) else texts.explanation)
                        if scored else "")
         audio_text = texts.result_audio_text if scored else ""
+        result = practice_result(outcome.correct, outcome.effect, outcome.message)
+        if scored and outcome.card.item.exposure_only:
+            lines = ("复习状态已变化，这次补练未保存。",) if outcome.effect is None else ()
+            result = PracticeResultModel(PRACTICE_CORRECT if outcome.correct else "这次没答对", lines, outcome.correct)
         if scored and last:
-            return DeckResultModel(header=self._header, result=practice_result(outcome.correct, outcome.effect,
-                                                                                outcome.message),
+            return DeckResultModel(header=self._header, result=result,
                                    answer_line=_answer_line(texts.answer), answer_cells=texts.answer_cells,
                                    explanation=explanation, audio_text=audio_text, scored=True,
                                    leave_caption=self._leave, next_caption=self._last if more else None)
-        return DeckResultModel(header=self._header, result=practice_result(outcome.correct, outcome.effect,
-                                                                            outcome.message),
+        return DeckResultModel(header=self._header, result=result,
                                answer_line=_answer_line(texts.answer) if scored else "",
                                answer_cells=texts.answer_cells if scored else None,
                                explanation=explanation, audio_text=audio_text,

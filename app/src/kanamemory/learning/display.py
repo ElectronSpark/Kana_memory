@@ -110,7 +110,51 @@ def word_intake_code(label: str | None) -> str:
     return next((mode for mode, name in WORD_INTAKE_CHOICES.items() if name == label), "off")
 
 
-def _operation_comparison(counts, responses=None, instructions=None):
+def operation_baseline_text(value, experience_labels, trial=None):
+    if not value:
+        return ""
+    total, pairs, changes = value["counts"]
+    lines = [f"已存对照 · 关闭分组时完成 {total} 题，{pairs} 对相邻题中切换 {changes} 次。"]
+    if trial:
+        lines.append("关闭分组（已存） → 开启分组（本轮）")
+
+        def compare(label, before, after):
+            def fraction(n, count):
+                return f"{n}/{count}" if count else "暂无样本"
+            if before[1] or after[1]:
+                lines.append(f"{label} · {fraction(*before)} → {fraction(*after)}")
+
+        _, trial_pairs, trial_changes = trial["counts"]
+        compare("切换次数／相邻题对", (changes, pairs), (trial_changes, trial_pairs))
+        compare("展开「怎么答」", value["instructions"], trial["instructions"])
+        compare("键入需修改", value["checks"], trial["checks"])
+        before, after = value["responses"], trial["responses"]
+        compare("未用提示答对", (before[0], sum(before[:2])), (after[0], sum(after[:2])))
+        for i, label in enumerate(("用提示", "看答案"), start=2):
+            if before[i] or after[i]:
+                compare(label, (before[i], sum(before)), (after[i], sum(after)))
+        old, new = value["experiences"], trial["experiences"]
+        for i, label in enumerate(experience_labels):
+            if old[i] or new[i]:
+                compare(f"自评「{label}」", (old[i], sum(old)), (new[i], sum(new)))
+        lines.append("每对只看后一题。自评只算主动填写的题，没填不代表没误触。题目难度可能不同。")
+        return "\n".join(lines)
+    right, wrong, helped, revealed = value["responses"]
+    if right + wrong:
+        lines.append(f"未用提示答对 {right}/{right + wrong} 题")
+    if helped or revealed:
+        lines.append(f"用提示 {helped} 题，看答案 {revealed} 题")
+    for label, (n, count) in (("展开「怎么答」", value["instructions"]), ("键入时需补填或修改", value["checks"])):
+        if count:
+            lines.append(f"{label} {n}/{count} 题")
+    tags = [f"{tag} {n} 次" for tag, n in zip(experience_labels, value["experiences"]) if n]
+    if tags:
+        lines.append("自评 · " + "、".join(tags))
+    return "\n".join(lines)
+
+
+def _operation_comparison(counts, responses=None, instructions=None, input_checks=None, experiences=None,
+                          difficulties=None, recognition=None, waits=None):
     if not counts:
         return ()
     rows = []
@@ -119,6 +163,22 @@ def _operation_comparison(counts, responses=None, instructions=None):
             total, pairs, changes = counts[mode]
             comparison = f"{pairs} 对相邻题中切换 {changes} 次" if pairs else "还没有相邻题"
             rows.append(f"{label}完成 {total} 题，{comparison}。")
+            if mode and waits:
+                finished, longest_ms, unknown = waits
+                if finished:
+                    rows.append(f"因分组推迟后已出题 {finished} 次，最长等了 {longest_ms / 1000:.1f} 秒。"
+                                "从第一次让其他题先出算起，含中间的答题时间。")
+                if unknown:
+                    rows.append(f"另有 {unknown} 次推迟后尚未出题或中途打断，不计入等待时长。")
+            for changed, name in ((True, "跨日换句"), (False, "其他选义")):
+                for (trial, later, options, stem, choices), values in sorted((recognition or {}).items()):
+                    if trial != mode or changed != later:
+                        continue
+                    correct, attempts, total_ms = values
+                    speed = f"，答对时平均 {total_ms / correct / 1000:.1f} 秒" if correct else ""
+                    length = (f"题干 {stem * 10 + 1}–{stem * 10 + 10} 字，"
+                              f"{options} 个选项共 {choices * 20 + 1}–{choices * 20 + 20} 字")
+                    rows.append(f"语法选义 · {name} · 独立答对 {correct}/{attempts} 题{speed}（{length}）。")
             for switched, name in ((False, "继续同操作"), (True, "换操作后")):
                 values = (responses or {}).get((mode, switched))
                 right, wrong, helped, revealed = values or (0, 0, 0, 0)
@@ -132,10 +192,30 @@ def _operation_comparison(counts, responses=None, instructions=None):
                 usage = (instructions or {}).get((mode, switched))
                 if usage:
                     parts.append(f"展开「怎么答」{usage[0]}/{usage[1]} 题")
+                checked = (input_checks or {}).get((mode, switched))
+                if checked:
+                    parts.append(f"键入时需补填或修改 {checked[0]}/{checked[1]} 题")
                 if parts:
                     rows.append(name + " · " + "，".join(parts))
+                tags = [f"{label} {n} 次" for (trial, change, label), n in (experiences or {}).items()
+                        if (trial, change) == (mode, switched) and n]
+                if tags:
+                    rows.append(name + " · 自评 · " + "、".join(tags))
+            if difficulties:
+                details = [(n, before, after, tag) for (trial, before, after, tag), n in difficulties.items()
+                           if trial == mode and n]
+                for n, before, after, tag in sorted(details, key=lambda row: -row[0])[:3]:
+                    rows.append(f"{before} → {after} · {tag} {n} 次")
+                if len(details) > 3:
+                    rows.append(f"另有 {len(details) - 3} 种情况。这里只列本轮自报次数最多的三种。")
+    if recognition:
+        rows.append("选义从题面显示计到点选，只看未中断、没用提示的复习题。时间含读题和看选项，仅供本轮参考，不影响复习安排。")
+    if experiences:
+        rows.append("自评只计主动填写的题。误触或没看懂怎么答不会改变原评分。")
     if instructions:
         rows.append("「怎么答」只统计有这个按钮的后一道题。同题多次展开只计一次，不算提示。")
+    if input_checks:
+        rows.append("只看尝试提交文字的后一题。判分前因空白或格式问题需要修改，同题只计一次。")
     if responses:
         rows.append("每对只看后一题。提前看听力选项或展开中文也算用提示。结果不明的题不列入答题统计。")
     return tuple(rows)
@@ -155,6 +235,11 @@ def build_learning_settings_model(
     operation_counts: Mapping[bool, tuple[int, int, int]] | None = None,
     operation_responses: Mapping[tuple[bool, bool], tuple[int, int, int, int]] | None = None,
     operation_instructions: Mapping[tuple[bool, bool], tuple[int, int]] | None = None,
+    operation_input_checks: Mapping[tuple[bool, bool], tuple[int, int]] | None = None,
+    operation_experiences: Mapping[tuple[bool, bool, str], int] | None = None,
+    operation_difficulties: Mapping[tuple[bool, str, str, str], int] | None = None,
+    operation_recognition: Mapping[tuple[bool, bool, int, int, int], tuple[int, int, int]] | None = None,
+    operation_waits: tuple[int, int, int] | None = None,
     word_intake_mode: str | None = None,
     grammar_first: bool = False,
     non_typing_only: bool = False,
@@ -163,6 +248,8 @@ def build_learning_settings_model(
     for title, kinds in kind_groups.items():
         names = [kind_labels.get(kind, label) for kind, label in registry_kind_labels.items() if kind in kinds]
         summary = "、".join(names) if (names and names != [title]) else None
+        if kinds == {"vocab_audio_meaning"}:
+            summary = "听一个词，选中文意思。可以只开这一项，先不听整句。"
         groups.append(
             KindGroupSwitchModel(
                 title=title,
@@ -201,7 +288,9 @@ def build_learning_settings_model(
         orientation_title=STUDY_ORIENTATION_TITLE,
         learning_steps_picker=steps_picker,
         group_course_operations=group_course_operations,
-        operation_comparison=_operation_comparison(operation_counts, operation_responses, operation_instructions),
+        operation_comparison=_operation_comparison(operation_counts, operation_responses, operation_instructions,
+                                                  operation_input_checks, operation_experiences, operation_difficulties,
+                                                  operation_recognition, operation_waits),
         grammar_first=grammar_first,
         non_typing_only=non_typing_only,
         word_intake_picker=(None if word_intake_mode is None else BatchSizePickerModel(

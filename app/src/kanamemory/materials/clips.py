@@ -17,6 +17,74 @@ def reader_speech(text):
     return "" if " · " in text else clean_utterance(text)
 
 
+def _masker(term):
+    """Match whole written units and cover even overlapping occurrences."""
+    from ..material_input import reader_units
+
+    if not isinstance(term, str) or not 1 <= len(term) <= 48 or not any(c.isalnum() for c in term):
+        return None
+    needle = tuple(normalize("NFC", unit) for unit in reader_units(term))
+    width = len(needle)
+
+    def mask(text):
+        units = reader_units(text)
+        keys = tuple(normalize("NFC", unit) for unit in units)
+        # Overlapping matches cannot be masked independently. Cover their union.
+        covered = set()
+        for start in range(len(keys) - width + 1):
+            if keys[start:start + width] == needle:
+                covered.update(range(start, start + width))
+        if not covered:
+            return ""
+        return "".join(unit if i not in covered else "＿＿" if i - 1 not in covered else ""
+                       for i, unit in enumerate(units))
+    return mask
+
+
+def matching_lines(lines, origin, term):
+    """Compare literal written occurrences within one open reader. Preserve original glyphs."""
+    mask = _masker(term)
+    if not mask:
+        return ()
+    return tuple(ClipContext(line.text, masked, line.speech, index)
+                 for index, line in enumerate(lines) if index != origin and (masked := mask(line.text)))
+
+
+def original_context(card, lines):
+    """A word clip contains no copied sentence. Use only its anchored, unedited source."""
+    item, pos = card.item, card.source
+    if pos is None or not 0 <= pos < len(lines) or not (item.reading or item.gloss):
+        return None
+    line = lines[pos]
+    if line.start != item.offset or len(line.text) > 180 or "＿＿" in line.text:
+        return None
+    mask = _masker(item.text)
+    masked = mask(line.text) if mask else ""
+    if not any(c.isalnum() for c in masked):
+        return None
+    return ClipContext(line.text, masked, line.speech, pos)
+
+
+def listening_sources(cards, lines):
+    """Whole quotes or an anchored word's own sentence, once per written line."""
+    seen = set()
+    result = []
+    for card in cards:
+        item = card.item
+        if item.reading or item.gloss:
+            source = original_context(card, lines)
+            if not source:
+                continue
+            text, speech = source.sentence, source.speech
+        else:
+            text, speech = item.text, card.speech
+        key = normalize("NFC", text)
+        if speech and key not in seen:
+            seen.add(key)
+            result.append((item, text, speech))
+    return tuple(result)
+
+
 def other_contexts(card, lines, cards):
     """Exact written strings only. Never infer sense, mastery or first exposure."""
     from ..material_input import reader_terms
@@ -131,14 +199,20 @@ class ClipDeck:
 
     def change(self, item, action):
         before = self.items()
-        if item not in before or action not in {"remove", "tomorrow"}:
+        delays = {"tomorrow": 1, "three_days": 3, "week": 7}
+        if item not in before or action not in {*delays, "remove"}:
             raise ValueError("摘录已变化，请重新打开。")
+        due = None
         if action == "remove":
             after = tuple(c for c in before if c != item)
         else:
-            tomorrow = (self.today() + timedelta(days=1)).isoformat()
-            after = tuple(replace(c, due=tomorrow) if c == item else c for c in before)
+            today = self.today()
+            if item.due > today.isoformat():
+                raise ValueError("这条摘录还没到期，已保留原复习日期。")
+            due = (today + timedelta(days=delays[action])).isoformat()
+            after = tuple(replace(c, due=due) if c == item else c for c in before)
         self._write(before, after)
+        return due
 
     def undo(self):
         if self._undo is None:

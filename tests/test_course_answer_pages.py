@@ -104,7 +104,7 @@ def test_every_fixed_text_of_the_result_pages():
     assert display.NEEDS_TEACHING == "先补学这项内容，再安排独立练习。"
     assert display.PROBE_REDUCED_NOTE == "还有待测项，暂不展开讲解。"
     assert (display.STRUCTURE_WORD, display.STRUCTURE_OTHER) == (
-        "句末词块后还有内容；本次不调整单词复习。", "句末词块后还有内容；本次不调整复习。")
+        "把带句号「。」的词块放在最后。本次不调整单词复习。", "把带句号「。」的词块放在最后。本次不调整复习。")
     assert display.SPELLING_UNRESOLVED == "本次不调整读音复习。"
     assert (display.ASK_AI, display.DETAIL, display.SAVE_AND_CONTINUE, display.BACK_TO_RESULT) == (
         "问 AI", "详细", "保存并继续", "返回结果")
@@ -119,7 +119,7 @@ def test_the_values_and_the_actions_of_the_result_pages():
     assert fields(model.Graded) == [("result", missing), ("outcome", missing)]
     assert fields(model.Busy) == [] and fields(model.Recorded) == [("result", missing)]
     assert fields(model.Rated) == [("item", missing)]
-    assert fields(AnswerAction) == [("kind", missing), ("rating", None), ("question_id", None)]
+    assert fields(AnswerAction) == [("kind", missing), ("rating", None), ("question_id", None), ("pause_retry", False)]
     assert [kind.name for kind in Kind] == ["RATE", "TUTOR", "DETAIL", "BACK", "RECHECK_READING"]
     assert all(cls.__dataclass_params__.frozen for cls in (
         model.Refused, model.Graded, model.Busy, model.Recorded, model.Rated, AnswerAction, AnswerButton,
@@ -192,6 +192,18 @@ def test_ungraded_recall_hides_the_whole_result_and_restores_the_original_action
     assert pressed == [(SAVE.action, save)]
 
 
+def test_correct_alternate_order_precedes_the_example_with_its_speaker(fake_ui):
+    from support.fake_ui import text_of
+
+    _, on_action = recorder()
+    children = answer_pages.feedback_page(page_model(accepted_order="毎朝、父は新聞を読みます。"),
+                                          answer=View(text="父は毎朝新聞を読みます。"), speaker=View(text="播放"),
+                                          notes=[], on_action=on_action)
+    text = text_of(View(*children))
+    parts = ["你的语序也正确", "毎朝、父は新聞を読みます。", "另一种语序", "父は毎朝新聞を読みます。", "播放"]
+    assert [text.index(t) for t in parts] == sorted(text.index(t) for t in parts)
+
+
 def test_reordered_expression_hides_answer_and_options_until_requested_and_restores_ratings(fake_ui):
     from support.fake_ui import text_of
 
@@ -221,6 +233,40 @@ def test_reordered_expression_hides_answer_and_options_until_requested_and_resto
     press("返回结果")
     assert buttons(children)[-4:] == ratings and "解析" in text_of(panel) and not pressed
     assert press("记住了") is ratings[2] and pressed == [(RATINGS[2].action, ratings[2])]
+
+
+def test_single_gap_recall_masks_choices_then_shows_the_complete_sentence(fake_ui):
+    from support.fake_ui import text_of
+
+    check = display.LocalChoice("选空缺部分", "学生です（　）。", "か", ("を", "か"),
+                                "学生です【か】。", focus="空缺", context_hint="是学生吗？")
+    pressed, on_action = recorder()
+    page = page_model(meaning_recheck=check, explanation="解析", save=SAVE, ratings=None)
+    children = answer_pages.feedback_page(page, answer=View(text="か"), speaker=None,
+                                          notes=[View(text="笔记")], on_action=on_action)
+    panel, = children
+
+    def press(text):
+        control = next(b for b in buttons(children) if b.text == text)
+        control.on_press(control)
+        return control
+
+    save = buttons(children)[-1]
+    press("遮住选项再填一次")
+    assert "学生です（　）。" in text_of(panel)
+    assert not any(text in text_of(panel) for text in ("是学生吗？", "か", "を", "解析", "笔记", "保存并继续"))
+    press("看选项")
+    assert "是学生吗？" in text_of(panel)
+    old = press("を")
+    assert "学生です【か】。" in text_of(panel)
+    press("遮住空缺再想一次")
+    old.on_press(old)
+    assert "か" not in text_of(panel)
+    press("核对空缺")
+    assert "学生です【か】。" in text_of(panel)
+    press("返回结果")
+    assert not pressed and "笔记" in text_of(panel)
+    assert press("保存并继续") is save and pressed == [(SAVE.action, save)]
 
 
 def test_kana_meaning_recheck_hides_notes_delays_choices_and_keeps_the_same_save(fake_ui):
@@ -264,6 +310,94 @@ def test_kana_meaning_recheck_hides_notes_delays_choices_and_keeps_the_same_save
     assert press("保存并继续") is save and pressed == [(SAVE.action, save)]
 
 
+def test_unlisted_form_can_hide_the_example_without_exposing_the_submission(fake_ui):
+    from support.fake_ui import text_of
+    page = page_model(question={"kind": "grammar_cloze"}, result=dict(correct=None, outcome="unresolved"),
+                      entered_shown="のんできて", ratings=None, save=SAVE,
+                      recall_prompt=("补一处 · 假名", "水を（　）ください。"))
+    pressed, on_action = recorder()
+    children = answer_pages.feedback_page(page, answer=View(text="のんで"), speaker=None,
+                                          notes=[], on_action=on_action)
+    panel, = children
+    def press(label):
+        button = next(b for b in buttons(children) if b.text == label)
+        button.on_press(button)
+    press("遮住示范再填一次")
+    assert "水を（　）ください。" in text_of(panel) and "のんで" not in text_of(panel)
+    press("核对并返回结果")
+    assert "のんできて" in text_of(panel) and not pressed
+
+
+def test_one_level_retry_hides_the_graph_without_a_second_submission(fake_ui):
+    from support.fake_ui import text_of
+    from support.pitch_practice_support import perform, question
+    from kanamemory.course_line.gap_feedback import pitch_level_check
+    q = question()
+    result = dict(correct=False, outcome="incorrect", pitch_errors=["levels"],
+                  answered_text=perform(q, ["L", "L", "L"])["answer"])
+    page = page_model(question=q, result=result, ratings=None, save=SAVE,
+                      substitution_checks=pitch_level_check(q, result))
+    pressed, on_action = recorder()
+    covered = []
+    children = answer_pages.feedback_page(page, answer=View(text="原音高图"), speaker=None, notes=[],
+                                          on_cover=covered.append, on_action=on_action)
+    panel, = children
+
+    def press(label):
+        button = next(b for b in buttons(children) if b.text == label)
+        button.on_press(button)
+        return button
+    press("只练这一拍")
+    assert "原音高图" not in text_of(panel) and "【きょ ？】" in text_of(panel)
+    old = press("低")
+    assert "这一拍标高" in text_of(panel)
+    press("返回结果")
+    old.on_press(old)
+    assert covered == [True, False] and "原音高图" in text_of(panel) and not pressed
+    press("保存并继续")
+    assert len(pressed) == 1
+
+
+def test_multi_gap_retry_hides_upcoming_solutions_and_reuses_the_original_rating(fake_ui):
+    from support.fake_ui import text_of
+    from support.multi_cloze_support import question
+    from kanamemory.course_line.gap_feedback import multi_gap_checks
+    from kanamemory.multi_cloze import encode_answer, grade_answer
+    q = question()
+    text = encode_answer(["を", "で"])
+    result = dict(grade_answer(q, text), answered_text=text, outcome="incorrect")
+    checks = tuple(dataclasses.replace(c, context_hint="我去学校。") for c in multi_gap_checks(q, result))
+    page = page_model(question=q, result=result, ratings=None, save=SAVE, substitution_checks=checks)
+    pressed, on_action = recorder()
+    children = answer_pages.feedback_page(page, answer=View(text="私は学校へ行きます。"), speaker=None,
+                                          notes=[], on_action=on_action)
+    panel, = children
+    def press(label):
+        button = next(b for b in buttons(children) if b.text == label)
+        button.on_press(button)
+        return button
+    press("只练错空")
+    assert "选第 1 空" in text_of(panel) and "へ" not in text_of(panel)
+    assert "我去学校。" not in text_of(panel)
+    hint = press("查看原题提示")
+    assert "我去学校。" in text_of(panel)
+    press("收起原题提示")
+    old = press("を")
+    assert "参考填法「は」" in text_of(panel) and "へ" not in text_of(panel)
+    more = press("继续下一空")
+    old.on_press(old)
+    hint.on_press(hint)
+    assert "我去学校。" not in text_of(panel)
+    assert "选第 2 空" in text_of(panel) and "私は学校（　）行きます。" in text_of(panel)
+    press("へ")
+    more.on_press(more)
+    assert "私は学校へ行きます。" in text_of(panel)
+    press("返回结果")
+    assert not pressed
+    save = press("保存并继续")
+    assert pressed == [(SAVE.action, save)]
+
+
 def test_practice_only_the_missed_slots_returns_to_the_original_save(fake_ui):
     from support.fake_ui import text_of
 
@@ -305,6 +439,84 @@ def test_practice_only_the_missed_slots_returns_to_the_original_save(fake_ui):
     assert "答后解析" in text_of(panel) and button("保存并继续") is save and not pressed
     press("保存并继续")
     assert pressed == [(SAVE.action, save)]
+
+
+def test_order_rehearsal_is_local_and_preserves_the_save_button_and_fixed_prefix(fake_ui):
+    from support.fake_ui import text_of
+
+    check = display.OrderRecall("私は", ("読みます。", "本を", "よく"), ("私はよく本を読みます。", "私は本をよく読みます。"))
+    model = page_model(result={"outcome": "incorrect", "correct": False}, ratings=None, save=SAVE,
+                       order_recall=check, known_wrong="原解析")
+    pressed, on_action = recorder()
+    covered = []
+    children = answer_pages.feedback_page(model, answer=View(text=check.examples[0]), speaker=None,
+                                          notes=[], on_action=on_action, on_cover=covered.append)
+    panel, = children
+
+    def button(text):
+        return next(b for b in buttons(children) if b.text == text)
+
+    def press(text):
+        control = button(text)
+        control.on_press(control)
+        return control
+
+    save = button("保存并继续")
+    press("遮住答案再排一次")
+    assert "私は" in text_of(panel) and "句首已给出" in text_of(panel)
+    assert not any(s in text_of(panel) for s in ("原解析", "保存并继续", check.examples[0]))
+    old = press("読みます。")
+    press("撤回一块")
+    old.on_press(old)
+    for text in ("本を", "よく", "読みます。"):
+        press(text)
+    assert "和参考语序一致" in text_of(panel) and check.examples[1] in text_of(panel)
+    for text in ("从头再排", "読みます。", "よく", "本を"):
+        press(text)
+    assert "对照一种参考语序" in text_of(panel) and check.examples[0] in text_of(panel)
+    press("返回结果")
+    old.on_press(old)
+    assert save is button("保存并继续") and not pressed and covered == [True, False]
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_free_start_preserves_repeated_chips_and_the_original_result(fake_ui, correct):
+    from support.fake_ui import text_of
+
+    check = display.OrderRecall("私は", ("朝", "も", "夜", "も", "読む。"), ("私は朝も夜も読む。",),
+                                ("朝も夜も私は読む。",), ("も", "私は", "読む。", "夜", "朝", "も"))
+    model = page_model(result={"outcome": "correct" if correct else "incorrect", "correct": correct},
+                       ratings=RATINGS if correct else None, save=None if correct else SAVE, order_recall=check)
+    pressed, on_action = recorder()
+    children = answer_pages.feedback_page(model, answer=View(text=check.examples[0]), speaker=None,
+                                          notes=[], on_action=on_action)
+    panel, = children
+
+    def press(label):
+        control = next(b for b in buttons(children) if b.text == label)
+        control.on_press(control)
+        return control
+
+    original_buttons = list(buttons(children))
+    if not correct:
+        for label in ("遮住答案再排一次", *check.pieces):
+            press(label)
+    press("换个开头再排")
+    assert "这次句首也能移动" in text_of(panel) and check.examples[0] not in text_of(panel)
+    assert not any(b in original_buttons for b in buttons(children))
+    press("朝")
+    stale = press("も")
+    stale.on_press(stale)
+    assert sum(b.text == "も" for b in buttons(children)) == 1
+    for label in ("私は", "撤回一块", "夜", "も", "私は", "読む。"):
+        press(label)
+    assert "这个开头也可以" in text_of(panel) and check.other_starts[0] in text_of(panel)
+    for label in ("从头再排", "私は", *check.pieces):
+        press(label)
+    assert "这是原题的开头" in text_of(panel) and check.other_starts[0] in text_of(panel)
+    press("返回结果")
+    assert not pressed and check.examples[0] in text_of(panel)
+    assert all(b in buttons(children) for b in original_buttons if b.text not in ("换个开头再排", "遮住答案再排一次"))
 
 
 def test_sentence_recall_hides_the_reviewed_note_with_the_answer(fake_ui):
@@ -408,6 +620,46 @@ def test_choice_miss_comparison_stops_when_local_contrast_hides_the_options(fake
     assert any(b.text == "连听所选和标准" for b in buttons(children))
 
 
+def test_whole_word_hint_hides_audio_and_reveals_one_mora_at_a_time(fake_ui):
+    from kanamemory.course_line.reading_recheck import ReadingRecheck
+
+    check = ReadingRecheck("s", "e", "", {"kind": "vocab_reading_choice", "input_mode": "choice",
+                           "family": "word", "ability": "reading", "prompt": "教室",
+                           "answer": "きょうしつ", "choices": ["きょうしつ", "ともだち"]},
+                           answered="ともだち", correct=False)
+    stops, plays = [], []
+    children = answer_pages.reading_recheck_page(
+        check, compose=None, on_submit=lambda *_: pytest.fail("second submit"), on_recognition=lambda: None,
+        on_play=lambda *_: plays.append(True), on_hide_audio=lambda: stops.append(True),
+        on_return=lambda _w: None, active=lambda: True)
+
+    def press(label):
+        button = next(b for b in buttons(children) if b.text == label)
+        button.on_press(button)
+        return button
+
+    audio = press("听标准读音")
+    start = press("按拍回想整个词")
+    audio.on_press(audio)
+    assert plays == [True] and stops == [True]
+    assert not any(row[1] in ("きょうしつ", "ともだち") for row in drawn(children))
+    assert any(row[1] == "○ ○ ○ ○" for row in drawn(children))
+    first = press("提示下一拍")
+    first.on_press(first)
+    assert any(row[1] == "きょ ○ ○ ○" for row in drawn(children))
+    press("提示下一拍")
+    assert any(row[1] == "きょ う ○ ○" for row in drawn(children))
+    press("提示下一拍")
+    assert not any(b.text == "提示下一拍" for b in buttons(children))
+    press("重新遮住")
+    assert any(row[1] == "○ ○ ○ ○" for row in drawn(children))
+    press("核对整个词")
+    start.on_press(start)
+    assert any(row[1] == "きょうしつ" for row in drawn(children))
+    press("听标准读音")
+    assert plays == [True, True]
+
+
 def test_adjacent_mora_retry_hides_both_readings_until_the_choice(fake_ui):
     from kanamemory.course_line.reading_recheck import ReadingRecheck
 
@@ -455,7 +707,7 @@ def test_single_mora_retry_hides_the_answer_and_never_submits_again(fake_ui, pic
 
     check = ReadingRecheck("s", "e", "刚才查看了答案。",
                            {"kind": "vocab_reading", "input_mode": "text", "prompt": "手紙", "answer": "てがみ"},
-                           answered="てかみ", correct=False)
+                           answered="てかみ", correct=False, error_category="reading")
     children = answer_pages.reading_recheck_page(
         check, compose=None, on_submit=lambda *_: pytest.fail("second submit"), on_recognition=lambda: None,
         on_return=lambda _w: None, active=lambda: True)
@@ -469,6 +721,7 @@ def test_single_mora_retry_hides_the_answer_and_never_submits_again(fake_ui, pic
     after = drawn(children)
     assert ("label", message, {"size": 15}) in after
     assert ("label", "てがみ", {"size": 22, "text_role": "study"}) in after
+    assert any(b.text == "按拍回想整个词" for b in buttons(children)) == (picked != "が")
     for button in (start, options["か"], options["が"]):
         button.on_press(button)
     assert drawn(children) == after
@@ -557,6 +810,86 @@ def test_near_miss_replaces_entered_answer_row_and_precedes_explanation(fake_ui)
         ("button", "保存并继续", {"primary": True})]
 
 
+def test_android_feedback_keeps_the_advance_action_above_optional_rows_and_on_return(fake_ui, monkeypatch):
+    from support.fake_ui import descendants, text_of
+
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    pressed, action = recorder()
+    response = {"outcome": "incorrect", "correct": False}
+    explanation = "私は学生です。" * 12
+    spans = ({"start": 2, "end": 4, "quote": "学生"},)
+    model = page_model(result=response, explanation=explanation, explanation_highlights=spans,
+                       known_wrong="注意这里的助词。", ratings=None, save=SAVE, option_notes="所选与正解的区别",
+                       extra_option_notes="另一项", recall_prompt=("补一处", "私（　）学生です。"))
+    children = answer_pages.feedback_page(model, answer=View(text="は"), speaker=View(text="朗读"),
+                                          notes=[View(text="笔记")], on_action=action,
+                                          replays=(lambda w: None,), entered_speaker=View(text="连听"))
+    panel, = children
+
+    def find(caption):
+        return next(b for b in buttons(children) if b.text == caption)
+
+    def press(caption):
+        trigger = find(caption)
+        trigger.on_press(trigger)
+
+    advance = find("保存并继续")
+    top = list(panel.children[:panel.children.index(advance) + 1])
+    assert "注意这里的助词。" in text_of(View(*top))
+    assert all(t not in text_of(View(*top)) for t in ("笔记", "听第 1 段", "连听", "详细", "遮住答案再想一次"))
+    assert explanation not in text_of(panel)
+    press("展开讲解")
+    assert "所选与正解的区别" in text_of(panel)
+    assert next(w for w in descendants(panel) if w.text == explanation)._example_highlights == spans
+    press("遮住答案再想一次")
+    assert explanation not in text_of(panel) and "保存并继续" not in text_of(panel)
+    press("核对并返回结果")
+    assert explanation in text_of(panel)
+    assert panel.children[:len(top)] == top and find("保存并继续") is advance
+    press("收起讲解")
+    assert explanation not in text_of(panel) and not pressed
+    press("保存并继续")
+    assert pressed == [(SAVE.action, advance)]
+
+
+def test_android_short_choice_feedback_and_ungraded_explanation_are_visible_before_save(fake_ui, monkeypatch):
+    from support.fake_ui import text_of
+
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    for notice in ("", "未能确认写法，本题不计分。"):
+        model = page_model(explanation="较长的讲解" * 20, option_notes="两个选项的不同", ratings=None,
+                           save=SAVE, unresolved=notice or None)
+        children = answer_pages.feedback_page(model, answer=View(text="答案"), speaker=None,
+                                              notes=[], on_action=lambda *_: None)
+        first, rest = text_of(View(*children)).split("保存并继续")
+        assert (notice or "两个选项的不同") in first and "展开讲解" in rest
+        assert "较长的讲解" not in first + rest
+        if notice:
+            assert "两个选项的不同" not in first
+
+
+def test_android_action_prompt_requires_an_independent_wrong_answer(fake_ui, monkeypatch):
+    from support.fake_ui import text_of
+
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    result = dict(correct=False, outcome="incorrect")
+    for change in ({}, dict(assisted=True), dict(revealed=True), dict(correct=None, outcome="unresolved")):
+        model = page_model(question=dict(QUESTION, audio_text="音"), result={**result, **change},
+                           explanation="答案解释" * 20, ratings=None, save=SAVE)
+        rows = answer_pages.feedback_page(model, answer=View(text="答案"), speaker=None, notes=[],
+                                          on_action=lambda *_: None)
+        assert ("回想刚才听到的内容" in text_of(View(*rows))) == (not change)
+
+
+def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_ui, monkeypatch):
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    for extra in ({}, dict(explanation="更多" * 50, extra_option_notes="其他选项", reply_example=("问题", "回答"))):
+        children = answer_pages.feedback_page(page_model(**extra), answer=View(text="答案"), speaker=None,
+                                              notes=[View(text="个人笔记")], on_action=lambda *_: None)
+        assert drawn(children[2:4]) == RATING_ROWS
+        assert [b.text for b in buttons(children)[:4]] == [r.caption for r in RATINGS]
+
+
 def test_an_empty_asked_line_is_not_drawn(fake_ui):
     children = answer_pages.feedback_page(page_model(asked="", asked_role=None), answer=View(text="答案"),
                                           speaker=None, notes=[], on_action=lambda action, widget: None)
@@ -581,12 +914,13 @@ def test_the_page_functions_take_only_a_model_handed_in_controls_and_one_callbac
     signatures = {node.name: ast.unparse(node.args) for node in tree.body
                   if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")}
     assert signatures == {
+        "reading_instead_page": "check, *, active, on_record, on_continue",
         "feedback_page": ("model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction, "
                           "near_miss=None, entered_speaker=None, replays=(), chunks=None, listen_recall=None, "
                           "on_cover=None, on_recheck=None"),
         "feedback_detail_page": "model: DetailModel, *, rows: Sequence, on_action: OnAction",
         "reading_recheck_page": "check, *, compose, on_submit, on_recognition, on_return, active, "
-                                "system_japanese=False, on_play=None, on_compare=None, on_hide_audio=None"}
+                                "system_japanese=False, on_play=None, on_compare=None, on_hide_audio=None, on_draft=None"}
 
 
 # --- the contract and the imports ----------------------------------------------------------------------

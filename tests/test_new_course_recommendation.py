@@ -31,7 +31,7 @@ KINDS = ("grammar_meaning",)
 
 
 @pytest.fixture
-def course_path(tmp_path, monkeypatch):
+def course_path(tmp_path, monkeypatch, request):
     def item(cid, rows=(), *, depends=()):
         valid = {**lesson(cid, depends), "title": cid.rsplit(":", 1)[1], "abilities": ["understanding"]}
         if cid.startswith("word:"):
@@ -56,6 +56,8 @@ def course_path(tmp_path, monkeypatch):
 
     sections = [section("section:word", WORD), section("section:early", BLOCKED, GRAMMAR, SIBLING),
                 section("section:extra", OPTIONAL)]
+    if getattr(request, "param", None) == "optional":
+        sections[-1]["optional"] = True
     tree = {"version": "test-recommendation", "stages": [{"id": "stage:test", "title": "测试阶段",
             "units": [{"id": "unit:test", "title": "测试单元", "sections": sections}]}]}
     monkeypatch.setattr(study_path_catalog, "build_study_path", lambda *a, **kw: deepcopy(tree))
@@ -146,6 +148,22 @@ def test_opt_in_probes_exactly_one_lesson_and_counts_distinct_optional_tasks(cou
     assert set(learning.queries.course_ids()) == {GRAMMAR}
 
 
+def test_another_course_from_a_gap_keeps_other_ticks_and_rechecks_before_selection(course_path):
+    prefs, _, admission, learning = course_path
+    prefs.set_grammar_first(True)
+    session, model = admission.open()
+    assert model.recommendation.entry_id == GRAMMAR
+    assert admission.select_entries(session, [OPTIONAL]).plan.can_submit
+    prefs.set_grammar_first(False)
+    assert admission.select_recommendation(session, GRAMMAR).rejection
+    assert session.selection.selected_entry_ids == [OPTIONAL]
+    prefs.set_grammar_first(True)
+    admission.refresh(session, expanded=())
+    assert admission.select_recommendation(session, GRAMMAR).plan.can_submit
+    assert set(session.selection.selected_entry_ids) == {OPTIONAL, GRAMMAR}
+    assert not learning.queries.course_ids()
+
+
 def test_understanding_recommendation_does_not_imply_application_is_available(course_path, monkeypatch):
     prefs, paths, admission, learning = course_path
     prefs.set_grammar_first(True)
@@ -158,6 +176,7 @@ def test_understanding_recommendation_does_not_imply_application_is_available(co
     assert mixed.application_questions == 1 and "另有 1 道应用题" in mixed.summary
     assert mixed.non_typing_applications == 1 and "都无需键入" in mixed.summary
     assert mixed.optional_words[0].label == "选补 extra（多 2 道理解题、1 道应用题）"
+    assert mixed.optional_words[0].action_label == "学会后预计多练选义 2 题、点选 1 题"
     assert "键入" not in proposal.summary
     session, model = admission.open(recommendation_id=proposal.entry_id)
     assert model.recommendation == proposal
@@ -183,8 +202,11 @@ def test_optional_application_gains_require_only_one_word_and_a_usable_control(c
     assert both.application_questions == 0
     assert [(w.entry_id, w.more_questions, w.more_applications) for w in both.optional_words] == [
         (WORD, 0, 2), (OPTIONAL, 2, 0)]
+    assert dict(both.optional_words[0].actions) == {"点选": 1, "键入": 1}
+    assert both.optional_words[1].actions == (("选义", 2),)
     learning.store.set_setting(COURSE_NON_TYPING, True)
     assert [w.label for w in proposal().optional_words] == ["选补 extra（多 2 道理解题）", "选补 base（多 1 道应用题）"]
+    assert proposal().optional_words[1].actions == (("点选", 1),)
     assert not learning.queries.course_ids()
 
 
@@ -260,6 +282,49 @@ def test_recommendation_counts_controls_within_the_same_kind_and_ignores_unmet_b
     assert not learning.queries.course_ids()
 
 
+def test_unfinished_optional_course_stays_separate_from_ready_words_and_new_selections(course_path):
+    prefs, paths, admission, learning = course_path
+    prefs.set_grammar_first(True)
+    session, _ = admission.open()
+    admission.select_entries(session, [OPTIONAL])
+    assert admission.submit(session, expanded=()).ok
+    current = paths.recommend_new(paths.overview(), kinds=lambda: KINDS)
+    assert current.ready_questions == 3 and not current.background and not current.review_words
+    assert not current.optional_words
+    assert [(w.entry_id, w.more_questions) for w in current.pending_words] == [(OPTIONAL, 2)]
+    paused = paths.recommend_new(paths.overview(), kinds=lambda: KINDS, paused_members=lambda: (OPTIONAL,))
+    assert not paused.pending_words and paused.ready_questions == 3
+    session, _ = admission.open(recommendation_id=GRAMMAR)
+    assert admission.select_optional_word(session, OPTIONAL).rejection
+    assert session.plan["entry_ids"] == [GRAMMAR]
+    assert admission.submit(session, expanded=()).ok
+    assert set(learning.queries.course_ids()) == {OPTIONAL, GRAMMAR}
+
+
+def test_background_recall_requires_an_enrolled_taught_word_without_pending_questions(course_path):
+    from support.learning_store_fixtures import START, ready, question
+    from kanamemory.new_course_recommendation import background_recall
+
+    _, paths, _, learning = course_path
+    source = dict(paths.items[OPTIONAL], title="切符", reading="きっぷ", meaning="车票",
+                  abilities=["understanding", "reading"])
+    missing = ("词义", "读音")
+    assert not background_recall(learning, source, "切符", missing)
+    learning.enroll(source, now=START)
+    assert not background_recall(learning, source, "切符", missing)
+    when = ready(learning, OPTIONAL)
+    before = learning.store.read_revision()
+    assert background_recall(learning, source, "切符", missing) == (("读音", "きっぷ"), ("词义", "车票"))
+    assert background_recall(learning, source, "切符", ("词义",)) == (("词义", "车票"),)
+    assert not background_recall(learning, source, "切符 · きっぷ", ("读音",))
+    assert not background_recall(learning, dict(source, revision="later"), "切符", missing)
+    assert learning.store.read_revision() == before
+    q = question(OPTIONAL, family="word", kind="vocab_meaning", prompt="切符",
+                 choices=["车票", "信"], answer="车票", revision=source["revision"])
+    learning.append_questions(q, now=when)
+    assert not background_recall(learning, source, "切符", missing)
+
+
 def test_background_summary_is_about_direct_questions_and_never_changes_admission(course_path, monkeypatch):
     from kanamemory.study_lines import BackgroundAnswers
     prefs, paths, _, learning = course_path
@@ -274,6 +339,13 @@ def test_background_summary_is_about_direct_questions_and_never_changes_admissio
         return paths.recommend_new(paths.overview(), kinds=lambda: (*KINDS, *more))
     initial = proposal("grammar_cloze")
     assert initial.background == BackgroundAnswers(1, 0, 0, 0)
+    # The same door stimulus already has a version without this background word.
+    assert [w.label for w in initial.review_words] == ["extra · 可复习词义和读音 · 涉及 4 题"]
+    assert not initial.pending_words
+    monkeypatch.setattr(type(learning.queries), "word_background_answers", lambda *_: {OPTIONAL: {"reading"}})
+    assert proposal().review_words[0].missing == ("词义",)
+    assert not paths.recommend_new(paths.overview(), kinds=lambda: KINDS,
+                                   paused_members=lambda: (OPTIONAL,)).review_words
     assert "最近一次正式作答" in initial.background.label
     assert initial.ready_questions == 5 and initial.application_questions == 2
     def evidence(self, words):
@@ -282,6 +354,7 @@ def test_background_summary_is_about_direct_questions_and_never_changes_admissio
     monkeypatch.setattr(type(learning.queries), "word_background_answers", evidence)
     after = proposal("grammar_cloze")
     assert after.background == BackgroundAnswers(1, 1, 1, 1)
+    assert not after.review_words
     assert after.ready_questions == initial.ready_questions and after.summary == initial.summary
     assert not learning.queries.course_ids()
 
@@ -296,6 +369,42 @@ def test_home_action_previews_exact_lesson_and_requires_save(course_path):
     assert model.recommendation == recommendation
     assert session.plan["entry_ids"] == [GRAMMAR]
     assert not learning.queries.course_ids()
+
+
+@pytest.mark.parametrize("course_path", ["optional"], indirect=True)
+def test_line_offer_can_be_withdrawn_under_a_grammar_filter_without_losing_the_plan(course_path):
+    _, _, admission, learning = course_path
+    session, _ = admission.open()
+    delta = admission.select_entries(session, (GRAMMAR, OPTIONAL))
+    assert delta.plan.lines.selected_words == ((OPTIONAL, "extra"),)
+    session.line_filter = "grammar"
+    assert admission.unselect_supplement(session, GRAMMAR).rejection
+    delta = admission.unselect_supplement(session, OPTIONAL)
+    assert not delta.rejection and not delta.plan.lines.selected_words
+    assert admission.unselect_supplement(session, OPTIONAL).rejection
+    assert session.plan["entry_ids"] == [GRAMMAR] and not learning.queries.course_ids()
+    assert admission.submit(session, expanded=()).ok
+    assert set(learning.queries.course_ids()) == {GRAMMAR}
+
+
+def test_undo_supplement_leaves_grammar_selected_and_never_changes_enrollment(course_path, monkeypatch):
+    from dataclasses import replace
+
+    prefs, paths, admission, learning = course_path
+    prefs.set_grammar_first(True)
+    session, _ = admission.open(recommendation_id=GRAMMAR)
+    assert not admission.select_optional_word(session, OPTIONAL).rejection
+    with monkeypatch.context() as patch:
+        updated = replace(session.recommendation, optional_words=())
+        patch.setattr(paths, "recommend_new", lambda *args, **kwargs: updated)
+        assert admission.select_optional_word(session, OPTIONAL, selected=False).rejection
+        assert set(session.plan["entry_ids"]) == {GRAMMAR, OPTIONAL}
+    assert not admission.select_optional_word(session, OPTIONAL, selected=False).rejection
+    assert admission.select_optional_word(session, OPTIONAL, selected=False).rejection
+    assert session.plan["entry_ids"] == [GRAMMAR]
+    assert not learning.queries.course_ids()
+    assert admission.submit(session, expanded=()).ok
+    assert set(learning.queries.course_ids()) == {GRAMMAR}
 
 
 def test_updated_home_recommendation_previews_without_ticking_even_when_id_matches(course_path, monkeypatch):
@@ -324,6 +433,41 @@ def test_updated_home_recommendation_previews_without_ticking_even_when_id_match
     assert not learning.queries.course_ids()
     assert admission.submit(session, expanded=()).ok
     assert set(learning.queries.course_ids()) == {GRAMMAR, OPTIONAL}
+
+
+@pytest.mark.parametrize("surface", ("lesson", "route"))
+def test_native_next_controls_keep_the_shown_offer_until_preview(course_path, monkeypatch, surface):
+    from dataclasses import replace
+    from kanamemory import learning_ui
+    from kanamemory.study_path_ui import StudyPathUIMixin
+
+    prefs, paths, admission, learning = course_path
+    prefs.set_grammar_first(True)
+    overview = paths.overview()
+    old = paths.recommend_new(overview, kinds=lambda: KINDS)
+    assert old.optional_words
+    arrangement = SimpleNamespace(review_filter=SimpleNamespace(paused_members=lambda: ()))
+    monkeypatch.setattr(StudyPathRuntimeMixin, "study_arrangement", staticmethod(lambda _app: arrangement))
+    monkeypatch.setattr(learning_ui.u, "button",
+                        lambda text, click, **kw: SimpleNamespace(text=text, click=click))
+    monkeypatch.setattr(learning_ui.u, "label", lambda *_a, **_kw: None)
+    app = SimpleNamespace(
+        study_path_service=lambda: paths, learning_preferences=lambda: {"enabled": KINDS},
+        intro_batch_review_hint=lambda: (), show_study_path=lambda: None, continue_study_path=lambda: None,
+        show_study_path_add=lambda _widget, **kwargs: admission.open(**kwargs),
+    )
+    if surface == "lesson":
+        controls = learning_ui.LearningUIMixin.learning_next_content_controls(app)
+    else:
+        controls = StudyPathUIMixin._path_next_controls(app, overview, recommendation=old)
+    [button] = [c for c in controls if c and c.text.startswith("预览推荐语法")]
+    session, model = button.click(None)
+    assert session.plan["entry_ids"] == [GRAMMAR] and not model.recommendation_notice
+    updated = replace(old, optional_words=())
+    monkeypatch.setattr(paths, "recommend_new", lambda *args, **kwargs: updated)
+    stale, model = button.click(None)
+    assert model.recommendation == updated and model.recommendation_notice
+    assert not stale.selection.selected_entry_ids and not learning.queries.course_ids()
 
 
 def test_turning_off_trial_never_replaces_an_open_preview(course_path):

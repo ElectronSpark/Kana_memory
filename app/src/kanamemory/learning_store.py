@@ -39,6 +39,7 @@ RETRIEVAL_DELAY_SECONDS = 60
 PROBE_RETRIEVAL_DELAY_SECONDS = int(_PROBE_MAX_WAIT.total_seconds())
 RETRIEVAL_OTHER_ANSWERS = _PROBE_OTHER_ANSWERS
 FEEDBACK_COOLDOWN_SECONDS = 60
+RETRY_PAUSE_MINUTES = 10
 # An unscored (unresolved) answer is a queue pause, never an FSRS update:
 # re-asking within a minute only repeats the same unscorable attempt.
 UNRESOLVED_RETRY_SECONDS = 4 * 3600
@@ -430,8 +431,14 @@ def pending_review_state(learning, unit, content, *, enabled, non_typing, availa
     due = bool(kind_enabled and not reserved and not paused_text and not unit["suspended"]
                and available and not blocked and not bridging and content["stage"] not in {"intro", "guide"}
                and (awaiting or not effective or datetime.fromisoformat(effective) <= now))
+    draft = question.get("draft") if question else None
+    # A listening prompt can already be in progress before any text or choice is saved.
+    listening_started = bool(question and question.get("audio_text") and isinstance(draft, dict) and any(
+        draft.get(key) for key in ("presented", "audio_ok", "options_before_audio",
+                                   "reply_prompt_seen", "reply_before_choices")
+    ))
     return dict(has_pending=question is not None, question_enabled=kind_enabled, awaiting_rating=awaiting,
-                answer_started=bool(question and has_started_answer(question.get("draft"))),
+                answer_started=has_started_answer(draft), listening_started=listening_started,
                 reserved=reserved, paused_text=paused_text, prerequisite_blocked=blocked,
                 practice_due_at_utc=effective, due=due)
 
@@ -651,6 +658,18 @@ class GuidedQuestionUnavailable(LookupError):
     """Diagnostic marker: no guided example of this kind can be built now."""
 
 
+class RetryPauseUnavailable(ValueError):
+    """A changed result cannot take the optional break shown on its earlier page."""
+
+
+class CourseInputPaused(ValueError):
+    """The saved input settings changed while a pending question was on screen."""
+
+    def __init__(self, notice, *, reason=None):
+        super().__init__(reason or notice)
+        self.notice = notice
+
+
 class LearningStore:
     def __init__(self, store):
         self.store = store
@@ -823,6 +842,20 @@ class LearningStore:
             gate = self.batch_ability_gate(content_id, enabled_kinds)
             return gate is not None and bool(gate['passed']) and 'listening' not in gate['closed']
         from .app_clock import localize
+        from .learning_questions import AUDIO_WORD_KIND, WORD_LISTENING_KINDS, active_practice_counts
+        requested = WORD_LISTENING_KINDS.intersection(enabled_kinds or ())
+
+        def available(content):
+            if content["id"] in unavailable or retired_ability(content["id"], "listening"):
+                return False
+            # Old lessons may not list listening yet. Preview the same view as
+            # _with_units before charging a place in the daily catch-up batch.
+            if not requested or AUDIO_WORD_KIND in requested:
+                return True
+            if "listening" not in content.get("abilities", ()):
+                content = {**content, "abilities": [*content.get("abilities", ()), "listening"]}
+            return any(active_practice_counts(content, kind=k) for k in requested)
+
         now = _utc(now)
         today = localize(now).date().isoformat()
         with self._db:
@@ -834,9 +867,9 @@ class LearningStore:
             remaining = daily_limit - used
             admitted = []
             unavailable = self.availability().unavailable_ids
-            for content in (_teaching.word_listening_candidates(self._db, remaining, batch_open=batch_open) if remaining > 0 else ()):
-                if content["id"] in unavailable:
-                    continue
+            candidates = _teaching.word_listening_candidates(
+                self._db, remaining, batch_open=batch_open, available=available) if remaining > 0 else ()
+            for content in candidates:
                 if _teaching.append(self._db, content, ["listening"], now):
                     admitted.append(content["id"])
             if admitted:
@@ -2071,8 +2104,9 @@ class LearningStore:
             # A delayed rating retains the original observation time in FSRS,
             # but returning to feedback exposes the answer again. Keep the
             # short teaching delay in the queue, never in the memory state.
-            cooldown = _latest_due(cooldown, (datetime.fromisoformat(result["finalized_at_utc"])
-                + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)).isoformat())
+            wait = (timedelta(minutes=RETRY_PAUSE_MINUTES) if result.get("retry_pause") is True
+                    else timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS))
+            cooldown = _latest_due(cooldown, (datetime.fromisoformat(result["finalized_at_utc"]) + wait).isoformat())
         effective_due = _ability_due(unit, question)
         return _latest_due(self.effective_question_due(unit, question, now=now,
             exposure_times=exposure_times, tables=tables), effective_due, cooldown)
@@ -2503,7 +2537,7 @@ class LearningStore:
                 if (q.get("kind") not in KINDS or not q.get("audio_text") or q.get("input_mode") != "choice"
                         or (reply_tier is not None and reply_tier not in LABELS) or saved.get("audio_ok") is not True
                         or saved.get("options_before_audio") is not False or "reply_before_choices" in saved
-                        or any(saved.get(k) for k in ("assisted", "answer_revealed", "hint_used"))):
+                        or any(saved.get(k) for k in ("assisted", "answer_revealed", "hint_used", "translation_opened"))):
                     raise ValueError("不能再记录短答，请直接看选项。")
                 old["reply_prompt_seen"] = True
             if reply_tier is not None:
@@ -2850,7 +2884,7 @@ class LearningStore:
         # focus_scope: current()'s effective focus scope (not an instruction scope, which the loop below names "scope").
         # serve: the review filter of the running "继续学习" (design 12 H10), None for none.
         from .answer_input import available, system_japanese_enabled
-        from .learning_dependencies import independent_ready_ids, prerequisite_status, has_started_answer
+        from .learning_dependencies import independent_ready_ids, prerequisite_status
         from .review_dispatch import review_priority, reviews_today
         now = _utc(now)
         review_day, daily_counts = reviews_today(self.store, now, course=True)
@@ -2861,9 +2895,9 @@ class LearningStore:
                           else self.content_exposure_times(now))
         firsts = self._first_rated(exposure_times)
         facts = _DispatchFacts.of(self, projection, ready_ids)
-        from .arrangement.rules.recent import REVIEW_TIER, ordered_priority
-        def has_text(value):
-            return isinstance(value, str) and bool(value.strip())
+        from .arrangement.rules.recent import REVIEW_TIER
+        from .learning.course_order import CourseOrder, resume_priority
+        order = CourseOrder(fair_new=fair_new, prefer_unassessed=prefer_unassessed, focus_scope=focus_scope)
 
         ability_states = projection.ability_states() if projection is not None else _teaching.state_map(self._db)
         pending_rows = facts.pending(enabled_kinds)
@@ -2887,65 +2921,34 @@ class LearningStore:
 
         def dispatch_priority(row):
             if _read_only_row(row):
-                # J6 R1: new content, ordered with every other first teaching.
-                started = bool(_load(content_rows[row["content_id"]]["checkpoint_json"]).get("instruction_exposed_at_utc"))
-                return (4, -1 if started else 0) if fair_new else (5, 0)
-            if row["result_json"] is not None:
-                return (0, 0)
-            draft = _load(row["draft_json"])
-            # Empty text, audio/presentation marks and empty composition
-            # controls are not evidence that the learner started an answer.
-            if row["instruction_ready"] and has_started_answer(draft):
-                return (1, 0)
+                checkpoint = _load(content_rows[row["content_id"]]["checkpoint_json"])
+                return order.teaching_priority("intro", checkpoint, read_only=True)
+            answered = row["result_json"] is not None
+            resume = resume_priority(answered=answered, ready=row["instruction_ready"] if not answered else False,
+                                     draft=None if answered else _load(row["draft_json"]))
+            if resume is not None:
+                return resume
             content = content_row_for(row)
-            checkpoint = _load(content['checkpoint_json'])
-            if content['stage'] == 'guide' and has_text(checkpoint.get('guide_answer')) and type(checkpoint.get('guide_correct')) is bool:
-                return (1, 0)
-            if content["stage"] in {"intro", "guide"}:
-                started = (content["stage"] == "guide"
-                           or bool(checkpoint.get("instruction_exposed_at_utc"))
-                           or (checkpoint.get("initial_familiarity") or {}).get("diagnostic_state") == "needs_teaching")
-                return (4, -1 if started else 0) if fair_new else (5, 0)
-            # Design 12 N2: a recent unit's short interval is served after one day (serviceable_ability_due).
+            teaching = order.teaching_priority(content["stage"], _load(content["checkpoint_json"]))
+            if teaching is not None:
+                return teaching
             return review_priority(row, due=facts.serviceable_due(row, now, exposure_times),
                 now=now, day_start=review_day, reviewed_today=daily_counts.get(row["unit_id"], 0))
 
         def recent_review(row, priority):
             return priority[0] == REVIEW_TIER and firsts.recent(row["unit_id"], now)
 
-        # A newly due step can interrupt untouched new lessons, but never a
-        # frozen answer or real saved input. Sorting is read-only and stable;
-        # question snapshots and their original insertion order stay intact.
         def service_priority(row):
-            priority = dispatch_priority(row)
             from .practice_round import frozen_priority
-            frozen_priority(self.store, "cross-course", row['question_id'], priority)
-            held = priority == (4, -1)
-            # Design 12 N1: inside the due reviews, recent units first (both orientations); the scope stays in front.
-            priority = ordered_priority(priority, recent_review(row, priority))
-            if focus_scope is not None:
-                # Design 12 H3: inside the focus scope first, in this collection key only.
-                from .arrangement.rules.focus import scoped_priority, sort_component
-                priority = scoped_priority(priority, sort_component(row['content_id'], focus_scope), held=held)
-            if not include_unassessed or priority[0] < 4:
-                return (0, priority)
-            category = unassessed(row)
-            return (int(category != prefer_unassessed), priority)
+            priority = dispatch_priority(row)
+            # The round owns its original semantic priority. Scope and recent
+            # ordering only change this collection's sort key.
+            frozen_priority(self.store, "cross-course", row["question_id"], priority)
+            recent = recent_review(row, priority)
+            category = unassessed(row) if include_unassessed and priority[0] >= 4 else None
+            return order.service_priority(priority, content_id=row["content_id"], recent=recent, unassessed=category)
 
         service_heads = {}
-        def chosen_service_head():
-            preferred = "additional" if prefer_unassessed else "introduction"
-            opened = service_heads.get("introduction", {}).get("new_dispatch_continue")
-            selected_pool = "introduction" if opened else preferred if preferred in service_heads else next(iter(service_heads))
-            inside = [pool for pool, head in service_heads.items() if head["content"]["id"] in (focus_scope or ())]
-            if focus_scope is not None and not opened and len(service_heads) == 2 and len(inside) == 1:
-                # Design 12 H2: of the two new-work pools, the head inside the focus scope is taught first.
-                selected_pool = inside[0]
-            return {**service_heads[selected_pool], "selected_course_pool": selected_pool,
-                "service_pool_candidates": {pool: {
-                    "content_id": head["content"]["id"], "question_id": head["question"]["id"],
-                    "ability": head["question"]["ability"], "kind": head["question"]["kind"]}
-                    for pool, head in service_heads.items()}}
 
         from .practice_round import freeze_course_rows
         if course_operation is not None:
@@ -2997,7 +3000,7 @@ class LearningStore:
                     return head
                 service_heads.setdefault("introduction", head)
                 if len(service_heads) == 2:
-                    return chosen_service_head()
+                    return order.choose_head(service_heads)
                 continue
             # Legacy guides bridge directly to practice. Their archived input
             # mode must not block the current formal question.
@@ -3067,7 +3070,7 @@ class LearningStore:
                 if "introduction" not in service_heads:
                     service_heads["introduction"] = facts.own(head)
                 if len(service_heads) == 2:
-                    return chosen_service_head()
+                    return order.choose_head(service_heads)
                 continue
             if content["stage"] == "bridge" and not self.retrieval_ready(content_row, now):
                 waiting.append(content["retrieval_at_utc"])
@@ -3101,11 +3104,11 @@ class LearningStore:
             if "additional" not in service_heads:
                 service_heads["additional"] = facts.own(head)
             if len(service_heads) == 2:
-                return chosen_service_head()
+                return order.choose_head(service_heads)
         if anchor is not None:
             return facts.own(anchor)
         if include_unassessed and service_heads:
-            return chosen_service_head()
+            return order.choose_head(service_heads)
         if teaching_only:
             return None
         if input_recovery is not None and not only_recent:
@@ -3130,7 +3133,7 @@ class LearningStore:
             return {"type": "content_blocked", "question_ids": [], "reason": "library_disabled", "counts": counts}
         return None
 
-    def counts(self, enabled_kinds=None, now=None, *, projection=None):
+    def counts(self, enabled_kinds=None, now=None, *, projection=None, backlog=False):
         """Home/dispatch counts; projection shares one action's unchanged reads.
 
         Under the review filter of a running "继续学习" or home refresh (design 12 H10; serving_filter) the work
@@ -3142,8 +3145,11 @@ class LearningStore:
             now = projection.moment(now)
             key = ("counts", None if enabled_kinds is None else tuple(enabled_kinds), now.isoformat())
             key = key + (("serve", serve),) if serve is not None else key
-            return projection.result(key, lambda: self._counts(enabled_kinds, now, projection=projection, serve=serve))
-        return self._counts(enabled_kinds, now, serve=serve)
+            if backlog:
+                key += ("backlog",)
+            return projection.result(key, lambda: self._counts(
+                enabled_kinds, now, projection=projection, serve=serve, backlog=backlog))
+        return self._counts(enabled_kinds, now, serve=serve, backlog=backlog)
 
     def _filter_tier(self, row, now, *, exposure_times, review_day, daily_counts):
         """The dispatch tier of a pending row as far as the review filter asks (0-2 are always served, H8):
@@ -3160,7 +3166,7 @@ class LearningStore:
         return max(2, review_priority(row, due=due, now=now, day_start=review_day,
                                       reviewed_today=daily_counts.get(row["unit_id"], 0))[0])
 
-    def _counts(self, enabled_kinds, now, *, projection=None, serve=None):
+    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False):
         from .learning_dependencies import independent_ready_ids, prerequisite_status
         from functools import lru_cache
         from types import SimpleNamespace
@@ -3214,6 +3220,7 @@ class LearningStore:
         counts["orphaned"] = len(availability.orphaned_ids)
         counts["library_unavailable_pending"] = hidden
         counts["disabled"] = counts["pending"] - len(visible) - reserved - hidden
+        review_times, feedback = [], 0
         teaching, blocked_content, dependencies, projected = set(), set(), {}, {}
         ready_ids = projection.ready_ids() if projection is not None else independent_ready_ids(self)
         exposure_times = (projection.exposure_times(now) if projection is not None
@@ -3277,6 +3284,7 @@ class LearningStore:
                 continue
             if row["result_json"] is not None and _load(row["result_json"]).get("initial_diagnostic"):
                 counts["ready"] += 1
+                feedback += 1
                 continue
             held = probe_gate(row, content)
             if held == "hold":
@@ -3301,6 +3309,13 @@ class LearningStore:
                     counts["next_due_at_utc"] = due
             else:
                 counts["ready"] += 1
+                if backlog:
+                    if row["result_json"] is not None:
+                        feedback += 1
+                    elif row["review_count"]:
+                        review_times.append(due)
+        if backlog:
+            counts.update(review_times=tuple(review_times), feedback=feedback)
         for cid, _ in self.read_only_unread(projection=projection):
             if serve is not None and not serve.allows(cid) and not serve.started_work(cid):
                 continue   # design 12 H10: new content the learner's filter leaves out (not one started by hand)
@@ -3319,6 +3334,15 @@ class LearningStore:
         enabled = self.store.get_setting("learning_preferences_v1", {})
         from .learning_questions import stored_enabled_kinds
         return isinstance(enabled, dict) and isinstance(enabled.get("enabled"), list) and kind not in stored_enabled_kinds(enabled)
+
+    def require_answer_input(self, kind, snapshot):
+        """Apply the same persisted settings at the reveal button and at the actual write."""
+        from .answer_input import needs_text
+        if self.non_typing_only() and needs_text(snapshot):
+            raise CourseInputPaused("已开启课程练习免键入，关闭后可以继续这道题。")
+        if self._stored_kind_disabled(kind):
+            raise CourseInputPaused("此题型已关闭，当前题已保留。重新启用后可以继续。",
+                                    reason="This question type is currently disabled")
 
     def independence_wait(self, unit, question, floor, *, now=None):
         """When a rating ahead of the schedule may be given: the independence guard, or None.
@@ -3444,9 +3468,9 @@ class LearningStore:
 
     def _submit_in_transaction(self, question_id, answered_text="", correct=None, *, assisted=False,
                outcome=None, now=None, duration_ms=0, presentation=None, diagnostic_context=None, early=False):
+        """Freeze the first answer and its evidence together. Only finalize schedules a review."""
         if not self._db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
-        """Freeze first answer. No scheduling until explicit finalization."""
         now = _utc(now)
         if not isinstance(answered_text, str) or len(answered_text) > 10000:
             raise ValueError("Invalid answer")
@@ -3475,11 +3499,7 @@ class LearningStore:
         if not diagnostic and (not unit["instruction_ready"] or content["stage"] in {"intro", "guide"} or content["stage"] == "bridge" and not self.retrieval_ready(content, now)):
             raise ValueError("Complete teaching and interleaving before independent assessment")
         snapshot = _load(row["snapshot_json"])
-        from .answer_input import needs_text
-        if self.non_typing_only() and needs_text(snapshot):
-            raise ValueError("已开启课程练习免键入，关闭后可以继续这道题。")
-        if self._stored_kind_disabled(row["kind"]):
-            raise ValueError("This question type is currently disabled")
+        self.require_answer_input(row["kind"], snapshot)
         due = self.effective_question_due({**dict(unit), **dict(row)}, snapshot, now)
         # The early permit lets through an ordinary first answer only: an observation-only replacement or a
         # hand-off that appeared after early_head is refused as not due, as before extra practice.
@@ -3488,84 +3508,13 @@ class LearningStore:
                 and self.early_ready({**dict(unit), **dict(row)}, snapshot, row["not_before_utc"], now)):
             raise ValueError("This ability is not currently due")
         draft = _load(row["draft_json"])
-        assisted = assisted or any(draft.get(k) for k in ("assisted", "answer_revealed", "hint_used"))
-        outcome = outcome or ("correct" if correct is True else "incorrect" if correct is False else "unresolved")
-        spelling_diagnosis = {}
-        from .multi_cloze import is_cloze_question, grade_answer as grade_cloze_answer
-        if is_cloze_question(snapshot) and outcome not in {'revealed', 'cancelled', 'device_failure'}:
-            judgement = grade_cloze_answer(snapshot, answered_text)
-            if judgement['status'] in {'empty', 'invalid'}:
-                raise ValueError(judgement['message'])
-            outcome, correct = judgement['status'], judgement['correct']
-            spelling_diagnosis = {key: judgement[key] for key in (
-                'slot_results', 'primary_correct', 'primary_scorable', 'overall_correct', 'background_errors')
-                if key in judgement}
-        from .pitch_practice import is_pitch_question, grade_answer as grade_pitch_answer
-        if is_pitch_question(snapshot) and outcome not in {"revealed", "cancelled", "device_failure"}:
-            judgement = grade_pitch_answer(snapshot, answered_text)
-            if judgement["status"] in {"empty", "invalid"}:
-                raise ValueError(judgement["message"])
-            outcome, correct = judgement["status"], judgement["correct"]
-            if "pitch_errors" in judgement:
-                spelling_diagnosis["pitch_errors"] = judgement["pitch_errors"]
-        if (snapshot.get("kind") in {"vocab_reading", "vocab_recall", "vocab_orthography"}
-                and outcome in {"correct", "incorrect", "unresolved"} and not assisted):
-            from .learning_questions import grade_learning_answer
-            judgement = grade_learning_answer(snapshot, answered_text)
-            spelling_diagnosis = {key: judgement[key] for key in (
-                "error_category", "error_type", "reading_correct", "spelling_correct", "accepted_spelling")
-                if key in judgement}
-            if judgement.get("error_category") or judgement.get("accepted_spelling"):
-                outcome, correct = judgement["status"], judgement["correct"]
-        if snapshot.get("audio_text") and not draft.get("audio_ok") and outcome != "cancelled":
-            # An explicit reveal can still expose the answer, but a failed
-            # or unplayed mandatory stimulus never proves forgetting.
-            outcome, correct = "device_failure", None
-        if (snapshot.get("audio_text") and snapshot.get("input_mode", "choice") == "choice"
-                and isinstance(presentation, dict) and "options_before_audio" in presentation):
-            # Retain the persisted first order, not a claim from a later view.
-            presentation = dict(presentation)
-            order = draft.get("options_before_audio")
-            if type(order) is bool and (order or draft.get("audio_ok") is True):
-                presentation["options_before_audio"] = order
-            else:
-                presentation.pop("options_before_audio")
-        if draft.get("translation_opened") is True:
-            presentation = dict(presentation or {}, translation_opened=True)
-        elif isinstance(presentation, dict) and "translation_opened" in presentation:
-            presentation = dict(presentation)
-            presentation.pop("translation_opened")
-        if isinstance(presentation, dict) and ("reply_prompt_seen" in presentation or "reply_prompt_seen" in draft
-                                               or "reply_before_choices" in presentation
-                                               or "reply_before_choices" in draft or "reply_identity" in presentation):
-            from .listening_replies import LABELS
-            presentation = dict(presentation)
-            presentation.pop("reply_before_choices", None)
-            presentation.pop("reply_identity", None)
-            presentation.pop("reply_prompt_seen", None)
-            if (draft.get("reply_prompt_seen") is True and draft.get("audio_ok") is True
-                    and draft.get("options_before_audio") is False):
-                presentation["reply_prompt_seen"] = True
-            tier = draft.get("reply_before_choices")
-            if (isinstance(tier, str) and tier in LABELS and draft.get("audio_ok") is True
-                    and draft.get("options_before_audio") is False):
-                presentation["reply_before_choices"] = tier
-                if "reply_identity" in draft:
-                    presentation["reply_identity"] = draft["reply_identity"]
-        if outcome not in {"correct", "incorrect", "revealed", "unresolved", "device_failure", "invalid", "cancelled"}:
-            raise ValueError("Invalid outcome")
-        if outcome == "correct" and correct is not True or outcome == "incorrect" and correct is not False:
-            raise ValueError("Contradictory result")
-        result = {"answered_text": answered_text, "correct": correct, "assisted": bool(assisted),
-            "outcome": outcome, "duration_ms": duration_ms, "submitted_at_utc": now.isoformat(),
-            "presentation": presentation or {}, **spelling_diagnosis}
-        if outcome == "unresolved" and not assisted and answered_text:
-            # Rederived from the frozen snapshot, never taken from the page.
-            from .learning_questions import grade_learning_answer
-            from .assessment_policy import UNRESOLVED_REASON_MESSAGES
-            reason = grade_learning_answer(snapshot, answered_text).get("unresolved_reason")
-            if reason in UNRESOLVED_REASON_MESSAGES:
-                result["unresolved_reason"] = reason
+        # Eligibility, timing and the stored draft have been checked under this transaction.
+        from .learning.submission import prepare_result, evidence
+        result = prepare_result(snapshot, draft, answered_text=answered_text, correct=correct, assisted=assisted,
+                                outcome=outcome, presentation=presentation, duration_ms=duration_ms, now=now)
+        assisted, outcome, correct = result["assisted"], result["outcome"], result["correct"]
+
+        # The store owns current source guards, assessment, diagnostic changes and all writes.
         from .assessment_policy import assessment_decision
         from .retention_sources import guarded, assessment_item
         source_guard = guarded(self.store, question_id)
@@ -3609,11 +3558,7 @@ class LearningStore:
             # Freeze the material actually displayed for this new answer.
             # Previously graded evidence and the original queue are intact.
             result["material_view"] = {k: presented[k] for k in QUESTION_VIEW_FIELDS if k in presented}
-        from .assessment_contract import for_question as assessment_contract, observations
-        from .assessment_parts import aggregate
-        result["assessment_contract"] = assessment_contract(presented)
-        result["observations"] = observations(snapshot, result)
-        result["unit_observations"] = aggregate(result["observations"])
+        result.update(evidence(snapshot, presented, result))
         self._db.execute("UPDATE learning_question SET result_json=? WHERE question_id=?", (_dump(result), question_id))
         if outcome != "cancelled":
             if diagnostic or transferred: expose_in_transaction(self.store, snapshot, now)
@@ -3622,12 +3567,33 @@ class LearningStore:
             _teaching.update(self._db, content, stage='check')
         return result
 
-    def finalize(self, question_id, rating=None, now=None, *, fair_new=False):
+    def can_pause_retry(self, question, answer):
+        """Only consecutive misses or reveals on this formal direction offer a longer break."""
+        if (answer.get("outcome") not in ("incorrect", "revealed") or answer.get("initial_diagnostic")
+                or answer.get("diagnostic_needs_teaching") or question.get("guided") or question.get("day0_practice")
+                or not question.get("revision") or not question.get("target_id") or not question.get("ability")):
+            return False
+        from .retention_sources import guarded
+        if not question.get("id") or guarded(self.store, question["id"]):
+            return False
+        previous = self.practice_history(question["target_id"], question["ability"], limit=1)
+        if not previous:
+            return False
+        row = previous[0]
+        old = row["question"]
+        return (row["role"] == "primary" and row["scheduled"] and not row.get("retracted")
+                and row["outcome"] in ("incorrect", "revealed") and row["question_id"] != question.get("id")
+                and not old.get("guided") and not old.get("day0_practice")
+                and all(old.get(k) == question.get(k) for k in ("target_id", "ability", "revision")))
+
+    def finalize(self, question_id, rating=None, now=None, *, fair_new=False, pause_retry=False):
         with self._db:
             self._transaction()
-            return self._finalize_in_transaction(question_id, rating, now=now, fair_new=fair_new)
+            return self._finalize_in_transaction(question_id, rating, now=now, fair_new=fair_new,
+                                                 pause_retry=pause_retry)
 
-    def _finalize_in_transaction(self, question_id, rating=None, now=None, *, fair_new=False, diagnostic_context=None):
+    def _finalize_in_transaction(self, question_id, rating=None, now=None, *, fair_new=False, diagnostic_context=None,
+                                 pause_retry=False):
         if not self._db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
         now = _utc(now)
@@ -3679,6 +3645,9 @@ class LearningStore:
             decision = {**decision, "settlement_channel": "observation", "reason": "opportunity_consumed"}
         before = _load(unit["scheduler_state_json"])
         scheduled = event_outcome in {"correct", "incorrect", "revealed"}
+        if pause_retry and (pause_retry is not True or not scheduled or diagnostic or transferred
+                            or not self.can_pause_retry(snapshot, answer)):
+            raise RetryPauseUnavailable("这项练习的状态已变化，请重新打开结果后再保存。")
         if scheduled and (answer["assisted"] or answer["outcome"] in {"incorrect", "revealed"}):
             rating = 1
         elif scheduled and rating is None:
@@ -3720,6 +3689,10 @@ class LearningStore:
             (SELECT outcome FROM learning_event WHERE unit_id=?1 ORDER BY rowid DESC LIMIT 1) AS outcome
             FROM learning_event WHERE unit_id=?1""", (unit["unit_id"],)).fetchone()
         result["attempt_count"] = prior[0] + 1
+        if pause_retry:
+            # The queue reads this even after a restart between rating and enqueueing.
+            # Never move the FSRS timestamp, or the other directions of this lesson.
+            result["retry_pause"] = True
         if not scheduled and event_outcome in {"unresolved", "device_failure", "invalid"}:
             # Feedback has exposed a model answer. A new variant may be
             # queued, but cannot immediately turn copying into a successful
@@ -3741,12 +3714,16 @@ class LearningStore:
         from .learning_evidence import LearningEvidenceStore, reviewed_question
         snapshot = _load(row["snapshot_json"])
         from .retention_sources import trusted_question
-        LearningEvidenceStore(self.store).record_attempt("course:" + event_id, snapshot, answer,
+        evidence = LearningEvidenceStore(self.store)
+        evidence.record_attempt("course:" + event_id, snapshot, answer,
             source="course", role="primary" if scheduled else "exposure", now=submitted_at,
             trusted=scheduled and (trusted_question(self.store, snapshot) if diagnostic or source_guard else reviewed_question(snapshot)), opportunity_id=opportunity_id,
             part_ids=tuple(p["part_id"] for p in answer.get("observations", [])) or ("answer",),
             episode_id=diagnostic[0]['id'] if diagnostic else transferred_handoff['episode_id'] if transferred_handoff else '')
         self._db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (question_id,))
+        if snapshot.get("kind") in ("vocab_reading", "vocab_reading_choice", "vocab_recall"):
+            from .learning_evidence import recheck_event_id
+            evidence.clear_recheck_draft(recheck_event_id(question_id))
         if answer["outcome"] != "cancelled":
             if diagnostic or transferred: expose_in_transaction(self.store, snapshot, now)
             else: self._mark_feedback_exposed(unit["content_id"], now)
@@ -3769,6 +3746,18 @@ class LearningStore:
         """
         return [(ability, _load(snapshot)) for ability, snapshot in self.queries.pending_question_snapshots(content_id)]
 
+    def due_on_later_day(self, occurred, due):
+        """Compare the scheduled review with its answer on the learner's local calendar."""
+        if not isinstance(occurred, str) or not isinstance(due, str):
+            return False
+        try:
+            start, end = datetime.fromisoformat(occurred), datetime.fromisoformat(due)
+            if start.tzinfo is None or end.tzinfo is None:
+                return False
+            return self.store.study_day(end) > self.store.study_day(start)
+        except (ValueError, OverflowError):
+            return False
+
     def practice_history(self, content_id, ability, limit=24):
         """Bounded completed snapshots, oldest first; no draft/scheduler writes."""
         from .learning_practice_policy import HISTORY_LIMIT
@@ -3787,7 +3776,7 @@ class LearningStore:
         # by its audio text, a generated sound task by its options.
         fields = ("target_id", "revision", "ability", "kind", "variant", "input_mode",
                   "prompt", "task", "answer", "practice", "audio_text", "choices", "guided", "requires_audio",
-                  "prompt_visible", "audio_only", "has_hidden_transcript")
+                  "prompt_visible", "audio_only", "has_hidden_transcript", "strict", "ai_generated", "day0_practice")
         for row in rows:
             snapshot, event = _load(row["snapshot_json"]), _load(row["result_json"])
             answer = event.get("answer") or {}
@@ -3800,9 +3789,20 @@ class LearningStore:
                 **({"retracted": True} if row["evidence_retracted"] else {}),
                 **({"translation_opened": True} if isinstance(presentation, dict)
                    and presentation.get("translation_opened") is True else {}),
+                **({"audio_used": True} if isinstance(presentation, dict)
+                   and presentation.get("audio_used") is True else {}),
                 **({"transfer_disputed": True} if row["disputed"]
                    and snapshot.get("selection_reason") == "grammar_transfer" else {}),
-                "question": {key: snapshot[key] for key in fields if key in snapshot}})
+                "question": {**{key: snapshot[key] for key in fields if key in snapshot},
+                             **({"personal_rubric": True} if snapshot.get("personal_rubric") else {})}})
+        if ability == "reading":
+            choices = {(r["question_id"], content_id, r["question"].get("revision")): r for r in result
+                       if r["question"].get("kind") == "vocab_reading_choice" and r["correct"] is True
+                       and not r.get("retracted") and r["role"] == "primary"}
+            if choices:
+                for key, report in self.queries.reading_reports(choices).items():
+                    if report in ("guessed", "unsure"):
+                        choices[key]["reading_uncertain"] = True
         return result
 
 
@@ -3976,6 +3976,10 @@ def validate_backup_rows(db):
             submitted = _utc(datetime.fromisoformat(result["answer"]["submitted_at_utc"]))
             if finalized < submitted or finalized < datetime.fromisoformat(row["occurred_at_utc"]):
                 raise ValueError("Finalization precedes answer")
+        if "retry_pause" in result and (result["retry_pause"] is not True or not result.get("finalized_at_utc")
+                or row["role"] != "primary" or row["outcome"] not in ("incorrect", "revealed")
+                or row["rating"] != 1 or result["answer"].get("outcome") != row["outcome"]):
+            raise ValueError("Invalid course retry pause")
         if "retry_not_before_utc" in result:
             # Legacy records hold exactly +60 s; unresolved ones now hold
             # +4 h or the next local midnight. Accept the bounded window.

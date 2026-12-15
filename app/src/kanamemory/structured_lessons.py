@@ -153,7 +153,8 @@ def grammar_intro_examples(item):
     return tuple(unique.values())
 
 
-def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None, reviewed_identity=None):
+def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None, reviewed_identity=None,
+                            word_answers=None):
     """Choose from this lesson's own examples. Return visible, folded and an optional support note.
 
     Only compare examples with explicit dependency entries, by exact Japanese text.
@@ -165,7 +166,7 @@ def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None
     if not examples or not authored or known_ids is None or item.get("personal_revision"):
         return original
     from .example_dependencies import teaching_requirements, unlearned_dependencies
-    ranked = []
+    ranked, background = [], {}
     for index, example in enumerate(examples):
         if example.get("example_text_role") != "study":
             continue
@@ -176,9 +177,13 @@ def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None
         missing, outside = unlearned_dependencies(identity, item["id"], known_ids, requirements=requirements)
         # An explicit link may add a construction the derived dependencies missed.
         # Only a ready candidate can change status, so skip other store lookups.
+        links = ()
         if not missing and not outside and reference_targets is not None:
+            links = tuple(reference_targets(identity, text) or ())
             missing, outside = unlearned_dependencies(identity, item["id"], known_ids,
-                requirements=requirements, reference_targets=reference_targets(identity, text))
+                requirements=requirements, reference_targets=links)
+        background[index] = {cid for cid in (*requirements.get("words", ()), *links)
+                             if isinstance(cid, str) and cid.startswith("word:") and cid != item["id"]}
         ranked.append((len(missing) + len(outside), index))
     if not ranked or ranked[0][1] != 0:
         return original
@@ -187,10 +192,22 @@ def grammar_intro_selection(item, *, authored, known_ids, reference_targets=None
     need = ranked[0][0]
     visible = [0]
     if len(examples[0]["example"]) <= 24:
-        for count, index in ranked[1:]:
-            if count == 0 and len(examples[index]["example"]) <= 24:
-                visible = [index, 0] if need else [0, index]
-                break
+        ready = [i for count, i in ranked[1:] if count == 0 and len(examples[i]["example"]) <= 24]
+        if ready:
+            # Keep the author's primary example. Among eligible companions prefer the lowest
+            # number of reading and meaning checks still lacking independent evidence.
+            costs = {}
+            compare = ready if need else [0, *ready]
+            if len(compare) > 1 and word_answers is not None:
+                words = set().union(*(background[i] for i in compare))
+                answers = word_answers(words) if words else {}
+                # Even without any formal scores, fewer linked words mean
+                # fewer unconfirmed readings and meanings to handle at once.
+                costs = {i: sum(ability not in answers.get(cid, ()) for cid in background[i]
+                                for ability in ("reading", "understanding")) for i in compare}
+            index = min(ready, key=lambda i: costs.get(i, 0))
+            lead = need or costs.get(index, 0) < costs.get(0, 0)
+            visible = [index, 0] if lead else [0, index]
     note = ""
     if need:
         note = ("这句含未学内容，可以对照译文读。" if examples[0].get("translation")

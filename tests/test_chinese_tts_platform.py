@@ -411,13 +411,16 @@ def test_refresh_waiter_cannot_recreate_engine_after_close(speech_environment):
 
 
 def test_focus_denied_and_queue_failure_never_report_completion(speech_environment):
+    from kanamemory.platform_android import AudioFocusDenied
     platform, host = speech_environment
 
     async def run():
         await platform.prepare_tts()
         host.focus_result = 0
-        with pytest.raises(PlatformError, match="音频播放权限"):
+        with pytest.raises(AudioFocusDenied, match="音频播放权限"):
             await platform.play_chinese("中")
+        with pytest.raises(AudioFocusDenied):
+            await platform.play("せんせい")
         assert not host.queued and not platform._utterances
         host.focus_result, host.queue_result = 1, -1
         with pytest.raises(PlatformError, match="播放失败"):

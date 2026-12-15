@@ -267,6 +267,36 @@ def _eligible_sound_row(target_id, target_title, attested, sound, identity, titl
             and (sound is None or sound != other_sound))
 
 
+@lru_cache(maxsize=8)
+def _spelling_sounds(pool):
+    """A displayed spelling can have several lessons, each with its own reading."""
+    by_title = {}
+    for _, title, reading, attested, *_ in pool:
+        sounds = by_title.setdefault(title, set())
+        for value in (reading, *attested):
+            key = _sound_key(value)
+            if key is not None:
+                sounds.add(key)
+    return {title: frozenset(keys) for title, keys in by_title.items()}
+
+
+def ambiguous_sound_choices(kind, question, pool, *, selected=None):
+    """Check displayed choices, independent of the current rank of a stored variant."""
+    choices, answer = question.get("choices"), question.get("answer")
+    if not isinstance(choices, (list, tuple)) or not isinstance(answer, str) or answer not in choices:
+        return False
+    sounds = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool))
+    other = (value for value in choices if isinstance(value, str) and value != answer
+             and (selected is None or value == selected))
+    if kind == AUDIO_WORD and isinstance(question.get("audio_text"), str):
+        key = _sound_key(normal_reading(question["audio_text"]))
+        return any(key in sounds.get(value, ()) for value in other)
+    if kind == READING_CHOICE and isinstance(question.get("prompt"), str):
+        attested = sounds.get(question["prompt"], ())
+        return any(_sound_key(normal_reading(value)) in attested for value in other)
+    return False
+
+
 @lru_cache(maxsize=4096)
 def _ranked_order(target_id, target_title, target, attested, pool):
     """The pool positions of _ranked_rows in rank order: a few kilobytes per lesson and pool, so one ranking
@@ -342,12 +372,20 @@ def audio_word_templates(item: Mapping, pool) -> list[dict]:
     return [_audio_template(item, [near[index] for index in group]) for group in _audio_groups(len(near))]
 
 
+@lru_cache(maxsize=8)
+def _other_spelling_sounds(pool):
+    return frozenset(key for keys in _spelling_sounds(pool).values() if len(keys) > 1 for key in keys)
+
+
 def audio_word_template_count(item: Mapping, pool) -> int:
-    """Count bank variants without ranking distractors or constructing any question."""
+    """Only rank distractors when an alternate reading could invalidate a bank task."""
     if not item.get("meaning"):
         return 0
     target_id, target_title = item["id"], item["title"]
     sound, attested = _sound_key(normal_reading(item["reading"])), word_readings(item)
+    pool = pool if isinstance(pool, tuple) else tuple(pool)
+    if sound in _other_spelling_sounds(pool):
+        return sum(not ambiguous_sound_choices(AUDIO_WORD, raw, pool) for raw in audio_word_templates(item, pool))
     needed = AUDIO_VARIANTS * (OPTION_COUNT - 1)
     seen: set[str] = set()
     for _, identity, title, _, others, other_sound, _, _ in _pool_meta(bank_pool(item, pool)):
@@ -634,7 +672,11 @@ def known_audio_word_variants(item: Mapping, pool, known_ids) -> list[tuple[int,
         return None
     known = frozenset(known_ids)
     size = OPTION_COUNT - 1
-    usable = [index for index, (_, ids) in enumerate(candidates) if ids & known and index < _POSITION_RADIX]
+    # Keep the full ranking for rebuilding old snapshots. Filter positions only at selection time.
+    sounds = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool))
+    heard = _sound_key(normal_reading(item["reading"]))
+    usable = [index for index, (title, ids) in enumerate(candidates)
+              if ids & known and index < _POSITION_RADIX and heard not in sounds.get(title, ())]
     if len(usable) < size:
         return None
     groups = [usable[:size]]
@@ -656,8 +698,10 @@ def known_reading_choice_variants(item: Mapping, pool, known_ids) -> list[tuple[
     if not options or not item.get("meaning"):
         return None
     known = frozenset(known_ids)
+    attested = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool)).get(item["title"], ())
     usable = [index for index, value in enumerate(options)
-              if (value not in owners or owners[value] & known) and index < _POSITION_RADIX]
+              if (value not in owners or owners[value] & known) and index < _POSITION_RADIX
+              and _sound_key(value) not in attested]
     if len(usable) < OPTION_COUNT - 1:
         return None
     return _numbered(_reading_groups(usable), reading_choice_templates(item, pool),

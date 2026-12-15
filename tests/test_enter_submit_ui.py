@@ -331,6 +331,53 @@ def test_learning_question_does_not_bind_enter_when_input_unavailable(learning_a
     assert getattr(field, "on_confirm", None) is None
 
 
+@pytest.mark.parametrize("flag", [{"prompt_visible": False}, {"has_hidden_transcript": True},
+                                  {"audio_only": True}, {"audio_text": "ほんをかいました"}])
+def test_practice_deck_hides_transcript_in_widgets_and_fallback_text(setup_app, flag):
+    from kanamemory.arrangement.sources.deck_course import CourseDeckLane
+
+    q = dict(kind="listening_comprehension", family="word", input_mode="choice", prompt="本を買いました。",
+             task="听句子回答：「本を買いました」是谁说的？", choices=["小明", "小王"], answer="小明", **flag)
+    texts = CourseDeckLane(None, None).texts(None, q)
+    assert not texts.prompt and texts.prompt_view() == []
+    assert texts.task == texts.cue()[0] == "听句 · 选答案"
+    assert texts.answer == "小明" and texts.audio_text == flag.get("audio_text", "")
+    assert q["prompt"] == "本を買いました。"
+
+
+def test_practice_deck_requires_every_reviewed_block_without_hiding_the_prompt(setup_app):
+    from dataclasses import replace
+    from kanamemory.arrangement.model import DeckCard
+    from kanamemory.arrangement.services.deck_presenter import DeckPresenter
+    from kanamemory.arrangement.sources.deck_course import CourseDeckLane
+    from kanamemory.question_instruction_ui import control_help
+
+    prompt = "猫来了。"
+    q = dict(kind="vocab_usage", family="word", input_mode="reorder", prompt=prompt,
+             choices=["来た。", "猫が"], answer="猫が来た。", task="",
+             practice=dict(schema_version=1, reviewed=True, task_family="translation_wordbank", scaffold="cued",
+                           target_spans=[dict(start=0, end=len(prompt), quote=prompt)]))
+    lane = CourseDeckLane(None, None)
+    card = DeckCard(None, q, lane.mode(None, q), lane.texts(None, q), 1)
+    model = DeckPresenter().question(card, 0)
+    assert model.reorder_all_required and model.reorder_cue_index is None
+    assert "每块用一次" in control_help(q, "重排 · 不用变形")
+    # Keep the control test independent of the annotation widget tree.
+    model = replace(model, prompt_view=None, cue=None)
+    answers = []
+    widgets = practice_deck_page.deck_question_page(
+        model, on_answer=answers.append, on_reveal=lambda: None, on_self_check=lambda _: None, on_leave=lambda: None)
+    assert any(w.text == model.prompt for w in widgets)
+    first, end, submit = (next(w for w in widgets if w.text == label)
+                          for label in ("猫が", "来た。", model.submit_caption + "（还差 2 块）"))
+    first.on_press(first)
+    submit.on_press(submit)
+    assert not submit.enabled and not answers
+    end.on_press(end)
+    submit.on_press(submit)
+    assert answers == ["猫が来た。"]
+
+
 def test_practice_deck_fixed_chip_allows_one_more_copy_and_needs_all_public_slots(setup_app):
     from kanamemory.word_blocks import reorder_filled_prompt
     q = dict(input_mode="reorder", choices=["はい、", "どうぞ。", "はい、"], prompt="はい、 ＿＿ ＿＿")

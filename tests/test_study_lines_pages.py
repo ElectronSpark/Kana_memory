@@ -175,6 +175,40 @@ def test_mixed_grammar_section_does_not_hide_a_lesson_with_no_application_tasks(
                       expected={"word:e1": ("understanding", "application")})
     row = LinesModel.of(route_lines(route, readiness=table)).rows[1]
     assert "理解 2／应用 1" in row.readiness and "1 门缺应用题" in row.readiness
+    assert len(row.lesson_gaps) == 1
+    assert "当前题型缺应用题。按计划学后可先练理解 1 题" in row.lesson_gaps[0].text
+
+
+def test_missing_lesson_details_show_the_reason_and_shrink_after_selecting_background(fake_ui):
+    lessons = [{"id": str(i), "kind": "learning", "family": "grammar", "title": f"语法{i}", "state": "new"}
+               for i in range(7)]
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "条件", "new_count": 7, "entries": lessons},
+        {"id": "w", "title": "词汇", "new_count": 1, "entries": [
+            {"id": "e", "content_id": "word:x", "kind": "learning", "family": "word",
+             "title": "雨", "state": "new"}]},
+    ]}]}]}
+    table = {str(i): {"understanding": [("one", ())]} for i in range(7)}
+    table["0"]["application"] = [("needs", ("word:x",))]
+    table["1"] = {}
+    table["6"]["application"] = [("ok", ())]
+    table["word:x"] = {}
+    ready = Readiness(table, expected={str(i): ("understanding", "application") for i in range(7)})
+    model = LinesModel.of(route_lines(route, readiness=ready))
+    page, ops = build(model)
+    press(page.lines, "查看缺题的 6 门课")
+    assert "「语法0」应用题还缺背景知识。按计划学后可先练理解 1 题。" in texts(page.lines)
+    assert "「语法1」当前题型缺理解、应用题。可先看讲解。" in texts(page.lines)
+    assert not any("语法5" in s for s in texts(page.lines))
+    press(page.lines, "再看 1 门课")
+    assert any("语法5" in s for s in texts(page.lines))
+    assert not any("语法6" in s for s in texts(page.lines))
+    press(page.lines, "收起缺题课程")
+    newer = LinesModel.of(route_lines(route, readiness=ready, ticked=["e"]))
+    page._draw_lines(newer)
+    press(page.lines, "查看缺题的 5 门课")
+    assert not any("语法0" in s for s in texts(page.lines))
+    assert not ops.calls
 
 
 def test_each_plan_draws_both_lines_with_the_selection_known(monkeypatch):
@@ -195,7 +229,9 @@ def test_each_plan_draws_both_lines_with_the_selection_known(monkeypatch):
     delta = service.select_entries(session, grammar.missing_ids)
     assert "e3" in session.selection.selected_entry_ids
     ready = delta.plan.lines.rows[1]
-    assert ready.readiness == "按计划学后预计：理解 1／应用 1" and ready.missing == ""
+    assert ready.readiness.splitlines() == [
+        "按计划学后预计：理解 1／应用 1", "本次所选和必要前置学完后，本节预计多练应用 +1。"]
+    assert ready.missing == ""
 
 
 def test_the_suggestion_is_marked_and_a_grammar_section_waits_for_its_word_section(monkeypatch):
@@ -371,8 +407,8 @@ class Ops:
         self.calls.append(("select_entries", tuple(entry_ids)))
         return AddDelta((), plan(None))
 
-    def select_optional_word(self, entry_id):
-        self.calls.append(("select_optional_word", entry_id))
+    def select_optional_word(self, entry_id, *, selected=True):
+        self.calls.append(("select_optional_word" if selected else "unselect_optional_word", entry_id))
         return AddDelta((), plan(None))
 
     def preview_sections(self, count_text):
@@ -389,11 +425,11 @@ class Ops:
         return None
 
 
-def build(lines, alive=True):
+def build(lines, alive=True, on_detail=lambda detail: None):
     ops = Ops()
     model = AddPageModel((), frozenset(), plan(lines), False, prerequisites=Prerequisites(0, False))
     page = add_page.AddPage(model, ops, live=lambda: alive, on_submit=lambda shown: None,
-                            on_save_route=lambda title: None, on_detail=lambda detail: None,
+                            on_save_route=lambda title: None, on_detail=on_detail,
                             on_switch_route=lambda rid: None, alert=lambda message: None)
     return page, ops
 
@@ -423,11 +459,39 @@ def test_recommendation_marks_only_the_entries_currently_in_the_plan(fake_ui):
     page._draw_plan(replace(plan(LINES), feedback={"selected_entry_ids": ["g"], "prerequisite_entry_ids": ["w"]}))
     labels = texts(page.recommendation_box)
     assert "这门语法已在计划中" in labels and "已在计划中 · 会議" in labels
+    assert "取消勾选 会議" not in labels
     assert "勾选这门语法" not in labels and "可先练理解" in labels[0]
     page._draw_plan(plan(LINES))
     assert "勾选这门语法" in texts(page.recommendation_box)
     press(page.recommendation_box, "选补 会議（多 2 道理解题）")
     assert ops.calls == [("select_optional_word", "w")]
+
+
+def test_optional_actions_show_only_for_unselected_words_and_never_reveal_stimuli(fake_ui):
+    from dataclasses import replace
+    from kanamemory.study_lines import OptionalWord, Recommendation
+
+    page, ops = build(LINES)
+    gains = {
+        ("understanding", "a"): dict(input_mode="choice", kind="grammar_audio_meaning", answer="secret"),
+        ("application", "b"): dict(input_mode="multi_cloze", kind="grammar_cloze"),
+        ("application", "c"): dict(input_mode="reorder", kind="grammar_transform"),
+    }
+    word = OptionalWord.from_gains("w", "会議", gains)
+    page._recommendation = Recommendation("g", "语法", 3, (), (word,))
+    page._draw_plan(plan(LINES))
+    hint = "学会后预计多练听句选义 1 题、选词填空 1 题、重排 1 题"
+    assert hint in texts(page.recommendation_box)
+    assert "secret" not in repr(word)
+    page._draw_plan(replace(plan(LINES), feedback={"selected_entry_ids": ["w"]}))
+    assert hint not in texts(page.recommendation_box)
+    assert "已在计划中 · 会議" in texts(page.recommendation_box)
+    assert not ops.calls
+    undo = next(node for node in descendants(page.recommendation_box) if node.text == "取消勾选 会議")
+    undo.on_press(undo)
+    undo.on_press(undo)
+    assert ops.calls == [("unselect_optional_word", "w")]
+    assert hint in texts(page.recommendation_box)
 
 
 def test_recommended_grammar_does_not_treat_all_introduced_words_as_familiar(fake_ui):
@@ -440,6 +504,40 @@ def test_recommended_grammar_does_not_treat_all_introduced_words_as_familiar(fak
     page._draw_plan(plan(LINES))
     assert "涉及 4 个背景词。按各项最近一次正式作答统计，独立答对词义 2 个、读音 2 个，两项都答对 1 个。" in texts(page.recommendation_box)
     assert BackgroundAnswers.for_words(set(), {}) is None
+
+
+def test_word_guidance_is_optional_and_does_not_enroll_or_reveal_other_lessons(fake_ui):
+    from kanamemory.study_lines import BackgroundReview, OptionalWord, Recommendation
+
+    page, ops = build(LINES)
+    word = OptionalWord("p", "出発", 2, actions=(("选义", 2),))
+    page._recommendation = Recommendation("g", "语法", 3, (), (), pending_words=(word,),
+                                          review_words=(BackgroundReview("切符", 2, ("读音",), (("读音", "きっぷ"),)),))
+    page._draw_plan(plan(LINES))
+    box = page.recommendation_box
+    assert not any("切符" in text or "出発" in text for text in texts(box))
+    toggle = next(node for node in descendants(box) if node.text == "查看背景词建议")
+    toggle.on_press(toggle)
+    assert "切符 · 可复习读音 · 涉及 2 题" in texts(box)
+    assert "出発 · 学会后预计多练选义 2 题" in texts(box)
+    assert not any(node.on_press and "出発" in node.text for node in descendants(box))
+    assert "读音 · きっぷ" not in texts(box)
+    reveal = next(node for node in descendants(box) if node.text == "核对读音（不计分）")
+    reveal.on_press(reveal)
+    assert "读音 · きっぷ" in texts(box)
+    hide = next(node for node in descendants(box) if node.text == "再遮一次")
+    hide.on_press(hide)
+    assert "读音 · きっぷ" not in texts(box)
+    toggle.on_press(toggle)
+    toggle.on_press(toggle)
+    reveal.on_press(reveal)
+    assert "读音 · きっぷ" not in texts(box)
+    toggle.on_press(toggle)
+    assert "查看背景词建议" in texts(box)
+    page._recommendation = None
+    page._draw_plan(plan(LINES))
+    toggle.on_press(toggle)
+    assert not ops.calls and not any("出発" in text for text in texts(box))
 
 
 def test_replaced_recommendation_cannot_reselect_a_word_or_grammar(fake_ui):
@@ -473,6 +571,268 @@ def test_single_word_choice_ticks_only_that_word_and_is_independent_of_save(fake
     unknown = LinesModel.of(route_lines(route, readiness=Readiness({"p": {}}))).rows[0]
     assert "暂无可估算" in unknown.readiness
     assert not unknown.missing_ids and not unknown.word_choices
+
+
+def test_selected_supplements_can_be_inspected_and_withdrawn_only_once(fake_ui):
+    words = tuple((str(i), word) for i, word in enumerate(("会議", "予定", "変更", "参加", "来週")))
+    page, ops = build(LinesModel(selected_words=words))
+    calls = []
+
+    def withdraw(key):
+        calls.append(key)
+        return AddDelta((), plan(LinesModel(selected_words=words[:-1])))
+
+    ops.unselect_supplement = withdraw
+    press(page.lines, "查看本次选补 · 5 个词")
+    press(page.lines, "再看 1 个词")
+    stale = next(v for v in descendants(page.lines) if v.text == "取消选补「来週」")
+    press(page.lines, "收起本次选补")
+    stale.on_press(stale)
+    assert not calls
+    press(page.lines, "查看本次选补 · 5 个词")
+    press(page.lines, "再看 1 个词")
+    current = next(v for v in descendants(page.lines) if v.text == "取消选补「来週」")
+    current.on_press(current)
+    current.on_press(current)
+    assert calls == ["4"] and "查看本次选补 · 4 个词" in texts(page.lines)
+
+
+def test_optional_word_shows_the_lessons_it_helps_in_a_mixed_grammar_section(fake_ui):
+    entries = [{"id": eid, "kind": "learning", "family": "grammar", "title": title, "state": "new"}
+               for eid, title in [("p", "たら"), ("q", "なら")]]
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "条件", "new_count": 2, "entries": entries},
+        {"id": "w", "title": "选补", "new_count": 1, "optional": True, "entries": [
+            {"id": "e", "content_id": "w1", "title": "会議", "kind": "learning", "family": "word", "state": "new"}
+        ]}]}]}]}
+    readiness = Readiness({"p": {"application": [("x", ["w1"]), ("x", ["w1"]), ("y", ["w1", "w2"])],
+                                 "understanding": [("z", ["w1"]), ("z", [])]},
+                           "q": {"application": [("x", ["w1"])], "understanding": [("a", ["w1"])]}})
+    page, ops = build(LinesModel.of(route_lines(route, readiness=readiness, breadth=True)))
+    assert "可多练「たら」1 题、「なら」2 题" in texts(page.lines)
+    press(page.lines, "选补 会議（学后预计理解 +1、应用 +2）")
+    assert ops.calls == [("select_entries", ("e",))]
+
+
+def test_back_from_gap_detail_rebases_selection_and_restores_the_expanded_lesson(fake_ui, monkeypatch):
+    from kanamemory.admission.service import AddOperations
+
+    monkeypatch.setattr(component_ui.toga, "Switch", lambda text, **kw: View(text=text, **kw))
+    paths = LinePaths(GRAMMAR_NEEDS_E3)
+    service = service_of(paths, monkeypatch=monkeypatch)
+    session, model = service.open(selection_key=("section", "s0"))
+    opened = []
+    page = add_page.AddPage(model, AddOperations(service, session), live=lambda: True,
+                            on_submit=lambda shown: None, on_save_route=lambda title: None,
+                            on_detail=opened.append, on_switch_route=lambda rid: None, alert=pytest.fail)
+    press(page.lines, "查看缺题的 1 门课")
+    press(page.lines, "看「名前」讲解")
+    assert opened == [("learning", "word:e1")]
+    assert session.selection.selected_entry_ids == ["e0", "e0b"]
+    paths.enroll("e0")
+    paths.readiness = None
+    page.rebase()
+    assert session.selection.selected_entry_ids == ["e0b"]
+    assert "看「名前」讲解" not in texts(page.lines)
+    paths.readiness = GRAMMAR_NEEDS_E3
+    page.refresh_plan()
+    assert "看「名前」讲解" in texts(page.lines)
+    press(page.lines, "收起缺题课程")
+    page.rebase()
+    assert "看「名前」讲解" not in texts(page.lines)
+    assert session.selection.selected_entry_ids == ["e0b"]
+
+
+def test_gap_return_follows_identity_across_pages_and_only_offers_a_different_valid_course(fake_ui):
+    from dataclasses import replace
+    from kanamemory.study_lines import Recommendation
+    entries = [{"id": f"e{i}", "kind": "learning", "family": "grammar", "content_id": f"grammar:{i}",
+                "title": f"规则{i}", "state": "new"} for i in range(8)]
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "语法", "new_count": 8, "entries": entries}]}]}]}
+    ids = [e["content_id"] for e in entries]
+    ready = Readiness({cid: {} for cid in ids}, expected={cid: ("understanding",) for cid in ids})
+
+    def lines():
+        return LinesModel.of(route_lines(route, readiness=ready))
+
+    page, ops = build(lines())
+    offer = Recommendation("other", "条件", 4, (), ())
+    caption = "也可勾选「条件」 · 可练理解 4 题"
+    page._recommendation = offer
+    page._draw_plan(plan(lines()))
+    press(page.lines, "查看缺题的 8 门课")
+    assert "看「规则7」讲解" not in texts(page.lines)
+    press(page.lines, "看「规则0」讲解")
+    entries.reverse()
+    page._draw_plan(plan(lines()))
+    assert "看「规则0」讲解" in texts(page.lines)
+    stale = next(node for node in descendants(page.lines) if node.text == caption)
+    for proposal in (None, replace(offer, entry_id="e2"), replace(offer, ready_questions=0)):
+        page._recommendation = proposal
+        page._draw_plan(plan(lines()))
+        assert caption not in texts(page.lines)
+    stale.on_press(stale)
+    page._recommendation = offer
+    for key in ("selected_entry_ids", "prerequisite_entry_ids"):
+        page._draw_plan(replace(plan(lines()), feedback={key: ["other"]}))
+        assert caption not in texts(page.lines)
+    page.line_filter = WORD
+    page._draw_plan(plan(lines()))
+    assert caption not in texts(page.lines)
+    page.line_filter = None
+    page._draw_plan(plan(lines()))
+    assert not ops.calls
+    ops.select_recommendation = lambda eid: ops.calls.append(("recommend", eid)) or ops.delta
+    button = next(node for node in descendants(page.lines) if node.text == caption)
+    button.on_press(button)
+    button.on_press(button)
+    assert ops.calls == [("recommend", "other")]
+
+
+def test_gap_detail_uses_the_lesson_identity_without_ticking_and_ignores_old_buttons(fake_ui):
+    ids = ("grammar:first", "grammar:second")
+    entries = [{"id": f"entry-{i}", "content_id": cid, "kind": "learning",
+                "family": "grammar", "title": "条件", "state": "new"} for i, cid in enumerate(ids)]
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "语法", "new_count": 2, "entries": entries}]}]}]}
+    readiness = Readiness({ids[0]: {}, ids[1]: {"understanding": [("q", ())]}},
+                          expected={cid: ("understanding", "application") for cid in ids})
+    model = LinesModel.of(route_lines(route, readiness=readiness))
+    opened = []
+    page, ops = build(model, on_detail=opened.append)
+
+    def buttons():
+        press(page.lines, "查看缺题的 2 门课")
+        return [n for n in descendants(page.lines) if n.text == "看「条件」讲解"]
+
+    first, second = buttons()
+    second.on_press(second)
+    first.on_press(first)
+    press(page.lines, "收起缺题课程")
+    first.on_press(first)
+    first, second = buttons()
+    page._draw_lines(model)
+    second.on_press(second)
+    assert opened == [("learning", ids[1]), ("learning", ids[0])]
+    assert not ops.calls
+
+
+def test_missing_direction_can_be_opened_from_its_lesson_without_adding_a_section(fake_ui):
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "语法", "new_count": 3, "entries": [
+            {"id": key, "kind": "learning", "family": "grammar", "title": key, "state": "new"}
+            for key in ("なら", "たら", "ば")]},
+        {"id": "w", "title": "选补", "optional": True, "new_count": 3, "entries": [
+            {"id": f"e{i}", "content_id": f"w{i}", "kind": "learning", "family": "word",
+             "title": name, "state": "new"} for i, name in enumerate(("会議", "来週", "遅れる"))]},
+    ]}]}]}
+    readiness = Readiness({
+        "なら": {"understanding": [("u", ["w0"])],
+                  "application": [("a", ["w0"]), ("a", ["w0"]), ("b", ["w0"]), ("c", ["w1"]),
+                                  ("d", ["w1", "w2"]), ("e", ["w1", "w2"]), ("f", ["w1", "w2"])]},
+        "たら": {"understanding": [("u", [])], "application": [("a", ["w2", "w1"])]},
+        "ば": {"application": [("a", ["w1", "other"])]},
+    }, expected={"ば": ["understanding", "application"]})
+
+    def plan(*chosen):
+        return LinesModel.of(route_lines(route, readiness=readiness, ticked=chosen))
+
+    model = plan()
+    row = next(row for row in model.rows if row.lesson_gaps)
+    one = "选补「会議」 · 学后预计可练理解 1 题、应用 2 题"
+    two = "选补「来週」和「遅れる」 · 学后预计可练应用 1 题"
+    assert tuple(g.actions for g in row.lesson_gaps) == (((("e0",), one),), ((("e1", "e2"), two),), ())
+    page, ops = build(model)
+    assert one not in texts(page.lines)
+    press(page.lines, "查看缺题的 3 门课")
+    stale = next(n for n in descendants(page.lines) if n.text == one)
+    press(page.lines, "收起缺题课程")
+    stale.on_press(stale)
+    assert not ops.calls
+    press(page.lines, "查看缺题的 3 门课")
+    stale = next(n for n in descendants(page.lines) if n.text == two)
+    press(page.lines, one)
+    page._draw_lines(plan("e0"))
+    stale.on_press(stale)
+    assert ops.calls == [("select_entries", ("e0",))]
+    press(page.lines, "查看缺题的 2 门课")
+    press(page.lines, two)
+    assert ops.calls[-1] == ("select_entries", ("e1", "e2"))
+    page._draw_lines(plan("e0", "e1"))
+    press(page.lines, "查看缺题的 2 门课")
+    assert "选补「遅れる」 · 学后预计可练应用 1 题" in texts(page.lines)
+    assert one not in texts(page.lines) and two not in texts(page.lines)
+
+
+def test_paired_supplements_only_tick_the_named_entries_after_explicit_selection(fake_ui):
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "语法", "new_count": 1, "entries": [
+            {"id": "p", "kind": "learning", "family": "grammar", "title": "なら", "state": "new"}]},
+        {"id": "w", "title": "选补", "new_count": 3, "optional": True, "entries": [
+            {"id": f"e{i}", "content_id": f"w{i}", "kind": "learning", "family": "word",
+             "title": name, "state": "new"} for i, name in enumerate(("会議", "来週", "遅れる"))]},
+    ]}]}]}
+    ready = Readiness({"p": {"application": [("first", ["w2", "w0"])]}})
+    model = LinesModel.of(route_lines(route, readiness=ready))
+    page, ops = build(model)
+    title = "勾选「会議」和「遅れる」"
+    assert title not in texts(page.lines)
+    press(page.lines, "看看两词一起学的收益")
+    assert "「なら」预计多练应用 +1" in texts(page.lines)
+    stale = next(n for n in descendants(page.lines) if getattr(n, "text", "") == title)
+    press(page.lines, "收起两词选补")
+    stale.on_press(stale)
+    assert not ops.calls
+    press(page.lines, "看看两词一起学的收益")
+    press(page.lines, title)
+    assert ops.calls == [("select_entries", ("e0", "e2"))]
+    changed = LinesModel.of(route_lines(route, readiness=ready, ticked=["e0"]))
+    page._draw_lines(changed)
+    assert "看看两词一起学的收益" not in texts(page.lines)
+    assert "选补 遅れる（学后预计应用 +1）" in texts(page.lines)
+
+
+def test_more_optional_words_preview_all_lesson_gains_without_selecting_or_reusing_stale_buttons(fake_ui):
+    lessons = [{"id": k, "kind": "learning", "family": "grammar", "title": name, "state": "new"}
+               for k, name in zip("pqr", ("たら", "なら", "ば"))]
+    names = ("会議", "予定", "変更", "参加", "来週", "病気")
+    words = [{"id": f"e{i}", "content_id": f"w{i}", "kind": "learning", "family": "word",
+              "title": name, "state": "new"} for i, name in enumerate(names)]
+    route = {"stages": [{"id": "s", "units": [{"id": "u", "sections": [
+        {"id": "g", "title": "条件", "new_count": len(lessons), "entries": lessons},
+        {"id": "w", "title": "选补", "new_count": len(words), "optional": True, "entries": words},
+    ]}]}]}
+    readiness = Readiness({k: {"application": [(f"form{i}", [f"w{i}"]) for i in range(6)]} for k in "pqr"})
+    lines = route_lines(route, readiness=readiness, breadth=True)
+    verdict = lines.get(GRAMMAR).verdict
+    assert not verdict.missing and len(verdict.optional_words) == 2
+    assert len(verdict.additional_optional_words) == 4
+    page, ops = build(LinesModel.of(lines))
+    assert not any("病気" in title for title in texts(page.lines))
+    press(page.lines, "查看另外 1 门课")
+    assert "「ば」1 题" in texts(page.lines)
+    press(page.lines, "收起其余课程")
+    assert "「ば」1 题" not in texts(page.lines)
+    press(page.lines, "查看更多选补词（还有 4 个）")
+    assert not any("病気" in title for title in texts(page.lines))
+    press(page.lines, "查看更多选补词（还有 1 个）")
+    caption = "选补 病気（学后预计应用 +3）"
+    stale = next(node for node in descendants(page.lines) if node.text == caption)
+    press(page.lines, "收起更多选补词")
+    stale.on_press(stale)
+    assert not ops.calls and caption not in texts(page.lines)
+    press(page.lines, "查看更多选补词（还有 4 个）")
+    press(page.lines, "查看更多选补词（还有 1 个）")
+    press(page.lines, caption)
+    stale.on_press(stale)
+    assert ops.calls == [("select_entries", ("e5",))]
+    revised = route_lines(route, readiness=readiness, breadth=True, ticked=["e5"]).get(GRAMMAR).verdict
+    assert revised.counts == (("application", 3),)
+    assert revised.selection_gains == (("application", 3),)
+    view = display.LinesModel.of(route_lines(route, readiness=readiness, breadth=True, ticked=["e5"]))
+    assert any("本节预计多练应用 +3" in row.readiness for row in view.rows)
+    assert all(w.entry_id != "e5" for w in (*revised.optional_words, *revised.additional_optional_words))
 
 
 def test_the_shortcut_has_three_quick_choices_by_route_and_by_line(fake_ui):

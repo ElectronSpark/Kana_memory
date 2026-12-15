@@ -76,14 +76,15 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
         self.screen("material_local", "本地阅读与摘录", *children)
 
     @page_view()
-    def show_material_reader(self, expected, *, review=False, local=None, listen_first=False):
+    def show_material_reader(self, expected, *, review=False, local=None, listen_first=False, from_wait=False):
         """Open the local text without modifying the outgoing AI selection."""
-        from .materials.clips import other_contexts, with_notice
-        if listen_first:
+        from .materials.clips import listening_sources, matching_lines, original_context, other_contexts, with_notice
+        saved_reader = listen_first or from_wait
+        if saved_reader:
             from .material_input import LOCAL_READER, reader_anchor
-            if self.page != "learning_library" or review or local is not None:
+            if self.page != ("learning_wait" if from_wait else "learning_library") or review or local is not None:
                 return
-            if not getattr(self.platform, "tts_ready", False):
+            if listen_first and not getattr(self.platform, "tts_ready", False):
                 self.alert("暂时无法朗读。可以从本地阅读与摘录打开原稿。")
                 return
             key = LOCAL_READER
@@ -93,7 +94,7 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                 self.alert(str(exc))
                 return
             if not text.strip() or reader_anchor(key, text) != expected:
-                self.alert("本地原稿已变化，请重新打开学习库。")
+                self.alert("本地原稿已变化，请重新进入练习。" if from_wait else "本地原稿已变化，请重新打开学习库。")
                 return
         elif local is not None:
             if self.page != "material_local" or _mat_rt.selection_context(self) is not expected:
@@ -115,12 +116,12 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             model = (ReaderPage((), 0) if review and not text.strip()
                      else with_notice(svc.local_reader)(text, key))
         except ValueError as exc:
-            if listen_first:
+            if saved_reader:
                 self.alert(str(exc))
             else:
                 status.text = str(exc)
             return
-        if not listen_first and local is None and self.save_ai_form() is False:
+        if not saved_reader and local is None and self.save_ai_form() is False:
             return
 
         def active():
@@ -150,15 +151,21 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             with_notice(lambda: deck.cards(key, text, model.lines)),
             with_notice(lambda line, word: deck.add(key, text, line, word)),
             with_notice(deck.change), with_notice(deck.undo),
-            lambda card, cards: other_contexts(card, model.lines, cards))
+            lambda card, cards: other_contexts(card, model.lines, cards),
+            lambda card: original_context(card, model.lines),
+            lambda cards: listening_sources(cards, model.lines))
         try:
             children = build_reader_page(model, active=active, on_back=self.go_back, on_mark=save,
                                          on_speak=speak if getattr(self.platform, "tts_ready", False) else None,
                                          on_lookup=with_notice(svc.reader_dictionary), clips=actions, review=review,
                                          on_support=with_notice(svc.reader_support),
-                                         listen_first=listen_first, on_stop=stop)
+                                         on_word_hints=with_notice(svc.reader_word_hints),
+                                         on_grammar_hints=with_notice(svc.reader_grammar_hints),
+                                         on_matching_lines=matching_lines,
+                                         listen_first=listen_first, on_stop=stop,
+                                         return_caption="返回练习" if from_wait else None)
         except ValueError as exc:
-            if listen_first:
+            if saved_reader:
                 self.alert(str(exc))
             else:
                 status.text = str(exc)

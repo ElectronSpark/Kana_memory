@@ -237,6 +237,8 @@ def build_diagnostic_result_page(
         answer_feedback.build_answer_feedback(model.viewed_result),
         answer_row,
     ]
+    if model.practice_hint and near_widget is None and not model.known_wrong_note:
+        children.append(u.label(model.practice_hint, size=13, color=u.MUTED))
     if model.entered_wrong_text and near_widget is None:
         children.append(
             answer_result_ui.entered_answer_row(u, model.entered_wrong_text, text_role=model.answer_text_role)
@@ -286,14 +288,14 @@ def build_diagnostic_summary_page(model: DiagnosticSummaryModel, cb: DiagnosticS
     ]
     for row in model.rows:
         # Beside the button the label flexes and the button has a fixed width (native9/native10).
-        target_label = u.label(row.caption, size=15, **({"flex": 1} if row.last_entry_id else {}))
-        if row.last_entry_id:
+        target_label = u.label(row.caption, size=15, **({"flex": 1} if row.evidence_entry_id else {}))
+        if row.evidence_entry_id:
             children.append(
                 u.row(
                     target_label,
                     u.button(
                         "问 AI",
-                        lambda w, entry=row.last_entry_id: cb.on_open_dialogue(entry),
+                        lambda w, entry=row.evidence_entry_id: cb.on_open_dialogue(entry),
                         compact=True,
                         width=72,
                         font_size=12,

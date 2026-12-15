@@ -582,6 +582,9 @@ class DiagnosticStore:
 
     def presentable(self, row, enabled=None, *, material_id=None):
         if row.get('content_retirement'): return False
+        from .learning_questions import missing_listening_audio
+        if missing_listening_audio(row["question"]):
+            return False
         from .answer_input import available, system_japanese_enabled
         if material_id:
             from .material_eligibility import material_assessment

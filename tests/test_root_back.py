@@ -34,6 +34,18 @@ def test_repeated_root_back_is_consumed_without_changing_view_or_history():
     assert state.platform.mock_calls == []
 
 
+def test_root_back_flushes_reference_once_and_clears_a_previous_failure():
+    state = SimpleNamespace(back_stack=BackStack(), page="home", _page_token=1,
+                            flush_tutor_drafts=Mock(side_effect=[False, None]),
+                            _draft_notice_label=SimpleNamespace(text=""))
+    assert KanaMemory.go_back(state) is True
+    assert state.flush_tutor_drafts.call_count == 1
+    assert state._draft_notices.other_failed and state._draft_notice_label.text
+    assert KanaMemory.go_back(state) is True
+    assert state.flush_tutor_drafts.call_count == 2
+    assert not state._draft_notices.other_failed and not state._draft_notice_label.text
+
+
 @pytest.mark.parametrize("with_history", [False, True], ids=["root", "child"])
 def test_back_interception_stays_enabled_with_or_without_history(with_history):
     stack = BackStack()

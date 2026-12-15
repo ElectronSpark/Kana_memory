@@ -42,7 +42,7 @@ from ..display import (ANSWERED_TODAY_TEXT, RECENT_UNITS_NOTE, BREADTH_TEXT, CHA
                        PAUSED_MEMBERS_ROW, RESTORE_SCOPE, SCOPE_PAUSED_TEXT,
                        SCOPE_DONE_EXTRA, SCOPE_DONE_OUTSIDE, ExtraPartsModel, OnlySwitchModel, PartOption,
                        PauseChooserModel, PausedModel, PausedRow, ScopeDoneModel)
-from ..model import (KANA_DIRECTION_KINDS, Focus, FocusScope, KanaDirection, KanaTilt, LineTilt, Orientation,
+from ..model import (KANA_DIRECTION_KINDS, CourseBacklog, Focus, FocusScope, KanaDirection, KanaTilt, LineTilt, Orientation,
                      RouteFacts, Tilt, Unit)
 from ..rules.clock import charges
 from ..rules.lines import LINE_WEIGHTS, period_usage
@@ -54,7 +54,6 @@ from ..settings import MAX_EXCLUDED
 DAYS = 7
 # A read from this far back covers the 7 study days (each at most 25 hours) and the time of today.
 _PERIOD_REACH = timedelta(days=DAYS + 1)
-_DAY = 86400.0
 # The pass rates look only at this many of the newest rows of each answer log (design 12 UI4): the read is
 # bounded, and a direction with fewer than PASS_RATE_REVIEWS reviews among them shows the rate of those it has.
 PASS_RATE_REACH = 2000
@@ -160,11 +159,6 @@ def line_tilt_options() -> tuple[LineTiltOption, ...]:
     return tuple(LineTiltOption(tilt, LINE_TILT_TITLES[tilt], f"{word}:{grammar}",
                                 f"{LINE_TILT_TITLES[tilt]} {word}:{grammar}")
                  for tilt, (word, grammar) in ((tilt, LINE_WEIGHTS[tilt.value]) for tilt in LineTilt))
-
-
-def _overdue_days(now: datetime, dues: Iterable[datetime]) -> int | None:
-    earliest = min(dues, default=None)
-    return None if earliest is None else max(0, int((now - earliest).total_seconds() // _DAY))
 
 
 def _pass(ratings: list[int]) -> tuple[int | None, int]:
@@ -470,10 +464,33 @@ class ArrangementPresenter:
         switch = None
         if state is not None and self._filter is not None:
             switch = OnlySwitchModel(self._filter.setting().only, acts=state.resolves)
+        changes = []
+        if state is not None and state.resolves and state.scope.kind == "node":
+            compare = getattr(self._focus.catalog, "preserved_counts", None)
+            counts = compare(state.scope) if callable(compare) else None
+            if counts is not None:
+                saved, available, added = counts
+                details = getattr(self._focus.catalog, "preserved_changes", None)
+                comparison = details(state.scope) if callable(details) else None
+                if comparison and comparison[0] == counts:
+                    labels = {"retained": "仍在原重点，已不在当前分组", "added": "分组新增，未纳入重点",
+                              "unavailable": "保留原记录，目前不可用"}
+                    for key, count, titles in comparison[1]:
+                        changes.extend(f"{labels[key]} · {title}" for title in titles)
+                        if count > len(titles):
+                            changes.append(f"{labels[key]} · {count - len(titles)} 项暂无名称")
+                line += f"\n原重点共 {saved} 项，目前可用 {available} 项。"
+                if added is None:
+                    line += "新版路线已没有原来的分组。"
+                elif added:
+                    line += f"新版分组新增的 {added} 项未自动纳入重点。"
+                if not available and switch is not None and switch.on:
+                    line += f"想先练其他内容，可选「{switch.turn_off}」，原重点会保留。"
         return FocusModel(focus=focus, tilts=tilt_options(), kana_tilts=kana_tilt_options(),
                           line_tilts=line_tilt_options(),
                           scopes=(ScopeOption(None, NO_SCOPE_TITLE), *_unique_titles(choices)),
-                          scope_line=line, scope_resolves=resolves, only_switch=switch, paused=self._paused_model())
+                          scope_line=line, scope_resolves=resolves, only_switch=switch, paused=self._paused_model(),
+                          scope_changes=tuple(changes))
 
     def focus_buttons(
         self,
@@ -602,19 +619,16 @@ class ArrangementPresenter:
 
     # UI4 -------------------------------------------------------------------
 
-    def progress_model(self, now: datetime, route: RouteFacts, *, course_due: int,
-                       course_exclude: Iterable[str] = ()) -> ProgressModel:
+    def progress_model(self, route: RouteFacts, *, backlog: CourseBacklog) -> ProgressModel:
         """"时间与进度" for the records page (any orientation); every shown text composed here.
 
-        ``course_due``: the course questions due now and unanswered, as the
-        records page already counts them (StudyPathRuntimeMixin.
-        record_course_due); ``course_exclude``: content ids whose library is
-        unavailable (LearningStore.availability().unavailable_ids), left out
-        of the longest course overdue. The 7 days are read in full
+        The backlog carries the instant of the course dispatch read.
+        The 7 days are read in full
         (StoreEventSource.period), exact however many answers they hold.
         The pass rates look at the latest PASS_RATE_REVIEWS reviews among the
         latest PASS_RATE_REACH rows of each log (a bounded read).
         """
+        now = backlog.now
         days = self.study_days(now)
         activity = self._events.period(now, now - _PERIOD_REACH, days)
         spent = {day: {Unit.NEW: 0.0, Unit.COURSE: 0.0, Unit.KANA: 0.0} for day in days}
@@ -637,23 +651,20 @@ class ArrangementPresenter:
             days=day_rows, new_lessons=lessons, new_kana=kana,
             route_position=route.position, route_total=route.total, route_line=self._route_part(route),
             learned_line=f"近 {DAYS} 天新学 {lessons} 课 · 新假名 {kana} 个",
-            reviews=(self._course_figures(now, course_due, course_exclude, answered), *self._kana_figures(now)),
+            reviews=(self._course_figures(backlog, answered), *self._kana_figures(now)),
             days_heading=f"近 {len(days)} 天每天用时（分钟）", lines_line=lines_line)
 
-    def _course_figures(self, now: datetime, due: int, exclude: Iterable[str],
+    def _course_figures(self, backlog: CourseBacklog,
                         answered: tuple[int, bool] = (0, False)) -> ReviewFigures:
         """``answered``: (today's course answers charged to 课程复习, whether the 7 days hold any)."""
-        overdue = None
-        if due > 0:
-            dues = [datetime.fromisoformat(row["due_at_utc"])
-                    for row in self._store.queries.active_review_units(exclude=exclude) if row["due_at_utc"]]
-            overdue = _overdue_days(now, [value for value in dues if value <= now])
+        wait = None if backlog.earliest is None else backlog.now - backlog.earliest
         rate, reviews = _pass(self._store.queries.latest_review_ratings(True, PASS_RATE_REVIEWS,
                                                                         reach=PASS_RATE_REACH))
         today, recent = answered
         # 还没有复习记录 only when the learner has answered no course check: none the clock charges to 课程复习 in
         # the period read, and no formal course review among the latest log rows.
-        return _figures(COURSE_REVIEW_TITLE, None, max(0, int(due)), overdue, rate, reviews,
+        return _figures(COURSE_REVIEW_TITLE, None, backlog.reviews, wait, rate, reviews,
+                        first_checks=backlog.first_checks, feedback=backlog.feedback,
                         answered_today=today, answered_before=bool(recent or reviews))
 
     def _kana_figures(self, now: datetime) -> list[ReviewFigures]:
@@ -671,7 +682,8 @@ class ArrangementPresenter:
             # rows read shows its due count without a pass rate (as the course line; one more read, only then).
             before = rate is None and self._store.queries.kana_review_exists(KANA_DIRECTION_KINDS[direction])
             figures.append(_figures(DIRECTION_TITLES[direction], direction, len(dues[direction]),
-                                    _overdue_days(now, dues[direction]), rate, reviews, answered_before=before))
+                                    now - min(dues[direction]) if dues[direction] else None,
+                                    rate, reviews, answered_before=before))
         return figures
 
 
@@ -707,7 +719,8 @@ def _day_minutes(day: str, new: int, course: int, kana: int) -> DayMinutes:
     return DayMinutes(day, new, course, kana, f"{day[5:]}  新内容 {new} · 课程复习 {course} · 假名练习 {kana}")
 
 
-def review_line(title: str, due: int, overdue: int | None, pass_percent: int | None, reviews: int, *,
+def review_line(title: str, due: int, wait: timedelta | None, pass_percent: int | None, reviews: int, *,
+                first_checks: int = 0, feedback: int = 0,
                 answered_today: int | None = None, answered_before: bool = False) -> str:
     """The UI4 review line: due count, longest overdue, and the pass rate with its basis.
 
@@ -716,8 +729,20 @@ def review_line(title: str, due: int, overdue: int | None, pass_percent: int | N
     还没有复习记录 then stands only for a learner who has answered none. A kana direction: ``answered_before``
     means it has reviews, all before the latest rows read: no pass rate and no 还没有复习记录."""
     parts = [f"{title}：到期未答 {due} 题"]
-    if overdue is not None:
-        parts.append(f"最久逾期 {overdue} 天")
+    if wait is not None:
+        minutes_due = int(wait.total_seconds() // 60)
+        if wait.days > 0:
+            parts.append(f"最久逾期 {wait.days} 天")
+        elif minutes_due >= 60:
+            parts.append(f"最久已等 {minutes_due // 60} 小时")
+        elif minutes_due > 0:
+            parts.append(f"最久已等 {minutes_due} 分钟")
+        else:
+            parts.append("刚到期")
+    if feedback:
+        parts.append(f"已答待确认 {feedback} 题")
+    if first_checks:
+        parts.append(f"初练可答 {first_checks} 题")
     if answered_today is not None and (answered_today or answered_before):
         parts.append(ANSWERED_TODAY_TEXT.format(count=answered_today))
         if pass_percent is None:
@@ -732,10 +757,12 @@ def review_line(title: str, due: int, overdue: int | None, pass_percent: int | N
     return " · ".join(parts)
 
 
-def _figures(title: str, direction: KanaDirection | None, due: int, overdue: int | None,
+def _figures(title: str, direction: KanaDirection | None, due: int, wait: timedelta | None,
              pass_percent: int | None, reviews: int, *, answered_today: int | None = None,
-             answered_before: bool = False) -> ReviewFigures:
+             answered_before: bool = False, first_checks: int = 0, feedback: int = 0) -> ReviewFigures:
+    overdue = None if wait is None else max(0, wait.days)
     return ReviewFigures(title, direction, due, overdue, pass_percent, reviews,
-                         review_line(title, due, overdue, pass_percent, reviews, answered_today=answered_today,
+                         review_line(title, due, wait, pass_percent, reviews, answered_today=answered_today,
+                                     first_checks=first_checks, feedback=feedback,
                                      answered_before=answered_before),
                          answered_today)

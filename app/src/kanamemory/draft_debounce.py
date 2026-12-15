@@ -174,7 +174,13 @@ def call_later_awake(loop, delay, callback, *args):
 
 def create_task_awake(loop, coroutine):
     """`loop.create_task` from a native callback, with the same explicit wakeup."""
-    task = loop.create_task(coroutine)
+    try:
+        task = loop.create_task(coroutine)
+    except Exception:
+        # The loop refused ownership. After create_task returns only the loop
+        # may close the coroutine, even if its separate wakeup fails.
+        coroutine.close()
+        raise
     _wake(loop)
     return task
 

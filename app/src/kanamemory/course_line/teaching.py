@@ -172,12 +172,21 @@ class CourseTeaching:
         """The lesson ``item`` as stored now."""
         return self.learning_store.instruction_item(item["id"], item.get("instruction_scope"))
 
-    def start_guide(self, item):
+    def start_guide(self, item, *, shown_examples=()):
         """Complete the introduction directly into independent practice without a guided/demonstrated question."""
+        options = {}
+        if shown_examples and item.get("family") == "grammar":
+            from ..example_catalogue import example_identity
+            from ..structured_lessons import grammar_intro_examples
+
+            ids = [example_identity(row["example"]) for row in grammar_intro_examples(item)
+                   if row.get("example_text_role") == "study" and row["example"] in shown_examples]
+            if ids:
+                options["state"] = {"shown_example_ids": ids}
         self.learning_store.advance_instruction(
             item["id"], "bridge", fair_new=self._fair_new(),
             instruction_scope=item.get("instruction_scope"), skip_guide=True,
-            expected_introduction_id=item["introduction_id"],
+            expected_introduction_id=item["introduction_id"], **options,
         )
         return self.learning_store.instruction_item(item["id"], item.get("instruction_scope"))
 

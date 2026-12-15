@@ -6,6 +6,25 @@ import pytest
 from kanamemory.word_blocks import SENTENCE_END_ERROR, reorder_blanks_left, reorder_filled_prompt, reorder_labels, structure_diagnostic
 
 
+@pytest.mark.parametrize(("kind", "family", "task", "prompt"), [
+    ("vocab_usage", "translation_wordbank", "", "猫来了。"),
+    ("grammar_reorder", "sentence_reconstruction", "排成一句话。", "例：犬が来た。"),
+])
+def test_reviewed_sentence_without_a_fixed_first_chip_uses_every_position(kind, family, task, prompt):
+    meta = dict(schema_version=1, scaffold="cued", task_family=family, reviewed=True,
+                target_spans=[dict(quote=prompt, start=0, end=len(prompt))])
+    q = dict(kind=kind, practice=meta, task=task, prompt=prompt,
+             choices=["はい、", "はい、", "猫が来た。"], input_mode="reorder")
+    assert reorder_blanks_left(q, []) == 3
+    assert reorder_blanks_left(dict(q, answer="irrelevant"), [1, 0]) == 1
+    assert reorder_blanks_left(q, [1, 0, 2]) == 0
+    assert reorder_blanks_left(q, [1, 1]) is None
+    for change in (dict(prompt_visible=False), dict(audio_only=True), dict(requires_audio=True),
+                   dict(task="选一部分"), dict(choices=["猫", "　"]), dict(personal_rubric={"v": 1}),
+                   dict(practice=dict(meta, reviewed=False)), dict(practice=dict(meta, target_spans=[]))):
+        assert reorder_blanks_left(dict(q, **change), [1]) is None
+
+
 def test_public_blank_count_uses_indices_including_old_prefilled_drafts():
     q = {"input_mode": "reorder", "choices": ["です。", "はい、", "はい、"], "prompt": "はい、 ＿＿ ＿＿"}
     assert reorder_blanks_left(q, []) == 2
@@ -15,6 +34,61 @@ def test_public_blank_count_uses_indices_including_old_prefilled_drafts():
     for used in (None, [1, 1], [3], [False], ["0"]):
         assert reorder_blanks_left(q, used) is None
     assert reorder_blanks_left(dict(q, prompt="排成一句话。"), [1]) is None
+
+
+@pytest.mark.parametrize("change", [
+    dict(prompt_visible=False), dict(audio_only=True), dict(has_hidden_transcript=True), dict(audio_text="ねこ"),
+])
+def test_unavailable_prompt_cannot_give_a_free_first_block_or_claim_one_is_shown(change):
+    from kanamemory.learning_questions import grade_learning_answer, reorder_cue
+    from kanamemory.question_instruction_ui import instruction_view
+
+    q = dict(kind="grammar_reorder", input_mode="reorder", task="排成一句话。", choices=["です。", "猫"],
+             prompt="猫 ＿＿", strict=True, answer="猫です。")
+    assert reorder_cue(q) == "猫"
+    assert grade_learning_answer(q, ["です。"])["correct"] is True
+    hidden = dict(q, **change)
+    assert reorder_cue(hidden) == ""
+    assert "第一个词块已给出" not in instruction_view(hidden)[0]
+    assert grade_learning_answer(hidden, ["です。"])["correct"] is not True
+    assert grade_learning_answer(hidden, ["猫", "です。"])["correct"] is True
+
+
+def test_older_positioned_cue_cannot_clip_the_last_block_and_undo_counts_use_positions():
+    from kanamemory.word_blocks import reorder_undo_notice
+
+    q = dict(input_mode="reorder", choices=["です。", "猫", "犬"], prompt="猫 ＿＿ ＿＿")
+    labels = {"猫": "猫（ねこ）", "犬": "犬（いぬ）"}
+    assert reorder_filled_prompt(q, ["犬", "猫", "です。"], labels=labels, used=[2, 1, 0]) == "原草稿 · 犬（いぬ）猫（ねこ）です。"
+    assert reorder_undo_notice(q, [2, 1, 0]) == "句首已固定，请撤回 2 块"
+    assert reorder_undo_notice(q, [2, 1]) == "句首已固定，请撤回 1 块"
+    for used in ([1, 2], [2], [], None):
+        assert not reorder_undo_notice(q, used)
+    assert not reorder_undo_notice(dict(q, audio_only=True), [2, 1, 0])
+    repeated = dict(q, choices=["です。", "猫", "猫"])
+    assert not reorder_undo_notice(repeated, [2, 1, 0])
+    assert reorder_filled_prompt(repeated, ["猫", "猫", "です。"], used=[2, 1, 0]) == "猫 猫 です。"
+    assert reorder_filled_prompt(repeated, ["猫"], used=[2]) == "猫 猫 ＿＿"
+
+
+def test_swapped_equal_chips_keep_the_printed_prefix_when_returning_a_block():
+    from kanamemory.word_blocks import can_undo_block, movable_blocks, proposed_blocks, proposed_move
+
+    q = dict(input_mode="reorder", choices=["です。", "猫", "猫"], prompt="猫 ＿＿ ＿＿")
+    original = {"used": [2, 1], "parts": ["猫", "猫"], "answer": "猫猫", "translation_opened": True}
+    assert movable_blocks(q, [2, 1]) == (1,)
+    assert not movable_blocks(q, [0, 1])
+    assert movable_blocks(q, [2]) == (0,)
+    assert not proposed_move(q, original, 0, None)
+    updated = proposed_move(q, original, 1, None)
+    assert updated == proposed_blocks(q["choices"], original, fixed=1)
+    assert updated == dict(used=[1], parts=["猫"], answer="猫", translation_opened=True)
+    assert not can_undo_block(updated["used"], 1)
+    assert not proposed_blocks(q["choices"], updated, fixed=1)
+    assert not proposed_blocks(q["choices"], {}, 1, fixed=1)
+    assert proposed_blocks(q["choices"], updated, 2, fixed=1)["used"] == [1, 2]
+    assert proposed_blocks(q["choices"], {"used": [2]}, fixed=1)["used"] == []
+    assert original["used"] == [2, 1]
 
 
 def test_reorder_hides_no_chip_for_an_unavailable_stimulus_and_never_renders_its_text():
@@ -33,6 +107,22 @@ def question(blocks=None):
     return {"input_mode": "reorder", "choices": blocks, "answer": "".join(blocks),
             "accepted_answers": ["".join(blocks)], "strict": False,
             "practice": {"schema_version": 1, "task_family": "translation_wordbank", "reviewed": True}}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_sentence_end_with_printed_first_chip_respects_the_original_response(legacy):
+    q = question(["私は", "本を", "読みます。"])
+    q.update(kind="grammar_reorder", prompt="私は ＿＿ ＿＿")
+    q["practice"].update(task_family="sentence_reconstruction", scaffold="cued")
+    prefix = "私は" if legacy else ""
+    assert structure_diagnostic(q, prefix + "読みます。本を") == SENTENCE_END_ERROR
+    assert not structure_diagnostic(q, prefix + "本を読みます。")
+    assert not structure_diagnostic(q, prefix + "読みます。")
+    assert not structure_diagnostic(q, "本を読みます。私は")
+    for change in (dict(accepted_answers=["私は読みます。本を"]), dict(prompt_visible=False),
+                   dict(retired_ambiguous_answers=["読みます。本を", "私は読みます。本を"]),
+                   dict(assessment_blocked_reason="pending"), dict(audio_only=True)):
+        assert not structure_diagnostic(dict(q, **change), prefix + "読みます。本を")
 
 
 def test_misplaced_complete_sentence_end_is_diagnosed_without_mutation():

@@ -252,6 +252,38 @@ def test_listening_admission_respects_the_gate_and_keeps_due_times(learning_app)
     assert store.get_unit(CID, "listening")["due_at_utc"] is None
 
 
+def test_heard_meaning_alone_adds_a_real_task_to_a_studied_word(learning_app):
+    from kanamemory.learning_questions import question_kinds
+    app = learning_app
+    store = app.learning_store
+    through_batch(app, word(abilities=("understanding",)))
+    later(app)
+    app.continue_learning()
+    answer_formally(app)
+    due = store.get_unit(CID, "understanding")["due_at_utc"]
+    assert due and store.get_unit(CID, "listening") is None
+    app.platform.tts_ready = True
+    app.store.set_setting(LEARNING_PREFS, prefs(["vocab_audio_meaning"]))
+    app.continue_learning()
+    unit = store.get_unit(CID, "listening")
+    assert unit and unit["due_at_utc"] is None
+    assert store.get_unit(CID, "understanding")["due_at_utc"] == due
+    assert "vocab_audio_meaning" in question_kinds(CID, ability="listening", item=store.get_item(CID))
+    assert store.admit_word_listening(enabled_kinds=["vocab_audio_meaning"]) == []
+
+
+def test_no_short_sentence_skips_studied_word_without_spending_daily_place(learning_app):
+    app = learning_app
+    through_batch(app, word(abilities=("understanding",)))
+    later(app)
+    app.continue_learning()
+    answer_formally(app)
+    admit = app.learning_store.admit_word_listening
+    assert admit(enabled_kinds=["listening_comprehension"], daily_limit=1) == []
+    assert app.learning_store.get_unit(CID, "listening") is None
+    assert admit(enabled_kinds=["vocab_audio_meaning"], daily_limit=1) == [CID]
+
+
 def test_listening_waits_for_an_unpassed_earlier_ability(learning_app):
     app = learning_app
     through_batch(app, word(abilities=("understanding", "reading")))

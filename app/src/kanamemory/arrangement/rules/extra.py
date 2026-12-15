@@ -36,6 +36,11 @@ def _early(state: StateView, now: datetime) -> bool:
     return not state.in_step and classify(state, now) is Credit.FORMAL_EARLY
 
 
+def before_due(state: StateView, now: datetime) -> bool:
+    """A voluntary ungraded pass never takes a first check, an unscheduled item or a due review."""
+    return state.last_rated is not None and state.last_rated <= now and state.due is not None and now < state.due
+
+
 def first_segment(states: Sequence[StateView], now: datetime) -> list[StateView]:
     """States that may be rated early: in scope first, then lowest retrievability first."""
     pool = [state for state in _not_due(states, now) if _early(state, now)]

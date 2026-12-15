@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from .. import (
@@ -72,6 +73,36 @@ class ReferenceClaimLoaded:
     old: dict[str, Any] | None
     check_items: dict[str, str]
     model_note: str | None
+
+
+def _reader_fragment(text, spans):
+    """Locate exactly the reviewed ranges, including repeated and discontinuous forms."""
+    from .model import ReaderFragment
+
+    cursor = 0
+    pieces = []
+    fixed = []
+    quotes = []
+    for span in spans:
+        if not isinstance(span, dict):
+            return None
+        start, end = span.get("start"), span.get("end")
+        if (type(start) is not int or type(end) is not int or not cursor <= start < end <= len(text)
+                or text[start:end] != span.get("quote")):
+            return None
+        quotes.append(text[start:end])
+        fixed.append(text[cursor:start])
+        pieces.extend((text[cursor:start], "【", text[start:end], "】"))
+        cursor = end
+    if not quotes:
+        return None
+    fixed.append(text[cursor:])
+    masked = ""
+    if (not any(mark in text for mark in ("【", "】", "＿", "__"))
+            and any(c.isalnum() for part in fixed for c in part)
+            and all(any(c.isalnum() for c in quote) for quote in quotes)):
+        masked = "＿＿".join(fixed)
+    return ReaderFragment("…".join(quotes), "".join(pieces) + text[cursor:], masked)
 
 
 class MaterialAppService:
@@ -148,20 +179,27 @@ class MaterialAppService:
     def local_reader(self, text: str, draft_key: str):
         from .clips import reader_speech
         from .model import ReaderLine, ReaderPage
+        spans = material_input.reader_passages(text, subtitles=draft_key == material_input.LOCAL_READER)
         lines = tuple(ReaderLine(a, b, text[a:b], reader_speech(text[a:b]), material_input.reader_terms(text[a:b]),
-                                 material_input.reader_units(text[a:b]))
-                      for a, b in material_input.reader_ranges(text))
+                                 material_input.reader_units(text[a:b]), timestamp)
+                      for a, b, timestamp in spans)
         initial = 0
         saved = self.store.get_setting(material_input.READER_SETTING, None)
         if saved is not None:
             mark = material_input.validate_reader_mark(saved)
             if mark["anchor"] == material_input.reader_anchor(draft_key, text):
-                initial = next((i for i, line in enumerate(lines) if line.start == mark["offset"]), 0)
+                offset = mark["offset"]
+                initial = next((i for i, line in enumerate(lines) if line.start == offset), 0)
+                if (lines and lines[0].timestamp and lines[initial].start != offset
+                        and any(start == offset for start, _ in material_input.reader_ranges(text))):
+                    # A pre-subtitle bookmark could point at the sequence number or timestamp.
+                    initial = next((i for i, line in enumerate(lines) if line.start > offset), 0)
         return ReaderPage(lines, initial)
 
     def bookmark_line(self, draft_key: str, text: str, start: int) -> None:
         if (material_input.reader_source(self.store, draft_key) != text
-                or not any(start == a for a, _ in material_input.reader_ranges(text))):
+                or not any(start == a for a, _, _ in material_input.reader_passages(
+                    text, subtitles=draft_key == material_input.LOCAL_READER))):
             raise ValueError("原文已修改，请返回重新打开。")
         mark = {"version": 1, "anchor": material_input.reader_anchor(draft_key, text), "offset": start}
         self.store.set_setting(material_input.READER_SETTING, material_input.validate_reader_mark(mark))
@@ -187,34 +225,98 @@ class MaterialAppService:
         translation = original if personal else natural_translation_for(text, original)
         order = None if personal else order_translation_for(text, original, explicit=example.get("order_translation"))
         refs = examples.references(example["id"])
-        hints = []
+        parts = []
+        order_text = (order or {}).get("text", "")
+        translations = tuple("".join(t.split()).rstrip("。！？!?") for t in (original, translation, order_text) if t)
         for ref in sorted(refs, key=lambda r: r.get("familiarity", 0)):
             target = ref.get("target") or {}
             if ref.get("personal_withdrawal_id") or target.get("unavailable") or not target.get("title"):
                 continue
+            spans = ref.get("spans") or ()
+            location = _reader_fragment(text, spans)
+            if spans and not location:
+                continue
             captions = tuple(h.caption for h in build_hint_rows(ref.get("hints") or [])
-                             if not any(t and t in h.caption for t in (original, translation)))
+                             if not any(t and t in "".join(h.caption.split()) for t in translations))
             part = (target["title"], captions[:2])
-            if captions and part not in hints:
-                hints.append(part)
-            if len(hints) >= 3:
+            candidate = (spans[0]["start"] if location else len(text), part, location)
+            if captions and candidate not in parts:
+                parts.append(candidate)
+            if len(parts) >= 3:
                 break
-        readings = []
+        parts.sort(key=lambda row: row[0])
+        hints = tuple(part for _, part, _ in parts)
+        locations = tuple(location for _, _, location in parts)
+        readings, reading_locations = [], []
         if not personal and not example.get("personal_reading"):
             skip = annotation_exclusions(refs)
             for seg in sentence_annotation_plan(text)["segments"]:
-                if not seg.get("reading") or seg["reading"] == seg["surface"]:
+                if (not isinstance(seg, dict) or not isinstance(seg.get("reading"), str)
+                        or not seg["reading"].strip() or seg["reading"] == seg.get("surface")):
+                    continue
+                location = _reader_fragment(text, [dict(start=seg.get("start"), end=seg.get("end"),
+                                                        quote=seg.get("surface"))])
+                if not location:
                     continue
                 if any(seg["start"] < span["end"] and span["start"] < seg["end"] for span in skip):
                     continue
                 pair = (seg["surface"], seg["reading"])
                 if pair not in readings:
                     readings.append(pair)
+                    reading_locations.append(location)
                 if len(readings) == 4:
                     break
         reading = "" if (example.get("personal_reading") or {}).get("pending") else example.get("reading") or ""
-        result = ReaderSupport(tuple(hints), reading, translation, (order or {}).get("text", ""), tuple(readings))
+        result = ReaderSupport(hints, reading, translation, order_text, tuple(readings), locations,
+                               tuple(reading_locations))
         return result if hints or readings or reading or translation or result.order else None
+
+    def reader_grammar_hints(self, text: str):
+        """Literal matches to named course forms, never a parse or a translation of private text."""
+        from ..learning_content import learning_item_views
+        if not text.strip() or "【" in text or "】" in text:
+            return ()
+        matches = {}
+        for lesson in learning_item_views("grammar", shared=True):
+            if (not str(lesson.get("id", "")).startswith("grammar:") or lesson.get("domain") == "pronunciation"
+                    or lesson.get("unavailable") or lesson.get("personal_withdrawal_id")
+                    or lesson.get("ai_generated") or not isinstance(lesson.get("title"), str)):
+                continue
+            head, _, description = lesson["title"].partition("：")
+            if not description.strip():
+                continue
+            for candidate in head.split("／"):
+                form = candidate.strip().lstrip("～〜")
+                if (not re.fullmatch(r"[ぁ-ゖ一-鿿々]{3,24}", form)
+                        or not re.search(r"[ぁ-ゖ]", form) or text.count(form) != 1):
+                    continue
+                start = text.index(form)
+                matches.setdefault((start, start + len(form)), {})[lesson["title"]] = None
+        # Prefer the longest marked fragment when titles overlap, keeping all
+        # matching senses together instead of picking one on the reader's behalf.
+        selected = {}
+        for start, end in sorted(matches, key=lambda span: (span[0] - span[1], span[0])):
+            if any(start < b and a < end for a, b in selected):
+                continue
+            location = _reader_fragment(text, [dict(start=start, end=end, quote=text[start:end])])
+            if location:
+                selected[start, end] = location, tuple(matches[start, end])
+            if len(selected) == 3:
+                break
+        return tuple(selected[k] for k in sorted(selected))
+
+    def reader_word_hints(self, text: str) -> tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...]:
+        """Offer dictionary candidates only. A matching spelling cannot establish a sense."""
+        if self.repo is None:
+            return ()
+        groups = []
+        for term in material_input.reader_terms(text):
+            hits = tuple(dict.fromkeys(word for word in self.reader_dictionary(term) if word[0] == term))
+            if hits:
+                groups.append((term, hits))
+            if len(groups) == 3:
+                break
+        return tuple(groups)
 
     def reader_dictionary(self, term: str) -> tuple[tuple[str, str, str], ...]:
         term = term.strip()

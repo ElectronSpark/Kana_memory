@@ -36,6 +36,30 @@ from .model import (
 )
 
 
+def _profile_error_text(evidence, target_id, event):
+    """Keep encoded editor payloads off the profile even when an older example lacks its question."""
+    from .. import multi_cloze, pitch_alignment, pitch_practice, pitch_sequence
+    prompt, entered, reference = event.get("prompt", ""), event["answered_text"], event["answer"]
+    prefixes = (multi_cloze.PREFIX, pitch_practice.PREFIX, pitch_sequence.PREFIX, pitch_alignment.PREFIX)
+    if not reference.startswith(prefixes) and not entered.startswith(prefixes):
+        return f"{prompt}\n{entered} → {reference}"
+    question = evidence.frozen_error_question(target_id, event)
+    if question:
+        try:
+            if multi_cloze.is_cloze_question(question):
+                attempted, sample = multi_cloze.comparison_labels(question, entered)
+                return f"我的回答　{attempted}\n参考　{sample}"
+            if pitch_practice.is_pitch_question(question):
+                pitch_practice.validate_snapshot(question)
+                attempted = pitch_practice.answer_label(question, entered)
+                sample = pitch_practice.answer_label(question)
+                return f"{prompt}\n我的回答　{attempted}\n参考　{sample}"
+        except (ValueError, TypeError, KeyError):
+            # An unavailable historical pitch registry cannot be reconstructed from the current lesson.
+            pass
+    return f"{prompt}\n已记录错答，原题信息不足，无法显示对照。"
+
+
 def presented_attempt(source: str, row: dict, current_ids: dict) -> bool:
     """A real active attempt, as opposed to an unseen scheduled snapshot."""
     draft = row.get("draft", {})
@@ -276,18 +300,32 @@ class TutorAppService:
                 self._tutor_store().save_draft(row["id"], draft)
 
     def mark_origin_assisted(self, origin: dict, row: dict | None, *, on_learning_draft=None) -> None:
-        if not row or row.get("result"):
+        if origin.get("source") == "general":
             return
+        if (not row or row.get("id") != origin["question_id"]
+                or row["question"].get("target_id") != origin["target_id"]
+                or bool(row.get("result")) != bool(origin.get("after_answer"))):
+            raise ValueError("提问对应的题目已变化。")
+        if row.get("result"):
+            return
+        if row.get("status", "pending") != "pending":
+            raise ValueError("这道题已不在待答队列。")
         draft = deepcopy(row.get("draft") or {})
         draft.update(assisted=True, hint_used=True)
         if origin["source"] == "learning":
-            self.learning_store.save_draft(origin["question_id"], draft)
-            if callable(on_learning_draft):
-                on_learning_draft(origin["question_id"], draft)
+            receipt = self.learning_store.save_draft(origin["question_id"], draft)
+            if (not receipt or receipt.get("id") != origin["question_id"]
+                    or receipt.get("status") != "pending" or receipt.get("result") is not None):
+                raise ValueError("提问对应的练习已结束。")
+            saved = receipt.get("draft")
         elif origin["source"] == "ai":
-            self._ai_practice_store().save_draft(origin["question_id"], draft)
+            saved = self._ai_practice_store().save_draft(origin["question_id"], draft)
         else:
-            self._tutor_store().save_draft(origin["question_id"], draft)
+            saved = self._tutor_store().save_draft(origin["question_id"], draft)
+        if not saved or saved.get("assisted") is not True or saved.get("hint_used") is not True:
+            raise ValueError("提示状态尚未保存。")
+        if origin["source"] == "learning" and callable(on_learning_draft):
+            on_learning_draft(origin["question_id"], saved)
         self._tutor_store().mark_exposed(origin["target_id"])
 
     def build_chat_context(self, context: dict, origin: dict, row: dict | None) -> dict[str, Any]:
@@ -380,7 +418,8 @@ class TutorAppService:
     ) -> tuple[TutorProfileModel, dict[str, set[str]]]:
         notes = tutor_memory.TutorMemoryStore(self.store).current(limit=20)
         targets = (target_ids_fn or profile_target_ids)(self.store, context, state)
-        evidence = learning_evidence.LearningEvidenceStore(self.store).context(targets, limit=6)
+        ledger = learning_evidence.LearningEvidenceStore(self.store)
+        evidence = ledger.context(targets, limit=6)
 
         note_models = tuple(
             TutorProfileNoteModel(
@@ -399,7 +438,7 @@ class TutorAppService:
         for target in evidence["targets"]:
             item = self.learning_store.get_item(target["target_id"])
             title = item.get("title", target["target_id"]) if item else target["target_id"]
-            header = f"{title} · 独立应用 {target['successes']}/{target['opportunities']}"
+            header = f"{title} · 答对 {target['successes']}/{target['opportunities']} 次"
             seen_events: set[str] = set()
             pattern_models: list[TutorProfilePatternModel] = []
             event_models: list[TutorProfileEventModel] = []
@@ -428,7 +467,7 @@ class TutorAppService:
                         event_models.append(
                             TutorProfileEventModel(
                                 event_id=event["event_id"],
-                                text=f"{event.get('prompt', '')}\n{event['answered_text']} → {event['answer']}",
+                                text=_profile_error_text(ledger, target["target_id"], event),
                                 feedback_fragment={
                                     "kind": "error_evidence",
                                     "target_id": target["target_id"],

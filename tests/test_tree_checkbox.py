@@ -1,7 +1,6 @@
 """A programmatic tree repaint must not behave like a user selecting content."""
 from types import SimpleNamespace
 from unittest.mock import Mock
-from pathlib import Path
 import sys
 
 import pytest
@@ -58,6 +57,29 @@ def test_android_parent_announces_when_optional_items_are_independent(total):
     assert label == "选课，条件"
     assert "单独勾选" in status
     assert ("展开" in status) == (not total)
+
+
+def test_windows_tree_names_distinguish_enrollment_from_review_and_follow_repaints(monkeypatch):
+    from kanamemory.study_path_selection import NodeReviewStatus
+    from kanamemory.tree_checkbox import update_review_checkbox
+
+    states = SimpleNamespace(Indeterminate=2, Checked=1, Unchecked=0)
+    forms = SimpleNamespace(CheckState=states)
+    windows = SimpleNamespace(Forms=forms)
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Windows=windows))
+    monkeypatch.setitem(sys.modules, "System.Windows", windows)
+    monkeypatch.setitem(sys.modules, "System.Windows.Forms", forms)
+    platform = SimpleNamespace(current_platform="windows")
+    checkbox = EagerCheckbox(lambda _: pytest.fail("Repaint triggered a change"))
+    native = checkbox._impl.native
+    update_tree_checkbox(checkbox, platform, "none",
+                         dict(total_count=2, new_count=1, added_count=1, selected_count=0), "条件")
+    assert native.ThreeState and native.CheckState == states.Indeterminate
+    assert (native.AccessibleName, native.AccessibleDescription) == ("选课，条件", "部分已加入")
+    for count, state, text in ((2, 1, "参与复习"), (1, 2, "部分暂不复习"), (0, 0, "暂不复习")):
+        update_review_checkbox(checkbox, platform, NodeReviewStatus(2, 2, count), "条件")
+        assert native.CheckState == state
+        assert (native.AccessibleName, native.AccessibleDescription) == ("复习，条件", text)
 
 
 def test_native_refresh_failure_does_not_detach_the_users_change_handler():

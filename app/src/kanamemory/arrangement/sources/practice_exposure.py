@@ -29,8 +29,12 @@ class StorePracticeExposure:
         self._store = store
         self._learning = learning
 
+    def new_ungraded_id(self) -> str:
+        return EVENT_PREFIX + "ungraded:" + uuid4().hex
+
     def record(self, ref: StateRef, question: Mapping[str, object], now: datetime, *, correct: bool,
-               answered_text: str = "", assisted: bool = False, event_id: str | None = None) -> None:
+               answered_text: str = "", assisted: bool = False, event_id: str | None = None,
+               audio_played: bool = False) -> None:
         result = {"outcome": "correct" if correct else "incorrect", "correct": bool(correct),
                   "assisted": bool(assisted), "answered_text": answered_text}
         event_id = event_id or EVENT_PREFIX + uuid4().hex
@@ -40,6 +44,8 @@ class StorePracticeExposure:
             return
         if (question.get("target_id"), question.get("ability")) != (ref.content_id, ref.ability):
             raise ValueError("The practised question belongs to another course unit")
+        if audio_played is True and question.get("audio_text"):
+            result["presentation"] = {"audio_used": True}
         if self._learning is None:
             from ...learning_store import LearningStore
             self._learning = LearningStore(self._store)
@@ -53,7 +59,12 @@ class ConsolidationExposure:
     def __init__(self, inner: StorePracticeExposure):
         self._inner = inner
 
+    def new_ungraded_id(self) -> str:
+        return self._inner.new_ungraded_id()
+
     def record(self, ref: StateRef, question: Mapping[str, object], now: datetime, *, correct: bool,
-               answered_text: str = "", assisted: bool = False, event_id: str | None = None) -> None:
+               answered_text: str = "", assisted: bool = False, event_id: str | None = None,
+               audio_played: bool = False) -> None:
         self._inner.record(ref, question, now, correct=correct, answered_text=answered_text, assisted=assisted,
+                           **({"audio_played": True} if audio_played is True else {}),
                            event_id=event_id or CONSOLIDATION_PREFIX + uuid4().hex)

@@ -151,9 +151,10 @@ class CourseDeckLane:
         from ...answer_furigana import answer_cells, answer_pitch
         from ...answer_result_ui import answer_text
         from ...course_planning import known_ids
+        from ...question_presentation import has_public_prompt
         from ...question_support import course_answer_audio_text, option_labels
         from ...result_explanations import shown_course_explanation, shown_option_notes
-        from ...word_blocks import reorder_cue_index, reorder_filled_prompt, reorder_labels
+        from ...word_blocks import reorder_cue_index, reorder_filled_prompt, reorder_labels, requires_all_blocks
         shown_dict = dict(question)
         answer = answer_text(shown_dict)
         card_mode = self.mode(ref, question)
@@ -179,10 +180,13 @@ class CourseDeckLane:
 
         explanation = build_explanation()
         # The answer's cells (standard spelling, kana above) are made only when the page shows the answer.
-        return DeckTexts(prompt=str(question.get("prompt", "")), task=str(question.get("task") or ""),
+        public = has_public_prompt(question)
+        return DeckTexts(prompt=str(question.get("prompt", "")) if public else "",
+                         task=str(question.get("task") or "") if public else self.cue(shown_dict)[0],
                          options=options, answer=str(answer),
                          option_labels=tuple(labels_map.items()),
                          reorder_cue_index=cue_idx,
+                         reorder_all_required=card_mode is DeckAnswerMode.REORDER and requires_all_blocks(shown_dict),
                          reorder_prompt=reorder_prompt,
                          # The pitch marks follow the result pages' (answer_pitch), read when it is shown.
                          answer_cells=lambda shown=dict(question): tuple(answer_cells(shown, pitch=answer_pitch(
@@ -215,9 +219,10 @@ class CourseDeckLane:
         from ... import ui_components as u
         from ...course_planning import known_ids
         from ...pitch_practice import is_pitch_question
+        from ...question_presentation import has_public_prompt
         from ...question_support import PROMPT_DISPLAY_SETTING, build_prompt_block, clean_prompt_preferences
         question = dict(question)
-        if question.get("audio_text"):
+        if not has_public_prompt(question):
             return []
         if is_pitch_question(question):
             return None

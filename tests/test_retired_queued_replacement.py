@@ -196,6 +196,96 @@ def test_untouched_withdrawn_audio_keeps_receipt_and_refuses_a_stale_exchange(st
     validate_backup_rows(store._db)
 
 
+def test_heard_replacement_keeps_its_receipt_hidden_until_the_new_answer(learning_app, monkeypatch):
+    app = learning_app
+    _cs.disable_prompt_autoplay(monkeypatch)
+    learning = app.learning_store
+    old_id, when = _queued_withdrawn_audio(learning)
+    app._test_clock[0] = when + timedelta(hours=1)
+    learning.save_draft(old_id, {"presented": True, "audio_ok": True})
+    replacements = learning_replacement.LearningReplacementStore(learning)
+    receipt = replacements.commit(replacements.prepare_question(old_id, withdrawn=True, now=when))
+    new_id = receipt["question"]["id"]
+    original = learning.get_question(old_id)
+    head = learning.current(["vocab_audio_meaning"])
+    assert head["question"]["id"] == new_id
+    app.show_learning_question(head)
+    assert "原题与草稿" not in _cs.captions(app) and "读" not in _cs.captions(app)
+    assert not learning.get_question(new_id)["draft"].get("audio_ok")
+    _cs.press(app, "🔊")
+    assert "原题与草稿" not in _cs.captions(app)
+    _cs.press(app, "读")
+    result = learning.get_question(new_id)["result"]
+    assert result["correct"] and not result["assisted"]
+    _cs.press(app, "原题与草稿")
+    assert "原题的题干已隐藏。" in _cs.texts(app) and original["prompt"] not in _cs.texts(app)
+    _cs.press(app, "收起原题与草稿")
+    assert learning.get_question(new_id)["result"] == result
+    assert learning.get_question(old_id) == original
+    validate_backup_rows(app.store._db)
+
+
+@pytest.mark.parametrize("activity", ["unopened", "played", "answer", "hint", "awaiting_rating", "no_audio"])
+def test_new_homophone_only_replaces_unanswered_unassisted_generated_audio(stores, monkeypatch, activity):
+    from kanamemory import word_sound_questions as sound
+
+    store, learning = stores
+    item = dict(_word_probe_item(), title="火", reading="ひ", meaning="火", abilities=["listening"])
+    words = [dict(id=f"word:{i}", title=title, reading=reading)
+             for i, (title, reading) in enumerate([("日", "にち"), ("手", "て"), ("木", "き"), ("目", "め"),
+                                                    ("山", "やま"), ("水", "みず"), ("雨", "あめ")])]
+    pool = sound.word_pool([item, *words])
+    monkeypatch.setattr(lq, "_word_pool", lambda: pool)
+    store.set_setting(LEARNING_PREFS, {"enabled": [sound.AUDIO_WORD],
+                                      lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    learning.enroll(item, now=NOW)
+    when = ready(learning, WORD_CID, when=NOW)
+    titles = [title for title, _ in sound._audio_candidates(item, pool)]
+    number = sound._encode([titles.index(t) for t in ("日", "木", "手")])
+    old = lq.build_learning_question(item, sound.AUDIO_WORD, variant=number)
+    qid = old["id"]
+    learning.append_questions(old, now=when)
+    if activity != "unopened":
+        draft = {"presented": True, "audio_ok": activity != "no_audio"}
+        if activity == "answer":
+            draft["answer"] = "火"
+        if activity == "hint":
+            draft["hint_used"] = True
+        learning.save_draft(qid, draft)
+        if activity == "awaiting_rating":
+            learning.submit(qid, "火", True, now=when)
+    assert qid not in learning.retired_pending_ids()
+    pool = sound.word_pool([item, *words, dict(id="word:day", title="日", reading="ひ")])
+    before = learning.get_question(qid)
+    service = learning_replacement.LearningReplacementStore(learning)
+    if activity == "no_audio":
+        saved = learning.submit(qid, "日", False, now=when)
+        assert saved["outcome"] == "device_failure" and "unresolved_reason" not in saved
+        return
+    if activity in {"answer", "hint", "awaiting_rating"}:
+        assert qid not in learning.retired_pending_ids()
+        with pytest.raises(ValueError):
+            service.prepare_question(qid, retired=True, now=when)
+        assert learning.get_question(qid) == before
+        assert learning_replacement.question_receipt(store, qid) is None
+        if activity == "answer":
+            unit = learning.get_unit(WORD_CID, "listening")
+            saved = learning.submit(qid, "日", False, now=when)
+            assert saved["outcome"] == "unresolved" and saved["correct"] is None
+            assert saved["unresolved_reason"] == "retired_ambiguous"
+            assert learning.get_unit(WORD_CID, "listening") == unit
+            validate_backup_rows(store._db)
+    else:
+        assert learning.retired_pending_ids() == [qid]
+        receipt = service.commit(service.prepare_question(qid, retired=True, now=when))
+        new = learning.get_question(receipt["question"]["id"])
+        assert new["replacement_of"] == qid and new["answer"] == "火" and "日" not in new["choices"]
+        assert learning.get_question(qid)["status"] == "superseded"
+        assert not learning.retired_pending_ids()
+        assert learning.get_unit(WORD_CID, "listening")["review_count"] == 0
+        validate_backup_rows(store._db)
+
+
 def test_retired_queued_question_matches_history_source_sha_across_fingerprints(monkeypatch):
     old_tpl = _choice("友達は読みます。", "朋友读", "朋友吃")
     new_tpl = _choice("本を読みます。", "读书", "买书")

@@ -168,6 +168,39 @@ def completed_cloze_utterance(question: dict) -> str:
 
 _SCENE = re.compile(r"^（[^（）\r\n]{1,40}）\s*")
 _TURN = re.compile(r"([A-ZＡ-Ｚ]|先生|学生|母|子供|医者|田中|李)[：:]\s*(.+)")
+_MEANING_SCENE = re.compile(rf"（[{_HAN}{_KANA}]{{1,38}}(?:に|で|を見て|を見ながら|の規則|の紙)）")
+_MEANING_SPEAKER = re.compile(
+    r"(?:[A-ZＡ-Ｚ]|学生[AB]?|先生|店員|医者|受付(?:の人)?|社長|ニュース|(?:案内|交番|駅)の人|"
+    r"田中|山田|李(?:さん)?|母|父|祖母|祖父|子供|兄|姉|弟|妹|男|女|彼女)[：:]"
+)
+
+
+def meaning_scene_utterance(prompt: str, targets, *, passage=False) -> str:
+    """Recover complete Japanese lines from a reviewed meaning prompt, never its scene or labels."""
+    scene = _MEANING_SCENE.match(prompt)
+    offset = scene.end() if scene else 0
+    lines = prompt[offset:].split("\n")
+    if not targets or not 1 <= len(lines) <= 4:
+        return ""
+    turns, ranges = [], []
+    for line in lines:
+        label = _MEANING_SPEAKER.match(line)
+        if not label and (not scene or len(lines) != 1):
+            return ""
+        start = label.end() if label else 0
+        text = line[start:].strip()
+        if (not text.endswith(("。", "！", "？", "!", "?")) or not _ANY_KANA.search(text)
+                or clean_utterance(text) != text):
+            return ""
+        turns.append(text)
+        ranges.append((offset + start, offset + len(line)))
+        offset += len(line) + 1
+    # Finding a fact can mark the entire passage to avoid hinting at the
+    # answer. All turns above must still have intact, speakable bodies.
+    whole = passage and len(targets) == 1 and targets[0]["quote"] == prompt
+    if not whole and not all(any(a <= span["start"] < span["end"] <= b for a, b in ranges) for span in targets):
+        return ""
+    return " ".join(turns)
 
 
 def completed_dialogue_utterance(prompt: str, answer: str) -> str:

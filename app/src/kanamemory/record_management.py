@@ -316,6 +316,71 @@ def _in_window(raw_ts: str | None, start_utc: datetime | None, end_utc: datetime
     return start_utc <= dt < end_utc
 
 
+def _evidence_history_plan(db, effective_exposure_cutoff, protected_ev_delete, protected_ev_aq):
+    """Separate removing exposure events from stripping redundant assessment snapshots."""
+    delete_evidence_ids: set[str] = set()
+    strip_evidence_aq_ids: set[str] = set()
+    evidence_bytes = 0
+    for row in db.execute(
+        "SELECT event_id, role, occurred_at_utc, snapshot_json FROM learning_evidence"
+    ).fetchall():
+        eid = row["event_id"]
+        dt = _parse_iso_utc(row["occurred_at_utc"])
+        if row["role"] == "exposure":
+            if eid not in protected_ev_delete and (dt is None or dt < effective_exposure_cutoff):
+                delete_evidence_ids.add(eid)
+                evidence_bytes += len(row["snapshot_json"].encode("utf-8")) + 180
+                continue
+        if eid not in protected_ev_aq and (dt is None or dt < effective_exposure_cutoff):
+            raw_snap = row["snapshot_json"]
+            if '"assessment_question"' in raw_snap:
+                snap = json.loads(raw_snap)
+                if isinstance(snap, dict) and "assessment_question" in snap:
+                    stripped = {k: v for k, v in snap.items() if k != "assessment_question"}
+                    saved = len(raw_snap.encode("utf-8")) - len(
+                        json.dumps(stripped, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    )
+                    if saved > 0:
+                        strip_evidence_aq_ids.add(eid)
+                        evidence_bytes += saved
+    return delete_evidence_ids, strip_evidence_aq_ids, evidence_bytes
+
+
+def _diagnostic_receipts_plan(db, cutoff_utc, effective_exposure_cutoff):
+    """Keep the latest attempt on each pair without a formal review."""
+    delete_practice_attempt_ids: set[str] = set()
+    delete_tutor_app_ids: set[str] = set()
+    kana_bytes = 0
+    reviewed_pairs = {
+        (r[0], r[1])
+        for r in db.execute("SELECT DISTINCT content_id, script FROM study_card WHERE review_count > 0")
+    }
+    latest_unreviewed: dict[tuple[str, str], str] = {}
+    attempts = db.execute(
+        "SELECT attempt_id, content_id, script, occurred_at_utc FROM practice_attempt ORDER BY rowid"
+    ).fetchall()
+    for r in attempts:
+        pair = (r["content_id"], r["script"])
+        if pair not in reviewed_pairs:
+            latest_unreviewed[pair] = r["attempt_id"]
+    keep_attempts = set(latest_unreviewed.values())
+    for r in attempts:
+        if r["attempt_id"] in keep_attempts:
+            continue
+        dt = _parse_iso_utc(r["occurred_at_utc"])
+        if dt is None or dt < effective_exposure_cutoff:
+            delete_practice_attempt_ids.add(r["attempt_id"])
+            kana_bytes += 120
+
+    if _table_exists(db, "tutor_memory_application"):
+        for r in db.execute("SELECT request_id, created_at_utc FROM tutor_memory_application").fetchall():
+            dt = _parse_iso_utc(r["created_at_utc"])
+            if dt is None or dt < cutoff_utc:
+                delete_tutor_app_ids.add(r["request_id"])
+                kana_bytes += 120
+    return delete_practice_attempt_ids, delete_tutor_app_ids, kana_bytes
+
+
 def _collect_cleanup_plan(
     db: sqlite3.Connection,
     options: CleanupOptions,
@@ -712,28 +777,8 @@ def _collect_cleanup_plan(
             | set(kana_probe_evidence)
         )
         protected_ev_aq = set(content_history_evidence) | set(material_validity_evidence)
-        for row in db.execute(
-            "SELECT event_id, role, occurred_at_utc, snapshot_json FROM learning_evidence"
-        ).fetchall():
-            eid = row["event_id"]
-            dt = _parse_iso_utc(row["occurred_at_utc"])
-            if row["role"] == "exposure":
-                if eid not in protected_ev_delete and (dt is None or dt < effective_exposure_cutoff):
-                    delete_evidence_ids.add(eid)
-                    evidence_bytes += len(row["snapshot_json"].encode("utf-8")) + 180
-                    continue
-            if eid not in protected_ev_aq and (dt is None or dt < effective_exposure_cutoff):
-                raw_snap = row["snapshot_json"]
-                if '"assessment_question"' in raw_snap:
-                    snap = json.loads(raw_snap)
-                    if isinstance(snap, dict) and "assessment_question" in snap:
-                        stripped = {k: v for k, v in snap.items() if k != "assessment_question"}
-                        saved = len(raw_snap.encode("utf-8")) - len(
-                            json.dumps(stripped, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                        )
-                        if saved > 0:
-                            strip_evidence_aq_ids.add(eid)
-                            evidence_bytes += saved
+        delete_evidence_ids, strip_evidence_aq_ids, evidence_bytes = _evidence_history_plan(
+            db, effective_exposure_cutoff, protected_ev_delete, protected_ev_aq)
 
     # 5. Category 4 (part B): Finished kana sessions (unreached tail session_question + empty sessions)
     #    + old practice_attempt + old tutor_memory_application receipts.
@@ -816,34 +861,9 @@ def _collect_cleanup_plan(
                         archived_bytes += asize
 
     if options.kana_and_diagnostics:
-        # Clean old practice_attempt rows while keeping at least 1 row for any never-reviewed (content_id, script).
-        reviewed_pairs = {
-            (r[0], r[1])
-            for r in db.execute("SELECT DISTINCT content_id, script FROM study_card WHERE review_count > 0")
-        }
-        latest_unreviewed: dict[tuple[str, str], str] = {}
-        attempts = db.execute(
-            "SELECT attempt_id, content_id, script, occurred_at_utc FROM practice_attempt ORDER BY rowid"
-        ).fetchall()
-        for r in attempts:
-            pair = (r["content_id"], r["script"])
-            if pair not in reviewed_pairs:
-                latest_unreviewed[pair] = r["attempt_id"]
-        keep_attempts = set(latest_unreviewed.values())
-        for r in attempts:
-            if r["attempt_id"] in keep_attempts:
-                continue
-            dt = _parse_iso_utc(r["occurred_at_utc"])
-            if dt is None or dt < effective_exposure_cutoff:
-                delete_practice_attempt_ids.add(r["attempt_id"])
-                kana_bytes += 120
-
-        if _table_exists(db, "tutor_memory_application"):
-            for r in db.execute("SELECT request_id, created_at_utc FROM tutor_memory_application").fetchall():
-                dt = _parse_iso_utc(r["created_at_utc"])
-                if dt is None or dt < cutoff_utc:
-                    delete_tutor_app_ids.add(r["request_id"])
-                    kana_bytes += 120
+        delete_practice_attempt_ids, delete_tutor_app_ids, receipt_bytes = _diagnostic_receipts_plan(
+            db, cutoff_utc, effective_exposure_cutoff)
+        kana_bytes += receipt_bytes
 
     return {
         "cutoff_utc": cutoff_utc.isoformat(),

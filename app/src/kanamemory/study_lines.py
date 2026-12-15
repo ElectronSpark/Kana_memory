@@ -53,6 +53,30 @@ class OptionalWord:
     title: str
     more_questions: int
     more_applications: int = 0
+    actions: tuple[tuple[str, int], ...] = ()
+
+    @classmethod
+    def from_gains(cls, entry_id, title, gains):
+        """Count each new stimulus once, even when it has a listening twin."""
+        counts = {}
+        for row in gains.values():
+            mode = row["input_mode"]
+            if row["kind"] == "grammar_audio_meaning":
+                action = "听句选义"
+            elif mode == "choice":
+                action = "选义" if row["kind"] == "grammar_meaning" else "点选"
+            else:
+                action = {"reorder": "重排", "multi_cloze": "选词填空", "text": "键入",
+                          "typing": "键入", "free_text": "键入"}.get(mode, "其他")
+            counts[action] = counts.get(action, 0) + 1
+        meaning = sum(ability == "understanding" for ability, _ in gains)
+        return cls(entry_id, title, meaning, len(gains) - meaning, tuple(counts.items()))
+
+    @property
+    def action_label(self) -> str:
+        if not self.actions:
+            return ""
+        return "学会后预计多练" + "、".join(f"{name} {n} 题" for name, n in self.actions)
 
     @property
     def label(self) -> str:
@@ -88,6 +112,18 @@ class BackgroundAnswers:
 
 
 @dataclass(frozen=True, slots=True)
+class BackgroundReview:
+    title: str
+    questions: int
+    missing: tuple[str, ...]
+    recall: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def label(self) -> str:
+        return f"{self.title} · 可复习{'和'.join(self.missing)} · 涉及 {self.questions} 题"
+
+
+@dataclass(frozen=True, slots=True)
 class Recommendation:
     entry_id: str
     title: str
@@ -97,6 +133,8 @@ class Recommendation:
     application_questions: int | None = None
     non_typing_applications: int | None = None
     background: BackgroundAnswers | None = None
+    review_words: tuple[BackgroundReview, ...] = ()
+    pending_words: tuple[OptionalWord, ...] = ()
 
     @property
     def summary(self) -> str:
@@ -234,6 +272,39 @@ class WordBenefit:
     entry_id: str
     title: str
     gains: tuple[tuple[str, int], ...]
+    lesson_gains: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class WordPairBenefit:
+    """Only stimuli that no single optional selection would add."""
+
+    entry_ids: tuple[str, str]
+    titles: tuple[str, str]
+    gains: tuple[tuple[str, int], ...]
+    lesson_titles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GapSupplement:
+    """One sufficient optional selection for this lesson's currently empty direction."""
+
+    ability: str
+    words: tuple[Missing, ...]
+    count: int
+
+
+@dataclass(frozen=True)
+class LessonGap:
+    """Zero estimates by cause, plus the directions this same lesson still offers."""
+
+    entry_id: str
+    content_id: str | None
+    title: str
+    unavailable: tuple[str, ...]
+    background: tuple[str, ...]
+    available: tuple[tuple[str, int], ...]
+    supplements: tuple[GapSupplement, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -254,6 +325,10 @@ class Verdict:
     unreachable: int = 0
     optional_words: tuple[WordBenefit, ...] = ()
     unavailable: tuple[tuple[str, int], ...] = ()
+    additional_optional_words: tuple[WordBenefit, ...] = ()
+    selection_gains: tuple[tuple[str, int], ...] = ()
+    lesson_gaps: tuple[LessonGap, ...] = ()
+    word_pairs: tuple[WordPairBenefit, ...] = ()
 
     def word_section(self, lines: Mapping[str, str | None]) -> Missing | None:
         """The first missing lesson that lies in a word section (``lines``: section id -> line), else None."""
@@ -266,7 +341,8 @@ def _ability_rank(ability: str) -> tuple:
 
 def verdict(section: Mapping, readiness, known: Callable[[str], bool], *,
             places: Mapping[str, tuple[int, Missing]], floor: int = READY_FLOOR,
-            optional: Collection[str] = (), nearby: Collection[str] = ()) -> Verdict | None:
+            optional: Collection[str] = (), nearby: Collection[str] = (),
+            selected: Collection[str] = ()) -> Verdict | None:
     """The verdict of one section, or None when ``readiness`` (a route_mix.readiness.Readiness) is None or
     lacks one of the section's lessons (the table is not built for them).
 
@@ -275,18 +351,28 @@ def verdict(section: Mapping, readiness, known: Callable[[str], bool], *,
     Only abilities count (the switched-on choice keys of the mix are not shown).
     Optional sections never enter the bulk action or redirect the next section.
     """
-    lessons = [entry.get("content_id", entry.get("id")) for entry in section.get("entries", ())
-               if entry.get("kind") == "learning"]
+    entries = [entry for entry in section.get("entries", ()) if entry.get("kind") == "learning"]
+    lessons = [entry.get("content_id", entry.get("id")) for entry in entries]
     if readiness is None or any(lesson not in readiness for lesson in lessons):
         return None
     totals: dict[str, int] = {}
+    added: dict[str, int] = {}
     gains: dict[str, dict[str, int]] = {}
+    paired: dict[tuple[str, str], dict[str, int]] = {}
+    pair_lessons: dict[tuple[str, str], list[str]] = {}
+    by_lesson: dict[str, dict[str, int]] = {}
+    titles = {e.get("content_id", e.get("id")): e.get("title") for e in section.get("entries", ())
+              if e.get("kind") == "learning"}
     unavailable: dict[str, int] = {}
     grammar = section_line(section) == GRAMMAR
     ready, needed = True, set()
-    for lesson in lessons:
+    gaps = []
+    for ordinal, lesson in enumerate(lessons, 1):
+        absent, background, available = set(), [], []
+        supplements = []
         if grammar:
-            for ability in readiness.unavailable_abilities(lesson):
+            absent.update(readiness.unavailable_abilities(lesson))
+            for ability in absent:
                 unavailable[ability] = unavailable.get(ability, 0) + 1
                 totals.setdefault(ability, 0)
         for ability, templates in readiness.abilities(lesson).items():
@@ -294,36 +380,96 @@ def verdict(section: Mapping, readiness, known: Callable[[str], bool], *,
                 continue
             unmet: dict[str, tuple] = {}
             singles: dict[str, set] = {}
+            pairs: dict[tuple[str, str], set] = {}
             met = set()
+            previously_met = set()
             for sha, requires in templates:
                 unknown = tuple(sorted(r for r in requires if not known(r)))
                 if not unknown:
                     met.add(sha)
+                    if selected and not any(r in selected for r in requires):
+                        previously_met.add(sha)
                 elif any(cid in optional for cid in unknown):
                     if len(unknown) == 1 and unknown[0] in places:
                         singles.setdefault(unknown[0], set()).add(sha)
+                    elif (grammar and len(unknown) == 2
+                          and all(cid in optional and cid in places for cid in unknown)):
+                        left, right = sorted(unknown, key=lambda cid: places[cid][0])
+                        pairs.setdefault((left, right), set()).add(sha)
                 elif sha not in unmet or len(unknown) < len(unmet[sha]):
                     unmet[sha] = unknown
+            if pairs:
+                simpler = met.union(*singles.values())
+                for pair, fingerprints in pairs.items():
+                    if more := len(fingerprints - simpler):
+                        joint = paired.setdefault(pair, {})
+                        joint[ability] = joint.get(ability, 0) + more
+                        targets = pair_lessons.setdefault(pair, [])
+                        if titles[lesson] and titles[lesson] not in targets:
+                            targets.append(titles[lesson])
             for cid, fingerprints in singles.items():
                 if more := len(fingerprints - met):
                     benefits = gains.setdefault(cid, {})
                     benefits[ability] = benefits.get(ability, 0) + more
+                    if grammar and len(lessons) > 1 and titles[lesson]:
+                        affected = by_lesson.setdefault(cid, {})
+                        affected[lesson] = affected.get(lesson, 0) + more
             unmet = {sha: unknown for sha, unknown in unmet.items() if sha not in met}
             totals[ability] = totals.get(ability, 0) + len(met)
+            if grammar:
+                if met:
+                    available.append((ability, len(met)))
+                elif templates:
+                    background.append(ability)
+                    # Work per direction, before section totals and the three-pair display limit.
+                    # A pair cannot be needed to open the first question if a single word suffices.
+                    options = {(cid,): hashes for cid, hashes in singles.items()} or pairs
+                    if options:
+                        best = min(options, key=lambda ids: (
+                            -len(options[ids]), -sum(cid in nearby for cid in ids),
+                            tuple(places[cid][0] for cid in ids)))
+                        supplements.append(GapSupplement(
+                            ability, tuple(places[cid][1] for cid in best), len(options[best])))
+                else:
+                    absent.add(ability)
+            # Count a joint gain once and keep an existing version of the same
+            # stimulus in the baseline, even if another version uses a new word.
+            if selected and (difference := len(met - previously_met)):
+                added[ability] = added.get(ability, 0) + difference
             short = min(len(met) + len(unmet), floor) - len(met)
             if short > 0:
                 ready = False
                 # The cheapest templates first: the fewest unknown lessons, then by those lessons.
                 for unknown in sorted(unmet.values(), key=lambda value: (len(value), value))[:short]:
                     needed.update(unknown)
+        if absent or background:
+            entry = entries[ordinal - 1]
+            gaps.append(LessonGap(entry.get("id", lesson), entry.get("content_id"), titles[lesson] or f"第 {ordinal} 课",
+                                  tuple(sorted(absent, key=_ability_rank)),
+                                  tuple(sorted(background, key=_ability_rank)),
+                                  tuple(sorted(available, key=lambda pair: _ability_rank(pair[0]))),
+                                  tuple(sorted(supplements, key=lambda s: _ability_rank(s.ability)))))
     missing = sorted((places[lesson] for lesson in needed if lesson in places), key=lambda pair: pair[0])
     ranked = sorted(gains, key=lambda cid: (cid not in nearby, -sum(gains[cid].values()), places[cid][0]))
     extras = tuple(WordBenefit(places[cid][1].entry_id, places[cid][1].title,
-                               tuple(sorted(gains[cid].items(), key=lambda pair: _ability_rank(pair[0]))))
-                   for cid in ranked[:2])
+                               tuple(sorted(gains[cid].items(), key=lambda pair: _ability_rank(pair[0]))),
+                               tuple((titles[lesson], count) for lesson, count in by_lesson.get(cid, {}).items()))
+                   for cid in ranked)
+    ranked_pairs = sorted(paired, key=lambda pair: (-sum(paired[pair].values()),
+                                                   -sum(key in nearby for key in pair),
+                                                   tuple(places[key][0] for key in pair)))
+    pair_options = []
+    for pair in ranked_pairs[:3]:
+        a, b = (places[key][1] for key in pair)
+        pair_options.append(WordPairBenefit(
+            (a.entry_id, b.entry_id), (a.title, b.title),
+            tuple(sorted(paired[pair].items(), key=lambda part: _ability_rank(part[0]))),
+            tuple(pair_lessons[pair])))
     return Verdict(tuple(sorted(totals.items(), key=lambda pair: _ability_rank(pair[0]))), ready and not unavailable,
-                   tuple(item for _, item in missing), sum(lesson not in places for lesson in needed), extras,
-                   tuple(sorted(unavailable.items(), key=lambda pair: _ability_rank(pair[0]))))
+                   tuple(item for _, item in missing), sum(lesson not in places for lesson in needed), extras[:2],
+                   tuple(sorted(unavailable.items(), key=lambda pair: _ability_rank(pair[0]))), extras[2:],
+                   tuple(sorted(added.items(), key=lambda pair: _ability_rank(pair[0]))), tuple(gaps),
+                   tuple(pair_options))
 
 
 def counts_text(counts: Iterable[tuple[str, int]]) -> str:
@@ -462,11 +608,16 @@ def route_lines(overview: Mapping, *, readiness=None, ticked: Iterable[str] = ()
         return RouteLines((), first, first)
     ticked = set(ticked)
     known, places, optional = set(), {}, set()
+    newly_selected, enrolled = set(), set()
     position = 0
     for section in sections:
         for entry in section.get("entries", ()):
             content = entry.get("content_id", entry.get("id"))
-            if entry.get("state", "new") != "new" or entry.get("id") in ticked:
+            if entry.get("state", "new") != "new":
+                enrolled.add(content)
+                known.add(content)
+            elif entry.get("id") in ticked:
+                newly_selected.add(content)
                 known.add(content)
             elif entry.get("kind") == "learning":
                 if section.get("optional") and entry.get("family") == "word":
@@ -489,7 +640,7 @@ def route_lines(overview: Mapping, *, readiness=None, ticked: Iterable[str] = ()
                 index -= 1
                 nearby.update(e.get("content_id", e.get("id")) for e in sections[index].get("entries", ()))
             verdicts[line] = verdict(section, readiness, known.__contains__, places=places, floor=floor,
-                                     optional=optional, nearby=nearby)
+                                     optional=optional, nearby=nearby, selected=newly_selected - enrolled)
     shown = tuple(LineNext(line, str(section["id"]), names(section), verdicts.get(line))
                   for line, section in nexts.items() if section is not None)
     suggestion = suggest(nexts, unlearned_lines(overview), breadth=breadth, route_next=route_next,

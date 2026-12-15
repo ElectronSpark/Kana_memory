@@ -172,6 +172,7 @@ def build_progress_page(
     on_open_records_browse: Callable[..., Any] | None = None,
     on_manage_records: Callable[..., Any] | None = None,
     course_checks: Sequence[tuple[str, int, str]] = (),
+    on_reading_week: Callable[[], tuple[Sequence[str], tuple[str, int] | None] | None] | None = None,
     on_open_check: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
@@ -184,6 +185,22 @@ def build_progress_page(
             children.append(u.row(*(u.button(f"{name} · {count} {unit}", lambda _w, key=name: on_open_check(key),
                                              flex=1, compact=True, multiline=True)
                                     for name, count, unit in course_checks[start:start + 2])))
+    if on_reading_week is not None:
+        detail = u.col()
+
+        def toggle_week(widget):
+            if detail.children:
+                detail.clear()
+                widget.text = "读音次日回看 · 近 7 天"
+            elif summary := on_reading_week():
+                lines, shortcut = summary
+                detail.add(*(u.label(line, size=14) for line in lines))
+                if shortcut and on_open_check is not None:
+                    name, count = shortcut
+                    detail.add(u.button(f"{name} · {count} 词", lambda _w: on_open_check(name), compact=True))
+                widget.text = "收起读音回看"
+
+        children.extend([u.button("读音次日回看 · 近 7 天", toggle_week, compact=True), detail])
     if on_open_records_browse is not None:
         children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
     if on_manage_records is not None:

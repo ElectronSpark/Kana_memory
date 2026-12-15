@@ -90,8 +90,8 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
     # Sealed before this action: the queueing below adds nothing.
     sealed_before = sealed(app.store)
     enabled = app.learning_preferences()["enabled"]
-    from .learning_questions import AUDIO_WORD_KIND
-    if AUDIO_WORD_KIND in enabled:
+    from .learning_questions import WORD_LISTENING_KINDS
+    if WORD_LISTENING_KINDS.intersection(enabled):
         app.learning_store.admit_word_listening(enabled_kinds=enabled)
     app.learning_store.ensure_prerequisites()
     # A sealed round queues nothing (_queue_learning_questions returns at once), so the
@@ -110,6 +110,24 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
             selected = None
         elif fresh.get("result") is None and needs_text(fresh) and app.learning_store.non_typing_only():
             selected = None
+        elif selected.get("intake_step"):
+            from .adaptive_word_intake import SHORT, setting, short_word
+            from .practice_round import current_intake_override, word_intake_history
+            local = current_intake_override(app.store)
+            history = word_intake_history(app.store)
+            mode = SHORT if local and local[1] else setting(app.store)
+            token = (local, mode, history.last_rated_word if history else None)
+            cid = selected["content"]["id"]
+            unit = app.learning_store.get_unit(cid, fresh.get("ability"))
+            checked = {**selected, "question": fresh, "draft": fresh.get("draft"), "result": fresh.get("result"),
+                       "content": {**selected["content"], "units": [unit]}}
+            if (selected["intake_step"] != token or fresh.get("status") != "pending"
+                    or fresh.get("kind") not in enabled or short_word(checked) != cid
+                    or cid in app.learning_store.availability().unavailable_ids):
+                projection = None
+                selected = None
+            else:
+                selected = {**selected, "question": fresh}
         elif grouped:
             if _operation_head_still_eligible(app, selected, fresh, enabled):
                 selected = {**selected, "question": fresh, "draft": fresh.get("draft"), "result": fresh.get("result")}
@@ -130,7 +148,7 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
             selected = None
     # projection: continue_study_path's read context for this same action
     # (reused only while nothing was written); standalone calls read live.
-    if grouped and selected is None:
+    if (grouped or (selected_current or {}).get("intake_step")) and selected is None:
         # A stale preview cannot carry its old focus or cached head into a different round.
         projection = None
         scope = {}
@@ -188,7 +206,9 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         return Diagnostic(current['episode_id'])
     if current["type"] == "waiting":
         return Wait(current.get("due_at_utc"), adaptive_intake=bool(current.get("adaptive_intake_wait")),
-                    difficult_count=current.get("intake_difficult_count", 0))
+                    difficult_count=current.get("intake_difficult_count", 0),
+                    intake_mode=current.get("intake_mode", ""), active_count=current.get("intake_active_count", 0),
+                    due_first=bool(current.get("intake_due_first")))
     if current["type"] == "prerequisite":
         # Design 12 Q3 (breadth first): a prerequisite already taught is met, not waiting.
         from .learning_dependencies import TAUGHT
@@ -275,7 +295,7 @@ def perform_course(app, step):
                     and not head.get("draft") and trial == enabled(app.store)):
                 audio, system = device_inputs(app)
                 shown = review(head, audio_ready=audio, system_japanese=system)
-            sample.show(shown, trial)
+            sample.show(shown, trial, anchor_id=head.get("operation_group_anchor_id"))
         app.show_learning_question(step.current)
         if grouping is not None and (anchor := step.current.get("operation_group_anchor_id")):
             resume = grouping.pending if step.current.get("operation_group_resume") else None
@@ -303,20 +323,30 @@ def perform_course(app, step):
                                                      next_content_rows=next_content, on_action=on_action))
         return None
     if isinstance(step, Paused):
+        from .extra_practice_runtime import practice_page_guard
+        from .material_runtime import course_reader_actions
+        from .materials.ui.pages import reader_shortcuts
         if step.reason in {PAUSED_ALL_KINDS, PAUSED_NO_QUESTIONS}:
             from . import course_teaching_runtime as teaching
             reference = teaching.service(app).recovery_reference(teaching.item(app))
             model = display.practice_unavailable_model(step.reason, step.text, reference)
-            app.screen(model.page, model.title, *line_pages.paused_page(model, next_content_rows=(), on_action=on_action))
-            return None
-        # Name the missing voice when the learner kept the heard-word kind on;
-        # telling them to switch on a kind that is already on leaves them stuck.
-        next_content = app.learning_next_content_controls()
-        from .learning_questions import AUDIO_WORD_KIND
-        voice = AUDIO_WORD_KIND in app._saved_learning_kinds() and AUDIO_WORD_KIND not in app.learning_preferences()["enabled"]
-        model = display.paused_model(step.text, voice=voice)
-        app.screen(model.page, model.title,
-                   *line_pages.paused_page(model, next_content_rows=next_content, on_action=on_action))
+            next_content = ()
+            offer_reader = True
+        else:
+            # A listening-only learner may have chosen just one of the opt-in kinds.
+            from .learning_questions import LISTENING_KINDS
+            next_content = app.learning_next_content_controls()
+            listening = set(app._saved_learning_kinds()).intersection(LISTENING_KINDS)
+            voice = bool(listening and listening.isdisjoint(app.learning_preferences()["enabled"]))
+            model = display.paused_model(step.text, voice=voice)
+            offer_reader = voice
+        mounted = None
+        actions = course_reader_actions(app, lambda: mounted is not None and mounted()) if offer_reader else ()
+        next_content = (*reader_shortcuts(actions), *next_content)
+        body = app.screen(model.page, model.title,
+                          *line_pages.paused_page(model, next_content_rows=next_content, on_action=on_action))
+        if actions:
+            mounted = practice_page_guard(app, model.page, body)
         return None
     if isinstance(step, Done):
         from .home_runtime import round_end_review_line
@@ -330,7 +360,8 @@ def perform_course(app, step):
         if step.adaptive_intake:
             from .extra_practice_runtime import extra_button_rows, practice_page_guard
             model = display.wait_model(app._learning_due_label(step.due), adaptive_intake=True,
-                                       difficult_count=step.difficult_count)
+                                       difficult_count=step.difficult_count, intake_mode=step.intake_mode,
+                                       active_count=step.active_count, due_first=step.due_first)
 
             def wait_action(action, widget=None):
                 if not wait_current():

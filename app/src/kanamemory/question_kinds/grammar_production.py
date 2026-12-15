@@ -40,6 +40,58 @@ _SLOT_PUNCT = re.compile(r"[\s。．.!！?？、,，]+")
 # input_mode_policy result: convert only Latin runs of the draft.
 ROMAJI_RUNS = "runs"
 
+_TERM = r"[一-鿿々ぁ-ゖァ-ヺー]{1,40}"
+_COMPLETE = re.compile(r"(?:改写|转述|写出?|合并成)(?:礼貌)?整句(?:（[^（）\n]+）)?。$")
+_FRAME = re.compile(rf"用「{_TERM}」修饰「({_TERM})」，改「{_TERM}…\1です」。")
+_RECIPE = re.compile(rf"{_TERM}(?:／{_TERM})*(?:（用[^（）\n]+）)?。用[^。\n]+。")
+_LIMIT = re.compile(r"只写|只需|只输出|仅写|局部|不要|不用|不必|无需|不写|不要求|不需要|也可|可以只|或|部分|填空|补全")
+
+
+def complete_writing_task(task: str, prompt: str, family: str) -> bool:
+    """An explicit sentence frame or an entire controlled-production assignment."""
+    if _LIMIT.search(task) or "\n" in task or "＿" in prompt or "_" in prompt:
+        return False
+    if _COMPLETE.search(task):
+        return True
+    if family == PRODUCTION_KIND:
+        return bool(_RECIPE.fullmatch(task) and not re.search("词尾|短语|词组|单词|改动词", task))
+    frame = _FRAME.fullmatch(task)
+    return bool(frame and frame[1] in prompt)
+
+
+def rewrite_bounds(task: str, prompt: str, marked: str):
+    """Local writing after a public transformation. Return a placeholder and an optional example."""
+    if re.search(r"整句|全句|完整|也可|或|仅需|不要写|不用写|不必写|无需写|不写|不需要|\n", task):
+        return None
+    if task.endswith("名词短语。") or re.search(r"为中心的短语（[^（）]+）。$", task):
+        return "写整个名词短语", "把修饰语和中心名词一起写出来，保留连接它们的成分。"
+    if task.endswith("写出改后的第二句。") and len(prompt.rstrip("。").split("。")) == 2:
+        return "只写改后的第二句", "用第一句理解上下文，输入从第二句开头到句尾的内容。"
+    if task.endswith("写出礼貌的动词表达。") and prompt.rstrip("。").endswith(marked):
+        return "只写动词表达", "写出改后的动词和句尾，动词之前的内容不用抄。"
+    if re.search(rf"只写「{_TERM}」到句尾的部分。$", task) and re.fullmatch(_TERM, marked) and prompt.rstrip("。").endswith(marked):
+        return "只写指定处到句尾", "从指定部分改写后的位置写到句尾，后面的请求或提问等表达也要写。"
+    modifier = re.fullmatch(rf"把「{_TERM}」变成修饰「({_TERM})」的形式，写出这个形式。", task)
+    if modifier and prompt.count(modifier[1]) == 1:
+        return "只写修饰语", "写出第一个引号里的词变成的形式，不抄它修饰的动词。"
+    if task.endswith("，只写词。"):
+        return "只写改后的词", "写出改后的词，词尾也要写全。"
+    position = re.search(rf"(?:只写出加在|写出)「({_TERM})」(前面|后面)(?:改好)?的部分。$", task)
+    if position and prompt.count(position[1]) == 1:
+        side = position[2]
+        return f"只写引文{side}的部分", f"写出指令中最后一个引号{side}要填的内容，不含引号里的文字。"
+    if task.endswith("（只写改后部分，用假名）。"):
+        return "只写改后的部分 · 假名", "输入替换部分的假名，前后文不用抄。"
+    if re.search(r"写出改后的部分（(?:以[^（）]+结尾|从「[^」]+」写起)）。$", task):
+        return "只写改后的部分", "按指令末尾括号中的范围写，保留指定的开头或结尾。"
+    ending = re.search(rf"写出改后的「…+({_TERM})」部分。$", task)
+    if ending and prompt.rstrip("。").endswith(ending[1]):
+        return "写改后短语和指定句尾", "省略号代表改写的部分。把后面指定的句尾一起写上，不打省略号。"
+    change = re.search(rf"只写(?:出)?「({_TERM})」改(?:成て形)?后的(?:形式|部分)。$", task)
+    if change and prompt.count(change[1]) == 1:
+        return "只写改后的部分", "只写引号里这部分变化后的形式，不抄原句的其余内容。"
+    return None
+
 
 def _slot_normal(text: object) -> str:
     return _SLOT_PUNCT.sub("", unicodedata.normalize("NFKC", str(text)).strip())
@@ -94,6 +146,26 @@ def correction_slot(question: object, *, normal: Callable[[object], str] | None 
     return prefix, wrong, suffix
 
 
+def correction_replacement(question: object) -> str | None:
+    """Return the model answer's literal segment, preserving the prompt's surrounding punctuation."""
+    def letters(value):
+        return _SLOT_PUNCT.sub("", value)
+
+    slot = correction_slot(question, normal=letters)
+    if slot is None:
+        return None
+    before, wrong, after = slot
+    answer = question["answer"]
+    positions = [index for index, char in enumerate(answer) if not _SLOT_PUNCT.fullmatch(char)]
+    start, stop = len(letters(before)), len(positions) - len(letters(after))
+    if not 0 <= start < stop <= len(positions):
+        return None
+    fixed = answer[positions[start]:positions[stop - 1] + 1]
+    if not _slot_normal(fixed) or _slot_normal(fixed) == _slot_normal(wrong):
+        return None
+    return fixed
+
+
 def correction_form_cue(question: object, instruction: str) -> str | None:
     """When targeted_correction accepts local-only or full-sentence input (C2), clarify the cue accordingly."""
     if not isinstance(instruction, str) or correction_slot(question) is None:
@@ -111,6 +183,8 @@ def correction_task_cue(task: str) -> str | None:
     if not isinstance(task, str):
         return None
     text = task.strip()
+    if text == "只修正标出的动词，写完整句子。":
+        return CORRECTION_CUE + "（只改动词）"
     if text.startswith("只修正标出部分，写") and text.endswith(("的完整句子。", "的完整句子")):
         middle = text.removeprefix("只修正标出部分，写出").removeprefix("只修正标出部分，写")
         speaker = middle.removesuffix("的完整句子。").removesuffix("的完整句子")
