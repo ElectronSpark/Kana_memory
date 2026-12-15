@@ -822,7 +822,8 @@ ROUTE_MIX_IMPORTS = {
     "sources": {"__future__", "collections.abc", "contextlib", "pathlib", "re", "sqlite3", ".placement",
                 ".readiness", "..study_path_catalog", "..content_availability", "..", "..material_review",
                 "..build_info", "..answer_input", ".index"},
-    "index": {"__future__", "contextlib", "json", "zipfile", "zlib", "..build_info",
+    # The extension delta is cached once per active content generation.
+    "index": {"__future__", "contextlib", "functools", "json", "zipfile", "zlib", "..build_info", "..content_caches",
               "..content_library_index", "..content_pack", ".params", ".readiness"},
 }
 
@@ -838,6 +839,9 @@ def test_route_mix_modules_import_nothing_new():
             if isinstance(node, ast.Import):
                 found.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
+                if name == "index" and (node.level, node.module) in {(0, "functools"), (2, "content_caches")}:
+                    symbol = "lru_cache" if not node.level else "content_cache"
+                    assert [alias.name for alias in node.names] == [symbol]
                 if node.level == 2 and node.module == "answer_input":
                     # Mixed typing/tap kinds need the concrete template's input mode only.
                     assert name == "sources" and [alias.name for alias in node.names] == ["needs_text"]

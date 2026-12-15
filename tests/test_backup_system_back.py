@@ -27,10 +27,11 @@ def test_shared_cancel_updates_controls_and_waits_for_close(app, monkeypatch, tr
     entered, release, closed = Event(), Event(), Event()
     original = backup_worker.StudyStore
     class Slow(original):
-        def export_backup(self):
+        def export_backup(self, *, cancel_check=None):
+            assert callable(cancel_check)
             entered.set()
             assert release.wait(5)
-            return super().export_backup()
+            return super().export_backup(cancel_check=cancel_check)
         def close(self):
             super().close()
             closed.set()
