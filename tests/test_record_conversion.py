@@ -143,6 +143,55 @@ def test_historical_word_observation_is_not_regraded(tmp_path, monkeypatch):
         assert decode_current(target.export_backup())['tables']['word_spelling_attempt'] == expected['tables']['word_spelling_attempt']
 
 
+def test_long_history_old_envelope_to_current_preserves_drafts_pauses_and_schedule(tmp_path):
+    from hashlib import sha256
+    from kanamemory.learning_store import LearningStore
+    from support.learning_store_fixtures import item, question, ready
+
+    with StudyStore(tmp_path / "source", time_zone="UTC") as source, StudyStore(tmp_path / "target") as target:
+        for year in range(2021, 2026):
+            for month in range(1, 13):
+                source.record_review("kana-a", "kana_choice", "hiragana", 3,
+                                     now=datetime(year, month, 1, tzinfo=timezone.utc))
+        seeded(source)
+        learning = LearningStore(source)
+        lesson = item()
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        learning.enroll(lesson, now=start)
+        when = ready(learning, when=start)
+        completed = question(qid="historical")
+        learning.append_questions(completed, now=when)
+        learning.submit(completed["id"], completed["answer"], True, now=when)
+        learning.finalize(completed["id"], 3, now=when)
+        pending = question(qid="pending")
+        learning.append_questions(pending, now=datetime(2025, 12, 1, tzinfo=timezone.utc))
+        learning.save_draft(pending["id"], {"presented": True, "answer": "答题草稿"})
+        learning.set_suspended(lesson["id"], pending["ability"], True)
+        expected = decode_current(source.export_backup())["tables"]
+        raw = encode_legacy_envelope(as_legacy(decode_current(source.export_backup()), 9),
+                                     outer_limit=progress_backup.MAX_BYTES)
+        original = tmp_path / "synthetic-old.json"
+        original.write_bytes(raw)
+        digest = sha256(raw).digest()
+        target.set_setting("live-source", "keep until commit")
+        before = dump(target)
+        converted = progress_backup.convert_legacy_backup(target, original.read_bytes())
+        info = target.inspect_backup(converted)
+        assert info["reviews"] == 60 and info["learning_reviews"] == 1 and info["has_unfinished_session"]
+        assert dump(target) == before
+        target.import_backup(converted)
+        actual = decode_current(target.export_backup())["tables"]
+        for name in ("study_card", "review_event", "session_checkpoint", "session_question",
+                     "learning_unit", "learning_question", "learning_event"):
+            def normalized(rows):
+                # Conversion compacts JSON whitespace. Compare every field and preserve row order.
+                return [{k: json.loads(v) if k.endswith("_json") and v is not None else v
+                         for k, v in row.items()} for row in rows]
+            assert normalized(actual[name]) == normalized(expected[name])
+        assert sha256(original.read_bytes()).digest() == digest
+        assert target.inspect_backup(target.previous_backup())["sessions"] == 0
+
+
 @pytest.mark.parametrize('legacy', [False, True])
 @pytest.mark.parametrize('field,value', [('question_index', True), ('question_index', 0.0),
                                         ('session_id', 123), ('session_id', None)])

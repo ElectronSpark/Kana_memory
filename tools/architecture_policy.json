@@ -1948,42 +1948,6 @@
     },
     {
       "rule": "app_reverse",
-      "file": "app/src/kanamemory/backup_ui.py",
-      "scope": "convert_legacy",
-      "shape": "from .app import error_message",
-      "count": 1,
-      "status": "retained",
-      "owner": "backup lifecycle coordinator",
-      "reason": "Keeps existing wait-timer lifecycle and error presentation policy; controls now use independent components.",
-      "evidence": "docs/engineering_E2_20261103.txt; bounded lifecycle/UI contract tests",
-      "exit_condition": "Retain only this named coordination responsibility; new component dependencies remain forbidden."
-    },
-    {
-      "rule": "app_reverse",
-      "file": "app/src/kanamemory/backup_ui.py",
-      "scope": "export",
-      "shape": "from .app import error_message",
-      "count": 1,
-      "status": "retained",
-      "owner": "backup lifecycle coordinator",
-      "reason": "Keeps existing wait-timer lifecycle and error presentation policy; controls now use independent components.",
-      "evidence": "docs/engineering_E2_20261103.txt; bounded lifecycle/UI contract tests",
-      "exit_condition": "Retain only this named coordination responsibility; new component dependencies remain forbidden."
-    },
-    {
-      "rule": "app_reverse",
-      "file": "app/src/kanamemory/backup_ui.py",
-      "scope": "restore",
-      "shape": "from .app import error_message",
-      "count": 1,
-      "status": "retained",
-      "owner": "backup lifecycle coordinator",
-      "reason": "Keeps existing wait-timer lifecycle and error presentation policy; controls now use independent components.",
-      "evidence": "docs/engineering_E2_20261103.txt; bounded lifecycle/UI contract tests",
-      "exit_condition": "Retain only this named coordination responsibility; new component dependencies remain forbidden."
-    },
-    {
-      "rule": "app_reverse",
       "file": "app/src/kanamemory/feedback_lifecycle.py",
       "scope": "FeedbackLifecycleMixin._restore_feedback_page",
       "shape": "from .app import INK_PAGES",

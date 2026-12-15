@@ -117,7 +117,8 @@ def test_native_operation_group_uses_real_mature_heads_without_rewriting_the_que
         assert head["question"]["id"] == bypassed["id"]
 
 
-def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tmp_path, monkeypatch):
+@pytest.mark.parametrize("length", [2, 3, 4])
+def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tmp_path, monkeypatch, length):
     from time import perf_counter
     from types import SimpleNamespace
     from kanamemory.continue_runtime import _grouped_course_head
@@ -125,6 +126,9 @@ def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tm
     from kanamemory.course_runtime import decide_course, perform_course
 
     kinds = ["grammar_meaning", "grammar_reorder"]
+
+    monkeypatch.setattr("kanamemory.course_operation_group.GROUP_SIZE", length)
+    monkeypatch.setattr("kanamemory.course_operation_group.MAX_DEFERRALS", length - 1)
 
     def run(grouping):
         now = START + timedelta(days=41)
@@ -171,7 +175,7 @@ def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tm
             assert plan.operation_sample.counts == {grouping: (12, 11, changes)}
             waits, longest, interrupted = plan.operation_sample.wait_summary()
             if grouping:
-                assert waits > 0 and 5000 <= longest <= 15000 and interrupted == 0
+                assert waits > 0 and 5000 <= longest <= (length - 1) * 5000 and interrupted == 0
             else:
                 assert (waits, longest, interrupted) == (0, 0, 0)
             assert plan.operation_sample.responses == {
@@ -181,9 +185,9 @@ def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tm
 
     normal, normal_time = run(False)
     grouped, grouped_time = run(True)
-    print(f"12 reviews: {normal} vs {grouped} switches; {normal_time * 1000:.2f} vs {grouped_time * 1000:.2f} ms")
+    print(f"12 reviews in groups of {length}: {normal} vs {grouped} switches; {normal_time * 1000:.2f} vs {grouped_time * 1000:.2f} ms")
     assert normal == 11
-    assert grouped <= 5
+    assert grouped <= (7 if length == 2 else 5)
 
 
 def test_native_operation_group_resumes_the_shown_card_without_duplicate_exposure(tmp_path, monkeypatch):
@@ -1157,6 +1161,76 @@ def test_saved_operation_pair_waits_restore_and_stale_panel(learning_app, tmp_pa
     assert "最长等了 7.5 秒" in texts() and "另有 1 次未出题或中断" in texts()
     assert "切换占比 · 100.0% → 0.0%" in texts()
     assert "保存分组结果与对照" not in texts()
+
+
+def test_operation_timing_counts_mount_answer_and_audio_separately_and_drops_interruptions(monkeypatch):
+    from kanamemory.course_operation_group import OperationSample, Review
+
+    monkeypatch.setattr("kanamemory.course_operation_group.monotonic_ns", lambda: 0)
+    sample = OperationSample()
+    result = dict(outcome="correct", correct=True, assisted=False,
+                  presentation=dict(audio_used=True, options_before_audio=False))
+    million = 1_000_000
+    review = Review("id", "word", "listen_choice", "grammar", 0)
+    sample.show(review, False)
+    sample.ready("id", now_ns=100 * million, context=(1, 3))
+    sample.start_audio("id", now_ns=200 * million, context=(1, 4))
+    sample.finish_audio("id", now_ns=700 * million, completed=True)
+    sample.submitted("id", now_ns=1000 * million, context=(1, 4))
+    sample.complete("id", result=result, rating=3)
+
+    for interruption in ("navigation", "background", "failed", "redraw", "resubmit"):
+        sample.show(review, False)
+        sample.ready("id", now_ns=100 * million, context=(1, 3))
+        if interruption == "failed":
+            sample.start_audio("id", now_ns=200 * million, context=(1, 4))
+            sample.finish_audio("id", now_ns=300 * million, completed=False)
+        if interruption == "redraw":
+            sample.ready("id", now_ns=200 * million, context=(1, 3))
+        if interruption == "resubmit":
+            sample.submitted("id", now_ns=200 * million, context=(1, 3))
+        context = {"navigation": (2, 3), "background": (1, 4)}.get(interruption, (1, 3))
+        sample.submitted("id", now_ns=1000 * million, context=context)
+        sample.complete("id", result=result, rating=3)
+
+    assert sample.timing == {False: (1, 100, 400, 500)}
+
+
+def test_optional_operation_timing_and_exit_round_trip_requires_explicit_choice(learning_app, tmp_path):
+    from kanamemory.course_operation_group import BASELINE, SETTING, Review, validate_baseline
+    from kanamemory.learning.service import LearningViewService
+
+    app = learning_app
+    service = LearningViewService(app.store, app.learning_store)
+    rounds.enable(app.store)
+    rounds.begin(app.store)
+    sample = rounds.operation_sample(app.store, create=True)
+    for key in ("one", "two"):
+        sample.show(Review(key, key, "choice", "grammar", 0), False)
+        sample.complete(key)
+    sample.timing[False] = (2, 30, 1200, 0)
+    rounds.confirmed_exit(app.store, rounds.round_id(app.store))
+    assert rounds.set_exit_reason(app.store, rounds.last_exit(app.store)[0], "有事先停")
+    saved, _, _, update = service.operation_baseline()
+    assert saved is None and update(True)
+    assert {"timing", "exit_reason"}.isdisjoint(app.store.get_setting(BASELINE))
+    assert update(False)
+    assert update(True, save_timing=True, save_exit=True)
+    stored = app.store.get_setting(BASELINE)
+    assert stored["timing"] == [2, 30, 1200, 0] and stored["exit_reason"] == "有事先停"
+    assert update(False)
+    assert rounds.set_exit_reason(app.store, rounds.last_exit(app.store)[0], "想休息一下")
+    assert not update(True, save_exit=True)
+    app.store.set_setting(SETTING, True)
+    rounds.confirmed_exit(app.store, rounds.round_id(app.store))
+    assert service.operation_details(False)[1] is None
+    for extra in ({"timing": [3, 30, 1200, 0]}, {"exit_reason": "free text"}):
+        with pytest.raises(ValueError):
+            validate_baseline({**stored, **extra})
+    app.store.set_setting(BASELINE, stored)
+    with StudyStore(tmp_path / "restore-operation-timing", time_zone="UTC") as target:
+        target.import_backup(export_backup(app.store))
+        assert target.get_setting(BASELINE) == stored
 
 
 def test_group_trial_uses_distinct_denominators_for_independent_and_assisted_work():

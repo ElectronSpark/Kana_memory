@@ -6,6 +6,7 @@ are unresolved, not confidently marked wrong by a string mismatch.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
@@ -19,7 +20,7 @@ from typing import NamedTuple
 import unicodedata
 
 from .content_caches import content_cache, register as register_content_cache
-from .content_pack import (load_namespace, QUESTION_DEPENDENCIES, DEPENDENCY_ID_FIELDS, ShardedNamespace,
+from .content_pack import (load_namespace, QUESTION_DEPENDENCIES, DEPENDENCY_ID_FIELDS, LayeredNamespace, ShardedNamespace,
                            validate_question_dependency_requirements)
 from .learning_content import get_learning_item
 from . import cjk_forms, kana_orthography
@@ -39,6 +40,7 @@ _CONTEXT_CHOICE = load_namespace("context_choice", {})
 # Optional per-template dependency sets keyed by raw template sha256 (design
 # 11 section 5). Absent in demo builds and in packs built before WP-C1.
 _DEPENDENCIES = load_namespace(QUESTION_DEPENDENCIES, {})
+_SHARDED_PRACTICE = (ShardedNamespace, LayeredNamespace)
 # An out-of-vocabulary surface counts as one unknown item. The token holds a
 # NUL so that no content id (and therefore no known set) can ever contain it.
 OOV_TOKEN_PREFIX = "\x00oov:"
@@ -286,7 +288,7 @@ def _practice_binding(item, source=None, *, transient=False):
     source = _PRACTICE if source is None else source
     if item.get("ai_generated") or source.get("schema_version") != 1:
         return None
-    if transient and isinstance(source, ShardedNamespace):
+    if transient and isinstance(source, _SHARDED_PRACTICE):
         extension = source.read_item_once(item.get("id"))
     else:
         extension = source.get("items", {}).get(item.get("id"), {})
@@ -1518,15 +1520,26 @@ def practice_templates(item):
     key = _table_key(item)
     if key is None:
         return shared_tables.share(_built_templates(item))
-    entry = _TABLES.get(key)
-    if entry is None:
-        entry = (shared_tables.share(_built_templates(item)), _table_inputs())
-        with _TABLES_LOCK:
-            while len(_TABLES) >= TEMPLATE_TABLE_LIMIT:
-                _forget_facts(_TABLES.pop(next(iter(_TABLES)))[0])
-            _TABLES[key] = entry
-            _register_facts(entry[0])
-    return entry[0]
+    with _TABLES_LOCK:
+        entry = _TABLES.get(key)
+        if entry is not None:
+            _TABLES.move_to_end(key)
+            return entry[0]
+        generation = _TABLES_GENERATION
+    table = shared_tables.share(_built_templates(item))
+    inputs = _table_inputs()
+    with _TABLES_LOCK:
+        if generation is not _TABLES_GENERATION or key[:-1] != tuple(map(id, inputs)):
+            return table
+        entry = _TABLES.get(key)
+        if entry is not None:
+            _TABLES.move_to_end(key)
+            return entry[0]
+        while len(_TABLES) >= TEMPLATE_TABLE_LIMIT:
+            _forget_facts(_TABLES.popitem(last=False)[1][0])
+        _TABLES[key] = (table, inputs)
+        _register_facts(table)
+    return table
 
 
 # Facts of the templates of the shared tables, computed once: {id(object): [object, facts]} for every raw
@@ -1569,13 +1582,22 @@ def _forget_facts(table):
             del _SHARED_FACTS[id(value)]
 
 
-# The shared template tables: {key: (table, the namespace objects the key names)}, oldest first.
-_TABLES = {}
+# The shared template tables: {key: (table, the namespace objects the key names)}, least recently used first.
+_TABLES = OrderedDict()
 _TABLES_LOCK = threading.Lock()
-# More than the lessons of a large record (one entry per lesson value), fewer than a whole catalogue.
-TEMPLATE_TABLE_LIMIT = 2048
-register_content_cache(lambda: _TABLES.clear(), "learning_questions._TABLES")
-register_content_cache(lambda: _SHARED_FACTS.clear(), "learning_questions._SHARED_FACTS")
+_TABLES_GENERATION = object()
+TEMPLATE_TABLE_LIMIT = 384
+
+
+def _clear_template_tables():
+    global _TABLES_GENERATION
+    with _TABLES_LOCK:
+        _TABLES.clear()
+        _SHARED_FACTS.clear()
+        _TABLES_GENERATION = object()
+
+
+register_content_cache(_clear_template_tables, "learning_questions._TABLES")
 
 
 def _table_inputs():
@@ -1591,14 +1613,14 @@ _RUNTIME_ITEM_KEYS = frozenset({
 
 
 def _table_key(item):
-    """(identities of _table_inputs, the lesson's pickled value), or None when the value cannot be pickled."""
+    """(identities of _table_inputs, digest of the lesson), or None for unsupported values."""
     keyed = ({k: v for k, v in item.items() if k not in _RUNTIME_ITEM_KEYS}
              if isinstance(item, dict) and not _RUNTIME_ITEM_KEYS.isdisjoint(item) else item)
     try:
         value = pickle.dumps(keyed, protocol=pickle.HIGHEST_PROTOCOL)
     except Exception:  # a value the pickle cannot write is planned without the cache
         return None
-    return (*map(id, _table_inputs()), value)
+    return (*map(id, _table_inputs()), hashlib.sha256(value, usedforsecurity=False).digest())
 
 
 def _built_templates(item):
@@ -1763,7 +1785,7 @@ def _authored_sound_kinds(current):
 
 def prefetch_sound_inventory(items, kind):
     """Keep only the presence of overrides, never the entire bank of templates."""
-    if isinstance(_PRACTICE, ShardedNamespace) and kind in SOUND_KINDS:
+    if isinstance(_PRACTICE, _SHARDED_PRACTICE) and kind in SOUND_KINDS:
         words = {item["id"]: item for item in items
                  if item.get("family") == "word" and item.get("domain") != "pronunciation"
                  and isinstance(item.get("id"), str)}
@@ -1778,7 +1800,7 @@ def _plain_sound_bank(item, kind):
     if not isinstance(items, Mapping):
         return False
     identity = item.get("id")
-    if isinstance(_PRACTICE, ShardedNamespace):
+    if isinstance(_PRACTICE, _SHARDED_PRACTICE):
         ready = _PRACTICE.item_projection(identity, _authored_sound_kinds)
         if ready is not None:
             return kind not in ready
@@ -1809,7 +1831,7 @@ def related_inventory_counts(item, kind):
     Return explicit zeros for other applicable filters. Unbundled, legacy
     and edited lessons continue through the single-filter path.
     """
-    if (not isinstance(_PRACTICE, ShardedNamespace) or kind in SOUND_KINDS
+    if (not isinstance(_PRACTICE, _SHARDED_PRACTICE) or kind in SOUND_KINDS
             or str(item.get("id", "")).startswith("local:") or item.get("id") not in _PRACTICE.get("items", {})
             or item.get("personal_revision") or item.get("ai_generated")
             or item.get("instruction_status") == "instruction_missing"

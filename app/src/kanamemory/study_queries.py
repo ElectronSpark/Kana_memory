@@ -41,6 +41,32 @@ class StudyQueries:
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('learning_content','learning_unit','learning_event')")}
         return len(tables) == 3
 
+    def learning_integrity_counts(self):
+        """Check recorded identities and live checkpoints without opening or writing a practice round."""
+        native_dupes, checkpoints = self._connection.execute("""
+            SELECT (SELECT COUNT(*) FROM session_answer a JOIN word_spelling_attempt w
+                    USING(session_id,question_index)),
+                   (SELECT COUNT(*) FROM session_checkpoint p
+                    WHERE p.question_index<0 OR p.session_right<0 OR p.session_right>p.question_index
+                       OR NOT EXISTS (SELECT 1 FROM session_question q
+                                      WHERE q.session_id=p.session_id AND q.question_index=p.question_index)
+                       OR EXISTS (SELECT 1 FROM session_answer a
+                                  WHERE a.session_id=p.session_id AND a.question_index>=p.question_index)
+                       OR EXISTS (SELECT 1 FROM word_spelling_attempt w
+                                  WHERE w.session_id=p.session_id AND w.question_index>=p.question_index))
+        """).fetchone()
+        course_dupes = course_progress = 0
+        if self.has_course_history():
+            course_dupes, course_progress = self._connection.execute("""
+                SELECT (SELECT COUNT(*) FROM (
+                           SELECT question_id FROM learning_event WHERE rating IS NOT NULL
+                           GROUP BY question_id HAVING COUNT(*)>1)),
+                       (SELECT COUNT(*) FROM learning_event e LEFT JOIN learning_question q
+                        ON q.question_id=e.question_id
+                        WHERE q.question_id IS NULL OR q.unit_id<>e.unit_id OR q.status<>'completed')
+            """).fetchone()
+        return native_dupes + course_dupes, checkpoints, course_progress
+
     def removal_record_count(self, course_ids, kana_pairs, word_skills) -> int:
         """Count the course events and script-specific kana review events in a removal preview."""
         total = 0
@@ -267,7 +293,8 @@ class StudyQueries:
         index keeps this independent of other courses and the recent feed.
         """
         return iter(self._connection.execute("""
-            SELECT u.unit_id,e.question_id,e.occurred_at_utc,e.outcome,e.assisted,e.rating,q.snapshot_json,q.result_json
+            SELECT u.unit_id,e.question_id,e.occurred_at_utc,e.outcome,e.assisted,e.rating,q.snapshot_json,q.result_json,
+                   json_type(q.draft_json,'$.transfer_disputed') IS 'true' AS transfer_disputed
             FROM learning_unit u JOIN learning_event e USING(unit_id)
             LEFT JOIN learning_question q ON q.question_id=e.question_id AND q.unit_id=u.unit_id
             LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id

@@ -11,7 +11,8 @@ import kanamemory.learning_questions as learning_questions
 from ..learning_practice_policy import marked_word_form
 from ..reading_reflection import REPORTS, valid_report
 from .progress import (action_snapshot, record_action, record_kana_followup, record_kana_recovery,
-                       record_text_followup, record_word_change, record_word_context, requested_again, word_attempt)
+                       record_text_followup, record_transfer, record_word_change, record_word_context, requested_again,
+                       word_attempt)
 
 
 def word_suggestion(row, report, stats, *, item=None):
@@ -129,6 +130,7 @@ def formal_answer_progress(rows, study_day, now, *, rechecks=(), item=None):
         record_kana_followup(kana_anchors, stats, question, row, current, day)
         record_word_change(previous.setdefault(row["unit_id"], {}), stats, question, current)
         record_action(stats, question, correct, day, independent=independent, row=row, item=item)
+        record_transfer(stats, question, row, result, item)
         record_text_followup(text_anchors, stats, question, row, item, day, independent=independent)
         if stats["next_day"] == day and stats["next_result"] is None:
             if again:

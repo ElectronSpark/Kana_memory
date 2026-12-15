@@ -85,11 +85,10 @@ def test_narrow_answer_controls_keep_input_and_distinct_touch_targets(setup_app,
         toolbar = next(row for row in controls if any(child.text == caption for child in row.children))
         assert 1 <= len(toolbar.children) <= 2
     body = ui_components.col(*controls)
-    for caption in ("清音", "罗马音"):
+    for caption, readonly in (("清音", True), ("罗马音", False)):
         key = next(n for n in descendants(body) if n.text == caption and n.on_press)
         key.on_press(key)
-        assert field.value == "pa-th"
-    assert not field.readonly
+        assert field.value == "pa-th" and field.readonly is readonly
 
 
 def test_narrow_audio_comparison_keeps_the_two_playback_actions(setup_app, monkeypatch):
@@ -672,6 +671,86 @@ def test_answer_focus_waits_for_mount_and_does_not_overwrite_or_steal(monkeypatc
     view.requestFocus.assert_called_once()
 
 
+def test_answer_focus_respects_touch_exploration_and_latest_explicit_request(setup_app, monkeypatch):
+    import asyncio
+
+    from support.fake_ui import View
+
+    queued = []
+    loop = SimpleNamespace(call_soon=lambda fn, n: queued.append((fn, n)),
+                           call_later=lambda delay, fn, n: queued.append((fn, n)))
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: loop)
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+    native = Mock()
+    ime = Mock()
+    manager = SimpleNamespace(isTouchExplorationEnabled=lambda: True)
+    native.getContext.return_value.getSystemService.side_effect = {"accessibility": manager, "input_method": ime}.get
+    monkeypatch.setattr(View, "_impl", SimpleNamespace(native=native), raising=False)
+    monkeypatch.setattr(ui_components, "keep_above_keyboard", Mock())
+
+    def run():
+        fn, ticks = queued.pop(0)
+        fn(ticks)
+
+    field, controls = answer_controls(ui_components, _synthetic_cloze_question(), "x",
+                                      Mock(), lambda: True, system_japanese=True)
+    ui_components.focus_answer(field, lambda: True)
+    run()
+    native.requestFocus.assert_not_called()
+    assert field.value == "x" and field in controls
+
+    # The native bridge scrolls on a real focus request. Only the newest requested show may run.
+    ui_components.focus_answer(field, lambda: True, user_initiated=True)
+    ui_components.focus_answer(field, lambda: True, user_initiated=True)
+    run()
+    native.requestFocus.assert_not_called()
+    run()
+    ime.showSoftInput.assert_called_once_with(native, 1)
+    assert field.value == "x" and not queued
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_optional_short_reply_keeps_reading_and_action_order(setup_app, monkeypatch, narrow):
+    from kanamemory.course_line.listening import ListeningActions, ListeningView
+    from kanamemory.course_line.ui.listening_pages import listening_panel
+    from support.fake_ui import View
+
+    original = ui_components.col, ui_components.row
+    companion = Mock()
+    spoken = []
+
+    def box(make, axis):
+        def build(*children, **kwargs):
+            result = make(*children, **kwargs)
+            result.axis = axis
+            return result
+        return build
+
+    monkeypatch.setattr(ui_components, "col", box(original[0], "vertical"))
+    monkeypatch.setattr(ui_components, "row", box(original[1], "horizontal"))
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+    monkeypatch.setattr(ui_components, "narrow_controls", lambda: narrow)
+    monkeypatch.setattr(ui_components, "bind_keyboard_companion", companion)
+    monkeypatch.setattr(ui_components, "announce_changes", lambda widget, **kw: spoken.append((widget, kw)))
+    monkeypatch.setattr(View, "_impl", SimpleNamespace(native=Mock()), raising=False)
+    actions = Mock(spec=list(ListeningActions.__annotations__))
+    options = [("えき", "駅"), ("ふね", "船")]
+    before = ListeningView.restore({}, heard=False)
+    (panel, *_), render = listening_panel(options, text_role="study", cue=lambda: "", skip_label="退出",
+                                          actions=actions, initial=before)
+    reply = before.playback_saved(reply_prompt="去了哪里？")
+    render(reply)
+    heading, field_row, note, buttons = panel.children
+    field, = field_row.children
+    assert heading.text == "去了哪里？" and field.placeholder == "中文或日文均可"
+    assert buttons.axis == ("vertical" if narrow else "horizontal")
+    assert [button.text for button in buttons.children] == ["记下短答", "直接看选项"]
+    companion.assert_called_once_with(field, note, buttons.children[0] if narrow else buttons)
+    assert spoken == [(heading, {"heading": True}), (note, {})]
+    render(reply)
+    assert panel.children == [heading, field_row, note, buttons]
+
+
 def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
     from kanamemory import text_layout
     from kanamemory.course_line.listening import ListeningActions, ListeningView
@@ -692,11 +771,17 @@ def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
 
     monkeypatch.setattr(ui_components, "sync_children", publish)
     actions = Mock(spec=list(ListeningActions.__annotations__))
+    initial = ListeningView.restore({}, heard=False)
     children, render = listening_panel([(v, v) for v in values], text_role="study", cue=lambda: "",
-                                       skip_label="跳过", actions=actions,
-                                       initial=ListeningView.restore({}, heard=False))
-    render(ListeningView.restore({"audio_ok": True}, heard=True))
-    assert published == [[], values]
+                                       skip_label="跳过", actions=actions, initial=initial)
+    preview = initial.preview_saved()
+    render(preview)
+    lead, *buttons = children[0].children
+    assert not any(button.enabled for button in buttons)
+    render(preview.playback_saved())
+    assert children[0].children == [lead, *buttons]
+    assert lead.text == "播放完成，可作答。" and all(button.enabled for button in buttons)
+    assert published == [[], values, values]
     for btn in children[0].children:
         if btn.text in values:
             btn.on_press(btn)

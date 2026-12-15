@@ -99,6 +99,21 @@ def test_grammar_filter_does_not_turn_electives_into_required_lessons():
     assert selection.toggle(("entry", "word:a")) == ["word:a"]
 
 
+def test_review_directory_reuses_the_selection_taxonomy_and_entry_projections(monkeypatch):
+    from kanamemory import study_path_selection as paths
+
+    selection = paths.StudyPathSelection(mixed_route())
+    expected = paths.StudyPathReviewSelection(selection.overview, ("word:b",))
+    monkeypatch.setattr(paths, "build_grammar_taxonomy_tree", lambda _: pytest.fail("taxonomy rebuilt"))
+    review = paths.StudyPathReviewSelection(selection.overview, ("word:b",),
+                                            grammar_taxonomy=selection.grammar_taxonomy)
+    for key in expected._descendant_entries:
+        for line in (None, "word", "grammar"):
+            assert review.node_status(key, line_filter=line) == expected.node_status(key, line_filter=line)
+            assert review.toggle_plan(key, line_filter=line) == expected.toggle_plan(key, line_filter=line)
+    assert review._descendant_entries["stage", "s"][0] is review._descendant_entries["entry", "grammar:x"][0]
+
+
 def test_explicitly_optional_whole_group_still_accepts_a_direct_selection():
     route = mixed_route()
     route["stages"][0]["units"][0]["sections"].pop()

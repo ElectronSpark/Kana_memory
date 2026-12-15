@@ -38,6 +38,7 @@ class AppRunPlan:
     # Last confirmed departure only. A new token invalidates retained settings controls.
     exit_token: object | None = None
     exit_reason: str | None = None
+    exit_grouped: bool | None = None
 
 
 def enable(store):
@@ -147,9 +148,11 @@ def operation_sample(store, *, create=False):
 
 def confirmed_exit(store, expected_round):
     if expected_round and _lane(store) == "main" and round_id(store) == expected_round:
+        from .course_operation_group import enabled
         plan = _plan(store)
         plan.exit_token = object()
         plan.exit_reason = None
+        plan.exit_grouped = enabled(store)
 
 
 def last_exit(store):
@@ -158,6 +161,13 @@ def last_exit(store):
     plan = _plan(store)
     if isinstance(plan, AppRunPlan) and plan.exit_token is not None:
         return plan.exit_token, plan.exit_reason
+    return None
+
+
+def operation_exit(store, grouped):
+    current = last_exit(store)
+    if current is not None and _plan(store).exit_grouped is grouped:
+        return current
     return None
 
 

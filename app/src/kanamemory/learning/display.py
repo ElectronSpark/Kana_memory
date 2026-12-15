@@ -110,16 +110,33 @@ def word_intake_code(label: str | None) -> str:
     return next((mode for mode, name in WORD_INTAKE_CHOICES.items() if name == label), "off")
 
 
+def _timing_text(timing):
+    count, setup, response, audio = timing
+    return (f"{count} 道完整计时 · 可核对用时 {(setup + response + audio) / 1000:.1f} 秒"
+            f"（题面准备 {setup / 1000:.1f} 秒、作答区间 {response / 1000:.1f} 秒、"
+            f"音频调用 {audio / 1000:.1f} 秒）。")
+
+
+def _operation_details_text(timing=None, exit_reason=None):
+    if timing:
+        yield _timing_text(timing)
+        yield "作答区间含看题和停顿。因分组推迟的等待另计。"
+    if exit_reason:
+        yield f"离开原因 · {exit_reason}"
+
+
 def operation_baseline_text(value, experience_labels, trial=None):
     if not value:
         return ""
     total, pairs, changes = value["counts"]
     lines = [f"已存对照 · 关闭分组时完成 {total} 题，{pairs} 对相邻题中切换 {changes} 次。"]
+    lines.extend(_operation_details_text(value.get("timing"), value.get("exit_reason")))
     archived = value.get("trial")
     trial = archived or trial
     if trial:
         phase = "已存" if archived else "本轮"
         lines.append(f"关闭分组（已存） → 开启分组（{phase}）")
+        lines.extend(_operation_details_text(trial.get("timing"), trial.get("exit_reason")))
 
         def compare(label, before, after):
             def fraction(n, count):
@@ -172,7 +189,7 @@ def operation_baseline_text(value, experience_labels, trial=None):
 
 
 def _operation_comparison(counts, responses=None, instructions=None, input_checks=None, experiences=None,
-                          difficulties=None, recognition=None, waits=None):
+                          difficulties=None, recognition=None, waits=None, timing=None):
     if not counts:
         return ()
     rows = []
@@ -181,6 +198,8 @@ def _operation_comparison(counts, responses=None, instructions=None, input_check
             total, pairs, changes = counts[mode]
             comparison = f"{pairs} 对相邻题中切换 {changes} 次" if pairs else "还没有相邻题"
             rows.append(f"{label}完成 {total} 题，{comparison}。")
+            if timing:
+                rows.extend(_operation_details_text(timing.get(mode)))
             if mode and waits:
                 finished, longest_ms, unknown = waits
                 if finished:
@@ -222,7 +241,7 @@ def _operation_comparison(counts, responses=None, instructions=None, input_check
             if difficulties:
                 details = [(n, before, after, tag) for (trial, before, after, tag), n in difficulties.items()
                            if trial == mode and n]
-                for n, before, after, tag in sorted(details, key=lambda row: -row[0])[:3]:
+                for n, before, after, tag in sorted(details, key=lambda row: (-row[0], *row[1:]))[:3]:
                     rows.append(f"{before} → {after} · {tag} {n} 次")
                 if len(details) > 3:
                     rows.append(f"另有 {len(details) - 3} 种情况。这里只列本轮自报次数最多的三种。")
@@ -258,6 +277,7 @@ def build_learning_settings_model(
     operation_difficulties: Mapping[tuple[bool, str, str, str], int] | None = None,
     operation_recognition: Mapping[tuple[bool, bool, int, int, int], tuple[int, int, int]] | None = None,
     operation_waits: tuple[int, int, int] | None = None,
+    operation_timing: Mapping[bool, tuple[int, int, int, int] | None] | None = None,
     word_intake_mode: str | None = None,
     grammar_first: bool = False,
     non_typing_only: bool = False,
@@ -308,7 +328,7 @@ def build_learning_settings_model(
         group_course_operations=group_course_operations,
         operation_comparison=_operation_comparison(operation_counts, operation_responses, operation_instructions,
                                                   operation_input_checks, operation_experiences, operation_difficulties,
-                                                  operation_recognition, operation_waits),
+                                                  operation_recognition, operation_waits, operation_timing),
         grammar_first=grammar_first,
         non_typing_only=non_typing_only,
         word_intake_picker=(None if word_intake_mode is None else BatchSizePickerModel(

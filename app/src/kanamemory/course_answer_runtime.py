@@ -186,6 +186,31 @@ def observe_reading(app, question, *, shown=False, cancelled=False):
         sample.stop_reading(question.get("id"), page, serial, monotonic_ns())
 
 
+def observe_question_time(app, question, event):
+    """Capture page events only for comparable, fresh course reviews."""
+    from time import monotonic_ns
+    from .practice_round import operation_sample
+
+    sample = operation_sample(app.store)
+    if sample is None or not sample.pending or sample.pending[0] != question["id"]:
+        return None
+    qid = question["id"]
+    context = getattr(app, "_page_token", None), getattr(app, "_audio_serial", None)
+    now_ns = monotonic_ns()
+    if event == "ready":
+        sample.ready(qid, now_ns=now_ns, context=context)
+    elif event == "submit":
+        sample.submitted(qid, now_ns=now_ns, context=context)
+    elif event == "audio":
+        sample.start_audio(qid, now_ns=now_ns, context=context)
+
+        def finish(completed):
+            sample.finish_audio(qid, now_ns=monotonic_ns(), completed=completed)
+
+        return finish
+    return None
+
+
 def reading_detail(app, question, result):
     """Optional feedback detail only. Never turn the timer into a grade."""
     if (question.get("kind") != "grammar_meaning"
@@ -740,11 +765,11 @@ def show_reading_recheck(app, question_id, *, on_checked=None):
     if check is None:
         app.alert("这个词暂时没有可用的读音短练。")
         return
-    page_token = None
+    from .extra_practice_runtime import practice_page_guard
+    mounted = None
 
     def active():
-        return (app.store is store and app._page_token == page_token
-                and app.page == answer_display.DETAIL_PAGE and answer_session(app) is session)
+        return bool(mounted and mounted() and answer_session(app) is session)
 
     def on_submit(question, answer, *, self_report=None):
         nonlocal check
@@ -806,13 +831,13 @@ def show_reading_recheck(app, question_id, *, on_checked=None):
         if active():
             stop_playback(app)
 
-    app.screen(answer_display.DETAIL_PAGE, "读音短练",
+    body = app.screen(answer_display.DETAIL_PAGE, "读音短练",
                *reading_recheck_page(check, compose=app._reading_recheck_composer,
                                      on_submit=on_submit, on_recognition=on_recognition, on_draft=on_draft,
                                      on_play=on_play if getattr(app.platform, "tts_ready", False) else None,
                                      on_compare=on_compare, on_hide_audio=on_hide_audio,
                                      on_return=app.go_back, active=active, system_japanese=system_japanese))
-    page_token = app._page_token
+    mounted = practice_page_guard(app, answer_display.DETAIL_PAGE, body)
 
 
 def admit_urgent_followup(app, question, *, item=None) -> bool:

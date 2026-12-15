@@ -162,6 +162,46 @@ def test_delete_failure_keeps_owner_marker_for_safe_retry(tmp_path,stage,monkeyp
     assert not owner.path.exists()
 
 
+def test_process_exit_during_live_restore_preserves_original_and_retry(tmp_path):
+    from kanamemory.domain import StudyStore
+
+    live = tmp_path / "live"
+    source_file = tmp_path / "synthetic-source.zip"
+    with StudyStore(tmp_path / "source") as source:
+        source.set_setting("replacement", True)
+        source_file.write_bytes(source.export_backup())
+    with StudyStore(live) as target:
+        target.set_setting("original", "keep")
+        before = tuple(target._db.iterdump())
+
+    code = """
+import os
+from pathlib import Path
+import sys
+from kanamemory import progress_backup
+from kanamemory.domain import StudyStore
+
+with StudyStore(Path(sys.argv[1])) as store:
+    def interrupt():
+        if store._db.in_transaction and store.get_setting("original") is None:
+            assert list(store.data_dir.glob("learning-before-restore-*.zip"))
+            os._exit(81)
+    progress_backup.import_backup(store, Path(sys.argv[2]).read_bytes(), cancel_check=interrupt)
+"""
+    exited = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(live), str(source_file)],
+                            capture_output=True, text=True, timeout=30,
+                            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert exited.returncode == 81, exited.stderr
+    with StudyStore(live) as target:
+        assert tuple(target._db.iterdump()) == before
+        assert target.get_setting("replacement") is None
+        assert target.inspect_backup(target.previous_backup())["sessions"] == 0
+        target.import_backup(source_file.read_bytes())
+        assert target.get_setting("replacement") is True
+        assert not list(live.glob(".backup-stage-*"))
+
+
 def test_arbitrary_prefixed_and_parent_directories_are_untouched(tmp_path,stage):
     unknown=tmp_path/'.backup-stage-not-owned'
     unknown.mkdir();(unknown/'user.txt').write_text('keep')

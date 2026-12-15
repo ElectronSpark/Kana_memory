@@ -161,6 +161,28 @@ def test_background_cuts_off_a_comparison_or_segmented_replay_even_after_return(
     app.alert.assert_not_called()
 
 
+@pytest.mark.parametrize("actual,expected", [("コヒー", "コーヒー"), ("きて", "きって"), ("きよう", "きょう")])
+def test_audio_contrast_plays_saved_attempt_then_exact_target_without_grading(monkeypatch, actual, expected):
+    from kanamemory import reviewed_audio
+    from kanamemory.app import KanaMemory
+
+    app = host("learning_feedback")
+    events = []
+    original = reviewed_audio.play_parts
+
+    async def play(text):
+        events.append(text)
+
+    async def pause(seconds):
+        events.append(seconds)
+
+    app.platform.play = play
+    monkeypatch.setattr(reviewed_audio, "play_parts", lambda *args, **kw: original(*args, **kw, sleep=pause))
+    KanaMemory.speak_reviewed_parts(app, (actual, expected), (420,), current=lambda: True)
+    assert events == [actual, 0.42, expected]
+    assert not app.store.mock_calls
+
+
 def test_repaint_before_first_play_keeps_new_task_and_discards_old():
     app = host()
     callbacks, tasks = [], []

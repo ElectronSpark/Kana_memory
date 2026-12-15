@@ -2177,6 +2177,7 @@ def test_f_reading_short_check_returns_to_the_same_native_result(learning_app, m
         assert "重试保存草稿" not in course_line.texts(app)
     course_line.type_into(old_field, "tegami")
     if report:
+        _cancel_report_and_restore(app, monkeypatch, blocked=old_submit)
         course_line.press(app, "补充原题自评（可选）")
         old_report = course_line.press(app, "完全忘了")
         assert old_field.value and "核对读音" in course_line.texts(app)
@@ -2468,3 +2469,66 @@ def test_h_a_wrong_typed_near_miss_replaces_entered_answer_with_the_near_miss_bl
     assert texts.index("浊音·半浊音：「か」应为「が」") < texts.index(EXPLANATION)
     # Near miss replaces the plain entered-answer row (the block itself draws 我的回答： beside its comparison).
     assert texts.count("我的回答：") == 1
+
+
+def _cancel_report_and_restore(app, monkeypatch, *, blocked=None, save=False):
+    from types import MethodType
+    from unittest.mock import Mock
+    from kanamemory import app as app_module, feedback_lifecycle
+    from kanamemory.feedback_ui import FeedbackUIMixin
+
+    original, page, body = app.content_slot.children[0], app.page, app.body
+    app._feedback_return_stack = []
+    for mixin in (feedback_lifecycle.FeedbackLifecycleMixin, FeedbackUIMixin):
+        for name, member in vars(mixin).items():
+            if not name.startswith("__") and callable(member):
+                setattr(app, name, MethodType(member, app))
+    monkeypatch.setattr(feedback_lifecycle, "capture_feedback_context", lambda *args, **kwargs: {
+        "page": {"name": page, "title": page}, "completeness": {"warnings": [], "complete": True}})
+    monkeypatch.setattr(app_module.toga, "MultilineTextInput", View)
+    app.begin_page_feedback(screenshot=b"test")
+    assert app.page == "report_editor"
+    if blocked is not None:
+        blocked.on_press(blocked)
+        assert app.page == "report_editor" and not app.learning_store.history()
+    if save:
+        from kanamemory.feedback_runtime import editor
+        app.feedback_store = Mock()
+        app.feedback_store().create.return_value = {"id": "synthetic"}
+        editor(app)["note"].value = "local"
+        course_line.press(app, "保存并返回")
+        app.feedback_store().create.assert_called_once()
+    else:
+        course_line.press(app, "取消")
+    assert app.page == page and app.content_slot.children[0] is original
+    app.body = body
+
+
+@pytest.mark.parametrize("stage", ["question", "right", "wrong", "typed", "detail", "twice", "save"])
+def test_page_report_return_keeps_answer_and_rates_exactly_once(learning_app, monkeypatch, stage):
+    app = use_real_detail_back(learning_app)
+    q = reading(app) if stage == "typed" else asked(app)
+    if stage == "question":
+        _cancel_report_and_restore(app, monkeypatch)
+    if stage == "typed":
+        app.submit_learning_answer("てがみ", question_id=q["id"])
+    else:
+        course_line.press(app, WRONG if stage == "wrong" else RIGHT)
+    assert app.page == "learning_feedback"
+    log = course_line.record_store_calls(app, monkeypatch, "submit", "finalize")
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    app.continue_learning = lambda: app.screen("learning_done", "完成")
+    rate = course_line.control(app, "保存并继续" if stage == "wrong" else "记住了")
+    if stage == "detail":
+        course_line.press(app, "详细")
+        _cancel_report_and_restore(app, monkeypatch, blocked=rate)
+        course_line.press(app, "返回结果")
+    elif stage != "question":
+        for _ in range(2 if stage == "twice" else 1):
+            _cancel_report_and_restore(app, monkeypatch, blocked=rate, save=stage == "save")
+    assert app.learning_store.get_question(q["id"])["status"] == "pending"
+    rate.on_press(rate)
+    assert len(app.learning_store.history()) == 1
+    assert len(log) == 1
+    rate.on_press(rate)
+    assert len(log) == 1

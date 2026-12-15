@@ -571,7 +571,9 @@ def bundled_teaching():
 
 def bundled_inventory_source():
     """Location and content identity for an optional, build-time-only bank index."""
-    if library_layers():
+    # An imported core can have independent teaching namespaces and side files.
+    # Extension effects are checked per indexed lesson by its consumers.
+    if _core_layer() is not None:
         return None
     folder, teaching = bundled_teaching()
     try:
@@ -582,6 +584,40 @@ def bundled_inventory_source():
     if digest:
         return folder / "question_inventory.idx", digest
     return None
+
+
+def bundled_index_changes(namespaces):
+    """(global change, changed lesson IDs) for the inputs of a bundled index.
+
+    Each namespace maps to the fields that contain per-lesson records. Other
+    changed fields are treated as global. Only extension-provided keys are
+    compared, through the effective merge that serves the live engines.
+    """
+    catalogue = effective_catalogue()
+    changed = set()
+    for name, lesson_fields in namespaces.items():
+        payloads = [catalogue.payloads[lib][name] for lib in catalogue.extension_ids
+                    if name in catalogue.payloads.get(lib, {})]
+        if not payloads:
+            continue
+        if any(not isinstance(extra, Mapping) for extra in payloads):
+            return True, frozenset()
+        base, merged = load_core_namespace(name, {}), load_namespace(name, {})
+        if not isinstance(base, Mapping) or not isinstance(merged, Mapping):
+            return True, frozenset()
+        for key in dict.fromkeys(key for extra in payloads for key in extra):
+            if key in lesson_fields:
+                before, after = base.get(key, {}), merged.get(key, {})
+                supplied = [extra[key] for extra in payloads if key in extra]
+                if all(isinstance(table, Mapping) for table in (before, after, *supplied)):
+                    if isinstance(after, _LayeredItems):
+                        changed.update(after.extension_ids())
+                    else:
+                        changed.update(cid for table in supplied for cid in table if before.get(cid) != after.get(cid))
+                    continue
+            if (key in base) != (key in merged) or (key in merged and base[key] != merged[key]):
+                return True, frozenset()
+    return False, frozenset(changed)
 
 
 def bundled_stamp(resources=None):
@@ -1355,6 +1391,21 @@ class LayeredNamespace(Mapping):
     def __copy__(self):
         return {key: self[key] for key in self._keys}
 
+    def read_item_once(self, identity):
+        items = self[self._items_key]
+        if items.from_core(identity):
+            return self._base.read_item_once(identity)
+        return items.get(identity)
+
+    def prefetch_items(self, ids, *, include=None, project=None):
+        items = self[self._items_key]
+        self._base.prefetch_items((cid for cid in ids if items.from_core(cid)), include=include, project=project)
+
+    def item_projection(self, identity, project):
+        if self[self._items_key].from_core(identity):
+            return self._base.item_projection(identity, project)
+        return None
+
 
 class _LayeredItems(Mapping):
     def __init__(self, layers, sink, key, accepted=frozenset()):
@@ -1396,6 +1447,16 @@ class _LayeredItems(Mapping):
     def __contains__(self, key):
         try:
             return key in self._owner
+        except TypeError:
+            return False
+
+    def extension_ids(self):
+        """IDs added or replaced by the effective extensions."""
+        return (cid for cid, (owner, _) in self._owner.items() if owner != library_rules.CORE_LIBRARY_ID)
+
+    def from_core(self, identity):
+        try:
+            return self._owner.get(identity, (None,))[0] == library_rules.CORE_LIBRARY_ID
         except TypeError:
             return False
 

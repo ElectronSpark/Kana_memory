@@ -30,7 +30,7 @@ from .kana_audio import kana_audio_plan
 from .audio_overview import kana_audio_choices
 from .lesson_diagram_ui import lesson_canvas
 from .navigation import BackStack, PageState, page_view
-from .presentation import CATEGORY_LABELS, origin_source_ids, payload, short
+from .presentation import CATEGORY_LABELS, error_message, origin_source_ids, payload, short
 from .text_layout import configure_text, font_scale, text_style
 from .typography import font_family, configure_text_role, configure_study_ranges
 from .detail_content import dialect_entry, is_kana_combination, sense_entries
@@ -180,11 +180,10 @@ _HEAP_FROZEN = False
 
 
 def freeze_startup_heap():
-    """Move startup's long-lived objects (content, indexes) out of GC scans.
+    """Move process-lifetime imports and catalogue objects out of GC scans.
 
-    Imports plus loaded content leave ~600k tracked objects; each full
-    collection rescans them on the UI thread (about 1–2 s on a phone). Done once
-    per process, after startup has loaded content and stores.
+    Freeze before constructing the app: views, callbacks, stores and session
+    state must remain collectible when a window or activity is discarded.
     """
     global _HEAP_FROZEN
     if _HEAP_FROZEN:
@@ -193,11 +192,6 @@ def freeze_startup_heap():
     import gc
     gc.freeze()
     return True
-
-
-def error_message(error):
-    message = str(error).splitlines()[0] if str(error) else "操作未能完成，请重试。"
-    return short(message, 180)
 
 
 def review_wait_status(due, now=None, checked=False):
@@ -325,7 +319,6 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self._sync_back_handler()
         # A library file the app was asked to open (Android): its precheck once the app runs (design 08 16.8).
         self.watch_library_file_requests()
-        freeze_startup_heap()
 
     async def on_running(self):
         await asyncio.gather(KanaMemory._startup_services(self), KanaMemory._warm_content(self))
@@ -349,12 +342,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     async def _warm_content(self):
         # First the cheap read the add page and B10's note show (the line readiness of the current
         # route), then one CPU-heavy worker at a time (each holds the GIL in long Python
-        # stretches): the reviewed-example index, then the example service
-        # (otherwise built on the UI thread by the first example card).
+        # stretches): the example service (the first example card can show a
+        # placeholder while it runs), then the compact reviewed-example index.
         await KanaMemory.prepare_line_readiness(self)
+        if _backup_rt.is_closing(self):
+            return
+        await KanaMemory.prewarm_examples(self)
+        if _backup_rt.is_closing(self):
+            return
         from .learning_conditions import _reviewed_index
         await asyncio.to_thread(_reviewed_index)
-        await KanaMemory.prewarm_examples(self)
         # Last: the main route's words-and-grammar plan (design 11 section 16, M10).
         await KanaMemory.prepare_main_route_mix(self)
 
@@ -3467,4 +3464,5 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
 
 def main():
+    freeze_startup_heap()
     return KanaMemory()

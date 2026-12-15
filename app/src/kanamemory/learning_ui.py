@@ -775,6 +775,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from . import learning_questions
         from .intro_batch import SIZE_RANGES
         svc = _learning_rt.service(self)
+        operation_details = {grouped: svc.operation_details(grouped) for grouped in (False, True)}
         model = _learning_display.build_learning_settings_model(
             KIND_GROUPS,
             KIND_LABELS,
@@ -793,6 +794,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             operation_difficulties=svc.operation_difficulties(),
             operation_recognition=svc.operation_recognition(),
             operation_waits=svc.operation_waits(),
+            operation_timing={grouped: timing for grouped, (timing, _) in operation_details.items()},
             word_intake_mode=svc.word_intake_mode(),
             grammar_first=svc.grammar_first(),
             non_typing_only=svc.non_typing_only(),
@@ -827,6 +829,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 dict(saved or candidate, trial=trial), EXPERIENCES,
             ) if trial and (saved or candidate) and not (saved and "trial" in saved) else "",
             on_baseline=while_bound(update_baseline),
+            baseline_extras={grouped: (bool(timing), bool(exit_record and exit_record[1]))
+                             for grouped, (timing, exit_record) in operation_details.items()},
+            baseline_saved_text=lambda: _learning_display.operation_baseline_text(
+                svc.saved_operation_baseline(), EXPERIENCES, trial),
             exit_reason=last_exit[1] if last_exit else None,
             on_exit_reason=while_bound(lambda value: svc.set_exit_reason(last_exit[0], value)) if last_exit else None,
             on_toggle_grammar_first=while_bound(svc.set_grammar_first),
@@ -1842,6 +1848,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         mode = q.get("input_mode", "choice")
         gap_parts = typed_gap_parts(q)
         status_label = u.label("", size=12, color=u.MUTED)
+        u.announce_changes(status_label)
 
         binding = course_answer_runtime.QuestionBinding(self, q, status_label)
         current_page, while_current = binding.active, binding.guard
@@ -1902,6 +1909,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
         script = state.get("kana_script")
         answer_input = None
+        reorder_dock = None
         can_submit = True
         if gap_parts is not None or (mode not in ("choice", "reorder", "multi_cloze") and not is_pitch_question(q)):
             from .answer_input import available
@@ -2002,10 +2010,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         elif mode == "reorder":
             if cue_idx is not None and prompt is not None:
                 course_answer_runtime.set_composition(self, prompt)
+                u.announce_changes(prompt)
             else:
                 composition = u.label("".join(labels.get(part, part) for part in parts) or "按顺序点选词块", size=20,
                                       text_role="study" if parts else "ui")
                 course_answer_runtime.set_composition(self, composition)
+                u.announce_changes(composition)
                 children.append(composition)
             # Duplicate blocks are identified by position, not just text.
             course_answer_runtime.assign(self, used=used)
@@ -2025,18 +2035,31 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(chip_rows)
             if public_prompt:
                 optional_words("查词块里的生词", "收起生词")
-            context["undo"] = u.button("撤回末项", while_current(lambda w: self.delete_learning_part(expected_question=q)))
+            phone = u.current_platform == "android"
+            horizontal = phone and not u.narrow_controls()
+            wrap_caption = {"multiline": True} if phone else {}
+            context["undo"] = u.button("撤回末项", while_current(lambda w: self.delete_learning_part(expected_question=q)),
+                                       **wrap_caption, **({"flex": 1} if horizontal else {}))
             context["undo"].enabled = can_undo_block(used, cue_idx)
             context["submit"] = u.button("提交", lambda w: binding.submit_blocks(
-                enabled=context["submit"].enabled), primary=True)
+                enabled=context["submit"].enabled), primary=True, **wrap_caption,
+                **({"flex": 2} if horizontal else {}))
             self._show_reorder_remaining(context["submit"], q, used)
-            if u.current_platform == "android" and len(specs) >= 2:
+            reorder_actions = [context["undo"], context["submit"]]
+            if phone:
+                action_group = (u.answer_dock(u.row(*reorder_actions)) if horizontal
+                                else u.answer_dock(*reorder_actions))
+                if action_group._answer_dock:
+                    reorder_dock = action_group
+                else:
+                    children.append(action_group)
+            else:
+                children.extend(reorder_actions)
+            if phone and len(specs) >= 2:
                 editor = u.col()
                 context["refresh_move"] = self._learning_move_panel(q, editor, labels, current_page, context["submit"])
                 context["refresh_move"](used)
-                children.extend([context["undo"], context["submit"], editor])
-            else:
-                children.extend([context["undo"], context["submit"]])
+                children.append(editor)
         else:
             from .answer_input_ui import answer_controls
             submit_text = while_current(lambda w: binding.submit(answer_input.value))
@@ -2072,6 +2095,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 # Even a written predecessor or the learner's own draft can spell out today's audio.
                 children.append(u.label("答完后可在结果页查看原题与草稿。", size=13, color=u.MUTED))
         LearningUIMixin._append_practice_reason(self, children, current, q, answering, current_page)
+        if reorder_dock is not None:
+            children.append(reorder_dock)
         from .extra_practice_runtime import course_header
         from .home_runtime import practice_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
@@ -2081,6 +2106,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         answering.presented(answer_session(self))
         if can_submit and answer_input is not None:
             u.focus_answer(answer_input, current_page)
+        if current_page():
+            course_answer_runtime.observe_question_time(self, q, "ready")
         LearningUIMixin._autoplay_learning_prompt(self, q)
         if u.current_platform == "android" and current_page() and public_prompt:
             course_answer_runtime.observe_reading(self, q, shown=True)
@@ -2196,7 +2223,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             scale = float(font_scale())
         except (TypeError, ValueError):
             scale = 1.0
-        packed = pack_block_rows([caption for caption, _, _ in specs], available_width=avail, font_scale=scale)
+        from collections import Counter
+        captions = [caption for caption, _, _ in specs]
+        counts = Counter(captions)
+        packed = pack_block_rows(captions, available_width=avail, font_scale=scale)
         buttons = [None] * len(specs)
         rows = []
         for row_items in packed:
@@ -2208,6 +2238,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 if pos < len(row_items) - 1:
                     style["margin_right"] = 6
                 b = u.button(caption, handler, **style)
+                if counts[caption] > 1:
+                    u.describe_android(b, f"第 {idx + 1} 个词块，{caption}")
                 b.enabled = enabled
                 buttons[idx] = b
                 row_widgets.append(b)
@@ -2378,8 +2410,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             from .diagnostic_events import record_error
             if not active():
                 return
+            finish_timing = course_answer_runtime.observe_question_time(self, q, "audio")
+            completed = False
             try:
                 await self.platform.play(text)
+                completed = active()
             except Exception as exc:
                 if active():
                     record_error("learning_audio", "play", exc)
@@ -2389,6 +2424,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         if q.get("audio_text"):
                             course_answer_runtime.offer_reading(self, q)
                 return
+            finally:
+                if finish_timing is not None:
+                    finish_timing(completed)
             if active():
                 try:
                     course_answer_runtime.audio_played(self, q)
@@ -2490,6 +2528,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if self.page != "learning_question" or (question_id is not None and question_id != answer_session(self).question["id"]):
             return
         q = answer_session(self).question
+        course_answer_runtime.observe_question_time(self, q, "submit")
         if u.current_platform == "android":
             course_answer_runtime.observe_reading(self, q)
         # The typed draft reaches storage before the answer is graded.

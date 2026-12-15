@@ -522,3 +522,59 @@ def test_bundled_index_reuses_only_identical_catalogue_rows(monkeypatch, tmp_pat
         assert not service._bundled_inventory()
     finally:
         service._bundled_inventory.cache_clear()
+
+
+def test_bundled_index_checks_effective_extensions_per_lesson_and_kind(monkeypatch):
+    from kanamemory import content_pack
+    from kanamemory.browse_bank import service
+    from kanamemory.content_library_merge import EffectiveCatalogue
+
+    lib = "test.extension"
+    edited = _lesson("word:bank:edited", "犬", "犬")
+    kept = _lesson("word:bank:kept", "猫", "猫")
+    added = _lesson("word:bank:added", "鳥", "鳥")
+    base = {"schema_version": 1, "items": {edited["id"]: {"templates": {}}}}
+    extra = {"schema_version": 1, "items": {edited["id"]: {"templates": {"changed": True}}}}
+    payloads = {lib: {"varied_practice": extra, "vocabulary_catalog": {"WORD_LESSONS": [added]},
+                      "unrelated": {"rows": ["value"]}}}
+    catalogue = EffectiveCatalogue(library_ids=("kanamemory.core", lib), payloads=payloads,
+                                   owners={added["id"]: lib}, core_ids=frozenset((edited["id"], kept["id"])))
+    monkeypatch.setattr(content_pack, "effective_catalogue", lambda: catalogue)
+    monkeypatch.setattr(content_pack, "library_layers", lambda: (SimpleNamespace(library_id=lib, damaged=False),))
+    monkeypatch.setattr(content_pack, "_core_namespace",
+                        lambda name, default: (name == "varied_practice", base if name == "varied_practice" else default))
+    rows = {row["id"]: [service.inventory_signature(row), {"vocab_meaning": 1}]
+            for row in (edited, kept)}
+    service._bundled_inventory_changes.cache_clear()
+    try:
+        changes = service._bundled_inventory_changes()
+        assert changes == (False, frozenset(), True)
+        assert service._indexed_counts(rows, edited, changes, "vocab_meaning") == {"vocab_meaning": 1}
+        assert service._indexed_counts(rows, kept, changes, questions.READING_CHOICE_KIND) is None
+
+        catalogue.accepted_overrides = {(lib, edited["id"])}
+        service._bundled_inventory_changes.cache_clear()
+        changes = service._bundled_inventory_changes()
+        assert changes == (False, frozenset((edited["id"],)), True)
+        assert service._indexed_counts(rows, edited, changes, "vocab_meaning") is None
+        assert service._indexed_counts(rows, kept, changes, "vocab_meaning") == {"vocab_meaning": 1}
+        assert service._indexed_counts(rows, added, changes, "vocab_meaning") is None
+    finally:
+        service._bundled_inventory_changes.cache_clear()
+
+
+def test_layered_inventory_scans_core_without_pinning_and_reads_the_accepted_override(monkeypatch):
+    from kanamemory import content_pack
+
+    base_items = {content_pack.ITEM_PREFIX + cid: {"templates": {"vocab_meaning": [cid]}}
+                  for cid in ("word:kept", "word:edited")}
+    monkeypatch.setattr(content_pack, "_read_shard", lambda path, name, key, *digest: base_items[key])
+    core = content_pack.ShardedNamespace("unused", "varied_practice", {"top": ["items"], "items_key": "items"},
+                                         dict.fromkeys(base_items, ("checksum", 1)), ("word:kept", "word:edited"))
+    replacement = {"templates": {"vocab_meaning": ["accepted"]}}
+    merged = content_pack.LayeredNamespace(core, [("author.extension", {"items": {"word:edited": replacement}})],
+                                           lambda report: None, accepted={("author.extension", "word:edited")})
+    assert merged.read_item_once("word:kept") == base_items[content_pack.ITEM_PREFIX + "word:kept"]
+    assert merged.read_item_once("word:edited") == replacement
+    assert merged.read_item_once("word:missing") is None
+    assert "items/word:kept" not in core.loaded_keys()

@@ -658,6 +658,22 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
     def reading_week():
         return records.reading_week_detail() if records is not None and current() else None
 
+    def integrity_check():
+        if not current():
+            return None
+        from sqlite3 import DatabaseError
+        from .diagnostic_events import error_events
+        try:
+            repeated, checkpoints, course = app.store.queries.learning_integrity_counts()
+        except DatabaseError:
+            return ("暂时无法读取记录，请关闭检查后再试。",)
+        blocked = sum(row["count"] for row in error_events() if row["operation"] == "paused_answer_blocked")
+        lines = [f"同一题位重复计分 {repeated} 处 · 练习进度位置异常 {checkpoints} 处 · 课程结算引用异常 {course} 处。",
+                 f"自打开应用以来，已阻止提交暂停中的课程题 {blocked} 次。"]
+        if repeated or checkpoints or course:
+            lines.append("请先关闭正在试用的练习选项，再通过反馈说明出现问题的页面和操作顺序。")
+        return tuple(lines)
+
     if model.has_course_store and callable(browse):
         from .browse_bank_runtime import records_browse_service
         records = records_browse_service(app)
@@ -678,6 +694,7 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         on_open_records_browse=browse,
         course_checks=shortcuts,
         on_reading_week=reading_week if records is not None else None,
+        on_integrity_check=integrity_check,
         on_open_check=open_check,
         on_manage_records=getattr(app, "show_record_manager", None),
     )

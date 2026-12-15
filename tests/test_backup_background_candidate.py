@@ -51,7 +51,7 @@ def test_worker_constructs_uses_and_closes_own_connection(tmp_path, monkeypatch)
     ui_thread, threads = get_ident(), []
     class Tracked(StudyStore):
         def __init__(self, *args, **kw): threads.append(get_ident()); super().__init__(*args, **kw)
-        def export_backup(self): threads.append(get_ident()); return super().export_backup()
+        def export_backup(self, **kwargs): threads.append(get_ident()); return super().export_backup(**kwargs)
         def close(self): threads.append(get_ident()); super().close()
     monkeypatch.setattr(backup_worker, 'StudyStore', Tracked)
     result = asyncio.run(BackupJob('export', tmp_path/'live', 'UTC').run())
@@ -62,9 +62,9 @@ def test_worker_constructs_uses_and_closes_own_connection(tmp_path, monkeypatch)
 def test_cancelled_await_waits_for_worker_to_close(tmp_path, monkeypatch):
     entered, release, closed = Event(), Event(), Event()
     class Slow(StudyStore):
-        def export_backup(self):
+        def export_backup(self, **kwargs):
             entered.set(); assert release.wait(5)
-            return super().export_backup()
+            return super().export_backup(**kwargs)
         def close(self): super().close(); closed.set()
     monkeypatch.setattr(backup_worker, 'StudyStore', Slow)
     async def run():
@@ -128,7 +128,7 @@ def test_export_preserves_exact_view_draft_and_options_after_reopen(app):
 def test_mutation_and_navigation_blocked_while_ui_loop_remains_live(app, monkeypatch):
     entered, release = Event(), Event()
     original = backup_worker.StudyStore.export_backup
-    def slow(store): entered.set(); assert release.wait(5); return original(store)
+    def slow(store, **kwargs): entered.set(); assert release.wait(5); return original(store, **kwargs)
     monkeypatch.setattr(backup_worker.StudyStore, 'export_backup', slow)
     old = app.store
     visited = []

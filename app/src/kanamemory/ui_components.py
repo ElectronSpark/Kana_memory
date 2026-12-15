@@ -50,6 +50,26 @@ def row(*children: toga.Widget, **style: Any) -> toga.Box:
     return toga.Box(children=list(children), style=Pack(direction=ROW, **style))
 
 
+def describe_android(widget, description: str) -> None:
+    if current_platform == "android":
+        native = getattr(getattr(widget, "_impl", None), "native", None)
+        describe = getattr(native, "setContentDescription", None)
+        if describe is not None:
+            describe(description)
+
+
+def announce_changes(widget, *, heading: bool = False) -> None:
+    """Publish changes to an existing TalkBack node without moving focus."""
+    if current_platform == "android":
+        native = getattr(getattr(widget, "_impl", None), "native", None)
+        live_region = getattr(native, "setAccessibilityLiveRegion", None)
+        if live_region is not None:
+            live_region(1)  # ACCESSIBILITY_LIVE_REGION_POLITE
+        set_heading = getattr(native, "setAccessibilityHeading", None)
+        if heading and set_heading is not None:
+            set_heading(True)
+
+
 def sync_children(container: Any, desired: list[Any] | tuple[Any, ...]) -> None:
     """Synchronize ``container``'s children to ``desired`` in-place with at most one layout refresh.
 
@@ -119,12 +139,12 @@ def answer_dock(*rows):
     return dock
 
 
-def focus_answer(field, active):
+def focus_answer(field, active, *, user_initiated=False):
     """Request the IME once after mount. Never edit a draft or reopen a dismissed keyboard."""
     if current_platform != "android" or field is None or getattr(field, "readonly", False):
         return
     from .text_layout import request_answer_focus
-    request_answer_focus(field, active, keep_above_keyboard)
+    request_answer_focus(field, active, keep_above_keyboard, user_initiated=user_initiated)
 
 
 def dismiss_keyboard(control: toga.Widget) -> None:

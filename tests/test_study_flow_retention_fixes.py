@@ -1395,3 +1395,86 @@ def test_learning_steps_preset_settings_upgrade_and_backup_validation(learning_a
             progress_backup.import_backup(probe, bad_zip)
     finally:
         probe.close()
+
+
+@pytest.mark.parametrize("absent", [False, True])
+def test_month_intake_replay(tmp_path, absent):
+    """Controlled workload. Reuse real ratings and course queries, not an estimate of learning gains."""
+    from kanamemory.adaptive_word_intake import ACTIVE_WINDOW, Intake, IntakeHistory, NORMAL, OFF, SHORT
+    from kanamemory.learning_store import LearningStore
+
+    abilities = ("understanding", "reading")
+    lessons = [_word(f"word:month:{i}", title, reading, meaning) for i, (title, reading, meaning) in enumerate([
+        ("駅", "えき", "车站"), ("雨", "あめ", "雨水"), ("犬", "いぬ", "狗"),
+        ("猫", "ねこ", "猫"), ("川", "かわ", "河"), ("山", "やま", "山")])]
+    probe = {"type": "instruction", "content": dict(lessons[-1], stage="intro")}
+    ids = [item["id"] for item in lessons]
+    next_due = {}
+    counts = {}
+    report = {}
+    for day in range(1, 31):
+        if absent and 8 <= day <= 18:
+            continue
+        now = NOW + timedelta(days=day-1)
+        with domain.StudyStore(tmp_path / "month", time_zone="UTC") as store:
+            learning = LearningStore(store)
+            for key, count in counts.items():
+                unit = learning.get_unit(*key)
+                assert unit["review_count"] == count
+                assert datetime.fromisoformat(unit["due_at_utc"]) == next_due[key]
+            offers = {OFF: 0, SHORT: 0, NORMAL: 0}
+            backlog = sum(at <= now for at in next_due.values())
+            if absent and day == 19:
+                assert backlog > 0
+            for turn in range(12):
+                if day == 1 and turn < 10 and turn % 2 == 0:
+                    item = lessons[turn // 2]
+                    learning.enroll(item, now=now)
+                    learning.advance_instruction(item["id"], "intro_done", now=now)
+                    learning.advance_instruction(item["id"], "guide_correct", now=now, skip_guide=True)
+                    now += timedelta(minutes=2)
+                due = sorted((next_due.get((cid, ability), now), cid, ability)
+                             for cid in ids[:min(5, turn // 2 + 1) if day == 1 else 5] for ability in abilities
+                             if next_due.get((cid, ability), now) <= now)
+                if not due:
+                    break
+                reviews = tuple((cid, (3, at.timestamp())) for at, cid, ability in due
+                                if (cid, ability) in counts
+                                and learning.get_unit(cid, ability)["scheduler_state"]["state"] == 2)
+                queries = store.teaching_queries
+                start = now - ACTIVE_WINDOW
+                active = tuple(queries.active_intake_words(start, now, WORD_KINDS, enabled_abilities=abilities))
+                hard = tuple(queries.difficult_intake_words(active, start, now, enabled_abilities=abilities,
+                                                           enabled_kinds=WORD_KINDS))
+                decisions = {OFF: False}
+                for mode in (SHORT, NORMAL):
+                    history = IntakeHistory()
+                    intake = Intake(mode, now, None, lambda: active, tuple, history, reviews, 0,
+                                    difficult_words=lambda _: hard)
+                    decisions[mode] = intake.prefers_existing(probe)
+                    if intake.hold_protected_word(probe):
+                        following = Intake(mode, now, None, lambda: active, tuple, history, reviews, 0)
+                        assert not following.hold_protected_word(probe)
+                assert decisions[SHORT] or not decisions[NORMAL]
+                for mode, hold in decisions.items():
+                    offers[mode] += int(hold)
+                _, cid, ability = due[0]
+                key = cid, ability
+                item = lessons[ids.index(cid)]
+                question = build_learning_question(item, WORD_KINDS[abilities.index(ability)], variant=0)
+                question["id"] = f"month-{day}-{turn}"
+                learning.append_questions(question, now=now)
+                miss = (day + turn) % 11 == 0
+                learning.submit(question["id"], "誤答" if miss else question["answer"], not miss, now=now)
+                learning.finalize(question["id"], 1 if miss else 3, now=now)
+                counts[key] = counts.get(key, 0) + 1
+                next_due[key] = datetime.fromisoformat(learning.get_unit(*key)["due_at_utc"])
+                now += timedelta(seconds=65)
+            if day in (1, 7, 14, 19, 30):
+                validate_backup_rows(learning._db)
+                report[day] = (backlog, sum(counts.values()), offers)
+    assert len(counts) == 10 and min(counts.values()) > 1
+    assert report[1][2][SHORT] > report[1][2][NORMAL] > 0
+    assert report[30][1] > report[19][1] >= report[7][1]
+    assert (14 in report) != absent
+    print("absence", absent, "day: (backlog, attempts, preferences for existing work)", report)

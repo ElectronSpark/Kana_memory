@@ -3022,6 +3022,7 @@ def test_weekly_readings_require_a_complete_next_day_and_retain_its_first_result
     expand.on_press(expand)
     assert "收起读音回看" in text_of(app.body)
     assert "选读音 · 1/1 词独立答对" in text_of(app.body)
+    assert "读音趋势 · 前 7 日 → 近 7 日" in text_of(app.body)
     expand.on_press(expand)
     assert "收起读音回看" not in text_of(app.body)
     assert (app.store.read_revision(), store.history()) == before
@@ -3079,7 +3080,7 @@ def test_next_day_sheet_only_revisits_unresolved_readings_and_respects_new_answe
 
 
 def test_reading_week_keeps_mixed_directions_and_excludes_help_or_uncertain_replies():
-    from kanamemory.browse_bank.progress import reading_week
+    from kanamemory.browse_bank.progress import reading_trend, reading_week
     from support.learning_store_fixtures import START
 
     def event(cid, day, *, typed=False, correct=True, audio=False, report=None, evidence=True):
@@ -3108,6 +3109,36 @@ def test_reading_week_keeps_mixed_directions_and_excludes_help_or_uncertain_repl
     assert "写读音 · 1/2 词独立答对" in costs
     assert "选读音 · 1/2 词独立答对，答对的词平均用了 2.0 题" in costs
     assert "かさ" not in costs and "さか" not in costs
+    helped = event("helped", 2, audio=True)
+    helped[0]["recorded_attempt"] = True
+    assert "选读音 · 1 词有练习记录，尚无可核对的独立作答。" in reading_week(
+        [helped], datetime.date, START + timedelta(days=8))
+    test_today = event("today", 8)
+    test_today[0]["recorded_attempt"] = True
+    trend = " ".join(reading_trend([*rows, test_today], datetime.date, START + timedelta(days=8)))
+    assert "选读音 · 6/6 独答对（有首题 6） → 无独答样本（有首题 2）" in trend
+    assert "写读音 · 无记录 → 1/2 独答对（有首题 2）" in trend
+    assert "かさ" not in trend and "さか" not in trend
+
+
+def test_grammar_transfer_keeps_disputed_helped_and_independent_outcomes_distinct():
+    from kanamemory.browse_bank.progress import _grammar_transfer_line, record_transfer
+
+    lesson = dict(id="g", family="grammar", revision="new")
+    question = dict(id="q", target_id="g", family="grammar", revision="new",
+                    selection_reason="grammar_transfer", ability="application")
+    row = dict(question_id="q", outcome="correct", rating=3, assisted=False, transfer_disputed=False)
+    result = dict(outcome="correct", correct=True, assisted=False, presentation={})
+    stats = {}
+    record_transfer(stats, question, row, result, lesson)
+    record_transfer(stats, question, dict(row, transfer_disputed=True), result, lesson)
+    record_transfer(stats, question, dict(row, assisted=True), dict(result, assisted=True), lesson)
+    record_transfer(stats, dict(question, revision="old"), row, result, lesson)
+    record_transfer(stats, question, dict(row, rating=1), result, lesson)
+    units = [{"ability": "application", "answer_progress": stats}]
+    assert _grammar_transfer_line(units) == (
+        "换词应用 · 已保留的练习记录 · 独立答对 1/1 题，用过帮助 1 题，答对后选择再学 1 题，自报错因不同 1 题",
+    )
 
 
 def test_reading_hint_uses_only_the_standard_and_requires_independent_evidence_for_local_gaps():
@@ -4272,3 +4303,29 @@ def test_question_bank_and_records_ui_flows_never_mutate_progress(learning_app):
             for u in app.learning_store.get_item(enrolled_item["id"])["units"]
         ]
         assert units_after == units_before
+
+
+@pytest.mark.parametrize("kind", ["vocab_reading_choice", "vocab_meaning", "vocab_orthography"])
+def test_word_comparison_rejects_conflicting_evidence_and_keeps_uncertainty_local(kind):
+    from kanamemory.browse_bank.progress import word_attempt
+
+    question = dict(family="word", target_id="w", kind=kind, answer="a",
+                    input_mode="choice", choices=["a", "b"])
+    row = dict(outcome="correct", rating=3)
+    result = dict(outcome="correct", presentation={}, answered_text="a", correct=True)
+
+    def attempt(report=None, **fields):
+        value = word_attempt(row, question, dict(result, **fields), report, True)
+        return value and value[1]
+
+    assert attempt() == "correct"
+    assert attempt(answered_text="b") is None
+    assert attempt(correct=False) is None
+    assert attempt(assisted=True) == attempt(presentation={"translation_opened": True}) == "supported"
+    assert attempt("guessed") == ("unsure" if kind == "vocab_reading_choice" else "correct")
+    row.update(outcome="incorrect", rating=1)
+    result.update(outcome="incorrect", answered_text="b", correct=False)
+    assert attempt() == "miss"
+    assert attempt(answered_text="a") is None
+    assert attempt("typo") == (None if kind == "vocab_reading_choice" else "miss")
+    assert attempt(error_category="spelling") == (None if kind == "vocab_reading_choice" else "miss")

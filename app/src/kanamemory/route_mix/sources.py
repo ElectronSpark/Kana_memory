@@ -138,7 +138,7 @@ def read_readiness(item_ids: Iterable[str], items: Mapping[str, Mapping], *, chu
     """
     from .. import content_pack
     from .. import learning_questions as questions
-    from .index import bundled_index, lookup
+    from .index import bundled_index, changed_inputs, lookup
     use_index = load is None
     load = content_pack.load_namespace if load is None else load
     sound = frozenset(questions.SOUND_KINDS)
@@ -147,11 +147,15 @@ def read_readiness(item_ids: Iterable[str], items: Mapping[str, Mapping], *, chu
     table, strings = {}, {}
     switched = frozenset(kinds)
     with content_pack.shard_reads(), bundled_index(use_index and bool(ids)) as archive:
+        all_changed, changed = changed_inputs() if archive is not None else (False, ())
+        if all_changed:
+            archive = None
         for start in range(0, len(ids), max(1, chunk)):
             if cancelled is not None and cancelled():
                 raise MixCancelled()
             batch = ids[start:start + chunk]
-            cached = {cid: lookup(archive, items[cid], questions.KIND_ABILITIES) for cid in batch}
+            cached = {cid: (None if cid in changed else lookup(archive, items[cid], questions.KIND_ABILITIES))
+                      for cid in batch}
             missing = [cid for cid, rows in cached.items() if rows is None]
             if missing:
                 cached.update(_read_chunk(missing, items, load, providers, questions, sound, strings, by_kind))

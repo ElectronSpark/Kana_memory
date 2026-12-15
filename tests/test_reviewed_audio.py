@@ -131,3 +131,25 @@ def test_waits_for_completion_and_checks_ownership_after_each_step(stop):
     sequence = ["きってを", 0.16, "かって"]
     assert events == sequence[:{None: 3, "during_audio": 1, "during_pause": 2, "before": 0}[stop]]
 
+
+@pytest.mark.parametrize("reading,parts,split", [
+    ("コーヒーをのむ", ["コーヒーを", "のむ"], ["コ", "ーヒーをのむ"]),
+    ("きってをみる", ["きってを", "みる"], ["き", "ってをみる"]),
+    ("きょうはあめ", ["きょうは", "あめ"], ["き", "ょうはあめ"]),
+])
+def test_vowel_geminate_and_contracted_units_play_intact(reading, parts, split):
+    row = {"target": reading, "reading": reading, "parts": parts, "pause_ms": [200]}
+    assert audio.validate_row(row) == row
+    with pytest.raises(ValueError):
+        audio.validate_row({**row, "parts": split})
+    events = []
+
+    async def play(text):
+        events.append(text)
+
+    async def pause(seconds):
+        events.append(seconds)
+
+    asyncio.run(audio.play_parts(parts, row["pause_ms"], play=play, sleep=pause, active=lambda: True))
+    assert events == [parts[0], 0.2, parts[1]]
+

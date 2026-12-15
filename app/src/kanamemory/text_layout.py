@@ -272,7 +272,7 @@ def configure_keyboard_companion(control, *companions, is_android=None) -> None:
                 bridge.registerCompanion(native_control, native_companion)
 
 
-def request_answer_focus(field, active, reveal):
+def request_answer_focus(field, active, reveal, *, user_initiated=False):
     """Wait for an attached and visible Android editor without modifying its text."""
     import asyncio
     try:
@@ -283,8 +283,11 @@ def request_answer_focus(field, active, reveal):
         if loop is None or loop.is_closed():
             return
 
+    token = field._answer_focus_token = object()
+
     def request(left):
-        if not active() or not field.enabled or getattr(field, "readonly", False):
+        if (field._answer_focus_token is not token or not active() or not field.enabled
+                or getattr(field, "readonly", False)):
             return
         with keyboard_effect():
             view = field._impl.native
@@ -292,8 +295,13 @@ def request_answer_focus(field, active, reveal):
                 if left:
                     loop.call_later(.04, request, left - 1)
                 return
+            context = view.getContext()
+            if not user_initiated:
+                accessibility = context.getSystemService("accessibility")
+                if accessibility is not None and accessibility.isTouchExplorationEnabled() is True:
+                    return
             if view.requestFocus():
-                manager = view.getContext().getSystemService("input_method")
+                manager = context.getSystemService("input_method")
                 if manager is not None:
                     manager.showSoftInput(view, 1)  # SHOW_IMPLICIT, respect hardware keyboards
                 reveal(field)

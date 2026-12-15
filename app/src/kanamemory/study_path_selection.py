@@ -397,26 +397,33 @@ class StudyPathReviewSelection:
       ``partial`` restores all reviewable descendants.
     """
 
-    def __init__(self, overview, paused_members=()):
+    def __init__(self, overview, paused_members=(), *, grammar_taxonomy=None):
         self._paused: set[str] = set()
         self._descendant_total: dict[NodeKey, int] = {}
         self._descendant_members: dict[NodeKey, tuple[str, ...]] = {}
         self._descendant_entries: dict[NodeKey, tuple[tuple[str | None, str | None], ...]] = {}
-        self.refresh(overview, paused_members)
+        self.refresh(overview, paused_members, grammar_taxonomy=grammar_taxonomy)
 
-    def refresh(self, overview, paused_members=()):
+    def refresh(self, overview, paused_members=(), *, grammar_taxonomy=None):
         totals: dict[NodeKey, int] = {}
         members: dict[NodeKey, tuple[str, ...]] = {}
         entries_by_node: dict[NodeKey, tuple[tuple[str | None, str | None], ...]] = {}
+        projections: dict[tuple[str | None, str | None], tuple[str | None, str | None]] = {}
 
         optional = {entry["id"] for section in route_sections(overview) if section.get("optional")
                     for entry in section["entries"]}
+
+        def projection(entry):
+            # A lesson occurs at several levels, and can also be displayed
+            # in the grammar taxonomy. All readers share its immutable row.
+            row = entry_review_member(entry), _entry_line(entry)
+            return projections.setdefault(row, row)
 
         def register(kind, node):
             key = kind, node["id"]
             entries = (node,) if kind == "entry" else tuple(iter_node_entries(node))
             separate = _separate_choices([e["id"] for e in entries], optional) if optional else ()
-            rows = tuple((entry_review_member(e), _entry_line(e)) for e in entries if e["id"] not in separate)
+            rows = tuple(projection(entry) for entry in entries if entry["id"] not in separate)
             totals[key] = len(rows)
             members[key] = tuple(member for member, _ in rows if member)
             entries_by_node[key] = rows
@@ -429,7 +436,9 @@ class StudyPathReviewSelection:
                     register("section", section)
                     for entry in section["entries"]:
                         register("entry", entry)
-        for category in build_grammar_taxonomy_tree(overview):
+        if grammar_taxonomy is None:
+            grammar_taxonomy = build_grammar_taxonomy_tree(overview)
+        for category in grammar_taxonomy:
             register(GRAMMAR_CATEGORY_KIND, category)
             for section in category["sections"]:
                 register(GRAMMAR_SECTION_KIND, section)

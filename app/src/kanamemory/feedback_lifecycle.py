@@ -146,7 +146,10 @@ class FeedbackLifecycleMixin:
             from .kana_practice_runtime import restore_question_started
             restore_question_started(self, started + away)
         course_started = frame.get("course_question_started")
-        if course_started is not None:
+        # Only the live question still has an answer timer. A retained result,
+        # recheck or prerequisite guards actions by its original session identity.
+        if (course_started is not None and frame["page"].name == "learning_question"
+                and self.page == "learning_question"):
             from .course_answer_runtime import assign as assign_course_answer
             assign_course_answer(self, started_at=course_started + away)
 

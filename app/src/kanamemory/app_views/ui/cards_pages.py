@@ -173,6 +173,7 @@ def build_progress_page(
     on_manage_records: Callable[..., Any] | None = None,
     course_checks: Sequence[tuple[str, int, str]] = (),
     on_reading_week: Callable[[], tuple[Sequence[str], tuple[str, int] | None] | None] | None = None,
+    on_integrity_check: Callable[[], Sequence[str] | None] | None = None,
     on_open_check: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
@@ -201,6 +202,18 @@ def build_progress_page(
                 widget.text = "收起读音回看"
 
         children.extend([u.button("读音次日回看 · 近 7 天", toggle_week, compact=True), detail])
+    if on_integrity_check is not None:
+        integrity = u.col()
+
+        def toggle_integrity(widget):
+            if integrity.children:
+                integrity.clear()
+                widget.text = "检查学习记录"
+            elif lines := on_integrity_check():
+                integrity.add(*(u.label(line, size=14) for line in lines))
+                widget.text = "收起记录检查"
+
+        children.extend([u.button("检查学习记录", toggle_integrity, compact=True), integrity])
     if on_open_records_browse is not None:
         children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
     if on_manage_records is not None:

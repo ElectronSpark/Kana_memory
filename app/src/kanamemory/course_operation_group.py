@@ -61,6 +61,20 @@ def validate_baseline(value):
 
 
 def _validate_totals(value):
+    if isinstance(value, dict):
+        from .practice_round import EXIT_REASONS
+
+        if "exit_reason" in value and value["exit_reason"] not in EXIT_REASONS:
+            raise ValueError("离开原因无效。")
+        if "timing" in value:
+            timing = value["timing"]
+            counts = value.get("counts")
+            if (not isinstance(timing, list) or len(timing) != 4
+                    or any(type(n) is not int or not 0 <= n <= 2**53 - 1 for n in timing)
+                    or not isinstance(counts, list) or not counts or type(counts[0]) is not int
+                    or not 0 < timing[0] <= counts[0]):
+                raise ValueError("操作对照用时格式不正确。")
+        value = {key: item for key, item in value.items() if key not in ("timing", "exit_reason")}
     lengths = {"counts": 3, "instructions": 2, "checks": 2, "responses": 4, "experiences": 4}
     if (not isinstance(value, dict) or value.keys() != lengths.keys()
             or any(not isinstance(value[k], list) or len(value[k]) != n
@@ -215,6 +229,14 @@ class OperationSample:
     waits: int = 0
     longest_wait_ms: int = 0
     incomplete_waits: int = 0
+    # Completed uninterrupted observations: sample count, preparation, response, audio.
+    timing: dict[bool, tuple[int, int, int, int]] = field(default_factory=dict)
+    preparing_ns: int | None = None
+    shown_ns: int | None = None
+    audio_ns: int | None = None
+    played_ns: int = 0
+    submitted_timing: tuple[int, int, int] | None = None
+    timing_context: tuple[int, int] | None = None
 
     def _end_wait(self, shown=None):
         if self.waiting_head is None:
@@ -278,6 +300,50 @@ class OperationSample:
         self.help_opened = None
         self.input_returned = None
         self.experience = None
+        self._clear_timing()
+
+    def _clear_timing(self):
+        self.preparing_ns = self.shown_ns = self.audio_ns = self.submitted_timing = None
+        self.played_ns = 0
+        self.timing_context = None
+
+    def ready(self, question_id, *, now_ns, context):
+        """The question page has been mounted. A redraw is not a new observation."""
+        if self.pending and self.pending[0] == question_id and self.preparing_ns is not None:
+            if self.shown_ns is None and all(type(n) is int for n in context):
+                self.shown_ns = now_ns
+                self.timing_context = context
+            else:
+                self._clear_timing()
+
+    def start_audio(self, question_id, *, now_ns, context):
+        if self.pending and self.pending[0] == question_id and self.shown_ns is not None:
+            page, serial = self.timing_context
+            if self.audio_ns is not None or context != (page, serial + 1):
+                self._clear_timing()
+            else:
+                self.audio_ns = now_ns
+                self.timing_context = context
+
+    def finish_audio(self, question_id, *, now_ns, completed):
+        if self.pending and self.pending[0] == question_id and self.audio_ns is not None:
+            if completed:
+                self.played_ns += now_ns - self.audio_ns
+                self.audio_ns = None
+            else:
+                self._clear_timing()
+
+    def submitted(self, question_id, *, now_ns, context):
+        if not self.pending or self.pending[0] != question_id:
+            return
+        if (self.shown_ns is not None and self.audio_ns is None and self.submitted_timing is None
+                and self.timing_context == context):
+            finished = now_ns - self.shown_ns
+            if finished >= self.played_ns:
+                self.submitted_timing = tuple(value // 1_000_000 for value in (
+                    self.shown_ns - self.preparing_ns, finished - self.played_ns, self.played_ns))
+        else:
+            self._clear_timing()
 
     def experience_options(self, question_id):
         if (not self.pending or self.pending[0] != question_id or not self.previous
@@ -318,6 +384,8 @@ class OperationSample:
         elif not self.waiting_head or self.waiting_head[0] != anchor_id:
             self._end_wait()
             self.waiting_head = anchor_id, monotonic_ns()
+        if self.pending is None:
+            self.preparing_ns = monotonic_ns()
         self.pending = row
 
     def reading_observation(self, question_id, result):
@@ -336,6 +404,11 @@ class OperationSample:
             self.interrupt()
             return
         _, trial, operation = self.pending
+        if self.submitted_timing is not None and _response_bucket(operation, result) is not None:
+            count, prep, answer, audio = self.timing.get(trial, (0, 0, 0, 0))
+            p, a, s = self.submitted_timing
+            self.timing[trial] = count + 1, prep + p, answer + a, audio + s
+        self._clear_timing()
         reading = self.reading_observation(question_id, result)
         if reading and self.reading_size and type(rating) is int and rating in (1, 2, 3, 4):
             changed, ms, correct = reading

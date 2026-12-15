@@ -1440,3 +1440,5 @@ tests/test_enter_submit_ui.py
 tests/test_study_path_performance_and_stability.py
 tests/test_keyboard_insets_ui.py
 tests/test_practice_progress_header.py
+tools/release_checks.py
+tests/test_release_checks.py

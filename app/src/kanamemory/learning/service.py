@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from copy import deepcopy
 from typing import Any
 
@@ -137,6 +138,10 @@ class LearningViewService:
         sample = practice_round.operation_sample(self._store)
         return dict(sample.counts) if sample else {}
 
+    def saved_operation_baseline(self):
+        from ..course_operation_group import BASELINE
+        return self._store.get_setting(BASELINE)
+
     def operation_baseline(self):
         from ..course_operation_group import BASELINE, operation_totals, validate_baseline
         sample = practice_round.operation_sample(self._store)
@@ -144,8 +149,9 @@ class LearningViewService:
         trial = operation_totals(sample, grouped=True)
         saved = self._store.get_setting(BASELINE)
         validate_baseline(saved)
+        extras = {grouped: self.operation_details(grouped) for grouped in (False, True)}
 
-        def update(keep, *, include_trial=False):
+        def update(keep, *, include_trial=False, save_timing=False, save_exit=False):
             nonlocal saved
             if saved != self._store.get_setting(BASELINE):
                 return False
@@ -153,14 +159,23 @@ class LearningViewService:
                          or candidate != operation_totals(sample, grouped=False)
                          or trial != operation_totals(sample, grouped=True)):
                 return False
+            details = extras[include_trial]
+            current = self.operation_details(include_trial)
+            if keep and ((save_timing and details[0] != current[0]) or (save_exit and details[1] != current[1])):
+                return False
+            metadata = {}
+            if save_timing and details[0]:
+                metadata["timing"] = list(details[0])
+            if save_exit and details[1] and details[1][1]:
+                metadata["exit_reason"] = details[1][1]
             if include_trial:
                 if not keep or not saved or not trial or "trial" in saved:
                     return False
-                value = dict(saved, trial=trial)
+                value = dict(saved, trial={**trial, **metadata})
             elif keep:
                 if not candidate or saved:
                     return False
-                value = candidate
+                value = {**candidate, **metadata}
             else:
                 value = None
             validate_baseline(value)
@@ -175,6 +190,10 @@ class LearningViewService:
             return True
 
         return saved, candidate, trial, update
+
+    def operation_details(self, grouped):
+        sample = practice_round.operation_sample(self._store)
+        return sample.timing.get(grouped) if sample else None, practice_round.operation_exit(self._store, grouped)
 
     def operation_responses(self):
         sample = practice_round.operation_sample(self._store)
@@ -273,20 +292,22 @@ class LearningViewService:
         def keep(item: Mapping[str, Any]) -> bool:
             return family is None or item.get("family") == family
 
-        items = {item["id"]: item for item in (list_catalogue() if family is None else list_catalogue(family))}
-        catalogue = set(items)
-        for item in self._learning_store.list_items():
-            if keep(item):
-                items.setdefault(item["id"], item)
-        for item in AIMaterialStore(self._store).retained_items():
-            if keep(item):
-                items.setdefault(item["id"], item)
-        return [
-            personal_version(self._store, teaching_overlay(item), owned=True)
-            if item["id"] in catalogue
-            else personal_version(self._store, teaching_source(item))
-            for item in items.values()
-        ]
+        read = getattr(self._learning_store, "read_operation", None)
+        with read() if callable(read) else nullcontext():
+            items = {item["id"]: item for item in (list_catalogue() if family is None else list_catalogue(family))}
+            catalogue = set(items)
+            for item in self._learning_store.list_items():
+                if keep(item):
+                    items.setdefault(item["id"], item)
+            for item in AIMaterialStore(self._store).retained_items():
+                if keep(item):
+                    items.setdefault(item["id"], item)
+            return [
+                personal_version(self._store, teaching_overlay(item), owned=True)
+                if item["id"] in catalogue
+                else personal_version(self._store, teaching_source(item))
+                for item in items.values()
+            ]
 
     def build_library_page_model(
         self,

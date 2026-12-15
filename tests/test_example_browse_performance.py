@@ -1,4 +1,5 @@
 """Bounded display copies without caching learner ranking or pending writes."""
+import asyncio
 from contextlib import closing
 import json
 from pathlib import Path
@@ -138,3 +139,78 @@ def test_invalid_page_bounds(stores, kwargs):
     resources = ExampleStore(*stores, targets(), empty_pack())
     with pytest.raises(ValueError):
         resources.examples_page(**kwargs)
+
+
+def test_reviewed_index_reuses_only_the_same_validated_example_catalogue(stores, monkeypatch):
+    from kanamemory import example_catalogue, example_store
+
+    items = targets()
+    calls = []
+
+    def build(source):
+        calls.append(source[0]["title"])
+        return empty_pack()
+
+    monkeypatch.setattr(example_catalogue, "bundled_example_pack", build)
+    example_store.clear_catalogue_cache()
+    try:
+        service = ExampleStore(*stores, items)
+        assert example_store._bundled_catalogue(items, validate=False) is service.bundled
+        assert calls == [items[0]["title"]]
+        different = [dict(items[0], title="另一课"), *items[1:]]
+        assert example_store._bundled_catalogue(different, validate=False) is not service.bundled
+        assert example_store._bundled_catalogue(items, validate=False) is service.bundled
+        assert calls == [items[0]["title"], "另一课"]
+    finally:
+        example_store.clear_catalogue_cache()
+
+
+def test_question_outside_reviewed_targets_skips_the_large_index(monkeypatch):
+    from kanamemory import learning_conditions, material_review
+
+    monkeypatch.setattr(material_review, "has_reviewed_targets", lambda _: False)
+    monkeypatch.setattr(learning_conditions, "_reviewed_index", lambda: pytest.fail("read full reviewed index"))
+    assert learning_conditions.for_question({"target_id": "word:unknown", "requires_audio": True,
+                                             "audio_text": "私は学生です。"}) == {}
+
+
+def test_repeated_warmup_does_not_start_another_worker_or_adopt_after_store_reopen(monkeypatch):
+    from kanamemory import example_runtime, practice_worker
+    from kanamemory.content import ContentRepository
+
+    class App:
+        def learning_items_available(self):
+            pytest.fail("the worker fixture has no targets to read")
+
+        def example_targets_available(self):
+            pytest.fail("the worker fixture has no targets to read")
+
+        def _adopt_example_service(self, *_):
+            pytest.fail("adopted a service for the previous store")
+
+        def _fill_example_placeholders(self):
+            pytest.fail("redrew a placeholder owned by the previous store")
+
+    app = App()
+    app.repo = ContentRepository.__new__(ContentRepository)
+    app.store = SimpleNamespace(get_setting=lambda _, default: default)
+
+    async def exercise():
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def worker(*_):
+            started.set()
+            await resume.wait()
+            return (), object()
+
+        monkeypatch.setattr(practice_worker, "run_in_background", worker)
+        task = asyncio.create_task(example_runtime.prewarm_examples(app))
+        await started.wait()
+        assert not await example_runtime.prewarm_examples(app)
+        example_runtime.enqueue_placeholder(app, object())
+        app.store = object()
+        resume.set()
+        assert not await task
+        assert not example_runtime.prewarm_running(app) and not example_runtime.waiting_placeholders(app)
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=5))

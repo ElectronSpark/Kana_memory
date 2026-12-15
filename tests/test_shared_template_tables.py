@@ -149,6 +149,20 @@ def test_the_table_cache_is_bounded(course, monkeypatch):
     assert len(learning_questions._TABLES) == 3
 
 
+def test_recent_template_table_survives_and_evicted_facts_are_released(course, monkeypatch):
+    questions = learning_questions
+    monkeypatch.setattr(questions, "TEMPLATE_TABLE_LIMIT", 2)
+    first, second, third = (tea_lesson(revision=f"synthetic-v{index}") for index in range(3))
+    recent = questions.practice_templates(first)
+    lapsed = questions.practice_templates(second)
+    assert len(questions._table_key(first)[-1]) == 32
+    assert questions.practice_templates(first) is recent
+    questions.practice_templates(third)
+    assert id(lapsed) not in questions._SHARED_FACTS
+    assert questions.practice_templates(first) is recent
+    assert questions.practice_templates(second) is not lapsed
+
+
 def test_planning_a_lesson_twice_builds_its_table_once(course, path_app):
     app = path_app
     item = tea_lesson()

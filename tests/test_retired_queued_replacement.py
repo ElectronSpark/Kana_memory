@@ -579,6 +579,60 @@ def test_drafted_or_unreplaceable_queued_question_stays_intact(learning_app, mon
     validate_backup_rows(app.learning_store._db)
 
 
+def test_bulk_retirement_and_restore_keep_started_draft_pending_rating_and_history(stores, tmp_path, monkeypatch):
+    from kanamemory.course_line.queue import CourseQueueService
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    store, learning = stores
+    mode = "vocab_meaning"
+    store.set_setting(LEARNING_PREFS, {"enabled": [mode],
+                                      lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    saved_questions = {}
+    retirements = {}
+    for state in ("untouched-a", "untouched-b", "draft", "rating", "history"):
+        cid = f"word:synthetic:bulk-{state}"
+        item = {**_word_probe_item(), "id": cid, "content_id": cid}
+        learning.enroll(item, now=NOW)
+        when = ready(learning, cid, when=NOW)
+        q = lq.build_learning_question(item, mode, variant=0)
+        learning.append_questions(q, now=when)
+        saved_questions[state] = q["id"]
+        retired = lq.template_fingerprint(item["question_templates"][mode][0])
+        retirements[cid] = {item_fingerprint(item): {mode: [retired]}}
+        if state == "draft":
+            learning.save_draft(q["id"], {"presented": True, "answer": "读"})
+        if state in ("rating", "history"):
+            learning.submit(q["id"], q["answer"], True, now=when)
+            if state == "history":
+                learning.finalize(q["id"], 3, now=when)
+
+    target_ids = {saved_questions["untouched-a"], saved_questions["untouched-b"]}
+    copies = {key: learning.get_question(saved_questions[key]) for key in ("draft", "rating", "history")}
+    old_history = learning.history()
+    _set_practice(monkeypatch, {"schema_version": 1, "items": {}, "template_retirements": retirements})
+    assert set(learning.retired_pending_ids()) == target_ids
+    queue = CourseQueueService(store, learning)
+    assert queue.replace_withdrawn_questions(pass_seconds=10) == 2
+    assert queue.replace_withdrawn_questions(pass_seconds=10) == 0
+    assert learning.history() == old_history
+    for key, snapshot in copies.items():
+        assert learning.get_question(saved_questions[key]) == snapshot
+    for question_id in target_ids:
+        receipt = learning_replacement.question_receipt(store, question_id)
+        assert receipt is not None
+        assert learning.get_question(receipt["question"]["id"])["prompt"] == "本を読みます。"
+    with StudyStore(tmp_path / "bulk-retirement-restored", time_zone="UTC") as target:
+        target.import_backup(store.export_backup())
+        restored = LearningStore(target)
+        assert restored.history() == old_history
+        for key, snapshot in copies.items():
+            assert restored.get_question(saved_questions[key]) == snapshot
+        for question_id in target_ids:
+            assert learning_replacement.question_receipt(target, question_id) == (
+                learning_replacement.question_receipt(store, question_id))
+
+
 def test_legacy_open_diagnostic_recovers_and_replaces_retired_template(learning_app, monkeypatch):
     """A pre-0.36.76 DB with an open diagnostic scope recovers cleanly:
     - untaught -> reverts to stage='intro' with plain_profile

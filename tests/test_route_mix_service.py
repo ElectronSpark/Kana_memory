@@ -779,6 +779,12 @@ def test_bundled_readiness_keeps_preview_and_switches_independent(monkeypatch, t
     assert sources.read_readiness(items, items).item_ids() == tuple(items)
     assert reads == ["word:b"]
     reads.clear()
+    # An accepted change to the external dependency record does not change
+    # the lesson signature, but its requirements must come from live data.
+    monkeypatch.setattr(index, "changed_inputs", lambda: (False, frozenset(("word:a",))))
+    assert sources.read_readiness(items, items).abilities("word:a") == {}
+    assert reads == ["word:a", "word:b"]
+    reads.clear()
     sources.read_readiness(items, items, load=content_pack.load_namespace)
     assert reads == list(items)
     stop = iter([False, True])

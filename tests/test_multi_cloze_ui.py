@@ -46,6 +46,41 @@ def test_android_multigap_controls_do_not_move_into_the_previous_choice_position
     assert submitted == [q["answer"]]
 
 
+def test_android_small_large_font_gap_controls_keep_the_same_bank_for_local_edits(monkeypatch):
+    q = question()
+    widgets = ui(2)
+    widgets.current_platform = "android"
+    layouts = []
+    described = {}
+    widgets.describe_android = lambda button, name: described.update({button: name})
+    for name in ("row", "col"):
+        original = getattr(widgets, name)
+        def build(*children, axis=name, factory=original, **kwargs):
+            result = factory(*children, **kwargs)
+            result.axis = axis
+            return result
+        setattr(widgets, name, build)
+    size = SimpleNamespace(size=SimpleNamespace(width=320))
+    q["multi_cloze"]["slots"][0]["choices"].append("どちらであってもかまいません")
+    view = controls(SimpleNamespace(main_window=size), widgets, q, cloze.initial_draft(q),
+                    layouts.append, lambda _: False, lambda: True)
+    ctx = view._multi_cloze_context
+    assert view.children[1].axis == "col"
+    assert all(len(row.children) == 1 for row in view.children[-1].children)
+    active = ctx["slots"]["slot1"]
+    assert described[active] == "第 1 空，未填，当前空"
+    first = ctx["choices"][0]
+    first.press()
+    assert described[active] == "第 1 空，已填"
+    second = ctx["choices"][1]
+    second.press()
+    assert ctx["choices"][1] is second and len(layouts) == 2
+    ctx["submit"].press()
+    assert ctx["choices"][1] is second and second.enabled
+    second.press()
+    assert len(layouts) == 2 and described[ctx["slots"]["slot2"]] == "第 2 空，已填，当前空"
+
+
 def test_multi_gap_never_marks_only_the_complete_half_of_the_bank(monkeypatch):
     from kanamemory import question_readings as qr
     from kanamemory.multi_cloze_ui import _bank_labels

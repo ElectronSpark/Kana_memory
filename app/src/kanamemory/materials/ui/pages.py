@@ -275,6 +275,7 @@ def build_reader_page(
     lookups = ReaderLookups()
     # Per-visit self reports by line. Never record a voice sample, text or grade.
     retold: dict[int, bool] = {}
+    contextual_recalls: dict[tuple[str, int], bool] = {}
     # One explicitly chosen dictionary candidate per exact occurrence, for this reader visit only.
     recall_later = {}
     listen_later: set[int] = set()
@@ -298,6 +299,7 @@ def build_reader_page(
         current = generation
         panel.clear()
         status = u.label("", size=13, color=u.MUTED)
+        u.announce_changes(status)
 
         def button(title, action, **kwargs):
             def handle(_widget):
@@ -443,8 +445,12 @@ def build_reader_page(
                                      compact=True))
                 if card.due:
                     panel.add(button("明天再练", lambda: change("tomorrow"), primary=True))
-                    panel.add(u.row(button("3 天后再练", lambda: change("three_days"), compact=True, flex=1),
-                                    button("一周后再练", lambda: change("week"), compact=True, flex=1)))
+                    narrow = u.narrow_controls()
+                    layout, style = (u.col, {}) if narrow else (u.row, {"flex": 1})
+                    panel.add(layout(button("3 天后再练", lambda: change("three_days"), compact=True,
+                                            multiline=True, **style),
+                                     button("一周后再练", lambda: change("week"), compact=True,
+                                            multiline=True, **style)))
                 panel.add(button("移出摘录", lambda: change("remove"), compact=True))
             if source and not masked:
                 panel.add(button("遮住词，读原句", lambda: practice(show_all, expected=item, in_sentence=True),
@@ -706,9 +712,12 @@ def build_reader_page(
     def compare_lines(origin, previous, matches, position=0, reveal=False, *, on_parse=None):
         button, status = start_page()
         match = matches[position]
+        recall_key = (previous[0], match.source) if on_parse is None and previous[1] else None
         panel.add(u.label(f"同一写法 · {position + 1} / {len(matches)} · 原稿第 {match.source + 1} 句", size=14),
                   u.label("回想遮住的部分。写法相同，读音和意思可能不同。", size=14),
                   u.label(match.sentence if reveal else match.masked, size=21, text_role="study"))
+        if recall_key is not None and not reveal:
+            panel.add(u.label("先用自己的话说说这个词放在新句里是什么意思。", size=14))
         if on_speak and match.speech:
             panel.add(button("听整句", lambda: speak(match.speech), compact=True))
 
@@ -721,6 +730,22 @@ def build_reader_page(
                       u.label(model.lines[origin].text, size=18, text_role="study"),
                       button("再遮一次", lambda: move(position), compact=True),
                       button("到原稿读这句", lambda: draw(match.source, False), compact=True))
+            if recall_key is not None:
+                def rate_recall(value):
+                    if value is None:
+                        contextual_recalls.pop(recall_key, None)
+                    else:
+                        contextual_recalls[recall_key] = value
+                    move(position, True)
+
+                panel.add(u.label("这次能说清它在新句里的意思吗？词典义项可回到查词结果查看。",
+                                  size=14),
+                          u.row(button("能说清", lambda: rate_recall(True), compact=True, flex=1),
+                                button("还不确定", lambda: rate_recall(False), compact=True, flex=1)))
+                if recall_key in contextual_recalls:
+                    panel.add(u.label("本处自评 · " + ("能说清" if contextual_recalls[recall_key] else "还不确定"),
+                                      size=13, color=u.MUTED),
+                              button("清除本处自评", lambda: rate_recall(None), compact=True))
         else:
             panel.add(button("核对原句", lambda: move(position, True), primary=True))
         nav = []
@@ -778,6 +803,9 @@ def build_reader_page(
             if reported is not None:
                 checked = sum(i in lookups.counts for i in retold)
                 reported.text = f"本次自评 · {len(retold)} 句中说清了 {sum(retold.values())} 句，查过词 {checked} 句。"
+                if contextual_recalls:
+                    reported.text += (f" 换句回想 · 自报能说清 {sum(contextual_recalls.values())}/"
+                                      f"{len(contextual_recalls)} 处。")
             summary.clear()
             if not lookups.counts:
                 return
@@ -1070,7 +1098,7 @@ def build_reader_page(
             practice_actions.append(button("再复述一次" if index in retold else "试着复述",
                                            lambda: retell(index), flex=1, compact=True))
             panel.add(u.row(*practice_actions))
-            if retold:
+            if retold or contextual_recalls:
                 reported = u.label("", size=13, color=u.MUTED)
                 panel.add(reported)
                 pending = [i for i, ok in retold.items() if not ok and i != index]
@@ -1103,6 +1131,7 @@ def build_reader_page(
             listen_later.clear()
             recall_later.clear()
             retold.clear()
+            contextual_recalls.clear()
             on_back(widget)
 
     if review and clips:

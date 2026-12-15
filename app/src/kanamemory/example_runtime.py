@@ -171,6 +171,9 @@ def invalidate_cache(app) -> None:
     rt = peek_runtime(app)
     if rt is not None:
         rt.cache_key = None
+        rt.service = None
+        rt.targets_state = None
+        rt.access_token = None
 
 
 def prewarm_running(app) -> bool:
@@ -238,12 +241,21 @@ async def prewarm_examples(app) -> bool:
     from types import MethodType, SimpleNamespace
 
     from . import example_store as _example_store
+    from .backup_activity import is_busy, peek_state
     from .content import ContentRepository
     from .learning_store import LearningStore
     from .practice_worker import run_in_background
 
     repo = getattr(app, "repo", None)
-    if cache_key(app) is not None or not isinstance(repo, ContentRepository):
+    store = getattr(app, "store", None)
+
+    def available():
+        activity = peek_state(app)
+        return (app.store is store and app.repo is repo and not is_busy(app)
+                and not getattr(activity, "closing", False) and not getattr(app, "_backup_closing", False))
+
+    if (prewarm_running(app) or cache_key(app) is not None or not isinstance(repo, ContentRepository)
+            or store is None or not available()):
         return False
     reference_ids = service(app).prewarm_reference_ids()
     functions = (app.learning_items_available.__func__, app.example_targets_available.__func__)
@@ -259,14 +271,17 @@ async def prewarm_examples(app) -> bool:
     set_prewarm_running(app, True)
     try:
         try:
-            state, built = await run_in_background(repo, app.store, build)
+            state, built = await run_in_background(repo, store, build)
         except Exception as exc:  # optional warm-up: the lazy build still works
             set_prewarm_error(app, type(exc).__name__)
             return False
-        return app._adopt_example_service(repo, state, built)
+        return available() and app._adopt_example_service(repo, state, built)
     finally:
         set_prewarm_running(app, False)
-        app._fill_example_placeholders()
+        if available():
+            app._fill_example_placeholders()
+        else:
+            take_waiting_placeholders(app)
 
 
 def restore_example_detail(app) -> bool:

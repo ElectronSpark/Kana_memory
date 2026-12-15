@@ -1877,13 +1877,13 @@ class StudyStore:
         return {content_id: list(options) for (skill, alphabet, content_id), options in self._choice_history.items()
                 if skill == kind and alphabet == script}
 
-    def export_backup(self) -> bytes:
+    def export_backup(self, *, cancel_check=None) -> bytes:
         from .progress_backup import export_backup
-        return export_backup(self)
+        return export_backup(self, cancel_check=cancel_check)
 
-    def inspect_backup(self, data: bytes) -> dict:
+    def inspect_backup(self, data: bytes, *, cancel_check=None) -> dict:
         from .progress_backup import inspect_backup
-        return inspect_backup(self, data)
+        return inspect_backup(self, data, cancel_check=cancel_check)
 
     def import_backup(self, data: bytes) -> dict:
         from .progress_backup import import_backup

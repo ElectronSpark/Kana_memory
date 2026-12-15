@@ -25,7 +25,7 @@ OPERATIONS = frozenset({
     "feedback_export",
     # WP5: draft persistence and commit-time database-lock failures (WP1 call
     # sites in app.py/learning_ui.py) and the background kana queue assembly.
-    "practice_draft", "practice_rating", "learning_draft", "learning_word_blocks",
+    "practice_draft", "practice_rating", "learning_draft", "learning_word_blocks", "paused_answer_blocked",
     "learning_submit", "learning_guide", "kana_queue_assembly",
     # Content library registry reconciliation at startup (design 08 §5.6).
     "content_library",

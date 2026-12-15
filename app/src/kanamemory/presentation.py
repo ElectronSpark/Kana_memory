@@ -36,6 +36,11 @@ def wrapped(text, columns=44):
     return "\n".join(lines)
 
 
+def error_message(error):
+    message = str(error).splitlines()[0] if str(error) else "操作未能完成，请重试。"
+    return short(message, 180)
+
+
 def short(text, length=36):
     text = str(text or "").replace("\n", " ")
     return text if len(text) <= length else text[:length - 1] + "…"

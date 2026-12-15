@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from errno import EDQUOT, ENOSPC
+from sqlite3 import SQLITE_FULL
 
 from . import app_clock
 from . import backup_runtime as _rt
@@ -20,6 +22,20 @@ _restore_summary = _display.restore_summary
 
 def _format_error(error) -> str:
     return str(error).strip() or type(error).__name__
+
+
+def _backup_error_message(error) -> str:
+    from .presentation import error_message
+
+    cause, seen = error, set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if (getattr(cause, "errno", None) in (ENOSPC, EDQUOT)
+                or getattr(cause, "winerror", None) in (39, 112)
+                or getattr(cause, "sqlite_errorcode", None) == SQLITE_FULL):
+            return "可用存储空间不足。请释放空间后重试。"
+        cause = cause.__cause__ or cause.__context__
+    return error_message(error)
 
 
 async def _stage(app, action, title, data=None, options=None):
@@ -80,8 +96,6 @@ async def _stage(app, action, title, data=None, options=None):
 
 
 async def export(app, *, previous=False):
-    from .app import error_message
-
     if not _rt.try_begin_request(app):
         return
     try:
@@ -95,15 +109,13 @@ async def export(app, *, previous=False):
     except BackupCancelled:
         app.alert("已取消备份，学习记录和当前输入已保留。")
     except Exception as error:
-        app.alert("无法导出备份：" + error_message(error))
+        app.alert("无法导出备份：" + _backup_error_message(error))
     finally:
         _rt.end_request(app)
 
 
 async def convert_legacy(app):
     """Save a converted copy; never restore or replace the active learner data."""
-    from .app import error_message
-
     if not _rt.try_begin_request(app):
         return
     try:
@@ -124,14 +136,12 @@ async def convert_legacy(app):
     except BackupCancelled:
         app.alert("已取消转换，当前学习记录和原文件未改动。")
     except Exception as error:
-        app.alert("未能转换学习记录：" + error_message(error))
+        app.alert("未能转换学习记录：" + _backup_error_message(error))
     finally:
         _rt.end_request(app)
 
 
 async def restore(app):
-    from .app import error_message
-
     # This flag describes this request, including failures before a worker
     # starts. A previous successful restore must not label a picker error as
     # another committed replacement.
@@ -160,7 +170,7 @@ async def restore(app):
         app.alert("已取消恢复，原学习记录和当前输入已保留。")
     except Exception as error:
         prefix = "学习记录已恢复，请重新打开应用：" if _rt.restore_committed(app) else "未能恢复备份："
-        app.alert(prefix + error_message(error))
+        app.alert(prefix + _backup_error_message(error))
     finally:
         _rt.end_request(app)
 

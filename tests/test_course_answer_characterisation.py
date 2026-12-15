@@ -905,6 +905,38 @@ def test_background_retry_and_resume_only_write_the_outstanding_input_once(app, 
     assert app._learning_draft.pending_count == 0
 
 
+def test_background_flush_restores_mixed_ime_draft_from_reopened_database(app, monkeypatch, tmp_path):
+    from kanamemory import course_answer_runtime
+    from kanamemory.answer_input import SETTING
+    from kanamemory.course_line.answer_model import AnswerSession
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+
+    app.store.set_setting(SETTING, {"system_japanese": True})
+    q = typed_course(app, "process-restore", prompt="（　）です。", answer="カメラ")
+    app.activity_visibility = Mock()
+    with_loop(app)
+    ask(app)
+    old_field = course_line.answer_field(app)
+    course_line.type_into(old_field, "相機kamera")
+    assert "answer" not in stored_draft(app, q["id"])
+    KanaMemory._visibility_changed(app, False)
+    app.store.close()
+    app.store = StudyStore(tmp_path / "native-learning", time_zone="UTC")
+    app.learning_store = LearningStore(app.store)
+    course_answer_runtime.set_session(app, AnswerSession())
+    course_answer_runtime.set_input_control(app, None)
+    app._learning_draft = None
+    app.page = "home"
+    seen = ask(app)
+    new_field = course_line.answer_field(app)
+    assert seen["question"]["id"] == q["id"]
+    assert new_field is not old_field and new_field.value == "相機kamera"
+    course_line.type_into(old_field, "stale input")
+    assert stored_draft(app, q["id"])["answer"] == "相機kamera"
+    assert app.learning_store.get_question(q["id"])["result"] is None
+
+
 def test_course_recovery_does_not_hide_an_unrelated_failed_draft(app, monkeypatch):
     typed_course(app, "other-unsaved")
     with_loop(app)
@@ -3226,6 +3258,45 @@ def test_android_move_reorders_only_the_chosen_slots_after_durable_save(app, mon
     result = app.learning_store.get_question(q["id"])["result"]
     assert result["correct"] and not result.get("assisted")
     assert result["answered_text"] == ("はい、" if legacy else "") + "はい、よくわかりました。"
+
+
+@pytest.mark.parametrize("width,scale,docked", [(320, 2.0, False), (412, 1.0, True)])
+def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, monkeypatch, width, scale, docked):
+    from kanamemory import text_layout
+
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    monkeypatch.setattr(u, "narrow_controls", lambda: not docked)
+    monkeypatch.setattr(text_layout, "font_scale", lambda: scale)
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: docked)
+    names = {}
+    monkeypatch.setattr(u, "describe_android", lambda widget, name: names.update({widget: name}))
+    app.main_window.size = SimpleNamespace(width=width)
+    choices = ["よくわかりましたので先へ進みます。", "はい、", "はい、"]
+    prompt = "例：犬が来た。"
+    practice = dict(schema_version=1, scaffold="cued", task_family="sentence_reconstruction",
+                    target_spans=[dict(start=0, end=len(prompt), quote=prompt)],
+                    context_id="context:adaptive", background_ids=[], reviewed=True)
+    q = course(app, "adaptive-reorder", "grammar_reorder", input_mode="reorder", choices=choices,
+               practice=practice, prompt=prompt, task="排成一句话。",
+               answer="はい、はい、よくわかりましたので先へ進みます。")
+    ask(app, q["kind"])
+    options = [button for button in descendants(app.body) if button.text in choices and button.on_press]
+    assert [button.text for button in options] == choices
+    assert [names[button] for button in options[1:]] == ["第 2 个词块，はい、", "第 3 个词块，はい、"]
+    undo = course_line.control(app, "撤回末项")
+    submit = course_line.control(app, "提交（还差 3 块）")
+    if docked:
+        assert app.body.children[-1]._answer_dock
+        assert [undo, submit] == app.body.children[-1].children[0].children
+    else:
+        action_group = next(child for child in app.body.children if undo in child.children)
+        assert action_group.children == [undo, submit] and not action_group._answer_dock
+    options[1].on_press(options[1])
+    options[2].on_press(options[2])
+    assert stored_draft(app, q["id"])["used"] == [1, 2]
+    assert course_line.control(app, "提交（还差 1 块）") is submit
 
 
 @pytest.mark.parametrize("legacy", [False, True])

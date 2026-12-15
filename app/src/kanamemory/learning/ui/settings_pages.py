@@ -1,7 +1,7 @@
 """Pure widget builders for practice/settings hubs, learning settings, data & prompt settings (Design 13 C4, S7.7a)."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -88,7 +88,7 @@ def _last_exit_panel(selected, save):
     return panel
 
 
-def _baseline_panel(saved, candidate, update, paired="", *, archived=False):
+def _baseline_panel(saved, candidate, update, paired="", *, archived=False, extras=None, saved_text=None):
     panel = u.col()
 
     def draw(text, *, complete=False):
@@ -103,21 +103,38 @@ def _baseline_panel(saved, candidate, update, paired="", *, archived=False):
                 tip = "分组数据尚未保存。" if paired else "下一轮开启分组后，回到这里看两轮对照。"
             else:
                 tip = "保存后，下一轮只改分组开关，其他练习设置保持一致。"
-            note = u.label(f"{tip}只保存汇总数字，随学习记录备份。", size=12, color=u.MUTED)
+            note = u.label(f"{tip}保存的数字及所选离开原因会随学习记录备份。", size=12, color=u.MUTED)
+            timing = exit_reason = None
+            if not complete and (not text or paired) and extras:
+                has_timing, has_reason = extras.get(bool(text), (False, False))
+                if has_timing:
+                    timing = u.switch("同时保存可核对的用时", value=False)
+                    panel.add(timing)
+                if has_reason:
+                    exit_reason = u.switch("同时保存所选离开原因", value=False)
+                    panel.add(exit_reason)
+
+            def choices():
+                selected = {}
+                if timing and timing.value:
+                    selected["save_timing"] = True
+                if exit_reason and exit_reason.value:
+                    selected["save_exit"] = True
+                return selected
 
             def save_pair(widget):
                 if widget not in panel.children:
                     return
-                if update(True, include_trial=True):
-                    draw(paired, complete=True)
+                if update(True, include_trial=True, **choices()):
+                    draw(saved_text() if saved_text else paired, complete=True)
                 else:
                     note.text = "未更改对照，请重新打开设置后再试。"
 
             def change(widget):
                 if widget not in panel.children:
                     return
-                if update(not text):
-                    draw("" if text else candidate)
+                if update(not text, **choices()):
+                    draw("" if text else saved_text() if saved_text else candidate)
                 else:
                     note.text = "未更改对照，请重新打开设置后再试。"
 
@@ -150,6 +167,8 @@ def build_learning_settings_page(
     paired_baseline: str = "",
     archived_baseline: bool = False,
     on_baseline: Callable[..., bool] | None = None,
+    baseline_extras: Mapping[bool, tuple[bool, bool]] | None = None,
+    baseline_saved_text: Callable[[], str] | None = None,
     on_change_word_intake: Callable[[str], Any] | None = None,
     short_intake: bool | None = None,
     on_short_intake: Callable[[bool], bool] | None = None,
@@ -217,7 +236,8 @@ def build_learning_settings_page(
         if model.operation_comparison or saved_baseline:
             details = u.col()
             baseline = (_baseline_panel(saved_baseline, candidate_baseline, on_baseline, paired_baseline,
-                                        archived=archived_baseline)
+                                        archived=archived_baseline, extras=baseline_extras,
+                                        saved_text=baseline_saved_text)
                         if on_baseline and (saved_baseline or candidate_baseline) else None)
             caption = "本轮操作切换" if model.operation_comparison else "已存操作对照"
 

@@ -94,9 +94,11 @@ def test_large_route_creates_models_only_for_the_open_window_and_touches_related
     assert session.rows(expanded, window=(limits, 30))[0].title == "更新"
 
 
-def test_android_large_type_tree_keeps_roles_targets_and_failed_pause_state(fake_ui, monkeypatch):
+@pytest.mark.parametrize("scale", [1.0, 1.8])
+def test_android_large_type_tree_keeps_roles_targets_and_failed_pause_state(fake_ui, monkeypatch, scale):
     monkeypatch.setattr(component_ui, "current_platform", "android")
-    monkeypatch.setattr(component_ui, "font_scale", lambda: 1.8)
+    monkeypatch.setattr(component_ui, "font_scale", lambda: scale)
+    monkeypatch.setattr(component_ui, "narrow_controls", lambda: True)
 
     def control(text, handler, **style):
         widget = View(text=text, on_press=handler, style=style)
@@ -152,7 +154,11 @@ def test_android_large_type_tree_keeps_roles_targets_and_failed_pause_state(fake
     review_check._impl.native.setTreeAccessibility.assert_called_with("复习，" + leaf["title"], "参与复习")
 
     group = ("section", section["id"])
-    heading = page.node_controls[group][1]
+    _, heading, block, _ = page.node_controls[group]
+    titles, detail = block.children
+    assert titles.children[-1] is heading
+    assert detail.text == "查看详情" and "width" not in detail.style
+    detail._impl.native.setContentDescription.assert_called_with(f"查看{section['title']}详情")
     assert heading.style["height"] == 48 and "\n共 1 项，已加入 1 项" in heading.text
     heading._impl.native.setContentDescription.assert_called_with(
         section["title"] + "，已展开，点按收起，共 1 项，已加入 1 项")

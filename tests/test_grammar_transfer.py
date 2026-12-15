@@ -457,3 +457,27 @@ def test_formal_history_uses_only_live_receipts_and_does_not_export_written_form
         history = learning.practice_history(CID, "application")
         assert history[-1]["transfer_disputed"] and not history[-1]["assisted"]
         assert all("transfer_disputed" not in r for r in history[:-1])
+
+
+@pytest.mark.parametrize("change", ["assisted", "cancelled", "exposure", "unrated", "disputed",
+                                    "day0_practice", "initial_diagnostic", "stale_receipt", "translated"])
+def test_transfer_never_bridges_an_ineligible_second_attempt(bank, change):
+    item, _ = bank
+    history, receipts = history_for(item, (0, "見るて"), (1, "みるて"))
+    state = dict(state_for(receipts), explain_selection=True)
+    assert plan(item, history, state).get("selection_reason") == "grammar_transfer"
+    latest = history[-1]
+    if change in ("initial_diagnostic", "day0_practice"):
+        receipts["event-1"][0][change] = True
+    elif change == "stale_receipt":
+        receipts["event-1"][0]["revision"] = "old"
+    else:
+        latest.update({
+            "assisted": {"assisted": True}, "cancelled": {"outcome": "cancelled"},
+            "exposure": {"role": "exposure"}, "unrated": {"scheduled": False},
+            "disputed": {"transfer_disputed": True}, "translated": {"translation_opened": True}
+        }[change])
+    assert plan(item, history, state) == plan(item, history, dict(state, transfer_attempts=None))
+    assert plan(item, history, dict(state, non_typing_only=True)) is None
+    assert select_practice_plan(item, "application", [], state, history,
+                                templates=questions.practice_templates(item), shared=True) is None

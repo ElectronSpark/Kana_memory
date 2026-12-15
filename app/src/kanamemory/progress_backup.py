@@ -325,20 +325,20 @@ def _validate_interval_adjustments(row, evidence, *, drill, cards, events,
         adjusted_readings.add(reading_key)
 
 
-def export_backup(store):
+def export_backup(store, *, cancel_check=None):
     """Export only the current record format from one consistent DB snapshot."""
     if store._db.in_transaction:
         raise RuntimeError("Cannot export a public backup inside another transaction")
     backup_stage.reclaim_orphans(store.data_dir)
     with store._db:
         store._db.execute("BEGIN")
-        return record_transport.encode(store, outer_limit=MAX_BYTES)
+        return record_transport.encode(store, outer_limit=MAX_BYTES, cancel_check=cancel_check)
 
 
-def _export_locked_snapshot(store):
+def _export_locked_snapshot(store, *, cancel_check=None):
     if not store._db.in_transaction:
         raise RuntimeError("Recovery backup requires the replacement transaction")
-    return record_transport.encode(store, outer_limit=MAX_BYTES)
+    return record_transport.encode(store, outer_limit=MAX_BYTES, cancel_check=cancel_check)
 
 
 def is_legacy_backup(data):
@@ -751,8 +751,8 @@ def _validated_payload(store, payload, *, cancel_check=None):
             temporary.close()
 
 
-def inspect_backup(store, data):
-    tables, summary, _ = _validated(store, data)
+def inspect_backup(store, data, *, cancel_check=None):
+    tables, summary, _ = _validated(store, data, cancel_check=cancel_check)
     try:
         return summary
     finally:
@@ -782,7 +782,7 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
         store._db.execute("BEGIN IMMEDIATE")
         # A concurrent writer cannot create records after the recovery snapshot
         # and before replacement. Never bypass recovery if its export fails.
-        original = _export_locked_snapshot(store)
+        original = _export_locked_snapshot(store, cancel_check=check)
         from .material_budget import snapshot as budget_snapshot, merge_after_restore
         retained_budgets = budget_snapshot(store._db)
         check()
@@ -831,6 +831,13 @@ def _write_recovery_file(path, data):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
+        # Ensure the recovery filename is durable before replacing any rows.
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         try:
             temporary.unlink(missing_ok=True)

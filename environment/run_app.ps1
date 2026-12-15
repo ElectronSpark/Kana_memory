@@ -642,6 +642,13 @@ try {
             'package' {
                 Assert-AndroidEnvironment -Tools
                 Install-QuestionInventory
+                # Gradle can append a changed app.imy after the previous one's full slot.
+                # Keep incremental tasks and regenerate just the final debug archive.
+                $generatedApk = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (
+                    Join-Path $appBuild 'build/kanamemory/android/gradle/app/build/outputs/apk/debug/app-debug.apk')
+                if (Test-Path -LiteralPath $generatedApk -PathType Leaf) {
+                    Remove-Item -LiteralPath $generatedApk -ErrorAction Stop
+                }
                 & $projectPython -X utf8 -m briefcase package android -p debug-apk --no-input --log
                 if ($LASTEXITCODE -ne 0) { throw 'Briefcase packaging failed.' }
                 $artifacts = Join-Path $PSScriptRoot 'artifacts'
@@ -650,6 +657,8 @@ try {
                 if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) { throw "Current-version packaged APK missing: $packagedName" }
                 Assert-PackagedBuildIdentity -Python $projectPython -Apk $apk -AppSource $appSource -IdentityTool $identityTool -SdkRoot $sdkRoot
                 Assert-PackagedAudioPolicy -Python $projectPython -Apk $apk -SourceDatabase $sourceDatabase -PersonalAudioIncluded $personalAudioIncluded
+                & $projectPython -I -B -X utf8 (Join-Path $projectRoot 'tools/release_checks.py') $apk
+                if ($LASTEXITCODE -ne 0) { throw 'APK layout check failed.' }
                 Assert-PublicContent -Apk $apk
                 Copy-Item -LiteralPath $apk -Destination $artifacts -Force
             }

@@ -7,11 +7,13 @@ the original teaching namespaces, never that a lesson has no questions.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
 import json
 import zipfile
 import zlib
 
 from ..build_info import BUILD_NUMBER, VERSION
+from ..content_caches import content_cache
 from ..content_library_index import inventory_signature
 from .params import ALGORITHM_VERSION
 from .readiness import CHOICE_PREFIX
@@ -22,6 +24,20 @@ _ERRORS = (OSError, ValueError, EOFError, RuntimeError, zipfile.BadZipFile, zlib
 
 def _identity(digest):
     return f"1/{VERSION}/{BUILD_NUMBER}/{ALGORITHM_VERSION}/{digest}".encode("utf8")
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def changed_inputs():
+    from ..content_pack import QUESTION_DEPENDENCIES, bundled_index_changes
+
+    return bundled_index_changes({
+        "learning_questions": ("GRAMMAR_QUESTIONS",),
+        "varied_practice": ("items", "template_retirements"),
+        "context_choice": ("items",),
+        "word_sound_mix": ("cognate_words",),
+        QUESTION_DEPENDENCIES: ("items",),
+    })
 
 
 def write_index(path, digest, items, readiness):

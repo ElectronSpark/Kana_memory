@@ -319,8 +319,13 @@ def word_attempt(row, question, result, report, independent):
         return None
     if mode == "choice":
         choices = question.get("choices")
-        if not isinstance(choices, list) or entered not in choices or expected not in choices:
+        if (not isinstance(choices, list) or entered not in choices or expected not in choices
+                or (entered == expected) != (outcome == "correct")):
             return None
+    if "correct" in result and result["correct"] is not (outcome == "correct"):
+        return None
+    if result.get("assisted") or presentation.get("translation_opened"):
+        independent = False
     if not independent:
         return key, "supported", None
     if outcome == "incorrect":
@@ -383,8 +388,8 @@ def reading_week(rows, study_day, now):
     return reading_window(rows, study_day, now)[0]
 
 
-def _track_reading_cost(costs, row, trial):
-    """Count formal exposures, including help. Only the strict trial can end a run."""
+def _recorded_reading(row):
+    """Return the recorded formal reading question, including helped and revealed attempts."""
     if "recorded_attempt" not in row.keys() or not row["recorded_attempt"]:
         return
     q, result = action_snapshot(row), action_snapshot(row, "result_json")
@@ -398,6 +403,15 @@ def _track_reading_cost(costs, row, trial):
             or not q.get("revision") or q["revision"] != row["revision"]
             or not isinstance(q.get("answer"), str) or not q["answer"].strip()):
         return
+    return q
+
+
+def _track_reading_cost(costs, row, trial):
+    """Count formal exposures, including help. Only the strict trial can end a run."""
+    q = _recorded_reading(row)
+    if q is None:
+        return
+    kind = q["kind"]
     lane = "写读音" if kind == "vocab_reading" else "选读音"
     runs = costs.setdefault(lane, {})
     expected, outcomes = runs.setdefault(row["content_id"], (q["answer"], []))
@@ -424,6 +438,9 @@ def _reading_cost_lines(costs):
             return f"{len(hits)}/{len(batch)} 词独立答对{average}"
 
         lines.append(f"{lane} · {summary(runs)}，还未独立答对 {sum('independent' not in run for run in runs)} 词。")
+        untested = sum(not any(value in ("independent", "miss") for value in run) for run in runs)
+        if untested:
+            lines.append(f"{lane} · {untested} 词有练习记录，尚无可核对的独立作答。")
         retries = [run[run.index("reveal") + 1:] for run in runs if "reveal" in run]
         if retries:
             lines.append(f"{lane} · 首次看答案后，{summary(retries)}。还没再做 {retries.count([])} 词。")
@@ -438,6 +455,55 @@ def _reading_cost_lines(costs):
     if lines:
         lines.insert(0, "近 7 个完整学习日 · 从这几天里第一次练习算到首次独立答对，含答对这题。"
                         "只看可核对的正式题，用提示和看答案也计题数。")
+    return tuple(lines)
+
+
+def reading_trend(rows, study_day, now):
+    """Independent first reading per word and direction per day, across two complete weeks."""
+    today = study_day(now).toordinal()
+    days = {}
+    seen = set()
+    for row, report in rows:
+        day = study_day(datetime.fromisoformat(row["occurred_at_utc"])).toordinal()
+        if not 1 <= today - day <= 14:
+            continue
+        question = _recorded_reading(row)
+        if question is None:
+            continue
+        kind = question["kind"]
+        key = day, row["content_id"], kind
+        if key in seen:
+            continue
+        seen.add(key)
+        total, independent, correct = days.get((day, kind), (0, 0, 0))
+        trial = _reading_trial(row, report)
+        days[day, kind] = total + 1, independent + int(trial is not None), correct + int(bool(trial and trial[2]))
+    if not days:
+        return ()
+
+    def ratio(total, independent, right):
+        sample = f"{right}/{independent} 独答对" if independent else "无独答样本"
+        return f"{sample}（有首题 {total}）" if total else "无记录"
+
+    lines = ["读音趋势 · 前 7 日 → 近 7 日。每词每天按题型只看首题。"
+             "提示、揭晓及证据不足的题也计入首题数。"]
+    for kind, label in (("vocab_reading", "写读音"), ("vocab_reading_choice", "选读音")):
+        previous = [0, 0, 0]
+        recent = [0, 0, 0]
+        daily = []
+        for gap in range(14, 0, -1):
+            day = today - gap
+            values = days.get((day, kind), (0, 0, 0))
+            totals = recent if gap <= 7 else previous
+            for index, value in enumerate(values):
+                totals[index] += value
+            if gap <= 7 and values[0]:
+                date = datetime.fromordinal(day)
+                daily.append(f"{date.month}/{date.day} {ratio(*values)}")
+        if previous[0] or recent[0]:
+            lines.append(f"{label} · {ratio(*previous)} → {ratio(*recent)}")
+            if daily:
+                lines.append("、".join(daily))
     return tuple(lines)
 
 
@@ -1018,6 +1084,51 @@ def _meaning_comparison_line(units):
             f"本课选义首次出现的句子 {ratio('first')}。每句每天只看第一题。",)
 
 
+def record_transfer(stats, question, row, result, item):
+    """Count outcomes for the explicitly selected grammar word-change check."""
+    if (question.get("selection_reason") != "grammar_transfer" or not item
+            or item.get("family") != "grammar" or question.get("family") != "grammar"
+            or question.get("ability") != "application" or "question_id" not in row.keys()
+            or question.get("target_id") != item.get("id") or not question.get("revision")
+            or question["revision"] != item.get("revision") or question.get("id") != row["question_id"]
+            or question.get("guided") or question.get("day0_practice")
+            or result.get("outcome") != row["outcome"] or result.get("initial_diagnostic")
+            or result.get("diagnostic_needs_teaching")):
+        return
+    if "transfer_disputed" in row.keys() and row["transfer_disputed"]:
+        label = "自报错因不同"
+    elif row["outcome"] == "revealed":
+        label = "查看答案"
+    elif isinstance(view := result.get("presentation"), dict) and (
+            row["assisted"] or result.get("assisted") is True or view.get("translation_opened")):
+        label = "用过帮助"
+    elif isinstance(view, dict) and result.get("assisted") is False and not view.get("audio_used"):
+        if row["outcome"] == "correct" and result.get("correct") is True and row["rating"] in (1, 2, 3, 4):
+            label = "答对后选择再学" if row["rating"] == 1 else "独立答对"
+        elif row["outcome"] == "incorrect" and result.get("correct") is False and row["rating"] == 1:
+            label = "独立未答对"
+        else:
+            return
+    else:
+        return
+    counts = stats.setdefault("grammar_transfer", {})
+    counts[label] = counts.get(label, 0) + 1
+
+
+def _grammar_transfer_line(units):
+    stats = next((unit.get("answer_progress") for unit in units
+                  if unit and unit.get("ability") == "application"), None)
+    if not stats or not stats.get("grammar_transfer"):
+        return ()
+    counts = stats["grammar_transfer"]
+    right = counts.get("独立答对", 0)
+    independent = right + counts.get("独立未答对", 0)
+    parts = [f"独立答对 {right}/{independent} 题"] if independent else ["暂无可对照的独立作答"]
+    parts.extend(f"{label} {counts[label]} 题"
+                 for label in ("用过帮助", "查看答案", "答对后选择再学", "自报错因不同") if label in counts)
+    return ("换词应用 · 已保留的练习记录 · " + "，".join(parts),)
+
+
 def _grammar_followup(stats, item, row, question, day, key, independent):
     """First formal meaning check on a later study day, including unsuccessful checks."""
     result = action_snapshot(row, "result_json")
@@ -1192,6 +1303,7 @@ def lesson_progress(item, rechecks, now, *, study_day=None):
             recognition,
             *_meaning_comparison_line(item.get("units") or ()),
             *_grammar_return_line(item.get("units") or ()),
+            *_grammar_transfer_line(item.get("units") or ()),
             *_later_prompts(item.get("units") or (), days),
         )
     actions, unknown = {}, 0

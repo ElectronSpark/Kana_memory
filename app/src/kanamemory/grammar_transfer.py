@@ -76,7 +76,8 @@ def _recent_attempts(history):
     for row in reversed(history):
         if (row.get("role") != "primary" or not row.get("event_id")
                 or row.get("scheduled") is not True or row.get("assisted") is not False
-                or row["question"].get("guided")):
+                or row.get("translation_opened") or row["question"].get("guided")
+                or row["question"].get("day0_practice") or row["question"].get("initial_diagnostic")):
             break
         if (row.get("outcome") == "correct" and row.get("correct") is True
                 and question_scaffold(row["question"]) in {"cued", "recognition"} and recovery < 2):
@@ -137,6 +138,7 @@ def _mistake(row, receipt, eligible, item, templates):
     current = build_learning_question(item, kind, variant=variant, templates=templates)
     source = current.get("practice_source")
     if (not source or source.get("template_sha256") != digest or frozen.get("guided")
+            or frozen.get("day0_practice") or frozen.get("initial_diagnostic")
             or frozen.get("question_id") != row.get("question_id")
             or any(frozen.get(k) != current.get(k) for k in (
                 "target_id", "revision", "ability", "kind", "variant", "input_mode", "practice_source",

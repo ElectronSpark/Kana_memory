@@ -5,6 +5,8 @@ from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from kanamemory.content_availability import AVAILABLE
 from kanamemory.records import display
 from kanamemory.records.ui import pages
@@ -15,13 +17,15 @@ def test_records_page_module_c4_contract():
     assert_page_module_holds_no_app_store_or_service(Path(pages.__file__).resolve())
 
 
-def test_render_records_panel_toggles_history_and_actions():
+@pytest.mark.parametrize("narrow", [False, True])
+def test_render_records_panel_toggles_history_and_actions(narrow, monkeypatch):
     class FakeBox:
         def __init__(self, *children, text="", on_press=None, **kw):
             self.children = list(children)
             self.text = text
             self.on_press = on_press
             self.enabled = True
+            self.style = kw
 
         def add(self, *children):
             self.children.extend(children)
@@ -32,10 +36,11 @@ def test_render_records_panel_toggles_history_and_actions():
     kit = SimpleNamespace(
         GREEN="green",
         MUTED="muted",
+        narrow_controls=lambda: narrow,
         col=lambda *c, **kw: FakeBox(*c),
         row=lambda *c, **kw: FakeBox(*c),
         label=lambda text, **kw: FakeBox(text=text),
-        button=lambda text, on_press, **kw: FakeBox(text=text, on_press=on_press),
+        button=lambda text, on_press, **kw: FakeBox(text=text, on_press=on_press, **kw),
     )
     model = display.build_records_page_model(
         {
@@ -75,15 +80,19 @@ def test_render_records_panel_toggles_history_and_actions():
         tz=timezone.utc,
     )
     toggled = []
+    named = {}
+    monkeypatch.setattr(pages.u, "describe_android", lambda button, name: named.update({button: name}))
     panel = pages.create_records_panel(ui=kit)
-    pages.render_records_panel(
-        panel,
-        model,
-        is_active=lambda: True,
-        on_toggle_ability=lambda cid, ab, p: toggled.append((cid, ab, p)),
-        on_move=lambda _o: None,
-        ui=kit,
-    )
+    def render():
+        pages.render_records_panel(
+            panel,
+            model,
+            is_active=lambda: True,
+            on_toggle_ability=lambda cid, ab, p: toggled.append((cid, ab, p)),
+            on_move=lambda _o: None,
+            ui=kit,
+        )
+    render()
     # Toggle archived attempts
     history_btn = panel.children[1]
     history_box = panel.children[2]
@@ -93,6 +102,12 @@ def test_render_records_panel_toggles_history_and_actions():
     history_btn.on_press(None)
     assert len(history_box.children) == 0
     # Toggle pause button
-    pause_row = panel.children[5]
-    pause_row.children[1].on_press(None)
+    action, = named
+    assert "〜ている" in named[action]
+    assert ("width" not in action.style) is narrow
+    assert (action in panel.children) is narrow
+    action.on_press(None)
     assert toggled == [("grammar:1", "understanding", True)]
+    render()
+    action.on_press(None)
+    assert len(toggled) == 1

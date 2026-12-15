@@ -3508,7 +3508,11 @@ class LearningStore:
                 and self.early_ready({**dict(unit), **dict(row)}, snapshot, row["not_before_utc"], now)):
             notice = ("这项练习已暂停，请返回学习页。" if unit["suspended"] else
                       "这道题还没到复习时间，请返回学习页继续其他练习。")
-            raise CourseInputPaused(notice, reason="This ability is not currently due")
+            refusal = CourseInputPaused(notice, reason="This ability is not currently due")
+            if unit["suspended"]:
+                from .diagnostic_events import record_error
+                record_error("paused_answer_blocked", "submit", refusal)
+            raise refusal
         draft = _load(row["draft_json"])
         # Eligibility, timing and the stored draft have been checked under this transaction.
         from .learning.submission import prepare_result, evidence

@@ -14,6 +14,8 @@ import re
 import threading
 from typing import NamedTuple
 
+from .content_caches import register as register_content_cache
+
 FORMAT = "kanamemory-example-pack"
 VERSION = 1
 SETTING = "shared_examples_v1"
@@ -355,6 +357,13 @@ def _catalogue_key(items):
     from .content_library_index import digest_default
     encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=digest_default)
     digest = hashlib.sha256()
+    if example_catalogue.bundled_example_pack is example_catalogue.BUNDLED_EXAMPLE_PACK:
+        # The usage and review builders look at the teaching payload and its
+        # source revision. These view fields only select the question revision
+        # used for later practice (kana_rule_evidence.teaching_overlay).
+        metadata = {"teaching_revision", "question_template_revision"}
+        items = [item if metadata.isdisjoint(item) else {k: v for k, v in item.items() if k not in metadata}
+                 for item in items]
     for block in _array_blocks(items, encoder, batch=32):
         digest.update(block.encode("utf-8", "surrogatepass"))
     return builders, content, digest.digest()
@@ -372,39 +381,60 @@ def bundled_catalogue(store, items):
     # isolated_copy + owned: the same independent originals as original_source's own deepcopy, except that
     # templates of a catalogue view stay shared / deferred (the example builder reads, never changes them).
     originals = [original_source(store, isolated_copy(item), owned=True) for item in items]
-    key = _catalogue_key(originals)
+    return _bundled_catalogue(originals, validate=True)
+
+
+def _bundled_catalogue(items, *, validate):
+    """One authored pack shared by the service and the reviewed-condition index.
+
+    The index can read the raw builder output. ExampleStore always validates
+    it before adopting it, including after another thread built the pack.
+    """
+    key = _catalogue_key(items)
     while True:
         with _MEMO_LOCK:
             if key in _MEMO:
                 return _MEMO[key]
             pending = _MEMO_BUILDING.get(key)
             if pending is None:
-                pending = _MEMO_BUILDING[key] = threading.Event()
+                if validate:
+                    pending = _MEMO_BUILDING[key] = threading.Event()
                 break
         pending.wait()
     try:
         from . import example_catalogue
-        # The installed catalogue is shared read-only. Its source items are already
-        # isolated and every learner-facing accessor still returns detached values.
         build = example_catalogue.bundled_example_pack
-        raw = build(originals, copies=False) if build is example_catalogue.BUNDLED_EXAMPLE_PACK else build(originals)
+        raw = build(items, copies=False) if build is example_catalogue.BUNDLED_EXAMPLE_PACK else build(items)
+        if not validate:
+            # From the reviewed index alone, avoid retaining another large
+            # catalogue when this session's targets differ from these items.
+            return raw
         pack = _validated_catalogue(raw)
         with _MEMO_LOCK:
-            _MEMO.clear()  # one catalogue at a time: a new input replaces the old
-            _MEMO[key] = pack
+            if _MEMO_BUILDING.get(key) is pending:
+                _MEMO.clear()  # one catalogue at a time: a new input replaces the old
+                _MEMO[key] = pack
         return pack
     finally:
-        with _MEMO_LOCK:
-            _MEMO_BUILDING.pop(key, None)
-        pending.set()
+        if pending is not None:
+            with _MEMO_LOCK:
+                if _MEMO_BUILDING.get(key) is pending:
+                    del _MEMO_BUILDING[key]
+            pending.set()
 
 
 def clear_catalogue_cache():
     """Forget the memoized catalogue and its validation fingerprints."""
     with _MEMO_LOCK:
         _MEMO.clear()
+        for pending in _MEMO_BUILDING.values():
+            pending.set()
+        _MEMO_BUILDING.clear()
     with _CATALOGUE_LOCK:
         _CATALOGUE_FINGERPRINTS.clear()
+
+
+register_content_cache(clear_catalogue_cache, "example_store._MEMO")
 
 
 def targets_state(store, learning_store):

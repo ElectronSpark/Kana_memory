@@ -447,6 +447,29 @@ def test_reader_can_compare_an_unlisted_phrase_and_return_without_persisting_or_
     assert matching_lines((ReaderLine(0, 4, "ははは。", "", ()),), 1, "はは")[0].masked == "＿＿。"
 
 
+def test_dictionary_second_context_records_only_explicit_local_explanations(fake_ui):
+    from kanamemory.material_input import reader_units
+    from kanamemory.materials.clips import matching_lines
+    from kanamemory.materials.model import ReaderLine, ReaderPage
+
+    lines = tuple(ReaderLine(i, i + len(s), s, s, ("学校",), reader_units(s))
+                  for i, s in enumerate(("学校に行く。", "学校から帰る。")))
+    widgets = pages.build_reader_page(
+        ReaderPage(lines, 0), active=lambda: True, on_back=None, on_mark=None, on_speak=None,
+        on_lookup=lambda term: [("学校", "がっこう", "学校")], on_matching_lines=matching_lines)
+    root = View(*widgets)
+    for label in ("本地词典", "学校", "在另 1 句里回想"):
+        _click_in(widgets, label)
+    assert "先用自己的话说说这个词" in text_of(root)
+    assert "能说清" not in text_of(root) and "学校" not in text_of(root)
+    for label in ("核对原句", "能说清"):
+        _click_in(widgets, label)
+    assert "本处自评 · 能说清" in text_of(root)
+    _click_in(widgets, "到原稿读这句")
+    assert "换句回想 · 自报能说清 1/1 处" in text_of(root)
+    assert "本次自评 · 0 句" in text_of(root)
+
+
 def test_dictionary_can_cover_the_chosen_sense_in_the_exact_original_occurrence(fake_ui):
     from kanamemory.material_input import reader_units
     from kanamemory.materials.model import ReaderLine, ReaderPage
@@ -752,6 +775,36 @@ def test_review_only_reveals_selected_word_after_press_and_inert_old_buttons(fak
     _click_in(widgets, "跳过这条")
     old.on_press(old)
     assert calls == ["えき"]
+
+
+def test_narrow_excerpt_schedule_keeps_full_width_actions_and_rejects_stale_press(fake_ui, monkeypatch):
+    from kanamemory.materials.model import ClipCard, ReaderPage
+    from kanamemory.materials.clips import Clip
+
+    clip = Clip("a" * 64, 0, "駅", "えき", "车站", "2026-01-02")
+    calls = []
+    actions = pages.ClipActions(lambda: (ClipCard(clip, True, "えき", None),),
+                                None, lambda item, action: calls.append((item, action)), None)
+    monkeypatch.setattr(pages.u, "narrow_controls", lambda: True)
+    col = pages.u.col
+
+    def column(*children, **kwargs):
+        result = col(*children, **kwargs)
+        result.column = True
+        return result
+
+    monkeypatch.setattr(pages.u, "col", column)
+    widgets = pages.build_reader_page(ReaderPage((), 0), active=lambda: True, on_mark=None,
+                                      on_speak=lambda _: None, on_lookup=None, on_back=None,
+                                      clips=actions, review=True)
+    _click_in(widgets, "看摘录")
+    narrow_pair = next(box for box in widgets[0].children
+                       if [child.text for child in box.children] == ["3 天后再练", "一周后再练"])
+    assert narrow_pair.column
+    first, second = narrow_pair.children
+    first.on_press(first)
+    second.on_press(second)
+    assert calls == [(clip, "three_days")]
 
 
 @pytest.mark.parametrize("audio", [True, False])

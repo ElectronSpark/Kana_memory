@@ -225,7 +225,8 @@ class AddContentService:
             overview = read.overview(**route)
             selection = StudyPathSelection(overview, route_id=route_key(shown))
             review = (
-                StudyPathReviewSelection(selection.overview, self._paused_members())
+                StudyPathReviewSelection(selection.overview, self._paused_members(),
+                                         grammar_taxonomy=selection.grammar_taxonomy)
                 if self._paused_members is not None
                 else None
             )
@@ -265,7 +266,8 @@ class AddContentService:
             route = route_kwargs(session.route_id)
             session.selection.refresh(read.overview(**route))
             if session.review is not None and self._paused_members is not None:
-                session.review.refresh(session.selection.overview, self._paused_members())
+                session.review.refresh(session.selection.overview, self._paused_members(),
+                                       grammar_taxonomy=session.selection.grammar_taxonomy)
             self._orient(session)
             session.recommendation = self._recommendation(read.service, session, session.selection.overview)
             nodes = session.rows(expanded, window=window)

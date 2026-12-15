@@ -83,11 +83,16 @@ def _build_reviewed_index(*, copies):
               and learning_item_views is learning_content.OWN_ITEM_VIEWS)
     items = learning_item_views(shared=True) if shared else learning_item_views()
     known = _reviewed_targets(items, copies=copies)
-    # This applies exact retirements/replacements to original course examples
-    # as well as additions. Keep only the compact ID/text index after building.
+    # Apply the same exact retirements/replacements as the service. When both
+    # readers have the same original targets they can share the authored pack.
     # A replaced pack builder (a fixture's own pack) keeps its one-argument call.
-    pack = (build(items, copies=False) if not copies and build is example_catalogue.BUNDLED_EXAMPLE_PACK
-            else build(items))
+    if shared:
+        from .example_store import _bundled_catalogue
+        pack = _bundled_catalogue(items, validate=False)
+    elif not copies and build is example_catalogue.BUNDLED_EXAMPLE_PACK:
+        pack = build(items, copies=False)
+    else:
+        pack = build(items)
     examples = {row["id"]: row for row in pack["examples"]}
     by_example, proofs = {}, {}
     for ref in pack["references"]:
@@ -141,11 +146,14 @@ def for_question(question):
                     sort_keys=True, separators=(',', ':')).encode()).hexdigest()}
     text = (question.get("audio_text") if question.get("requires_audio")
             else learning_order_translation_source(question))
-    match = _reviewed_index().get(text) if isinstance(text, str) else None
+    from .material_review import has_reviewed_targets
+    target = question.get("target_id")
+    if not isinstance(text, str) or not isinstance(target, str) or not has_reviewed_targets(target):
+        return {}
+    match = _reviewed_index().get(text)
     if match is None:
         return {}
     eid, refs, context_revision = match
-    target = question.get("target_id")
     if (target, str(question.get("revision"))) not in refs:
         return {}
     conditions = ["with:" + cid for cid, _ in refs if cid != target and len(cid) <= 155]

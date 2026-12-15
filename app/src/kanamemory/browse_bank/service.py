@@ -409,7 +409,36 @@ def _bundled_inventory():
         return {}
 
 
-def _indexed_counts(index, item):
+@content_cache
+@lru_cache(maxsize=1)
+def _bundled_inventory_changes():
+    from ..content_library_merge import CATALOGUE_NAMESPACES, catalogue_items
+    from ..content_pack import QUESTION_DEPENDENCIES, bundled_index_changes, effective_catalogue
+
+    all_changed, ids = bundled_index_changes({
+        "learning_questions": ("GRAMMAR_QUESTIONS",),
+        "varied_practice": ("items", "template_retirements"),
+        "context_choice": ("items",),
+        "word_sound_mix": ("cognate_words",),
+        QUESTION_DEPENDENCIES: ("items",),
+    })
+    # A generated sound variant can change even on a byte-identical lesson:
+    # another authored word can enter its distractor or accepted-reading pool.
+    catalogue = effective_catalogue()
+    sound_changed = any(
+        catalogue.library_of(cid) == lib
+        for lib in catalogue.extension_ids for name in CATALOGUE_NAMESPACES
+        for cid, item in catalogue_items(catalogue.payloads.get(lib, {}).get(name))
+        if item.get("family") == "word" or cid in catalogue.core_ids()
+    )
+    return all_changed, ids, sound_changed
+
+
+def _indexed_counts(index, item, changes=(False, (), False), kind=None):
+    all_changed, ids, sound_changed = changes
+    if (all_changed or item.get("id") in ids or (sound_changed and item.get("family") == "word"
+            and (kind is None or kind in learning_questions.SOUND_KINDS))):
+        return None
     row = index.get(item.get("id"))
     if row is not None and row[0] == inventory_signature(item):
         return row[1]
@@ -516,19 +545,20 @@ class QuestionBankService:
         # Android supplies a merged snapshot. Only byte-equivalent bundled lessons
         # can reuse counts, even when local or edited lessons share their ids.
         index = _bundled_inventory()
+        changes = _bundled_inventory_changes() if index else (False, (), False)
         if target_kind is not None:
             check_request()
             matched: list[dict[str, Any]] = []
             matched_counts: dict[str, int] = {}
             spec = learning_questions.KIND_REGISTRY.get(target_kind)
-            if spec is not None and index:
+            if spec is not None:
                 filtered = [item for item in filtered if
                             ("pronunciation" if item.get("domain") == "pronunciation" else item.get("family"))
                             == spec.family]
             for start in range(0, len(filtered), 128):
                 check_request()
                 chunk = filtered[start:start + 128]
-                known = [_indexed_counts(index, item) for item in chunk]
+                known = [_indexed_counts(index, item, changes, target_kind) for item in chunk]
                 if target_kind in learning_questions.SOUND_KINDS:
                     missing = [item for item, counts in zip(chunk, known) if counts is None]
                     if missing:
@@ -551,7 +581,7 @@ class QuestionBankService:
         for item in page_items:
             check_request()
             if target_kind is None:
-                counts = _indexed_counts(index, item)
+                counts = _indexed_counts(index, item, changes, None)
                 if counts is None:
                     counts = self._counts(item)
             else:
@@ -1077,22 +1107,28 @@ class ReadOnlyRecordsService:
             if reason := grammar_check_reason(row, fact=fact):
                 yield row, reason
 
-    def _reading_window(self, now):
+    def _reading_window(self, now, *, with_trend=False):
         from datetime import timedelta
-        from .progress import reading_window
+        from .progress import reading_trend, reading_window
 
         if self._learning_store is None:
             return (), {}
         store = self._learning_store.store
-        # Include the complete local day eight days ago, including offset changes.
-        return reading_window(store.queries.reading_followups(now - timedelta(days=10), now), store.study_day, now)
+        # Include full local study days, including offset changes.
+        days = 16 if with_trend else 10
+        rows = store.queries.reading_followups(now - timedelta(days=days), now)
+        if not with_trend:
+            return reading_window(rows, store.study_day, now)
+        rows = tuple(rows)
+        lines, misses = reading_window(rows, store.study_day, now)
+        return lines + reading_trend(rows, store.study_day, now), misses
 
     def reading_week(self, now=None):
         return self._reading_window(_utc(now))[0]
 
     def reading_week_detail(self, now=None):
         now = _utc(now)
-        lines, misses = self._reading_window(now)
+        lines, misses = self._reading_window(now, with_trend=True)
         count = self._load_course_rows("", NEXT_DAY_CHECK, 0, now, misses=misses)[1] if misses else 0
         return lines, (NEXT_DAY_CHECK, count) if count else None
 

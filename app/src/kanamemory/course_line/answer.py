@@ -438,9 +438,10 @@ class CourseAnswering:
         from .feedback_rules import FeedbackCase
         from .feedback_practice import correction_for, with_rechecks
         question = session.question
+        cid = question["target_id"]
+        item = self.item(cid)
         day0 = bool(result.get("day0_practice") or is_day0_question(question))
-        decision = settlement_decision(self.learning_store.get_item(question["target_id"]), question,
-                                       result.get("assessment"), store=self.store)
+        decision = settlement_decision(item, question, result.get("assessment"), store=self.store)
         case = FeedbackCase.settle(question, result, decision, day0=day0)
         result = case.result
         session = replace(session, feedback_view=(question["id"], deepcopy(result)))
@@ -511,7 +512,8 @@ class CourseAnswering:
         opt_notes, extra_opt_notes = shown_option_notes_parts(question, entered)
         reading_recheck = None
         expression_reading = None
-        practice = with_rechecks(case, practice, known_wrong=known_wrong, lookup_item=self.item)
+        practice = with_rechecks(case, practice, known_wrong=known_wrong,
+                                 lookup_item=lambda target: item if target == cid else self.item(target))
         checks, retry = practice.checks, practice.retry
         if case.allow_recheck:
             if (rated and question.get("kind") == "grammar_reorder" and not question.get("guided")

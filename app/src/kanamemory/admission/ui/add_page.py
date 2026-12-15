@@ -86,7 +86,7 @@ class AddPage:
         self._has_review = bool(model.has_review) or any(
             isinstance(row, NodeModel) and row.review_status is not None for row in model.nodes)
         self._android = u.current_platform == "android"
-        self._readable_rows = self._android and u.font_scale() >= 1.2
+        self._readable_rows = self._android and u.narrow_controls()
         # Display state.
         self.expanded = set(model.expanded)
         self._gap_return: tuple[str, str, str, int] | None = None
@@ -378,13 +378,15 @@ class AddPage:
     def redraw(self, model: AddPageModel) -> None:
         """A whole page model (a rebase): the progress card, filter bar, tree, open preview and plan."""
         prior_filter = self.line_filter
-        self._readable_rows = self._android and u.font_scale() >= 1.2
+        prior_layout = self._readable_rows
+        self._readable_rows = self._android and u.narrow_controls()
         self.line_filter = model.line_filter
         self._recommendation = model.recommendation
         self._recommendation_notice = model.recommendation_notice
         self._draw_progress(model.route_progress)
         self._draw_filter_bar()
-        if prior_filter == model.line_filter and self.node_controls and model.nodes:
+        if (prior_layout == self._readable_rows and prior_filter == model.line_filter
+                and self.node_controls and model.nodes):
             self._sync_tree(model.nodes)
         else:
             self._draw_tree(model.nodes)
@@ -648,16 +650,23 @@ class AddPage:
         if review_check is not None:
             row_children.append(review_check)
         row_children.append(heading)
+        detail_button = None
         if row.detail is None and self._on_node_detail is not None and row.key[0] in {"stage", "unit", "section"}:
-            detail_button = u.button(NODE_DETAIL, lambda w, k=row.key: self.open_node_detail(k),
+            detail_button = u.button("查看详情" if self._readable_rows else NODE_DETAIL,
+                                     lambda w, k=row.key: self.open_node_detail(k),
                                      compact=True, dense=True, multiline=self._android,
-                                     width=48 if self._android else 44, font_size=12, margin_left=3, margin_bottom=0,
+                                     **({} if self._readable_rows else {"width": 48 if self._android else 44}),
+                                     font_size=12, margin_left=3, margin_bottom=0,
                                      **control_style)
             self._describe_button(detail_button, f"查看{row.title}详情")
-            row_children.append(detail_button)
-        block = u.row(*row_children, align_items="center",
-                      margin_top=1, margin_right=2, margin_left=2 + row.depth * 8, margin_bottom=1,
-                      background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
+            if not self._readable_rows:
+                row_children.append(detail_button)
+        block_style = dict(margin_top=1, margin_right=2, margin_left=2 + row.depth * 8, margin_bottom=1,
+                           background_color=u.ENTRY_BACKGROUNDS[row.depth % len(u.ENTRY_BACKGROUNDS)])
+        if detail_button is not None and self._readable_rows:
+            block = u.col(u.row(*row_children, align_items="center"), detail_button, **block_style)
+        else:
+            block = u.row(*row_children, align_items="center", **block_style)
         self.node_controls[row.key] = (check, heading, block, row)
         if review_check is not None:
             self.review_controls[row.key] = review_check

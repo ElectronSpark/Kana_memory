@@ -15,11 +15,15 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
     controls = [u.button(label, lambda _w, answer=value: actions.submit(answer),
                          multiline=True, text_role=text_role) for value, label in options]
     alternative = u.col()
+    option_status = None
     previous = None
 
     def short_reply(prompt):
         field = u.toga.TextInput(placeholder="中文或日文均可", style=u.Pack(flex=1))
         note = u.label("可跳过。只有接下来的选择题计分。", size=13, color=u.MUTED)
+        heading = u.label(prompt, size=17)
+        u.announce_changes(heading, heading=True)
+        u.announce_changes(note)
 
         def open_choices(_widget, *, save=False, confirmed=False):
             if not actions.accepting_reply():
@@ -34,15 +38,18 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
                 if error.refocus:
                     u.keep_above_keyboard(field)
 
-        buttons = u.row(u.button("记下短答", lambda w: open_choices(w, save=True), flex=1),
-                        u.button("直接看选项", open_choices, flex=1, compact=True))
-        u.sync_children(panel, [u.label(prompt, size=17), u.row(field), note, buttons])
-        u.bind_keyboard_companion(field, note, buttons)
+        narrow = u.narrow_controls()
+        layout, style = (u.col, {}) if narrow else (u.row, {"flex": 1})
+        buttons = layout(u.button("记下短答", lambda w: open_choices(w, save=True), multiline=True, **style),
+                         u.button("直接看选项", open_choices, compact=True, multiline=True, **style))
+        u.sync_children(panel, [heading, u.row(field), note, buttons])
+        # Keep the first action reachable without requiring both stacked buttons to fit above the IME.
+        u.bind_keyboard_companion(field, note, buttons.children[0] if narrow else buttons)
         u.bind_enter_submit(field, lambda w: open_choices(w, save=True, confirmed=True),
                             active=actions.accepting_reply)
 
     def render(view: ListeningView):
-        nonlocal previous
+        nonlocal option_status, previous
         old, previous = previous, view
         if old is None or old.recovery != view.recovery:
             alternative.clear()
@@ -62,9 +69,16 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
                 control.enabled = view.stage is Stage.CHOICE
             rows = []
             if view.stage is Stage.PREVIEW:
-                rows.append(u.label("播放成功后可作答。", size=13, color=u.MUTED))
+                option_status = u.label("播放成功后可作答。", size=13, color=u.MUTED)
+                u.announce_changes(option_status)
+                rows.append(option_status)
+            elif old is not None and old.stage is Stage.PREVIEW:
+                option_status.text = "播放完成，可作答。"
+                rows.append(option_status)
             elif view.cue:
-                rows.append(u.label(cue(), size=14))
+                option_status = u.label(cue(), size=14)
+                u.announce_changes(option_status)
+                rows.append(option_status)
             u.sync_children(panel, [*rows, *controls])
         else:
             panel.clear()

@@ -200,8 +200,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     # A saved kana draft keeps its original keypad and is never rewritten.
     if romaji and (not (value or "").strip() or reading_input_conversion(question, value) is not None):
         state["group"] = "罗马音"
-    field = configure_text_role(u.toga.TextInput(value=value, readonly=native,
-        placeholder=_input_placeholder(question, native=native, scope=scope),
+    group = state["group"] if native else None
+    field = configure_text_role(u.toga.TextInput(value=value, readonly=native and group != "罗马音",
+        placeholder=_input_placeholder(question, native=native, group=group, scope=scope),
         style=u.text_style(font_size=18, margin_bottom=4, **field_layout)), learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
@@ -226,6 +227,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             bind_keyboard_companion(field, prompt)
     if romaji:
         bind_keyboard_companion(field, typed, preview, pending)
+    if submit_control is not None:
+        bind_keyboard_companion(field, submit_control)
 
     def edit(value):
         if not active() or not field.enabled:
@@ -284,9 +287,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             # inside the preview so Android scrolls it above the IME.
             if not native and result is not None:
                 wanted.append(script_row)
-            if list(typed.children) != wanted:
-                typed.clear()
-                typed.add(*wanted)
+            u.sync_children(typed, wanted)
         if reveal and (romaji or gap is not None) and (not native or state["group"] in {"ABC", "罗马音"}):
             keep_above_keyboard(field)
 
@@ -359,8 +360,12 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     def render():
         keyboard.clear()
         group = state["group"]
-        field.readonly = group not in {"ABC", "罗马音"}
-        field.placeholder = _input_placeholder(question, native=True, group=group, scope=scope)
+        readonly = group not in {"ABC", "罗马音"}
+        if field.readonly != readonly:
+            field.readonly = readonly
+        placeholder = _input_placeholder(question, native=True, group=group, scope=scope)
+        if field.placeholder != placeholder:
+            field.placeholder = placeholder
         refresh_preview()
         # Typing modes have no keys: a reserved key area would only push Submit
         # further from the system keyboard. Pack display="none" keeps the space.
@@ -386,12 +391,14 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
 
     def select(group):
         if active() and field.enabled:
+            changed_group = state["group"] != group
             state["group"] = group
-            render()
+            if changed_group:
+                render()
             if field.readonly:
                 dismiss_keyboard(field)  # It would cover the keys just opened.
             else:
-                u.focus_answer(field, active)
+                u.focus_answer(field, lambda: active() and state["group"] == group, user_initiated=True)
 
     from .text_layout import narrow_controls
     tabs = [script, *[u.button(group, lambda w, g=group: select(g), compact=True, flex=1)

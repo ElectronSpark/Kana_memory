@@ -21,16 +21,19 @@ from support.content_cache_fixtures import drop_content_caches  # noqa: F401 (a 
 
 SOURCE = Path(__file__).resolve().parents[1] / "app" / "src" / "kanamemory"
 CACHING = re.compile(r"(^|\.)(lru_cache|cache|_single_flight)(\(|$)")
-EMPTY_TABLES = frozenset({"{}", "[]", "[None, None]", "dict()", "threading.local()"})
+EMPTY_TABLES = frozenset({"{}", "[]", "[None, None]", "dict()", "OrderedDict()", "threading.local()"})
 REGISTERED = "registered"
 
 # "file::name" -> REGISTERED, or why the cache cannot outlive the content it was computed from.
 CACHES = {
     # Derived from the catalogue (learning_content and the namespaces read at import): registered.
     "browse_bank/service.py::_bundled_inventory": REGISTERED,
+    "browse_bank/service.py::_bundled_inventory_changes": REGISTERED,
     "browse_bank/service.py::_inventory_generation": REGISTERED,
     "question_readings.py::course_words": REGISTERED,
     "question_readings.py::_lesson_forms": REGISTERED,
+    "detail_enrichment.py::_detail_sources": REGISTERED,
+    "route_mix/index.py::changed_inputs": REGISTERED,
     "question_readings.py::_ENTRY_MEMO": REGISTERED,  # its key does not name the lesson it was located in
     "read_only_lessons.py::_MEMO": REGISTERED,  # per connection; dropped with the catalogue it compared against
     "result_readings.py::_TITLES": REGISTERED,
@@ -39,7 +42,8 @@ CACHES = {
     "learning_questions.py::_READING_FORMS": REGISTERED,
     "learning_questions.py::_source_task": REGISTERED,
     "learning_questions.py::_TABLES": REGISTERED,  # keyed by the lesson's value and the namespaces' identity
-    "learning_questions.py::_SHARED_FACTS": REGISTERED,  # facts of the shared tables' own templates
+    "learning_questions.py::_SHARED_FACTS": "cleared atomically with the shared template tables",
+    "learning_questions.py::_TABLES_GENERATION": "identifies the clear preceding an in-flight build",
     "learning_questions.py::_content_json_question_kinds": REGISTERED,
     "question_support.py::_background_word_senses": REGISTERED,
     "learning_conditions.py::_reviewed_index": REGISTERED,
@@ -77,7 +81,7 @@ CACHES = {
     "content_pack.py::_SHARD_READS": "per-thread connections inside shard_reads() only",
     "content_caches.py::_CLEARS": "the registry itself",
     # Keyed by everything they are computed from.
-    "example_store.py::_MEMO": "keyed by the catalogue token, the builders and the items",
+    "example_store.py::_MEMO": REGISTERED,
     "example_store.py::_MEMO_BUILDING": "builds in flight, keyed like _MEMO",
     "example_store.py::_CATALOGUE_FINGERPRINTS": "validated encodings, keyed by their sha256",
     "learning_questions.py::_GRAMMAR_FOLD": "keyed by the reading table it compiles",
@@ -122,7 +126,7 @@ CACHES = {
 # Module-level content read at import (load_namespace calls outside functions): the catalogue itself, a
 # process constant. clear_all does not reload it: a library change takes effect after a restart.
 LOADED_AT_IMPORT = {
-    "_vocabulary_catalog.py": 1, "course_prerequisites.py": 1, "detail_enrichment.py": 1,
+    "_vocabulary_catalog.py": 1, "course_prerequisites.py": 1,
     "exam_grammar_curriculum.py": 1, "example_catalogue.py": 1, "example_expansion_grammar_a.py": 1,
     "example_expansion_grammar_a_tail.py": 1, "example_expansion_grammar_b.py": 1,
     "example_expansion_pronunciation.py": 1, "example_expansion_signatures.py": 1, "example_expansion_words.py": 1,

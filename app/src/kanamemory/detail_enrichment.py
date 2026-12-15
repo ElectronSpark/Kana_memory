@@ -1,6 +1,9 @@
 """Individual evidence cards; presentation only, without linguistic inference."""
 from __future__ import annotations
 
+from functools import lru_cache
+
+from .content_caches import content_cache
 from .detail_content import DetailEntry, DetailLine
 from .enrichment_presentation import HISTORICAL_SYSTEM_LABELS
 from .kana_links import ContentText
@@ -24,7 +27,12 @@ _HISTORICAL_COMMON = "供历史比较，不是该假名形成或首次传入时�
 _CMU_NOTE = "CMU vowel suffixes 0/1/2 denote unstressed/primary/secondary stress; alternatives are not aligned to POS or Japanese senses."
 _SAME_FORM_WARNING = "这是同形汉语词的资料，不代表日语释义，也不证明日语词源；拼音来自词条本身。"
 _BORROWING_SCOPE = "Two dictionaries supply a borrowing claim and Mandarin lexical attestation. This does not assert that every Japanese sense shares the same Mandarin usage, nor that the spelling has no semantic component."
-_SOURCES = load_namespace("presentation_metadata", {}).get("detail_sources", {})
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def _detail_sources():
+    return load_namespace("presentation_metadata", {}).get("detail_sources", {})
 
 
 def _data(record):
@@ -69,7 +77,7 @@ def _source(record):
         elif source.startswith("enwiktionary-chinese:"):
             name = "英语维基词典·汉语"
         else:
-            name = _SOURCES.get(source, source)
+            name = _detail_sources().get(source, source)
         if name not in names:
             names.append(name)
     # Source labels are interface metadata, not linkable learning text.

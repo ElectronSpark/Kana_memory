@@ -63,6 +63,34 @@ def test_malformed_fields_are_dropped_without_raising(monkeypatch):
     assert events.error_events() == []
 
 
+def test_learning_integrity_probe_reports_only_counts_and_leaves_records_untouched():
+    import sqlite3
+    from kanamemory.study_queries import StudyQueries
+
+    db = sqlite3.connect(":memory:")
+    with db:
+        db.executescript("""
+            CREATE TABLE session_answer(session_id,question_index);
+            CREATE TABLE word_spelling_attempt(session_id,question_index);
+            CREATE TABLE session_question(session_id,question_index);
+            CREATE TABLE session_checkpoint(session_id,question_index,session_right);
+            CREATE TABLE learning_content(content_id);
+            CREATE TABLE learning_unit(unit_id);
+            CREATE TABLE learning_event(question_id,rating,unit_id);
+            CREATE TABLE learning_question(question_id,status,unit_id);
+            INSERT INTO session_question VALUES ('session',0),('session',1),('session',2);
+            INSERT INTO session_answer VALUES ('session',0),('session',1);
+            INSERT INTO word_spelling_attempt VALUES ('session',0);
+            INSERT INTO session_checkpoint VALUES ('session',1,1),('missing',0,0);
+            INSERT INTO learning_question VALUES ('completed','completed','unit'),('pending','pending','unit');
+            INSERT INTO learning_event VALUES ('completed',3,'unit'),('completed',3,'unit'),('pending',3,'unit');
+        """)
+    before = db.total_changes
+    assert StudyQueries(db).learning_integrity_counts() == (2, 2, 1)
+    assert db.total_changes == before
+    db.close()
+
+
 def recorded_names(path):
     """Literal (operation, stage) pairs passed to record_error in one module."""
     import ast

@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from threading import Event
 
 from .domain import StudyStore
-from . import progress_backup
 
 
 class BackupCancelled(Exception):
@@ -40,6 +39,8 @@ class BackupJob:
 
     def _run(self):
         self.check()
+        from . import progress_backup
+
         try:
             with StudyStore(self.data_dir, time_zone=self.zone) as store:
                 self.check()
@@ -50,7 +51,7 @@ class BackupJob:
                     value = progress_backup.convert_legacy_backup(store, self.data,
                         cancel_check=self.check)
                 elif self.action == 'inspect':
-                    value = store.inspect_backup(self.data)
+                    value = store.inspect_backup(self.data, cancel_check=self.check)
                 elif self.action == 'previous':
                     value = store.previous_backup()
                     if value is not None and progress_backup.is_legacy_backup(value):
@@ -63,7 +64,7 @@ class BackupJob:
                     if isinstance(value, dict) and value.get('cleaned'):
                         self._did_commit(value)
                 else:
-                    value = store.export_backup()
+                    value = store.export_backup(cancel_check=self.check)
                 if self.committed is None:
                     self.check()
                 return BackupResult(value, self.committed is not None)
