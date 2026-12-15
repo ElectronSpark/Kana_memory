@@ -1485,14 +1485,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.screen("learning_guide", "跟着做", *stimulus, *([guide_prompt] if guide_prompt is not None else []),
                 *task,
                 *(self._learning_context_support(q, known) if public_prompt else []),
-                demonstration, *u.answer_space(), *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
+                demonstration, *u.answer_space(*choices), *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         else:
             self.screen("learning_guide", "跟着做",
                 *([] if shared_intro else [teaching_block(u, item, compact=True, question=q, **card)]), *task,
                 *stimulus,
                 *([] if is_pitch_question(q) or guide_prompt is None else [guide_prompt]),
-                *reference, *u.answer_space(), *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
+                *reference, *u.answer_space(*choices), *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         if checkpoint.get("guide_answer") is not None:
             self.render_learning_guide_result(bool(checkpoint.get("guide_correct")),
@@ -1882,6 +1882,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # One read per question: unmet-word glosses and the kana of unlearned words share it.
         known = answering.known_ids()
         audio_choice = mode == "choice" and bool(q.get("audio_text"))
+        lower_replay = audio_choice and u.current_platform == "android"
         # Display only: buttons may carry kana (all options or none), callbacks and drafts keep the raw option.
         labels = option_labels(q, known) if mode in {"choice", "reorder"} and not is_pitch_question(q) else {}
         from .word_blocks import can_undo_block, reorder_cue_index, reorder_filled_prompt, reorder_labels
@@ -1942,9 +1943,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                                        on_instruction=course_answer_runtime.instruction_tracker(self, q["id"]))
         children = []
         prompt = None
-        if q.get("audio_text"):
+        if q.get("audio_text") and not lower_replay:
             children.append(u.speaker_button(play_here, "播放题目"))
-        elif public_prompt and not is_pitch_question(q):
+        elif not q.get("audio_text") and public_prompt and not is_pitch_question(q):
             if q.get('input_mode') == 'multi_cloze':
                 from .multi_cloze_ui import prompt_view
                 prompt = prompt_view(self, u, q, state, answering.prompt_preferences(), known_ids=known)
@@ -1988,25 +1989,32 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(self._learning_context_support(q, known, probe=False))
             if gap_parts is not None and can_submit:
                 optional_words("回看背景词", "收起背景词")
-        children.extend(u.answer_space())
+        answer_start = len(children)
+        targets = ()
         if is_pitch_question(q):
             children.append(self.learning_pitch_controls(q, state))
+            targets = (children[-1],)
         elif mode == 'multi_cloze':
             from .multi_cloze_ui import controls as cloze_controls
 
             children.append(cloze_controls(self, u, q, state, binding.save_cloze, binding.submit,
                                             current_page, prompt=prompt, known_ids=known))
+            targets = (children[-1],)
         elif mode == "choice":
             choices = q.get("choices", [])
             if audio_choice:
                 children.append(status_label)
                 options = [(value, labels.get(value, value)) for value in choices]
-                children.extend(course_listening_runtime.mount(
-                    binding, options, text_role=learning_text_role(q, "choice"), cue=lambda: listening_choice_cue(q)))
+                listening = course_listening_runtime.mount(
+                    binding, options, text_role=learning_text_role(q, "choice"), cue=lambda: listening_choice_cue(q),
+                    replay=play_here if lower_replay else None)
+                children.extend(listening)
+                targets = listening[:1]  # The panel publishes all options together.
             else:
                 children.extend(u.button(labels.get(choice, choice), while_current(
                                          lambda w, answer=choice: binding.submit(answer)), multiline=True,
                                          text_role=learning_text_role(q, "choice")) for choice in choices)
+                targets = children[answer_start:]
         elif mode == "reorder":
             if cue_idx is not None and prompt is not None:
                 course_answer_runtime.set_composition(self, prompt)
@@ -2047,8 +2055,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self._show_reorder_remaining(context["submit"], q, used)
             reorder_actions = [context["undo"], context["submit"]]
             if phone:
-                action_group = (u.answer_dock(u.row(*reorder_actions)) if horizontal
-                                else u.answer_dock(*reorder_actions))
+                # Keep reveal/help out of the path from the last chip to submit.
+                tools = u.row(*actions, margin_top=10) if u.has_answer_dock() else None
+                rows = [u.row(*reorder_actions)] if horizontal else reorder_actions
+                action_group = u.answer_dock(*rows, tools=tools)
                 if action_group._answer_dock:
                     reorder_dock = action_group
                 else:
@@ -2073,12 +2083,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 on_submit=submit_text if can_submit else None)
             course_answer_runtime.set_input_control(self, answer_input)
             children.extend(controls)
+            if submit is not None and android_course:
+                targets = (submit,)
             if submit is not None and not android_course:
                 children.append(submit)
             if not can_submit:
                 children.extend([u.label("这道旧题需要额外的日文输入。可换题，草稿保留且不计错。", size=13, color=u.MUTED),
                     u.button("换一道题", while_current(lambda w: self.skip_unavailable_learning_input(q["id"])), primary=True),
                     u.button("作答设置", while_current(self.show_learning_settings), compact=True)])
+        children[answer_start:answer_start] = u.answer_space(*targets)
         course_answer_runtime.set_status_label(self, status_label)
         if not audio_choice:
             children.append(status_label)
@@ -2086,7 +2099,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(word_rows)
         # Its own row below Submit and the status line, never beside Submit,
         # so "show answer" cannot be mistaken for submitting a draft.
-        children.append(u.row(*actions))
+        if reorder_dock is None:
+            children.append(u.row(*actions))
         old = answering.replaced(q)
         if old:
             if public_prompt:
@@ -2603,8 +2617,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def _learning_answer_control(self, model, speaker):
         """The answer of a result page as a control: the right spelling against the entered one, the learner's
-        accepted pitch contour, the pitch diagram revealed, or the answer furigana block (which makes room
-        for the speaker beside it)."""
+        accepted pitch contour, the pitch diagram revealed, or the answer furigana block."""
+        if speaker and u.has_answer_dock():
+            # The speaker is in the lower toolbar, so the answer gets the full line.
+            speaker = None
         q = model.question
         if model.answer_kind == ANSWER_COMPARISON:
             from .spelling_display import build_spelling_comparison

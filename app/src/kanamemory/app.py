@@ -462,14 +462,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         dock = next((w for w in children if getattr(w, "_answer_dock", False) is True), None) if batch else None
         if dock is not None:
             children = tuple(w for w in children if w is not dock)
-        body = ui.col(*children, padding=16, background_color=PAPER, **({} if scroll else {"flex": 1}))
+        column = ui.answer_body if batch and dock is None else ui.col
+        inset = (16, 16, 6, 16) if getattr(dock, "_answer_anchor", None) is not None else 16
+        body = column(*children, padding=inset, background_color=PAPER, **({} if scroll else {"flex": 1}))
         if scroll:
             container = toga.ScrollContainer(content=body, horizontal=False, style=Pack(flex=1))
         else:
             container = body
         self._page_scroll = container if scroll else None
         if dock is not None:
-            container = ui.col(container, ui.col(dock, padding=(0, 16, 8, 16)), flex=1, background_color=PAPER)
+            container = ui.answer_frame(container, dock)
         if batch:
             ui.sync_children(self.content_slot, [container])
         else:
@@ -2735,21 +2737,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 active=lambda question=question: _kana_rt.kana_session(self).question is question,
             )
             from .home_runtime import practice_progress_subtitle
+            submit = ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(
+                _kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None,
+                primary=True)
             self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
-                        answer_hint(self), *ui.answer_space(), romaji_field,
-                        ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None, primary=True),
+                        answer_hint(self), *ui.answer_space(submit), romaji_field, submit,
                         subtitle=practice_progress_subtitle(self, main_lane_only=True))
             ui.focus_answer(romaji_field, lambda: self.page == "question"
                             and _kana_rt.kana_session(self).question is question)
             return
         reverse = question.kind == "romaji_kana"
         prompt = ui.label(question.metadata["romaji"], size=44, color=GREEN, bold=True, wrap=False) if reverse else self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study")
-        choices = [notice, prompt, answer_hint(self), *ui.answer_space()]
+        choices = []
         for option in question.options:
             choices.append(ui.button(option, lambda w, answer=option, question=question, **kw: self.choose_practice_answer(answer, question), height=54, font_size=22, text_role="study" if reverse else "ui"))
         from .home_runtime import practice_progress_subtitle
-        self.screen("question", title, *choices, subtitle=practice_progress_subtitle(self, main_lane_only=True))
+        self.screen("question", title, notice, prompt, answer_hint(self), *ui.answer_space(*choices), *choices,
+                    subtitle=practice_progress_subtitle(self, main_lane_only=True))
 
     def _cancel_review_wait(self):
         handle = getattr(self, "_review_wait_handle", None)
@@ -2900,9 +2905,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if isinstance(word, dict):
             prompts.append(KanaMemory._pitch_slot(self, word, reading=question.metadata["kana_answer"],
                 size=16, masked=True, compact=True))
+        actions = ui.row(binding.delete_button, binding.submit_button)
         prompts.extend([answer_hint(self), binding.parts_label, binding.answer_label,
-            binding.position, binding.current, *ui.answer_space(), binding.choices,
-            ui.row(binding.delete_button, binding.submit_button)])
+            binding.position, binding.current, *ui.answer_space(actions), binding.choices, actions])
         from .home_runtime import practice_progress_subtitle
         KanaMemory._refresh_word_romaji_units(self)
         self.screen("question", title, *prompts, subtitle=practice_progress_subtitle(self, main_lane_only=True))

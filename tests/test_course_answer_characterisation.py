@@ -623,6 +623,7 @@ def test_android_freeze_complete_runs_to_continue_in_another_script(app, monkeyp
     monkeypatch.setattr(View, "_impl", Mock(), raising=False)
     monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
     app.store.set_setting(SETTING, {"system_japanese": system})
+    course_line.record_controls(monkeypatch)
     q = course(app, "freeze-script", "grammar_transform", input_mode="text", prompt="私はカメラを買う。",
                task="改为礼貌体，写出整句。", choices=[], answer="私はカメラを買います",
                accepted_answers=["私はカメラを買います", "わたしはカメラをかいます"])
@@ -640,6 +641,8 @@ def test_android_freeze_complete_runs_to_continue_in_another_script(app, monkeyp
     course_line.type_into(field, "私はkamer")
     course_line.press(app, "あいう")
     stale = course_line.control(app, "固定假名")
+    style = next(kw for kind, name, kw in course_line.page_made_with(app) if name == "固定假名")
+    assert style["width"] >= 80 and style["height"] >= 48
     assert not stale.enabled
     stale.on_press(stale)
     assert stored_draft(app, q["id"])["answer"] == "私はkamer"
@@ -3290,6 +3293,9 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     if docked:
         assert app.body.children[-1]._answer_dock
         assert [undo, submit] == app.body.children[-1].children[0].children
+        controls, tools = app.body.children[-1].children
+        assert app.body.children[-1]._answer_anchor is controls
+        assert course_line.control(app, "显示答案") in tools.children
     else:
         action_group = next(child for child in app.body.children if undo in child.children)
         assert action_group.children == [undo, submit] and not action_group._answer_dock
@@ -3783,6 +3789,20 @@ def test_a_report_on_a_first_choice_question_has_no_blocks_used_key(app):
 def reads(log):
     names = [call.name for call in log]
     return {name: names.count(name) for name in ("prompt_preferences", "known_ids", "enabled_kinds")}
+
+
+@pytest.mark.parametrize("correct_index", range(4))
+def test_android_thumb_placement_keeps_each_original_choice_position(app, monkeypatch, correct_index):
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    choices = ["已经结束", "正在看报", "还没开始"]
+    choices.insert(correct_index, "正在读书")
+    course(app, "right-hand", choices=choices, answer="正在读书")
+    ask(app)
+    targets, = [child._answer_targets for child in app.body.children if hasattr(child, "_answer_targets")]
+    assert [b.text for b in targets] == choices
+    assert [b for b in app.body.children if b.text in choices] == list(targets)
 
 
 def test_a_choice_question_page(app, monkeypatch):

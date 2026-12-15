@@ -772,8 +772,14 @@ def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
     monkeypatch.setattr(ui_components, "sync_children", publish)
     actions = Mock(spec=list(ListeningActions.__annotations__))
     initial = ListeningView.restore({}, heard=False)
+    replay = Mock()
     children, render = listening_panel([(v, v) for v in values], text_role="study", cue=lambda: "",
-                                       skip_label="跳过", actions=actions, initial=initial)
+                                       skip_label="跳过", actions=actions, initial=initial, replay=replay)
+    skip, play = children[-1].children
+    assert [skip.text, play.text] == ["跳过", "🔊"]
+    play.on_press(play)
+    replay.assert_called_once_with(play)
+    actions.skip.assert_not_called()
     preview = initial.preview_saved()
     render(preview)
     lead, *buttons = children[0].children
@@ -786,3 +792,4 @@ def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
         if btn.text in values:
             btn.on_press(btn)
     assert [call.args[0] for call in actions.submit.call_args_list] == values
+    assert children[-1].children == [skip, play]

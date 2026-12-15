@@ -15,6 +15,127 @@ from kanamemory import text_layout
 from support.text_layout_support import leaf
 
 
+@pytest.fixture
+def phone(monkeypatch):
+    from kanamemory import ui_components as ui
+
+    def box(*, children, style):
+        node = Node(style, children=list(children))
+        node.style._assigned_applicator = SimpleNamespace(node=node)
+        node.intrinsic.width = at_least(0)
+        node.intrinsic.height = at_least(0)
+        return node
+
+    monkeypatch.setattr(ui, "current_platform", "android")
+    monkeypatch.setattr(ui.toga, "Box", box)
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: True)
+    return ui
+
+
+@pytest.mark.parametrize("width,height,header", [(384, 778, 64), (412, 896, 60), (360, 640, 60)])
+def test_right_thumb_ratings_follow_the_visible_pane_and_survive_resize(phone, width, height, header):
+    scroll = phone.col(flex=1)
+    buttons = [phone.col(flex=1, height=48, margin_bottom=6) for _ in range(4)]
+    rows = phone.rating_rows(*buttons)
+    dock = phone.answer_dock(*rows)
+    frame = phone.answer_frame(scroll, dock)
+    footer = frame.children[-1]
+    pane = height - header
+    for available in (pane, 320, pane):
+        frame.style._layout_node(width, available, True, True)
+        top = footer.layout.content_top
+        assert top == scroll.layout.content_height >= available * .59
+        if available == 320:
+            assert top + footer.layout.content_height + 8 == available
+            continue
+        # Reference portrait. All four centres in blue, bottom right in red.
+        for row in rows:
+            for button in row.children:
+                x = footer.layout.content_left + button.layout.content_left + button.layout.content_width / 2
+                y = header + top + row.layout.content_top + button.layout.content_height / 2
+                assert .20 < x / width < .84 and .64 < y / height < .82
+                if button is buttons[2]:
+                    assert .70 < x / width < .76 and .75 < y / height < .80
+
+
+@pytest.mark.parametrize("row_count", [1, 2])
+def test_secondary_tools_use_the_gap_below_the_same_rating_position(phone, row_count):
+    def position(with_tools):
+        scroll = phone.col(flex=1)
+        rows = [phone.col(height=48, margin_bottom=6) for _ in range(row_count)]
+        tools = phone.col(height=54, margin_top=10) if with_tools else None
+        dock = phone.answer_dock(*rows, tools=tools)
+        frame = phone.answer_frame(scroll, dock)
+        frame.style._layout_node(384, 714, True, True)
+        top = frame.children[-1].layout.content_top
+        if tools:
+            assert tools.layout.content_top > rows[-1].layout.content_top + 48
+            assert top + tools.layout.content_top + tools.layout.content_height < 714
+        return top + rows[-1].layout.content_top + 24
+
+    assert position(True) == position(False)
+
+
+def test_recall_moves_down_to_meet_ratings_and_long_notes_remain_scrollable(phone):
+    for note_height in (0, 520):
+        spacer, = phone.answer_space()
+        recall = phone.col(height=48, margin_bottom=6)
+        panel = phone.col(phone.col(height=170), spacer, phone.col(height=54),
+                          phone.col(height=note_height), recall, flex=1)
+        body = phone.col(panel, margin=(16, 16, 6, 16))
+        body.style._layout_node(384, 458, True, True)
+        assert recall.layout.content_top == 170 + spacer.layout.content_height + 54 + note_height
+        if note_height:
+            assert spacer.layout.content_height == 0 and body.layout.content_height > 458
+        else:
+            assert recall.layout.content_top + 54 == 458 - 16 - 6
+
+
+def test_save_or_submit_stays_at_thumb_height_and_empty_dock_reserves_no_gap(phone):
+    for count in (1, 2, 0):
+        scroll = phone.col(flex=1)
+        rows = [phone.col(height=48, margin_bottom=6) for _ in range(count)]
+        dock = phone.answer_dock(*rows)
+        frame = phone.answer_frame(scroll, dock)
+        frame.style._layout_node(384, 714, True, True)
+        top = frame.children[-1].layout.content_top
+        if count:
+            assert top + rows[-1].layout.content_top + 24 == pytest.approx(714 * .75, abs=1)
+        else:
+            assert scroll.layout.content_height == 714 - 8
+
+
+def test_inline_options_borrow_only_empty_space_and_keep_order_for_long_questions(phone):
+    choices = [phone.col(height=48, margin_bottom=6) for _ in range(4)]
+    for prompt_height in (90, 650):
+        prompt = phone.col(height=prompt_height)
+        help_row = phone.col(height=54)
+        spacer, = phone.answer_space(*choices)
+        body = phone.answer_body(prompt, spacer, *choices, help_row, margin=16)
+        body.style._layout_node(384, 714, True, True)
+        tops = [c.layout.content_top for c in choices]
+        assert tops == [tops[0] + 54 * i for i in range(4)]
+        assert tops[0] == prompt_height + spacer.layout.content_height
+        assert help_row.layout.content_top == tops[-1] + 54
+        if prompt_height == 90:
+            assert all(.60 < (64 + 16 + y + 24) / 778 < .85 for y in tops)
+        else:
+            assert tops[0] == 650 and body.layout.content_height > 714
+
+
+def test_submit_and_field_move_together_and_give_space_back_to_keyboard(phone):
+    prompt, field, submit = (phone.col(height=h) for h in (100, 60, 48))
+    spacer, = phone.answer_space(submit)
+    body = phone.answer_body(prompt, spacer, field, submit)
+    for height in (714, 320, 714):
+        body.style._layout_node(384, height, True, True)
+        assert submit.layout.content_top == field.layout.content_top + 60
+        if height == 320:
+            assert submit.layout.content_top + 48 == height
+        else:
+            assert submit.layout.content_top + 24 == pytest.approx(height * .75, abs=1)
+
+
 @pytest.mark.parametrize('scale', [1, 1.3, 2])
 def test_width_constraint_controls_height_without_expanding_card(scale):
     node, widths = leaf(text_layout.TextPack(margin_left=12, margin_right=12), font_scale=scale)

@@ -257,7 +257,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             control.setSelection(control.length())
 
     if can_fix:
-        fix = u.button("固定假名", fix_kana, compact=True, font_size=12)
+        fix_style = (dict(width=88, height=48, multiline=True)
+                     if getattr(u, "current_platform", None) == "android" else {})
+        fix = u.button("固定假名", fix_kana, compact=True, font_size=12, **fix_style)
         _describe_key(u, fix, "把罗马音换成预览的假名，继续输入时保留这些字")
         preview_row = u.row(preview, fix)
     else:

@@ -139,11 +139,11 @@ class _QuestionForm:
             rows.extend([u.label(model.prompt, size=22, text_role="study")] if drawn is None else drawn)
         if listening is None and model.audio_text and self._on_play is not None:
             rows.append(u.button(model.play_caption, lambda widget: self._on_play(model.audio_text)))
-        rows.extend(u.answer_space())
         start = len(rows)
         if model.mode is DeckAnswerMode.CHOICE:
             rows.extend(u.button(option, lambda widget, value=option: self._on_answer(value), text_role="study")
                         for option in model.options)
+            targets = rows[start:]
             rows.append(u.button(model.reveal_caption, lambda widget: self._on_reveal()))
         elif model.mode is DeckAnswerMode.REORDER:
             labels = dict(model.option_labels)
@@ -160,6 +160,7 @@ class _QuestionForm:
             self._undo_button = u.button(model.undo_caption, lambda widget: self._undo_block())
             self._undo_button.enabled = False
             self._submit_button = u.button(model.submit_caption, lambda widget: self._submit_reorder(), primary=True)
+            targets = [self._submit_button]
             self._refresh_reorder()
             rows.extend([self._undo_button, self._submit_button,
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
@@ -170,14 +171,19 @@ class _QuestionForm:
                 u.focus_answer(self.field, lambda: True)
             else:
                 listening.field = self.field
-            rows.extend([self.field,
-                         u.button(model.submit_caption, lambda widget: self._submit(), primary=True),
+            submit = u.button(model.submit_caption, lambda widget: self._submit(), primary=True)
+            targets = [submit]
+            u.bind_keyboard_companion(self.field, submit)
+            rows.extend([self.field, submit,
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         else:
             self._self_check.add(u.button(model.show_answer_caption, lambda widget: self._show_answer(), primary=True))
             rows.append(self._self_check)
+            targets = [self._self_check]
         if listening is not None:
             rows[start:] = listening.widgets(rows[start:], lambda: self._on_play(model.audio_text), skip)
+            targets = [listening.body]
+        rows[start:start] = u.answer_space(*targets)
         rows.append(u.button(model.leave_caption, lambda widget: self._on_leave()))
         return rows
 
@@ -250,10 +256,11 @@ def deck_result_page(model: DeckResultModel, *, on_next: Callable[[], object],
         rows.append(u.row(speaker))
     if model.explanation:
         rows.append(u.label(model.explanation, size=14, color=u.MUTED))
-    rows.extend(u.answer_space())
+    actions = []
     if model.next_caption:   # none after the last question when the mode cannot serve more (design 12 N13)
-        rows.append(u.button(model.next_caption, lambda widget: on_next(), primary=True))
-    rows.append(u.button(model.leave_caption, lambda widget: on_leave()))
+        actions.append(u.button(model.next_caption, lambda widget: on_next(), primary=True))
+    actions.append(u.button(model.leave_caption, lambda widget: on_leave()))
+    rows.extend([*u.answer_space(actions[0]), *actions])
     return rows
 
 

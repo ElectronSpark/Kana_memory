@@ -9,7 +9,7 @@ from ..listening import ListeningActions, ListeningView, Recovery, Stage
 
 
 def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Callable[[], str],
-                    skip_label: str, actions: ListeningActions, initial: ListeningView):
+                    skip_label: str, actions: ListeningActions, initial: ListeningView, replay=None):
     """Return the three page children and a renderer for subsequent transitions."""
     panel = u.col()
     controls = [u.button(label, lambda _w, answer=value: actions.submit(answer),
@@ -84,4 +84,11 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
             panel.clear()
 
     render(initial)
-    return (panel, alternative, u.button(skip_label, lambda w: actions.skip(), compact=True)), render
+    if replay is not None:
+        play = u.button("🔊", replay, flex=1, height=52, font_size=16, compact=True)
+        u.describe_android(play, "播放题目")
+        tools = u.row(u.button(skip_label, lambda w: actions.skip(), compact=True, multiline=True, flex=1),
+                      play)
+    else:
+        tools = u.button(skip_label, lambda w: actions.skip(), compact=True)
+    return (panel, alternative, tools), render

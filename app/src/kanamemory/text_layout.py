@@ -41,6 +41,58 @@ def font_scale():
     return float(MainActivity.singletonThis.getResources().getConfiguration().fontScale)
 
 
+class AnswerColumnPack(Pack):
+    """Place Android controls relative to the usable area below the header.
+
+    The right thumb rests about a quarter of the way up this area. Work in
+    Pack's measured coordinates so wrapping, window resizing and IME insets
+    take effect in the same layout pass as the buttons.
+    """
+
+    def _layout_children(self, available_width, available_height, use_all_width, use_all_height):
+        sizes = super()._layout_children(available_width, available_height, use_all_width, use_all_height)
+        node = self._applicator.node
+        if available_height < 500 or available_height <= available_width:
+            return sizes
+        dock = getattr(node, "_answer_footer", None)
+        if dock is not None:
+            # Non-flex Android boxes receive a zero height allocation. Work
+            # on the outer flex column, where the viewport is known.
+            if dock.children:
+                scroll, footer = node.children
+                # A secondary toolbar may occupy the space below the rating.
+                anchor = getattr(dock, "_answer_anchor", dock.children[-1]).layout
+                center = (footer.layout.content_top + dock.layout.content_top
+                          + anchor.content_top + anchor.content_height / 2)
+                keep = max(scroll.layout.min_content_height, round(available_height * .60))
+                shift = max(0, min(scroll.layout.content_height - keep, round(center - available_height * .75)))
+                scroll.layout.content_height -= shift
+                footer.layout.content_top -= shift
+            return sizes
+
+        # Inline choices and entry fields can only borrow existing blank
+        # space. Move the entire tail together, including secondary actions.
+        for i, spacer in enumerate(node.children):
+            targets = (node.children[i + 1:] if getattr(spacer, "_answer_tail", False)
+                       else getattr(spacer, "_answer_targets", ()))
+            if not targets or not spacer.layout.content_height:
+                continue
+            first, last = targets[0].layout, targets[-1].layout
+            center = (first.content_top + last.content_top + last.content_height) / 2
+            fraction = .75 if len(targets) == 1 and first.content_height < 100 else .70
+            shift = min(spacer.layout.content_height, max(0, round(center - available_height * fraction)))
+            spacer.layout.content_height -= shift
+            for child in node.children[i + 1:]:
+                child.layout.content_top -= shift
+            break
+        return sizes
+
+
+# Travertino keeps the property registry on each concrete style class.
+AnswerColumnPack._PROPERTIES = Pack._PROPERTIES.copy()
+AnswerColumnPack._ALL_PROPERTIES = Pack._ALL_PROPERTIES.copy()
+
+
 class TextPack(Pack):
     """Let native text wrap to the allocated width and grow vertically.
 

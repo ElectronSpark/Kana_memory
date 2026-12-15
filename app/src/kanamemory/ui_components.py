@@ -16,6 +16,7 @@ from toga.style.pack import COLUMN, ROW
 
 from .presentation import wrapped as fixed_wrapped
 from .text_layout import (
+    AnswerColumnPack,
     configure_enter_submit,
     configure_keyboard_companion,
     configure_text,
@@ -27,7 +28,7 @@ from .text_layout import (
 )
 from .typography import font_family, configure_text_role
 from .selection_layout import configure_selection
-from .ui_theme import GREEN, INK, MUTED, PAPER, WHITE, ENTRY_BACKGROUNDS, NEUTRAL, SELECTED_TINT
+from .ui_theme import GREEN, INK, MUTED, PAPER, WHITE, ENTRY_BACKGROUNDS, NEUTRAL, SELECTED_TINT, RATING_COLORS
 from .crash_events import install_app_loop_hook, install_toga_hook
 
 # Every page builds its controls here, so this is where handler errors start
@@ -42,8 +43,8 @@ __all__ = [
 ]
 
 
-def col(*children: toga.Widget, **style: Any) -> toga.Box:
-    return toga.Box(children=list(children), style=Pack(direction=COLUMN, **style))
+def col(*children: toga.Widget, _pack=Pack, **style: Any) -> toga.Box:
+    return toga.Box(children=list(children), style=_pack(direction=COLUMN, **style))
 
 
 def row(*children: toga.Widget, **style: Any) -> toga.Box:
@@ -126,16 +127,57 @@ def switch(*args: Any, style: Any = None, **kwargs: Any) -> toga.Switch:
     return configure_text(toga.Switch(*args, style=text_style(**dict(style or {})), **kwargs), minimum_height=48)
 
 
-def answer_space():
-    """Push a short answer group down, yielding all the space on a long scrolling page."""
-    return [col(flex=1)] if current_platform == "android" else []
+def answer_space(*targets, tail=False):
+    """Yield space on long pages. A rebuilt recall panel can target its whole tail."""
+    if current_platform != "android":
+        return []
+    spacer = col(flex=1)
+    if tail:
+        spacer._answer_tail = True
+    elif targets:
+        spacer._answer_targets = targets
+    return [spacer]
 
 
-def answer_dock(*rows):
-    """A marker consumed by the shell. Keep one scrolling surface on short displays."""
-    dock = col(*rows)
+def answer_body(*children, **style):
+    if not children or any(getattr(child, "_answer_targets", ()) for child in children):
+        return col(*children, _pack=AnswerColumnPack, **style)
+    return col(*children, **style)
+
+
+def answer_frame(scroll, dock):
+    frame = col(scroll, col(dock, margin=(0, 16, 8, 16)), flex=1, background_color=PAPER, _pack=AnswerColumnPack)
+    frame._answer_footer = dock
+    return frame
+
+
+def rating_style(rating):
+    """Style only the four explicit grades, never an answer or automatic retry."""
+    style = dict(flex=1, multiline=True)
+    if current_platform == "android":
+        if isinstance(rating, int):
+            rating = {1: "again", 2: "hard", 3: "good", 4: "easy"}[rating]
+        style.update(background_color=RATING_COLORS[rating], color=WHITE, font_weight="bold")
+    return style
+
+
+def rating_rows(again, hard, good, easy):
+    """Only move already-bound ratings. Question choices never use this grid."""
+    lower = (easy, good) if current_platform == "android" else (good, easy)
+    return [row(again, hard), row(*lower)]
+
+
+def has_answer_dock():
     from .text_layout import has_dock_space
-    dock._answer_dock = has_dock_space()
+    return has_dock_space()
+
+
+def answer_dock(*rows, tools=None):
+    """A marker consumed by the shell. Keep one scrolling surface on short displays."""
+    dock = col(*rows) if tools is None else col(*rows, tools)
+    dock._answer_dock = has_answer_dock()
+    if tools is not None:
+        dock._answer_anchor = rows[-1]
     return dock
 
 

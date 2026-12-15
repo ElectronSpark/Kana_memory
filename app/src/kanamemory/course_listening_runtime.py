@@ -27,7 +27,7 @@ def skip(binding: answers.QuestionBinding) -> None:
         app.continue_added_learning()
 
 
-def mount(binding: answers.QuestionBinding, options, *, text_role, cue):
+def mount(binding: answers.QuestionBinding, options, *, text_role, cue, replay=None):
     """Install the playback observer and return only the controls for this drawing."""
     from .course_line.ui.listening_pages import listening_panel
 
@@ -133,7 +133,7 @@ def mount(binding: answers.QuestionBinding, options, *, text_role, cue):
 
     actions = ListeningActions(preview, submit, lambda: skip(binding), accepting_reply, finish_reply, retry, open_reading)
     children, render = listening_panel(options, text_role=text_role, cue=cue, actions=actions, initial=view,
-                                       skip_label="稍后再听" if day0 else "跳过听力")
+                                       skip_label="稍后再听" if day0 else "跳过听力", replay=replay)
     answers.set_listening_options(app, after_playback)
     display(view)
     return children

@@ -74,6 +74,26 @@ def test_kana_practice_ui_modules_are_c4_pure():
             assert not (set(name.split(".")) & forbidden), f"{rel} must not import {name}"
 
 
+def test_android_kana_ratings_match_the_course_grid_and_keep_numeric_values(fake_ui, monkeypatch):
+    monkeypatch.setattr(u, "current_platform", "android")
+    labels = ("再学一次", "有些困难", "记住了", "很轻松")
+    model = KanaFeedbackModel(
+        title="作答结果", word_practice=False, feedback_info={"correct": True}, expected_answer="shi",
+        answered_text="shi", correct=True, assisted=False, comparison_text_role="ui", comparison_size=24,
+        audio_text="", audio_caption="", actions=tuple(
+            FeedbackAction(i, label, primary=i == 3, enabled=True) for i, label in enumerate(labels, 1)))
+    rated = []
+    dock = feedback_pages.feedback_page(model, comparison=View(), on_speak=lambda: None, on_rate=rated.append)[-1]
+    assert [[b.text for b in row.children] for row in dock.children] == [
+        ["再学一次", "有些困难"], ["很轻松", "记住了"]]
+    for row, keys in zip(dock.children, [("again", "hard"), ("easy", "good")]):
+        for button, key in zip(row.children, keys):
+            style = button.style[1]
+            assert style["flex"] == 1 and style["background_color"] == u.RATING_COLORS[key]
+            button.on_press(button)
+    assert rated == [1, 2, 4, 3]
+
+
 def test_feedback_page_renders_model_callbacks_and_practice_only_override(fake_ui):
     spoken = []
     rated = []

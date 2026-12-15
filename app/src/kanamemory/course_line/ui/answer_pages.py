@@ -61,7 +61,7 @@ def reading_instead_page(check, *, active, on_record, on_continue):
     options.add(*(u.button(value, lambda w, v=value: choose(v), multiline=True, text_role="study")
                   for value in check.options))
     rows = [u.label("本题听力已跳过。阅读自测不计分，不改变复习时间。", size=13, color=u.MUTED),
-            u.label(check.sentence, size=20, text_role="study"), u.label(check.title, size=16), *u.answer_space(), options,
+            u.label(check.sentence, size=20, text_role="study"), u.label(check.title, size=16), *u.answer_space(options), options,
             notice, u.button("继续学习", resume, primary=True)]
     return rows, observe
 
@@ -71,7 +71,11 @@ def _button(button: AnswerButton, on_action: OnAction, **style):
     return u.button(button.caption, lambda widget: on_action(action, widget), **style)
 
 
-def _extra_option_notes_row(text: str):
+def _ratings(model, on_action):
+    return u.rating_rows(*(_button(b, on_action, **u.rating_style(b.action.rating)) for b in model.ratings))
+
+
+def _extra_option_notes_row(text: str, *, alongside=None):
     count = len([line for line in text.splitlines() if line.strip()])
     title = f"其他选项说明（{count} 项）"
     body = u.col()
@@ -86,8 +90,13 @@ def _extra_option_notes_row(text: str):
         trigger.text = title + (" ▾" if opened else " ▸")
 
     trigger = u.button(title + " ▸", toggle, compact=True, multiline=True,
-                       font_size=12, color=u.MUTED, margin_bottom=2)
-    row = u.col(trigger, body, margin_bottom=4)
+                       font_size=12, color=u.MUTED, margin_bottom=2,
+                       **({"flex": 1} if alongside else {}))
+    if alongside:
+        explanation, details = alongside
+        row = u.col(u.row(explanation, trigger), details, body, margin_bottom=4)
+    else:
+        row = u.col(trigger, body, margin_bottom=4)
     row._extra_option_notes = True
     return row
 
@@ -119,7 +128,8 @@ def _recall_groups(panel, captions, play, on_cover, restore):
             if not play(None if whole else index, lambda: header in panel.children):
                 status.text = "暂时无法朗读，可直接核对。"
 
-        panel.add(header, u.button("分组连听" if whole else "听这一组", listen, primary=not revealed))
+        panel.add(header, *u.answer_space(tail=True),
+                  u.button("分组连听" if whole else "听这一组", listen, primary=not revealed))
         if revealed:
             text = "　".join(captions) if whole else captions[index]
             panel.add(u.label(text, size=21, text_role="study"),
@@ -136,7 +146,7 @@ def _recall_groups(panel, captions, play, on_cover, restore):
     return u.button("遮住读音分组练", lambda w: draw(w, 0), compact=True)
 
 
-def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, groups=()):
+def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, groups=(), *, pinned=False):
     """Temporarily replace all answer-bearing rows. The original save action stays on the result."""
     meaning = model.meaning_recheck
     spelling = model.spelling_recheck
@@ -145,7 +155,11 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
     self_check = bool(meaning and model.question.get("kind") == "grammar_meaning"
                       and model.result.get("correct") is True and model.ratings)
     checks = (quick,) if quick else model.substitution_checks
-    panel = u.col()
+    panel = u.answer_body(flex=1) if pinned else u.col()
+
+    def gap():
+        # Keep the controls as direct children for the stale-press guards.
+        return u.answer_space(tail=True) if pinned else []
 
     def restore(widget=None):
         if widget is not None and widget not in panel.children:
@@ -209,6 +223,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
                 panel.add(u.label("这次句首也能移动。换个开头，用完所有词块。", size=14, color=u.MUTED))
             if text:
                 panel.add(u.label(text, size=21, text_role="study"))
+            panel.add(*gap())
             if done:
                 if free and text in check.other_starts:
                     panel.add(u.label("这个开头也可以。", size=15))
@@ -252,11 +267,13 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
                       u.label(check.original, size=19, text_role="study"),
                       u.label("一种改法", size=14, color=u.MUTED),
                       u.label(check.example, size=21, text_role="study"),
+                      *gap(),
                       u.button("再遮一次", try_correction, compact=True),
                       u.button("返回结果", restore, primary=True))
 
         panel.add(u.label("想想原题中【】里的部分怎么改（不计分）", size=16),
                   u.label(check.original, size=21, text_role="study"),
+                  *gap(),
                   u.button("核对改法", compare, primary=True),
                   u.button("返回结果", restore, compact=True))
 
@@ -268,7 +285,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
         panel.clear()
         cue = {"听词": "先听，在心里想好词义", "听音选词": "先听，想想这个词怎么写"}.get(focus, quick.title)
         status = u.label(f"{cue}（不计分）", size=16)
-        panel.add(status, u.button("重听", hear_again, compact=True), u.button("返回结果", restore, compact=True))
+        panel.add(status, *gap(), u.button("重听", hear_again, compact=True), u.button("返回结果", restore, compact=True))
 
         def visible():
             return status in panel.children
@@ -297,7 +314,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
 
         replay = u.button("重听", play, compact=True)
         hint = "听这个词，想想原句里的写法" if spelling else "听这个词，想想本课的意思"
-        panel.add(u.label(f"{hint}（不计分）", size=16), replay,
+        panel.add(u.label(f"{hint}（不计分）", size=16), *gap(), replay,
                   u.button("看题面", start, primary=True), u.button("返回结果", restore, compact=True))
         play(replay)
 
@@ -313,6 +330,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
                 cue = "先自己回答，再看选项"
             panel.add(u.label(f"{cue}（不计分）", size=16),
                       u.label(quick.sentence, size=21, text_role="study"),
+                      *gap(),
                       (u.button(f"核对{focus}", reveal_again, primary=True) if self_check else
                        u.button("看选项", options, primary=True)),
                       u.button("返回结果", restore, compact=True))
@@ -332,6 +350,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
             scope = "原文 · " + quick.title.removeprefix("选出答案 · ")
         panel.add(u.label(f"不看选项，回想{scope}（不计分）", size=16),
                   u.label(quick.sentence, size=21, text_role="study"),
+                  *gap(),
                   u.button(f"核对{focus}", reveal_again, primary=True),
                   u.button("返回结果", restore, compact=True))
 
@@ -343,7 +362,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
                   u.label(quick.solution, size=21, text_role="study"))
         if self_check:
             panel.add(u.label("如果刚才是猜对的，返回结果后可选「再学一次」。", size=14, color=u.MUTED))
-        panel.add(u.button("返回结果", restore, primary=True))
+        panel.add(*gap(), u.button("返回结果", restore, primary=True))
 
     def practice(index):
         check = checks[index]
@@ -362,6 +381,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
             panel.add(u.label(verdict, size=16), u.label(check.solution, size=21, text_role="study"))
             if value != check.answer and check.contrast_note:
                 panel.add(u.label(check.contrast_note, size=15))
+            panel.add(*gap())
             if index + 1 < len(checks):
                 caption = "继续下一空" if check.focus == "多空" else "再练句尾"
                 panel.add(u.button(caption, advance, primary=True))
@@ -398,7 +418,7 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
                 hints = [u.label(check.context_hint, size=15, color=u.MUTED)]
         panel.add(u.label(f"{step}{check.title}（不计分）", size=16),
                   *([u.label(check.sentence, size=21, text_role="study")] if check.sentence else []),
-                  *hints,
+                  *hints, *gap(),
                   *(u.button(value, lambda widget, v=value: choose(widget, v),
                              multiline=bool(meaning or spelling or check.focus == "多空"))
                     for value in check.options),
@@ -414,13 +434,14 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
         panel.add(u.label(task, size=16),
                   u.label(sentence, size=21, text_role="study"),
                   u.label("在心里答一次，核对后再继续。这次不计分。", size=14, color=u.MUTED),
+                  *gap(),
                   u.button("核对并返回结果", restore, primary=True))
 
     restore()
     return panel
 
 
-def _feedback_explanation(model, children, more, *, has_correction):
+def _feedback_explanation(model, children, more, *, has_correction, pair=False):
     """On a phone, keep one short, complete explanation above the progression controls."""
     explanation = options = None
     if model.explanation:
@@ -464,6 +485,8 @@ def _feedback_explanation(model, children, more, *, has_correction):
             body.add(*rows)
             widget.text = "收起讲解"
 
+    if pair:
+        return u.button("展开讲解", toggle, compact=True, flex=1, multiline=True), body
     more.extend((u.button("展开讲解", toggle, compact=True), body))
 
 
@@ -484,19 +507,19 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             children.append(u.row(speaker))
         if model.reduced_note:
             children.append(u.label(model.reduced_note, size=13, color=u.MUTED))
-        ratings = [u.row(*[_button(button, on_action, flex=1, multiline=True) for button in row])
-                   for row in (model.ratings[:2], model.ratings[2:])]
+        ratings = _ratings(model, on_action)
         if u.current_platform == "android":
             return [*children, *u.answer_space(), u.answer_dock(*ratings)]
         return [*children, *ratings]
     children = [build_answer_feedback(model.result, structure_error=model.structure_error, distinguish_reveal=True)]
     phone = u.current_platform == "android"
+    pinned = phone and u.has_answer_dock()
     more = [] if phone else children
     if model.accepted_order:
         children.extend((u.label("你的语序也正确", size=14, color=u.MUTED),
                          u.label(model.accepted_order, size=20, text_role=model.answer_role),
                          u.label("另一种语序", size=14, color=u.MUTED)))
-    children.append(u.row(answer, speaker) if speaker else answer)
+    children.append(u.row(answer, speaker) if speaker and not pinned else answer)
     if reply := model.reply_label:
         children.append(u.label(f"看选项前的短答 · {reply}。本题按选择计分。", size=14, color=u.MUTED))
         if model.reply_example:
@@ -562,11 +585,12 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             panel.add(u.button("分组连听", together, compact=True))
 
         more.extend([u.button("分拍听读", toggle, compact=True), panel])
-    _feedback_explanation(model, children, more, has_correction=bool(
+    pair = pinned and model.extra_option_notes is not None and not u.narrow_controls()
+    alongside = _feedback_explanation(model, children, more, pair=pair, has_correction=bool(
         model.known_wrong or model.practice_hint or model.diagnosis or model.unresolved
         or model.needs_teaching or near_miss is not None))
     if model.extra_option_notes is not None:
-        more.append(_extra_option_notes_row(model.extra_option_notes))
+        more.append(_extra_option_notes_row(model.extra_option_notes, alongside=alongside))
     more.extend(notes)
     recall = None
 
@@ -583,17 +607,25 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             return on_recheck(action.question_id, checked)
         return on_action(action, widget)
 
-    check_reading = (_button(model.reading_recheck, open_check, compact=True, font_size=13, flex=1)
-                     if model.reading_recheck else u.col(flex=1))
-    more.append(u.row(check_reading,
-                      _button(model.tutor, on_action, compact=True, width=72, font_size=12),
-                      _button(model.detail, on_action, compact=True, width=72, font_size=12)))
+    tools = None
+    if pinned:
+        if model.reading_recheck:
+            check_reading = _button(model.reading_recheck, open_check, compact=True, font_size=13, multiline=True)
+            more.append(check_reading)
+        tools = u.row(_button(model.tutor, on_action, compact=True, flex=1, font_size=13),
+                      _button(model.detail, on_action, compact=True, flex=1, font_size=13),
+                      *([speaker] if speaker else []), margin_top=10)
+    else:
+        check_reading = (_button(model.reading_recheck, open_check, compact=True, font_size=13, flex=1)
+                         if model.reading_recheck else u.col(flex=1))
+        more.append(u.row(check_reading,
+                          _button(model.tutor, on_action, compact=True, width=72, font_size=12),
+                          _button(model.detail, on_action, compact=True, width=72, font_size=12)))
     if model.unresolved is not None:
         children.append(u.label(model.unresolved, size=13, color=u.MUTED))
     start = len(children)
     if model.ratings is not None:
-        children.extend([u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[:2]]),
-                         u.row(*[_button(button, on_action, flex=1, multiline=True) for button in model.ratings[2:]])])
+        children.extend(_ratings(model, on_action))
     else:
         children.append(_button(model.save, on_action, primary=True))
         if model.pause_retry is not None:
@@ -603,14 +635,24 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if phone:
         actions = children[start:]
         del children[start:]
-        after_hint = len(children)
-        children.extend(more)
-        holder = u.answer_dock(*actions)
-        dock = [*u.answer_space(), holder]
+        if model.ratings is None and model.pause_retry is not None:
+            actions.reverse()  # Keep 保存并继续 on the same last row as 记住了.
+        holder = u.answer_dock(*actions, tools=tools)
+        if pinned:
+            # Keep the answer at the top and the recall row just above the
+            # ratings. Opening a long explanation consumes the spacer first.
+            children.extend([*u.answer_space(), *more])
+            after_hint = len(children)
+            dock = [holder]
+        else:
+            after_hint = len(children)
+            children.extend(more)
+            dock = [*u.answer_space(), holder]
+        visible_actions = list(holder.children)
 
         def cover(value):
             # A covered recall must never offer the underlying rating action.
-            u.sync_children(holder, [] if value else actions)
+            u.sync_children(holder, [] if value else visible_actions)
             if on_cover:
                 on_cover(value)
 
@@ -618,7 +660,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     optional = model.recall_prompt or model.expression_reading or model.meaning_recheck or model.spelling_recheck
     if (local_reading or groups or (model.substitution_checks and model.substitution_checks[0].focus in {"多空", "音高"})
             or ((optional or model.correction_recall or model.order_recall) and near_miss is None)):
-        recall = _recall_panel(model, children, after_hint, listen_recall, cover, groups)
+        recall = _recall_panel(model, children, after_hint, listen_recall, cover, groups, pinned=pinned)
         return [recall, *dock]
     return [*children, *dock]
 
@@ -908,5 +950,5 @@ def reading_recheck_page(check, *, compose, on_submit, on_recognition, on_return
         status.text = "已恢复上次的短练草稿。"
     return [u.label(check.reason, size=13, color=u.MUTED),
             u.label(check.question["prompt"], size=30, bold=True, text_role="study"),
-            reflection, status, retry, *u.answer_space(), controls,
+            reflection, status, retry, *u.answer_space(controls), controls,
             u.button("返回答题结果", leave)]

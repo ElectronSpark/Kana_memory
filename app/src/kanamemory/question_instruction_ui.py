@@ -37,8 +37,12 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
                         on_instruction(True)
 
             style = dict(size=15, bold=True, color=ui.INK) if prominent_instruction(text) else dict(size=13, color=ui.MUTED)
+            # Android wraps text at the allocated width. An unsized button
+            # beside a flex label would get zero width, even when enabled.
+            help_style = (dict(width=88, height=48, multiline=True)
+                          if getattr(ui, "current_platform", None) == "android" else {})
             children.extend((ui.row(ui.label(text, **style, text_role=role, flex=1),
-                                    ui.button("怎么答", toggle_help, compact=True, font_size=12)), body))
+                                    ui.button("怎么答", toggle_help, compact=True, font_size=12, **help_style)), body))
         elif prominent_instruction(text):
             children.append(ui.label(text, size=15, bold=True, color=ui.INK, text_role=role))
         else:

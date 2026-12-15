@@ -50,14 +50,18 @@ def feedback_page(
     if rows:
         return [*children, *u.answer_space(), *rows]
     actions = []
+    grid = u.current_platform == "android" and tuple(a.rating for a in model.actions) == (1, 2, 3, 4)
     for action in model.actions:
         button = u.button(
             action.label,
             lambda w, r=action.rating, **kw: on_rate(r),
             primary=action.primary,
+            **(u.rating_style(action.rating) if grid else {}),
         )
         button.enabled = action.enabled
         actions.append(button)
     if u.current_platform == "android" and actions:
+        if grid:
+            actions = u.rating_rows(*actions)
         return [*children, *u.answer_space(), u.answer_dock(*actions)]
     return [*children, *actions]

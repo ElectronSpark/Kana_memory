@@ -827,8 +827,11 @@ def test_android_feedback_keeps_the_advance_action_separate_and_restores_it_afte
     children = answer_pages.feedback_page(model, answer=View(text="は"), speaker=View(text="朗读"),
                                           notes=[View(text="笔记")], on_action=action,
                                           replays=(lambda w: None,), entered_speaker=View(text="连听"))
-    panel, spacer, dock = children
-    assert spacer.style == ("col", {"flex": 1})
+    panel, *gap, dock = children
+    if pinned:
+        assert not gap and panel.style == ("col", {"flex": 1, "_pack": text_layout.AnswerColumnPack})
+    else:
+        assert gap[0].style == ("col", {"flex": 1})
     assert dock._answer_dock is pinned
 
     def find(caption):
@@ -839,11 +842,17 @@ def test_android_feedback_keeps_the_advance_action_separate_and_restores_it_afte
         trigger.on_press(trigger)
 
     advance = find("保存并继续")
-    assert dock.children == [advance]
+    original = list(dock.children)
+    if pinned:
+        assert dock._answer_anchor is advance and original[0] is advance
+        assert [w.text for w in original[-1].children] == ["问 AI", "详细", "朗读"]
+    else:
+        assert original == [advance]
     recall = find("遮住答案再想一次")
     top = list(panel.children[:panel.children.index(recall)])
     assert "注意这里的助词。" in text_of(View(*top))
-    assert all(t not in text_of(View(*top)) for t in ("笔记", "听第 1 段", "连听", "详细", "遮住答案再想一次"))
+    assert "详细" not in text_of(View(*top)) and "遮住答案再想一次" not in text_of(View(*top))
+    assert all((t in text_of(View(*top))) == pinned for t in ("笔记", "听第 1 段", "连听"))
     assert explanation not in text_of(panel)
     press("展开讲解")
     assert "所选与正解的区别" in text_of(panel)
@@ -852,12 +861,55 @@ def test_android_feedback_keeps_the_advance_action_separate_and_restores_it_afte
     assert not dock.children
     assert explanation not in text_of(panel) and "保存并继续" not in text_of(View(*children))
     press("核对并返回结果")
-    assert explanation in text_of(panel) and dock.children == [advance]
+    assert explanation in text_of(panel) and dock.children == original
     assert panel.children[:len(top)] == top and find("保存并继续") is advance
     press("收起讲解")
     assert explanation not in text_of(panel) and not pressed
     press("保存并继续")
     assert pressed == [(SAVE.action, advance)]
+
+
+@pytest.mark.parametrize("narrow", [True, False])
+def test_android_recall_above_ratings_and_tools_below_survive_cover(fake_ui, monkeypatch, narrow):
+    from kanamemory import text_layout
+    from support.fake_ui import text_of
+
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: True)
+    monkeypatch.setattr(component_ui, "narrow_controls", lambda: narrow)
+    pressed, action = recorder()
+    check = display.LocalChoice("选本课词义", "先生がくる。", "来", ("来", "去"), "くる · 来")
+    model = page_model(question=dict(QUESTION, kind="vocab_meaning", family="word", answer="来"),
+                       meaning_recheck=check, explanation="选项讲解" * 20, extra_option_notes="甲\n乙")
+    play = []
+    speaker = View(text="朗读", on_press=play.append)
+    panel, dock = answer_pages.feedback_page(model, answer=View(text="来"), speaker=speaker,
+                                            notes=[], on_action=action, listen_recall=lambda visible: None)
+    original = list(dock.children)
+    first, second, tools = original
+    assert second is dock._answer_anchor
+    assert [b.text for b in first.children + second.children] == ["再学一次", "有些困难", "很轻松", "记住了"]
+    assert [b.text for b in tools.children] == ["问 AI", "详细", "朗读"]
+    assert "朗读" not in text_of(panel)
+    recall = panel.children[-1]
+    assert [b.text for b in recall.children] == ["再想词义", "听音回想"]
+    toggles = buttons(panel.children[:-1])
+    assert [b.text for b in toggles] == ["展开讲解", "其他选项说明（2 项） ▸"]
+    if not narrow:
+        assert panel.children[-2].children[0].children == toggles
+    for toggle in toggles:
+        toggle.on_press(toggle)
+    assert model.explanation in text_of(panel) and model.extra_option_notes in text_of(panel)
+    recall.children[1].on_press(recall.children[1])
+    assert not dock.children and "问 AI" not in text_of(panel)
+    assert any(getattr(w, "_answer_tail", False) for w in panel.children)
+    back = next(b for b in buttons([panel]) if b.text == "返回结果")
+    back.on_press(back)
+    assert dock.children == original and model.explanation in text_of(panel)
+    for button in tools.children:
+        button.on_press(button)
+    assert pressed == [(TUTOR.action, tools.children[0]), (DETAIL.action, tools.children[1])]
+    assert play == [speaker]
 
 
 def test_android_short_choice_feedback_and_ungraded_explanation_are_visible_before_save(fake_ui, monkeypatch):
@@ -894,18 +946,60 @@ def test_android_action_prompt_requires_an_independent_wrong_answer(fake_ui, mon
 
 def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_ui, monkeypatch):
     monkeypatch.setattr(component_ui, "current_platform", "android")
-    for extra in ({}, dict(explanation="更多" * 50, extra_option_notes="其他选项", reply_example=("问题", "回答"))):
+    expected = []
+    for kind, text, style in [*RATING_ROWS[:4], RATING_ROWS[5], RATING_ROWS[4]]:
+        if kind == "button":
+            rating = next(r.action.rating for r in RATINGS if r.caption == text)
+            style = dict(style, background_color=component_ui.RATING_COLORS[rating], color="#FFFFFF", font_weight="bold")
+        expected.append((kind, text, style))
+    for extra in ({}, dict(reduced=True),
+                  dict(explanation="更多" * 50, extra_option_notes="其他选项", reply_example=("问题", "回答"))):
+        pressed, action = recorder()
         children = answer_pages.feedback_page(page_model(**extra), answer=View(text="答案"), speaker=None,
-                                              notes=[View(text="个人笔记")], on_action=lambda *_: None)
+                                              notes=[View(text="个人笔记")], on_action=action)
         dock = children[-1]
-        assert drawn(dock.children) == RATING_ROWS
+        assert drawn(dock.children) == expected
         ratings = buttons([dock])
-        assert [b.text for b in ratings] == [r.caption for r in RATINGS]
+        assert [b.text for b in ratings] == ["再学一次", "有些困难", "很轻松", "记住了"]
         assert {b.text for b in buttons(children[:-1])}.isdisjoint(r.caption for r in RATINGS)
-        if extra:
+        if "explanation" in extra:
             toggle = next(b for b in buttons(children) if b.text == "展开讲解")
             toggle.on_press(toggle)
-            assert buttons([dock]) == ratings and drawn(dock.children) == RATING_ROWS
+            assert buttons([dock]) == ratings and drawn(dock.children) == expected
+        for button in ratings:
+            button.on_press(button)
+        assert [(a.rating, b.text) for a, b in pressed] == [
+            ("again", "再学一次"), ("hard", "有些困难"), ("easy", "很轻松"), ("good", "记住了")]
+
+
+def test_android_rating_palette_has_four_distinct_high_contrast_fills(monkeypatch):
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    colors = set()
+    for i, key in enumerate(("again", "hard", "good", "easy"), 1):
+        style = component_ui.rating_style(key)
+        assert component_ui.rating_style(i) == style
+        color = style["background_color"]
+        colors.add(color)
+        assert style["color"] == "#FFFFFF"
+        rgb = [int(color[j:j+2], 16) / 255 for j in (1, 3, 5)]
+        linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+        luminance = sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+        assert 1.05 / (.05 + luminance) >= 4.5
+    assert len(colors) == 4
+
+
+def test_android_save_stays_on_last_row_even_when_pause_is_available(fake_ui, monkeypatch):
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    pause = AnswerButton("暂缓重试", AnswerAction(Kind.RATE, rating="again", question_id="q-1", pause_retry=True))
+    pressed, action = recorder()
+    page = page_model(ratings=None, save=SAVE, pause_retry=pause)
+    dock = answer_pages.feedback_page(page, answer=View(text="答案"), speaker=None,
+                                      notes=[], on_action=action)[-1]
+    secondary, advance = dock.children
+    assert (secondary.text, advance.text) == (pause.caption, SAVE.caption)
+    advance.on_press(advance)
+    secondary.on_press(secondary)
+    assert pressed == [(SAVE.action, advance), (pause.action, secondary)]
 
 
 def test_an_empty_asked_line_is_not_drawn(fake_ui):
