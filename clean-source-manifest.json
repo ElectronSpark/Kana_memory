@@ -1063,7 +1063,7 @@
     "tests/test_continue_characterisation.py": "197c26aaa9e2853f8e4ae09a2a643c49f3ee0e3a7cb02ee37b43da9719424693",
     "tests/test_continue_decide.py": "d5d953b070814d5be2c7803c3cb4c919940f9dbf0c8b81abd7174247d62f45e7",
     "tests/test_course_answer_characterisation.py": "191a8a3b756bfffeeb7e86deefd0146f97099075c48574096d0b25d501afc97c",
-    "tests/test_course_answer_pages.py": "8466b1511880dc41b3c9cc9371e4debcdfa2fefcf6ace82d2fe73c9cda98b314",
+    "tests/test_course_answer_pages.py": "1752eb746feab0f7e4bf674500e6d534bda6ae3584c9272ec2a3f2a3370cc724",
     "tests/test_course_answering.py": "fa9feb9218b9f9ea888068badead909e41cd162de992f7799177b490287b1e1e",
     "tests/test_course_batch_pages.py": "c68740567a5663352e300e55f09eb277f979b9278f58bec776b85190c72b8972",
     "tests/test_course_decide.py": "420cc72516fda8ea042953d492308fadadc1199d438d77b63350c8b04cba120c",
