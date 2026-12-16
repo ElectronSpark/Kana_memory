@@ -1378,8 +1378,32 @@ def test_optional_gap_review_marks_translation_before_showing_and_keeps_typed_an
     assert "学校（がっこう）" in course_line.texts(app)
     assert stored_draft(app, q["id"])["translation_opened"]
     course_line.press(app, "收起背景词")
-    assert course_line.answer_field(app).value == "ni" and "学校（がっこう）" not in course_line.texts(app)
+    assert course_line.answer_field(app).value == "に" and "学校（がっこう）" not in course_line.texts(app)
+    assert stored_draft(app, q["id"])["answer"] == "ni"
     assert app.learning_store.get_question(q["id"])["result"] is None
+
+
+def test_android_inline_misspelling_survives_restoring_until_erased(app, monkeypatch):
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    q = course(app, "inline-bad", "grammar_cloze", input_mode="text", prompt="学校（　）行きます。",
+               task="用假名补全句子。", choices=[], answer="に")
+    ask(app, q["kind"])
+    field = course_line.answer_field(app)
+    course_line.type_into(field, "nisj")
+    assert field.value == "にsj"
+    course_line.press(app, "提交")
+    assert app.learning_store.get_question(q["id"])["result"] is None
+    assert stored_draft(app, q["id"])["answer"] == "nisj"
+    ask(app, q["kind"])
+    field = course_line.answer_field(app)
+    assert field.value == "にsj"
+    course_line.press(app, "⌫")
+    assert field.value == "に"
+    course_line.press(app, "提交")
+    result = app.learning_store.get_question(q["id"])["result"]
+    assert result["answered_text"] == "に" and result["correct"]
 
 
 def test_a_block_edit_is_saved_at_once_and_updates_the_page_in_place(app, monkeypatch):

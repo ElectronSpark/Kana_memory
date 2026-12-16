@@ -122,16 +122,41 @@ def text_style(**options):
 _NO_CONTAINER_ATTR = object()
 
 
-def configure_text(widget, minimum_height=0):
+def editor_width(field, raw):
+    """Measure the typed draft with the actual Android typeface and invalidate its wrapped height."""
+    if current_platform != "android":
+        return None
+    from math import ceil
+    impl = field._impl
+    native = impl.native
+    paint = native.getPaint()
+    pixels = max(paint.measureText(raw), paint.measureText(field.placeholder or ""))
+    pixels += native.getCompoundPaddingLeft() + native.getCompoundPaddingRight()
+    impl._invalidate_text_measure()
+    return impl.scale_out(ceil(pixels)) + 12
+
+
+def wrap_editor(field):
+    """Soft-wrap the same EditText without changing its IME action or accepting newlines."""
+    if current_platform == "android":
+        native = field._impl.native
+        native.setHorizontallyScrolling(False)
+        native.setMaxLines(4)
+
+
+def configure_text(widget, minimum_height=0, *, editor=False):
     """Configure only this widget; do not patch Toga's global widget factories."""
     if current_platform != "android":
         return widget
     from android.view import View
 
     impl, native = widget._impl, widget._impl.native
-    native.setSingleLine(False)
-    native.setHorizontallyScrolling(False)
-    native.setMaxLines(2147483647)
+    if editor:
+        wrap_editor(widget)
+    else:
+        native.setSingleLine(False)
+        native.setHorizontallyScrolling(False)
+        native.setMaxLines(2147483647)
     native.setEllipsize(None)
     impl._text_width = None
     impl._measure_cache = None

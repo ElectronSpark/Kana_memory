@@ -90,6 +90,7 @@ app/src/kanamemory/answer_policy/overlay.py
 app/src/kanamemory/answer_policy/source.py
 app/src/kanamemory/ability_teaching.py
 app/src/kanamemory/answer_input_ui.py
+app/src/kanamemory/inline_gap_ui.py
 app/src/kanamemory/kana_keyboard_ui.py
 app/src/kanamemory/probe_rules.py
 app/src/kanamemory/read_only_lessons.py

@@ -238,3 +238,44 @@ def test_desktop_style_remains_standard_pack(monkeypatch):
     monkeypatch.setattr(text_layout, 'current_platform', 'windows')
     assert type(text_layout.text_style(font_size=14)) is Pack
     assert text_layout.font_scale() == 1
+
+
+@pytest.mark.parametrize("width", [177, 288, 380])
+def test_inline_gap_moves_the_editor_as_one_cell_in_the_same_parent(phone, width):
+    from kanamemory.inline_gap_ui import GapPack
+
+    cells = [("友達", 80, False), (None, 0, False), ("名前", 72, False),
+             ("は", 29, False), ("、", 29, False), ("田中", 72, False), ("。", 29, False)]
+    widgets = [phone.col(height=48 if i == 1 else 40) for i in range(len(cells))]
+    editor = widgets[1]
+    editor.intrinsic.width = at_least(100)
+    sentence = phone.col(*widgets, _pack=GapPack)
+    sentence._gap_cells = cells
+    positions = []
+    for requested in (64, 155, 800, 64):
+        sentence._gap_width = requested
+        sentence.style._layout_node(width, 0, True, False)
+        positions.append((editor.layout.content_left, editor.layout.content_top, editor.layout.content_width))
+        assert editor.parent is sentence and editor.layout.content_width == min(width, requested)
+        for index, w in enumerate(widgets):
+            assert 0 <= w.layout.content_left <= width - w.layout.content_width
+            assert 0 <= w.layout.content_top <= sentence.layout.content_height - w.layout.content_height
+            if index:
+                prev = widgets[index - 1].layout
+                assert (prev.content_left + prev.content_width <= w.layout.content_left or
+                        prev.content_top + prev.content_height <= w.layout.content_top)
+        assert widgets[-1].layout.content_top == widgets[-2].layout.content_top
+    assert positions[0] == positions[-1] and positions[2][0] == 0 and positions[2][1] > 0
+
+
+def test_inline_gap_respects_dialogue_and_keeps_the_period_with_a_long_edit():
+    from kanamemory.inline_gap_ui import _cells, _lines
+
+    parts = ("A：駅ですか。\nB：", "（　）", "。")
+    spans = [{"surface": "A：駅ですか。\nB：（"}, {"surface": "　）。"}]
+    units = [s for s, _ in _cells(parts, {"segments": spans})]
+    assert units == ["A：", "駅", "ですか", "。", "\n", "B：", None, "。"]
+    assert list(_cells(("友達", "（　）", "名前は、田中です。"), {}))[-2:] == [("です", ""), ("。", "")]
+    cells = [("A", 30, False), ("B", 30, True), (None, 0, False), ("。", 28, False)]
+    assert list(_lines(cells, 200, 90)) == [[(0, 30)], [(1, 30), (2, 90), (3, 28)]]
+    assert list(_lines(cells, 200, 900))[-1] == [(2, 172), (3, 28)]

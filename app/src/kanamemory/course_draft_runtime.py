@@ -19,7 +19,9 @@ def save_input(app, field, *, labels: Mapping[str, str], notice: Callable[[bool]
     if app.page != "learning_question" or field is None or field is not answers.input_control(app):
         return
     session = answers.answer_session(app)
-    session.state["answer"] = field.value
+    # Inline kana can be shorter than the active spelling (e.g. nn → ん).
+    composer = getattr(field, "inline_kana", None)
+    session.state["answer"] = composer.source if composer is not None else field.value
     if getattr(field, "kana_script", None) == "katakana":
         session.state["kana_script"] = "katakana"
     key = session.question["id"]

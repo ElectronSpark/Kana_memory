@@ -793,3 +793,127 @@ def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
             btn.on_press(btn)
     assert [call.args[0] for call in actions.submit.call_args_list] == values
     assert children[-1].children == [skip, play]
+
+
+@pytest.mark.parametrize("system_japanese", [True, False])
+def test_android_annotated_gap_keeps_a_single_focused_editor_and_the_public_ruby(setup_app, monkeypatch, system_japanese):
+    from support.fake_ui import View
+    from kanamemory import answer_input_ui
+
+    monkeypatch.setattr(ui_components, "current_platform", "android")
+    monkeypatch.setattr(answer_input_ui, "keep_above_keyboard", lambda w: None)
+    monkeypatch.setattr(answer_input_ui, "_describe_key", lambda *args: None)
+    monkeypatch.setattr(ui_components, "focus_answer", lambda *args, **kwargs: None)
+    parts = ("友達", "（　）", "名前は、田中です。")
+    question = dict(_synthetic_cloze_question(), prompt="".join(parts), task="补全句子。", answer="の",
+                    accepted_answers=["の"])
+    segments = [{"surface": "友達", "reading": "ともだち", "accent_number": 0},
+                {"surface": "（　）"}, {"surface": "名前", "reading": "なまえ"}, {"surface": "は、"},
+                {"surface": "田中", "reading": "たなか"}, {"surface": "です。"}]
+    prompt = View(text=question["prompt"])
+    prompt._feedback_fragment = {"kind": "question_prompt", "plan": {"prompt": question["prompt"], "segments": segments}}
+    drafts = []
+    submit = View(text="提交")
+    field, controls = answer_controls(ui_components, question, "n", lambda w: drafts.append(w.value),
+                                      lambda: True, gap=(parts, prompt), system_japanese=system_japanese,
+                                      submit_control=submit)
+    sentence = controls[0]
+    assert sentence.children[1] is field and field.value == "n"
+    assert controls.count(submit) == 1 and list(descendants(View(*controls))).count(field) == 1
+    assert "ともだち⓪" in text_of(sentence) and "たなか" in text_of(sentence)
+    assert "（" not in text_of(sentence) and "の" not in text_of(sentence)
+    assert sentence._feedback_fragment["plan"]["prompt"] == question["prompt"]
+    before = sentence._gap_width
+    for raw in ("arigatougozaimasu", "no"):
+        field.value = raw
+        field.on_change(field)
+        assert sentence.children[1] is field
+        assert (sentence._gap_width > before) == (len(raw) > 2)
+    assert drafts == ["ありがとうございます", "の"]
+    assert field.inline_kana.source == "no"
+    assert "固定假名" not in text_of(View(*controls))
+    field.value = "のsj"
+    field.on_change(field)
+    assert "拼写有误" in text_of(View(*controls))
+    assert not answer_input_ui.prepare_submission(question, field.value, None, field=field)[0]
+    if system_japanese:
+        field.value = field.value[:-1]
+        field.on_change(field)
+    else:
+        back = next(w for w in descendants(View(*controls)) if w.text == "⌫")
+        back.on_press(back)
+    assert field.value == "の" and "拼写有误" not in text_of(View(*controls))
+    assert answer_input_ui.prepare_submission(question, field.value, None, field=field) == (True, "の")
+    if not system_japanese:
+        clear = next(w for w in descendants(View(*controls)) if w.text == "清空")
+        clear.on_press(clear)
+        assert not field.value and drafts[-1] == ""
+
+
+@pytest.mark.parametrize(("keys", "expected", "erased"), [
+    ("shi", "し", ""), ("ky", "ky", "k"), ("kya", "きゃ", "き"),
+    ("gakkou", "がっこう", "がっこ"), ("konnichiha", "こんにちは", "こんにち"),
+    ("kan", "かn", "か"), ("kan'i", "かんい", "かん"), ("nn", "ん", ""),
+    ("nna", "んな", "ん"), ("nnnya", "んにゃ", "んに"), ("matcha", "まっちゃ", "まっち"),
+    ("omoimasj", "おもいまsj", "おもいま"), ("kaqxx", "かqxx", "か"),
+    ("watashiは猫", "わたしは猫", "わたしは"), ("ＫＡ", "か", ""),
+])
+def test_inline_keyboard_deletes_visible_characters_or_one_bad_run(keys, expected, erased):
+    from kanamemory.romaji_input import InlineKana
+
+    draft = InlineKana("", "hiragana")
+    for key in keys:
+        draft.update(draft.text + key, draft.caret + 1, "hiragana")
+    assert draft.text == expected
+    assert InlineKana(draft.source, "hiragana").text == expected
+    draft.update(draft.text[:-1], draft.caret - 1, "hiragana")
+    assert draft.text == erased
+    assert InlineKana(draft.source, "hiragana").text == erased
+
+
+def test_inline_keyboard_keeps_valid_suffix_and_edits_around_the_caret():
+    from kanamemory.romaji_input import InlineKana
+    from kanamemory.inline_gap_ui import _units
+
+    draft = InlineKana("kasjshi", "hiragana")
+    assert draft.text == "かsjし" and [m[0] for m in draft.errors()] == ["sj"]
+    draft.update("かsし", 2, "hiragana")
+    assert draft.text == "かし" and draft.caret == 1
+    draft.update("かnし", 2, "hiragana")
+    assert draft.text == "かnし" and not list(draft.errors())
+    draft.update("かnoし", 3, "hiragana")
+    assert draft.text == "かのし" and draft.caret == 2
+    draft.update("かkameし", 5, "katakana")
+    assert draft.text == "かカメし" and draft.caret == 3
+    assert _units("𠮷の") == 3
+
+
+@pytest.mark.parametrize(("keys", "kana"), [
+    ("nn", "ん"), ("n'i", "んい"), ("nka", "んか"), ("nna", "んな"),
+    ("kka", "っか"), ("tcha", "っちゃ"), ("shi", "し"),
+])
+def test_inline_typo_never_swallows_a_following_syllable(keys, kana):
+    from kanamemory.romaji_input import InlineKana
+
+    draft = InlineKana("kasj", "hiragana")
+    for key in keys:
+        draft.update(draft.text + key, draft.caret + 1, "hiragana")
+    assert draft.text == "かsj" + kana
+    draft.update("かs" + kana, 2, "hiragana")
+    assert draft.text == "か" + kana and draft.caret == 1
+
+
+def test_inline_all_keyboard_spellings_can_be_typed_and_erased_without_stray_letters():
+    from kanamemory.romaji_input import InlineKana, _KEYBOARD, katakana
+
+    for script in ("hiragana", "katakana"):
+        for keys, kana in _KEYBOARD.items():
+            draft = InlineKana("前", script)
+            for key in keys:
+                draft.update(draft.text + key, draft.caret + 1, script)
+                assert not list(draft.errors()), (keys, draft.text)
+            expected = "前" + (katakana(kana) if script == "katakana" else kana)
+            assert draft.text == expected, keys
+            for end in range(len(expected) - 1, 0, -1):
+                draft.update(draft.text[:-1], end, script)
+                assert draft.text == expected[:end] and draft.source == draft.text, keys

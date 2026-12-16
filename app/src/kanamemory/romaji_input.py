@@ -6,7 +6,7 @@ correct spelling. Particle spelling and homophones remain the learner's choice.
 """
 import unicodedata
 
-from .answer_input import katakana
+from .answer_input import ROMAJI_RUN, has_latin, katakana
 
 _ROWS = (
     ("a i u e o", "あいうえお"), ("ka ki ku ke ko", "かきくけこ"),
@@ -67,6 +67,7 @@ def _proper_prefixes(table):
 
 
 _PREFIXES = {"keyboard": _proper_prefixes(_KEYBOARD), "reading": _proper_prefixes(_READING)}
+_GEMINATES = "bcdfghjkpqrstvwxyz"
 
 
 def is_valid_romaji_prefix(pending, *, convention="keyboard"):
@@ -85,7 +86,24 @@ def romaji_pending_status(pending, *, convention="keyboard"):
     return "incomplete" if is_valid_romaji_prefix(pending, convention=convention) else "invalid"
 
 
-def convert_romaji(source, *, script="hiragana", convention="keyboard", final=False):
+def _resume_after_typo(text, start, table):
+    """Find the next complete syllable, including its nasal or geminate lead."""
+    for index in range(start, len(text)):
+        if text.startswith(("nn", "n'"), index):
+            return index
+        if not any(text[index:index + size] in table for size in (1, 2, 3, 4)):
+            continue
+        if index > start:
+            lead, consonant = text[index - 1], text[index]
+            if (lead == "n" and consonant not in "aiueoy"
+                    or lead == consonant and lead in _GEMINATES
+                    or text.startswith("tch", index - 1)):
+                return index - 1
+        return index
+    return len(text)
+
+
+def convert_romaji(source, *, script="hiragana", convention="keyboard", final=False, _recover=False):
     if not isinstance(source, str) or len(source) > 10000:
         raise ValueError("罗马音不能超过10000字。")
     if script not in {"hiragana", "katakana"} or convention not in {"keyboard", "reading"}:
@@ -119,13 +137,96 @@ def convert_romaji(source, *, script="hiragana", convention="keyboard", final=Fa
                 continue
             if rest[1] not in "aiueoy":
                 output.append("ん"); index += 1; continue
-        if (len(rest) > 1 and char == rest[1] and char in "bcdfghjkpqrstvwxyz"
+        if (len(rest) > 1 and char == rest[1] and char in _GEMINATES
+                and (not _recover or char in _PREFIXES[convention])
                 or rest.startswith("tch")):
             output.append("っ"); index += 1; continue
         matched = next((rest[:size] for size in (4, 3, 2, 1) if rest[:size] in table), None)
         if matched is None:
+            if _recover and rest not in _PREFIXES[convention]:
+                # Keep a typo visible as one run. Resume at the next complete
+                # syllable, without manufacturing っ from repeated bad keys.
+                start = index
+                index = _resume_after_typo(text, start + 1, table)
+                output.append(text[start:index])
+                continue
             break
         output.append(table[matched]); index += len(matched)
     kana = "".join(output)
     return {"text": katakana(kana) if script == "katakana" else kana,
             "pending": text[index:], "complete": index == len(text)}
+
+
+def _compose_prefix(source, script):
+    """Render only Latin runs before the caret. A final n can still start na/nya."""
+    if not has_latin(source) or len(source) > 10000:
+        return source
+
+    def convert(match):
+        raw = match[0]
+        if not has_latin(raw):
+            return raw
+        result = convert_romaji(raw, script=script, final=match.end() < len(source), _recover=True)
+        tail = result["pending"]
+        # Preserve the spelling and case of an unfinished or invalid suffix.
+        if tail and unicodedata.normalize("NFKC", raw[-len(tail):]).lower() == tail:
+            tail = raw[-len(tail):]
+        return result["text"] + tail
+
+    return ROMAJI_RUN.sub(convert, source)
+
+
+class InlineKana:
+    """Keep the uncommitted spelling only while typing at the same insertion point.
+
+    For example, nn displays ん but an immediately following i must make んに.
+    A deletion instead edits visible characters, never the former spelling.
+    """
+
+    def __init__(self, source, script):
+        self.source = source
+        self.text = _compose_prefix(source, script)
+        self.caret = len(self.text)
+
+    def accept(self, text, caret):
+        """Commit exactly what remains after erasing, moving or changing scripts."""
+        self.text = self.source = text
+        self.caret = caret
+
+    def errors(self):
+        """Only a viable unfinished syllable at the caret may wait for another key."""
+        for match in ROMAJI_RUN.finditer(self.text):
+            if not has_latin(match[0]):
+                continue
+            tail = unicodedata.normalize("NFKC", match[0]).lower()
+            if match.end() != self.caret or not is_valid_romaji_prefix(tail):
+                yield match
+
+    def erase_start(self, end):
+        """Erase one visible character, or the entire bad spelling ending here."""
+        return next((m.start() for m in self.errors() if m.end() == end), max(0, end - 1))
+
+    def update(self, edited, caret, script):
+        caret = max(0, min(caret, len(edited)))
+        if edited == self.text:
+            if caret != self.caret:
+                self.accept(edited, caret)
+            return
+        prefix, suffix = edited[:caret], edited[caret:]
+        if (len(edited) < len(self.text) and self.text.startswith(prefix)
+                and self.text.endswith(suffix)):
+            if len(edited) + 1 == len(self.text):
+                caret = self.erase_start(caret + 1)
+            self.accept(edited[:caret] + suffix, caret)
+            return
+        if (caret > self.caret and self.text[:self.caret] == prefix[:self.caret]
+                and self.text[self.caret:] == suffix):
+            # Reparse the active spelling, including ambiguous nn and doubled consonants.
+            prefix = self.source[:len(self.source) - len(suffix)] + prefix[self.caret:]
+        if len(prefix) + len(suffix) > 10000:
+            self.accept(edited, caret)
+            return
+        rendered = _compose_prefix(prefix, script)
+        self.source = prefix + suffix
+        self.text = rendered + suffix
+        self.caret = len(rendered)

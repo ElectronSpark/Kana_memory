@@ -57,6 +57,13 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
     A kana keypad field (`kana_only`) refuses Latin letters it cannot convert.
     """
     script = getattr(field, "kana_script", None) or "hiragana"
+    composer = getattr(field, "inline_kana", None)
+    if (not revealed and getattr(field, "kana_question", None) is question
+            and composer is not None and answer == composer.text and next(composer.errors(), None)):
+        # The in-field spelling warning is already visible. Keep the keyboard
+        # up and do not count a malformed composition as a learning attempt.
+        keep_above_keyboard(field)
+        return False, answer
     result = None if revealed else reading_input_conversion(question, answer, script=script)
     if result is None:
         # Only this question's own kana keypad field (answer_controls) can
@@ -191,29 +198,56 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     native = japanese_text(question) and not system_japanese
     romaji = romaji_reading_input(question)
     scope = _gap_scope(gap[0]) if gap is not None else _field_scope(question)
-    compact_gap = gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
+    inline = (gap is not None and getattr(u, "current_platform", None) == "android"
+              and gap[1]._feedback_fragment.get("plan", {}).get("prompt") == "".join(gap[0]))
+    live = inline and mixed_script_input(question)
+    compact_gap = not inline and gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
     field_layout = {"flex": 1} if compact_gap else {}
     script_saved = saved_script in ("hiragana", "katakana")
     state = {"script": saved_script if script_saved and (native or romaji) else "hiragana",
              "group": "清音", "editing": False}
     # Empty unrestricted reading/grammar answers open Latin input directly.
-    # A saved kana draft keeps its original keypad and is never rewritten.
-    if romaji and (not (value or "").strip() or reading_input_conversion(question, value) is not None):
+    # Inline gaps can continue a committed kana draft directly in the same editor.
+    if live or (romaji and (not (value or "").strip() or reading_input_conversion(question, value) is not None)):
         state["group"] = "罗马音"
     group = state["group"] if native else None
+    if live:
+        from . import inline_gap_ui as gap_ui
+        from .romaji_input import InlineKana
+        composer = InlineKana(value or "", state["script"])
+        value = composer.text
+
+    def placeholder(group):
+        if inline:
+            if group == "罗马音" or (not native and romaji):
+                return "罗马音"
+            return "かな" if native and group != "ABC" else "填空"
+        return _input_placeholder(question, native=native, group=group, scope=scope, romaji=romaji and not native)
+
     field = configure_text_role(u.toga.TextInput(value=value, readonly=native and group != "罗马音",
-        placeholder=_input_placeholder(question, native=native, group=group, scope=scope),
-        style=u.text_style(font_size=18, margin_bottom=4, **field_layout)), learning_text_role(question, "input"))
+        placeholder=placeholder(group),
+        style=u.text_style(font_size=18, margin_bottom=0 if inline else 4, **field_layout)), learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
+    if live:
+        field.inline_kana = composer
+        if native:
+            gap_ui.use_latin_keyboard(field)
     original_change = changed
-    can_fix = getattr(u, "current_platform", None) == "android" and mixed_script_input(question)
+    can_fix = not live and getattr(u, "current_platform", None) == "android" and mixed_script_input(question)
     preview = u.label("", size=22, text_role="study", margin_bottom=4, **({"flex": 1} if can_fix else {}))
-    pending = u.label("", size=12, color=u.MUTED, margin_bottom=4)
+    pending = u.label("", size=12, color="#A62A37" if live else u.MUTED, margin_bottom=4)
     typed = u.col()
     answer_widgets = [field]
-    if gap is not None:
+    resize_gap = None
+    if inline:
+        from .inline_gap_ui import inline_gap
+        from .text_layout import configure_text
+        configure_text(field, minimum_height=48, editor=True)
+        sentence, resize_gap = inline_gap(u, field, gap, learning_text_role(question, "prompt"))
+        answer_widgets = [sentence]
+    elif gap is not None:
         (before, _, after), prompt = gap
         if compact_gap:
             left = [u.label(before, size=20, text_role="study", wrap=False, margin_bottom=4)] if before else []
@@ -225,17 +259,24 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             answer_widgets.append(prompt)
             # The Android keyboard bridge keeps companions below its focused field visible.
             bind_keyboard_companion(field, prompt)
-    if romaji:
+    if live:
+        bind_keyboard_companion(field, typed)
+    elif romaji:
         bind_keyboard_companion(field, typed, preview, pending)
     if submit_control is not None:
         bind_keyboard_companion(field, submit_control)
 
-    def edit(value):
+    def edit(value, caret=None):
         if not active() or not field.enabled:
             return
         state["editing"] = True
         try:
-            field.value = value[:10000]
+            value = value[:10000]
+            if live:
+                composer.accept(value, len(value) if caret is None else min(len(value), caret))
+                gap_ui.replace_edit(field, field.value or "", value, composer.caret)
+            else:
+                field.value = value
         finally:
             state["editing"] = False
         original_change(field)
@@ -267,6 +308,15 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
 
     def refresh_preview(*, reveal=False):
         raw = field.value or ""
+        if resize_gap:
+            resize_gap(raw)
+        if live:
+            bad = next(composer.errors(), None)
+            pending.text = f"「{bad[0][:24]}」拼写有误，移到它后面按一次退格即可删除。" if bad else ""
+            u.sync_children(typed, [pending] if bad else [])
+            if reveal and not field.readonly:
+                keep_above_keyboard(field)
+            return
         result = reading_input_conversion(question, raw, script=state["script"])
         preview.text = result["text"] if result else ""
         if result and not result["complete"]:
@@ -316,6 +366,15 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
 
     def on_change(widget=None, **kwargs):
         if active() and field.enabled and not state["editing"]:
+            if live:
+                edited = field.value or ""
+                _, caret = gap_ui.selection(field, edited)
+                composer.update(edited, caret, state["script"])
+                state["editing"] = True
+                try:
+                    gap_ui.replace_edit(field, edited, composer.text, composer.caret)
+                finally:
+                    state["editing"] = False
             original_change(field)
             clear_refusal()
             refresh_preview(reveal=True)
@@ -328,7 +387,10 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         _describe_key(u, script, f"当前是{current}，切换到{other}")
 
     def switch_script(widget=None):
-        if active() and field.enabled and (native or has_latin(field.value)):
+        if active() and field.enabled and (live or native or has_latin(field.value)):
+            if live:
+                # Existing kana are fixed. A partially entered syllable uses the new script.
+                composer.accept(field.value or "", composer.caret)
             state["script"] = "katakana" if state["script"] == "hiragana" else "hiragana"
             field.kana_script = state["script"]
             script.text = "アイウ" if state["script"] == "katakana" else "あいう"
@@ -350,9 +412,10 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     if not native:
         if romaji:
             script_row = u.row(script)
-            field.placeholder = _input_placeholder(question, native=False, romaji=True, scope=scope)
             refresh_preview()
             answer_widgets.append(typed)
+            if live:
+                answer_widgets.append(script_row)
         return field, [*answer_widgets, *actions]
     keyboard = u.col()
     key_slot = u.col()
@@ -365,9 +428,14 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         readonly = group not in {"ABC", "罗马音"}
         if field.readonly != readonly:
             field.readonly = readonly
-        placeholder = _input_placeholder(question, native=True, group=group, scope=scope)
-        if field.placeholder != placeholder:
-            field.placeholder = placeholder
+            if inline:
+                from .text_layout import wrap_editor
+                wrap_editor(field)
+            if live and not readonly:
+                gap_ui.use_latin_keyboard(field)
+        hint = placeholder(group)
+        if field.placeholder != hint:
+            field.placeholder = hint
         refresh_preview()
         # Typing modes have no keys: a reserved key area would only push Submit
         # further from the system keyboard. Pack display="none" keeps the space.
@@ -409,8 +477,19 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
              u.button("罗马音" if romaji else "ABC", lambda w: select("罗马音" if romaji else "ABC"), compact=True, flex=1)]
     if visible_keys:
         extra.append(u.button("题干用字", lambda w: select("题干用字"), compact=True, flex=1))
-    backspace = u.button("⌫", lambda w: edit((field.value or "")[:-1]), compact=True, flex=1)
-    _describe_key(u, backspace, "删除最后一个字符")
+    def erase(widget):
+        raw = field.value or ""
+        if not live:
+            return edit(raw[:-1])
+        start, end = gap_ui.selection(field, raw)
+        if start == end:
+            if not start:
+                return
+            start = composer.erase_start(start)
+        edit(raw[:start] + raw[end:], start)
+
+    backspace = u.button("⌫", erase, compact=True, flex=1)
+    _describe_key(u, backspace, "删除选中内容或光标前一个字符" if live else "删除最后一个字符")
     clear = u.button("清空", lambda w: edit(""), compact=True, flex=1)
     _describe_key(u, clear, "清空本题输入")
     _describe_key(u, extra[1], "切换到系统键盘输入罗马音" if romaji else "切换到系统键盘直接输入")

@@ -24,6 +24,7 @@ SYMBOLS = "ー、。！？「」『』（）・〜…：；＝＋／0123456789"
 EXTRA = "ゐゑゝゞヷヸヹヺヽヾㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ"
 # Latin letters that start a romaji composition (ASCII, full-width, macrons).
 LATIN_LETTER = re.compile(r"[a-zA-Zａ-ｚＡ-ＺāīūēōĀĪŪĒŌ]")
+ROMAJI_RUN = re.compile(r"[a-zA-Zａ-ｚＡ-ＺāīūēōĀĪŪĒŌ'’＇\-－]+")
 
 
 def katakana(text):
@@ -105,7 +106,7 @@ def reading_input_conversion(question, value, *, script="hiragana"):
         # A word or grammar draft may include public kanji, digits or existing kana.
         # Convert only Latin runs; do not guess kanji or rewrite other text.
         output, end = [], 0
-        for match in re.finditer(r"[a-zA-Zａ-ｚＡ-ＺāīūēōĀĪŪĒŌ'’＇\-－]+", value):
+        for match in ROMAJI_RUN.finditer(value):
             if not has_latin(match.group()):
                 continue
             output.append(value[end:match.start()])
@@ -134,7 +135,7 @@ def invalid_romaji_submission(question, value):
         return None
     from .romaji_input import convert_romaji, romaji_pending_status
     if _romaji_style(question) != "reading":
-        for match in re.finditer(r"[a-zA-Zａ-ｚＡ-ＺāīūēōĀĪŪĒŌ'’＇\-－]+", value):
+        for match in ROMAJI_RUN.finditer(value):
             if not has_latin(match.group()):
                 continue
             result = convert_romaji(match.group(), convention="keyboard", final=True)
