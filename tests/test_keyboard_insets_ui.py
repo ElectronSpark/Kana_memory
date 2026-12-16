@@ -137,6 +137,43 @@ def test_system_japanese_answer_controls_groups_kana_preview_directly_below_inpu
     stale.assert_not_called()
 
 
+def test_romaji_copy_never_uses_a_previous_conversion(setup_app):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from kanamemory.romaji_input_ui import show_romaji_tool
+
+    app = setup_app
+    app.store = Mock()
+    app.store.mark_pending_word_conversion.return_value = []
+    app.platform.copy_text = AsyncMock(return_value=True)
+    show_romaji_tool(app, ui_components)
+    tool = app._romaji_tool_context
+    copy = next(w for w in descendants(app.body) if w.text == "复制假名")
+    assert not copy.enabled
+    for control, value in [(tool.source_input, "neko"), (tool.source_input, "inu"),
+                           (tool.script_picker, "片假名"), (tool.convention_picker, "本 App 罗马音")]:
+        control.value = value
+        control.on_change(control)
+        assert not copy.enabled
+        copy.on_press(copy)
+        app.loop.create_task.assert_not_called()
+        tool.commit_value()
+        assert copy.enabled
+    copy.on_press(copy)
+    pending = app.loop.create_task.call_args.args[0]
+    tool.source_input.value = "sj"
+    tool.change()
+    asyncio.run(pending)
+    app.platform.copy_text.assert_not_called()
+    assert not copy.enabled
+    tool.source_input.value = "inu"
+    tool.change()
+    tool.commit_value()
+    copy.on_press(copy)
+    asyncio.run(app.loop.create_task.call_args.args[0])
+    app.platform.copy_text.assert_awaited_once_with("イヌ")
+
+
 def test_romaji_composer_places_kana_preview_directly_below_source_input(setup_app):
     composer = RomajiComposer(
         ui_components,

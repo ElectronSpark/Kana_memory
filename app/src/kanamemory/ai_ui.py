@@ -1206,6 +1206,15 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         prompt_block = build_prompt_block(self, question, svc.prompt_display_preferences(), size=20)
         answer_ctrl = None
         typed_controls = ()
+
+        def active_input():
+            return (self.page == "ai_question" and _ai_rt.current_question_id(self) == current["id"]
+                    and answer_ctrl is not None and _ai_rt.answer_input(self) is answer_ctrl)
+
+        def submit_input(widget=None):
+            if active_input():
+                self.submit_ai_answer(answer_ctrl.value, question_id=current["id"])
+
         if question.get("input_mode", "choice") != "choice":
             from .answer_input_ui import answer_controls
 
@@ -1214,9 +1223,9 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
                 question,
                 current.get("draft", {}).get("answer", ""),
                 self.save_ai_answer,
-                lambda: self.page == "ai_question" and _ai_rt.current_question_id(self) == current["id"],
+                active_input,
                 system_japanese=svc.system_japanese_enabled(),
-                on_submit=lambda w: self.submit_ai_answer(_ai_rt.answer_input(self).value),
+                on_submit=submit_input,
             )
         model = _display.build_question_page_model(
             current,
@@ -1232,10 +1241,12 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_tutor=lambda: self.open_tutor_question(source="ai", question_id=qid),
             on_play_prompt=lambda: self.play_ai_prompt(question_id=qid),
             on_submit_choice=lambda answer: self.submit_ai_answer(answer, question_id=qid),
-            on_submit_typed=lambda: self.submit_ai_answer(_ai_rt.answer_input(self).value),
+            on_submit_typed=submit_input,
         )
         _ai_rt.bind_practice_question(self, current=current, answer_input=answer_ctrl, question_status=built.status_label)
         self.screen("ai_question", "AI 练习", *built.children)
+        if answer_ctrl is not None:
+            u.focus_answer(answer_ctrl, active_input)
         if current.get("draft", {}).get("presented") is not True:
             self.ai_practice_store().save_draft(current["id"], {"presented": True})
             current.setdefault("draft", {})["presented"] = True

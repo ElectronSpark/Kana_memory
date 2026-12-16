@@ -46,6 +46,18 @@ def tutor_message_targets(message) -> set[str]:
     }
 
 
+def review_description(review, label):
+    outcomes = review.outcomes
+    count = f"{label} · 近 14 天内，最近 {len(outcomes)} 次独立作答中错了 {outcomes.count('incorrect')} 次。"
+    if not outcomes:
+        return f"{label} · 近 14 天还没有可用的独立作答，暂不建议加强。"
+    if review.status == "improving":
+        return count + "最近两次都答对了，暂不建议加强。"
+    if review.status == "repeat":
+        return count + "建议接下来 3 天优先复习这一项。"
+    return count + "证据还不足，暂不建议加强。"
+
+
 def build_center_model(state: dict) -> TutorCenterModel:
     pending = any(row["status"] == "pending" for row in state["entries"])
     return TutorCenterModel(

@@ -49,6 +49,7 @@ from .tutor.ui.pages import (
     build_message_nodes,
     build_profile_page,
     build_reorder_controls,
+    build_review_panel,
     build_suggestion_button,
     build_unavailable_input_controls,
     build_wait_page,
@@ -91,10 +92,21 @@ class TutorUIMixin:
             on_profile=self.show_tutor_profile,
             on_settings=self.show_ai_service_settings,
         )
+        if self.ai_connection_status().get("ready"):
+            widgets.append(u.button("问 AI · 帮我选下一题", lambda w: self.continue_tutor(
+                use_ai=True, force_ai=True) if self.page == "tutor_center" else None, compact=True))
+        focus = _tutor_rt.service(self).current_review_focus()
+        if focus:
+            review, title = focus
+            def cancel(widget):
+                if self.page == "tutor_center":
+                    self._change_review_focus(review, cancel=True)
+                    self.show_tutor_center()
+            widgets.append(u.button(f"取消复习重点 · {title}", cancel, compact=True, multiline=True))
         self.screen("tutor_center", "针对性练习", *widgets)
 
     @page_view(replace=True)
-    def continue_tutor(self, widget=None, *, use_ai=True, force_ai=False, **kwargs):
+    def continue_tutor(self, widget=None, *, use_ai=False, force_ai=False, **kwargs):
         if _tutor_rt.busy(self):
             return
         self.tutor_store().start()
@@ -118,9 +130,7 @@ class TutorUIMixin:
             self._show_tutor_wait(context)
             return
         state = self.tutor_store().snapshot()
-        # Local retrieval has no network latency. Ask the model when recent
-        # evidence warrants help, at bounded variation points, or when the local
-        # pool is exhausted; an opening exercise never needs an API selection.
+        # Only the explicit model-selection action opts into an online request.
         needs_model, correction, native_routes = should_request_model(context, state, force_ai=force_ai)
         if (
             use_ai
@@ -216,9 +226,14 @@ class TutorUIMixin:
             if active():
                 self.play_tutor_prompt(row_id=row_id, on_heard=heard)
 
+        focus_field = None
+
         def heard():
             if active():
+                first_play = not actions[0].enabled
                 actions[0].enabled = True
+                if first_play and focus_field is not None:
+                    u.focus_answer(focus_field, active)
                 if panel is not None and list(panel.children) != options:
                     panel.clear()
                     panel.add(*options)
@@ -326,8 +341,10 @@ class TutorUIMixin:
             ]
             if q.get("audio_text") and not draft.get("audio_ok"):
                 panel = u.col(u.label("先听题目，播放完成后显示选项。", size=13, color=u.MUTED))
+                children.extend(u.answer_space(panel))
                 children.append(panel)
             else:
+                children.extend(u.answer_space(*options))
                 children.extend(options)
         elif mode == "reorder":
             from .word_blocks import (reorder_blanks_left, reorder_cue_index, reorder_filled_prompt,
@@ -373,16 +390,14 @@ class TutorUIMixin:
                 on_submit=(lambda w: submit(w.value or "")) if can_submit else None,
             )
             _tutor_rt.set_answer_input(self, answer_input)
-            children.extend(controls)
             if can_submit:
-                children.append(
-                    u.button(
-                        "提交",
-                        lambda w: submit(answer_input.value or ""),
-                        primary=True,
-                    )
-                )
+                focus_field = answer_input
+                send = u.button("提交", lambda w: submit(answer_input.value or ""), primary=True)
+                children.extend(u.answer_space(send))
+                children.extend(controls)
+                children.append(send)
             else:
+                children.extend(controls)
                 def skip():
                     if active() and TutorUIMixin.flush_tutor_answer_draft(self) is not False:
                         self.tutor_store().skip_unavailable_input(row_id)
@@ -393,6 +408,8 @@ class TutorUIMixin:
                 )
         children.append(status_label)
         self.screen("tutor_question", "针对性练习", *children)
+        if focus_field is not None and actions[0].enabled:
+            u.focus_answer(focus_field, active)
         if draft.get("presented") is not True:
             self.tutor_store().save_draft(row_id, {"presented": True})
             _tutor_rt.answer_state(self)["presented"] = True
@@ -863,26 +880,72 @@ class TutorUIMixin:
             history_previous_ids_set={message["id"] for message in previous},
             history_toggle_widget=controls.history_toggle,
         )
-        self.screen("tutor_chat", "问 AI", *widgets)
-        # Render editable input first. Suggestions never replace typed text,
-        # send keystrokes, move a queue, or mark the current answer assisted.
+        # No network request on opening, resuming or redrawing a chat.
         _tutor_rt.cancel_suggestions_task(self)
+        if row and row.get("result") and origin_copy.get("after_answer"):
+            from .tutor_review import ASK
+            panel = u.col()
+            def review(widget=None):
+                self._show_answer_review(row, panel, here)
+            widgets.insert(widgets.index(controls.suggestions_box),
+                           u.col(u.button("最近总卡在哪？", here(review), compact=True), panel))
+            if any(m.get("role") == "user" and m.get("text", "").startswith(ASK) for m in latest):
+                review()
         if self.ai_connection_status().get("ready"):
-            try:
-                task_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                task_loop = self.loop
-            _tutor_rt.replace_suggestions_task(
-                self,
-                task_loop.create_task(
-                    self._load_tutor_suggestions(
-                        deepcopy(origin_copy),
-                        deepcopy(row),
-                        self._page_token,
-                        controls.suggestions_box,
-                    )
-                ),
-            )
+            def suggest(widget):
+                box = controls.suggestions_box
+                box.clear()
+                try:
+                    task_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    task_loop = self.loop
+                _tutor_rt.replace_suggestions_task(
+                    self, task_loop.create_task(self._load_tutor_suggestions(
+                        deepcopy(origin_copy), deepcopy(row), self._page_token, box)))
+            controls.suggestions_box.add(u.button("问 AI · 推荐问法", here(suggest), compact=True))
+        self.screen("tutor_chat", "问 AI", *widgets)
+
+    def _change_review_focus(self, review, *, cancel):
+        from .draft_debounce import is_database_locked
+        try:
+            saved = _tutor_rt.service(self).change_review_focus(review, cancel=cancel)
+        except Exception as exc:
+            if not is_database_locked(exc):
+                raise
+            self.alert("数据库正忙，复习重点尚未保存，请重试。")
+            return
+        if not saved:
+            self.alert("近期作答已变化，请重新查看建议。")
+
+    def _show_answer_review(self, row, panel, here):
+        from .answer_result_ui import shown_answer
+        from .pitch_practice import answer_label, is_pitch_question
+        from .question_presentation import has_public_prompt
+        from .records.model import ABILITY_LABELS
+        from .tutor.display import review_description
+        from .tutor_review import ASK
+        q = row["question"]
+        review, current = _tutor_rt.service(self).review_summary(q)
+        panel.clear()
+        if not review:
+            panel.add(u.label("这道题暂时没有可用的复习记录。", size=13))
+            return
+        selected = current == review.key
+        caption = None
+        if selected:
+            caption = "取消本题复习重点"
+        elif review.status == "repeat":
+            caption = "替换现有重点 · 优先复习 3 天" if current else "确认优先复习 3 天"
+        summary = review_description(review, ABILITY_LABELS.get(review.ability, "本题"))
+        def change(widget):
+            self._change_review_focus(review, cancel=selected)
+            self._show_answer_review(row, panel, here)
+        def ask(widget):
+            self.use_tutor_suggestion(ASK + " " + summary + " 请用一句中文和一组简短日文对照解释。")
+        prompt = q.get("prompt", "") if has_public_prompt(q) else ""
+        answer = answer_label(q) if is_pitch_question(q) else shown_answer(q)
+        panel.add(*build_review_panel(summary, prompt=prompt, answer=answer, focus_caption=caption,
+                                     on_focus=here(change), on_ask=here(ask)))
 
     async def _load_tutor_suggestions(self, origin, row, token, box):
         from .tutor_suggestions import generate_suggestions
@@ -1025,7 +1088,7 @@ class TutorUIMixin:
             chat_status.text = "问题请控制在 2000 字以内。"
             return
         if not self.ai_connection_status().get("ready"):
-            chat_status.text = "请先在 AI 服务中配置个人密钥。"
+            chat_status.text = "请先在 AI 服务中配置本地模型或在线服务。"
             return
         if not self.save_tutor_chat_input():
             return
@@ -1062,10 +1125,7 @@ class TutorUIMixin:
     def continue_after_tutor_explanation(self, widget=None, **kwargs):
         if self.page == "tutor_chat" and not self.save_tutor_chat_input():
             return
-        context = self._tutor_context()
-        # Interleave a ready local task after coaching without another network
-        # selection. Exhausted local variants may still request a fresh task.
-        self.continue_tutor(use_ai=not bool(context.get("candidates")))
+        self.continue_tutor(use_ai=False)
 
     def start_tutor_request(self, intent="next", *, context=None, message=""):
         from .ai_service import AIServiceError

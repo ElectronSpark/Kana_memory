@@ -15,6 +15,39 @@ from support.tutor_service_support import request as tutor_request
 from support.tutor_service_support import explain
 
 
+@pytest.mark.parametrize("protocol", ["responses", "chat", "anthropic", "ollama"])
+def test_question_review_excludes_unrelated_targets_across_providers(tmp_path, protocol):
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+    from kanamemory.tutor.service import TutorAppService
+    from kanamemory.tutor_store import AITutorStore
+    from kanamemory.tutor_review import ASK
+    from support.tutor_service_support import context
+
+    with StudyStore(tmp_path) as store:
+        tutor = AITutorStore(store)
+        tutor.start()
+        svc = TutorAppService(store, LearningStore(store), tutor_store_getter=lambda: tutor)
+        ctx = context()
+        ctx["result"] = dict(correct=False, outcome="incorrect", answered_text="否定某事")
+        ctx["recent"].append({"target_id": "grammar:unrelated"})
+        ctx["scope"]["background"].append(dict(ctx["target"], id="grammar:unrelated"))
+        state = {"messages": [dict(role="user", text="其他题目", target_id="grammar:unrelated"),
+                              dict(role="user", text="上次的疑问", target_id="grammar:fixture")]}
+        _, request, _ = svc.prepare_request(intent="ask", context=ctx, base_fingerprint="test",
+             origin={"target_id": "grammar:fixture"}, state=state, message=ASK)
+        assert request["messages"] == [dict(role="user", text="上次的疑问")]
+        assert request["learner_context"]["policy"]["mode"] == "review"
+        calls = []
+        def transport(url, body, **kwargs):
+            calls.append(json.dumps(body, ensure_ascii=False))
+            return response(protocol, dict(explain(), memory_updates=[]))
+        provider = ConfiguredProvider(config(protocol), FAKE_KEY, tutor=True, transport=transport)
+        assert provider.tutor(request)["text"] == explain()["text"]
+        assert len(calls) == 1 and "grammar:unrelated" not in calls[0] and "其他题目" not in calls[0]
+        assert "one minimal" in calls[0]
+
+
 def config(protocol, mode='json_schema'):
     preset = {'responses': 'OpenAI', 'chat': 'DeepSeek', 'anthropic': 'Claude', 'ollama': 'Ollama（本地）'}[protocol]
     return {**preset_config(preset), 'model': 'org/model:Q4_K_M', 'tutor_model': 'tutor-small', 'output_mode': mode}

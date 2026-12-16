@@ -191,6 +191,29 @@ def test_material_pages_builders(fake_ui):
     assert "词义 · 已有核据" in text_of(View(*verif))
 
 
+@pytest.mark.parametrize("docked", [True, False])
+def test_android_ai_controls_keep_choice_order_and_navigation(fake_ui, monkeypatch, docked):
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(u, "has_answer_dock", lambda: docked)
+    selected = []
+    prompt = View(text="prompt")
+    prompt._feedback_fragment = {}
+    choices = ("乙", "甲", "丙")
+    built = practice_pages.build_ai_question_page(
+        AIQuestionPageModel(question_id="q", question={"prompt": "問", "input_mode": "choice",
+                            "choices": list(choices)}, draft={}, has_prompt_audio=False, is_choice_mode=True,
+                            choices=tuple(AIQuestionChoiceModel(label=x, text_role="ui") for x in choices)),
+        prompt_block=prompt, typed_controls=(), on_reveal=lambda: None, on_tutor=lambda: None,
+        on_play_prompt=lambda: None, on_submit_choice=selected.append, on_submit_typed=lambda: None)
+    targets = next(w._answer_targets for w in built.children if hasattr(w, "_answer_targets"))
+    for button in targets:
+        button.on_press(button)
+    assert tuple(selected) == choices
+    footer = u.practice_footer(View(text="问 AI"), View(text="下一题"))
+    assert footer[-1]._answer_dock is docked
+    assert [w.text for w in footer[-1].children] == ["问 AI", "下一题"]
+
+
 def test_authoring_and_practice_pages_builders(fake_ui):
     center = authoring_pages.build_ai_center_page(
         AICenterPageModel(

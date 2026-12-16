@@ -7,7 +7,7 @@ from datetime import datetime
 import json
 from typing import Any
 
-from ..library_search import readings_of, romaji_matches, romaji_needle
+from ..library_search import LessonQuery, PICKER_FIELDS
 from .model import (
     AICandidatePageModel,
     AICenterPageModel,
@@ -139,16 +139,8 @@ def rank_analyze_catalog(
 
 
 def filter_target_items(items: Sequence[Mapping[str, Any]], query: str) -> list[Mapping[str, Any]]:
-    stripped = query.strip()
-    needle = stripped.casefold()
-    romaji = romaji_needle(query)
-    return [
-        item
-        for item in items
-        if not stripped
-        or needle in " ".join(str(item.get(key, "")) for key in ("title", "meaning", "reading")).casefold()
-        or romaji_matches(romaji, readings_of(item))
-    ]
+    search = LessonQuery(query, fields=PICKER_FIELDS)
+    return [item for item in items if search.matches(item)]
 
 
 def classify_generation_error(

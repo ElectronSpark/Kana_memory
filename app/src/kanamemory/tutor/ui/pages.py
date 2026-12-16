@@ -149,10 +149,7 @@ def build_feedback_page(
     actions: list[Any] = [u.button("问 AI", lambda w: on_ask(), compact=True, flex=1)]
     if model.has_detail_item:
         actions.append(u.button("详细", lambda w: on_detail(), compact=True, flex=1))
-    children.extend([
-        u.row(*actions),
-        u.button("下一题", lambda w: on_finish(), primary=True),
-    ])
+    children.extend(u.practice_footer(u.row(*actions), u.button("下一题", lambda w: on_finish(), primary=True)))
     return children
 
 
@@ -224,6 +221,29 @@ def build_chat_page(
         history_box=history_box,
         history_toggle=history_toggle,
     )
+
+
+def build_review_panel(summary, *, prompt, answer, focus_caption, on_focus, on_ask):
+    """A voluntary recall of an already answered question has no grading callback."""
+    children = [u.label(summary, size=14), u.button("填入问题 · 请 AI 分析", on_ask, compact=True)]
+    if focus_caption:
+        children.extend([
+            u.label("从下一轮起，同组到期题会参考近期表现排序。其他反复出错的题也会适当前移，不增加题量。",
+                    size=12, color=u.MUTED),
+            u.button(focus_caption, on_focus, compact=True, multiline=True),
+        ])
+    if answer:
+        recall = u.col()
+        def reveal(widget):
+            recall.clear()
+            recall.add(u.label(answer, size=19, text_role="study"))
+        def test(widget):
+            recall.clear()
+            recall.add(u.label(prompt or "回想刚才这道题的答案。", size=18,
+                               text_role="study" if prompt else "ui"),
+                       u.button("核对参考答案", reveal, compact=True))
+        children.extend([u.button("原题自测 · 不计分", test, compact=True), recall])
+    return children
 
 
 def build_suggestion_button(text: str, on_use: Callable[[str], Any]):

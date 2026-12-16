@@ -181,6 +181,16 @@ def answer_dock(*rows, tools=None):
     return dock
 
 
+def practice_footer(actions, advance):
+    """Keep next to hand after long feedback, with a scrollable fallback for small screens."""
+    if current_platform == "android":
+        dock = answer_dock(actions, advance)
+        if dock._answer_dock:
+            return [dock]
+        return [*answer_space(dock), dock]
+    return [actions, advance]
+
+
 def focus_answer(field, active, *, user_initiated=False):
     """Request the IME once after mount. Never edit a draft or reopen a dismissed keyboard."""
     if current_platform != "android" or field is None or getattr(field, "readonly", False):

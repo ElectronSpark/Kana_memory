@@ -92,8 +92,9 @@ def build_ai_question_page(
     children.extend(instruction_widgets(u, model.question))
     children.append(u.row(*actions))
     if model.is_choice_mode:
+        options = []
         for choice in model.choices:
-            children.append(
+            options.append(
                 u.button(
                     choice.label,
                     lambda _w, answer=choice.label: on_submit_choice(answer),
@@ -101,9 +102,13 @@ def build_ai_question_page(
                     text_role=choice.text_role,
                 )
             )
+        children.extend(u.answer_space(*options))
+        children.extend(options)
     else:
+        submit = u.button("提交", lambda _w: on_submit_typed(), primary=True)
+        children.extend(u.answer_space(submit))
         children.extend(typed_controls)
-        children.append(u.button("提交", lambda _w: on_submit_typed(), primary=True))
+        children.append(submit)
     status_label = u.label("", size=12, color=u.MUTED)
     children.append(status_label)
     return AIQuestionWidgets(children=tuple(children), status_label=status_label)
@@ -138,8 +143,7 @@ def build_ai_feedback_page(
     actions: list[Any] = [u.button("问 AI", lambda _w: on_tutor(), compact=True, flex=1)]
     if model.has_detail_target:
         actions.append(u.button("详细", lambda _w: on_detail(), compact=True, flex=1))
-    children.append(u.row(*actions))
-    children.append(u.button("下一题", lambda _w: on_finish(), primary=True))
+    children.extend(u.practice_footer(u.row(*actions), u.button("下一题", lambda _w: on_finish(), primary=True)))
     return tuple(children)
 
 

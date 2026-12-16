@@ -15,6 +15,63 @@ def scored(learning, cid, at, rating=3):
     return learning.finalize(q["id"], rating, now=when)
 
 
+def test_confirmed_focus_only_reorders_nearby_due_reviews_with_independent_evidence(stores):
+    from kanamemory.learning_evidence import LearningEvidenceStore
+    from kanamemory.tutor_review import change_focus, current_review, review_offsets
+
+    store, learning = stores
+    ledger = LearningEvidenceStore(store)
+    items = ["grammar:older", "grammar:other", "grammar:focus"]
+    for index, cid in enumerate(items):
+        scored(learning, cid, START - timedelta(days=30) + timedelta(minutes=index * 5), 4)
+        learning.append_questions(question(cid, cid + ":due"), now=START)
+    def record(cid, suffix, correct, minutes, **kwargs):
+        with store._db:
+            store._db.execute("BEGIN")
+            return ledger.record_attempt(cid + suffix, question(cid, cid + suffix),
+                dict(outcome="correct" if correct else "incorrect", correct=correct, **kwargs),
+                trusted=True, role="primary", source="course", now=START - timedelta(minutes=minutes))
+
+    target = items[-1]
+    for cid in items[1:]:
+        record(cid, ":first-error", False, 8)
+        assert current_review(store, question(cid), now=START).status == "uncertain"
+        record(cid, ":second-error", False, 7)
+        record(cid, ":hint", True, 6, assisted=True)
+    focus = current_review(store, question(target), now=START)
+    assert focus.outcomes == ("incorrect", "incorrect") and focus.status == "repeat"
+    assert current_review(store, question(target, ability="application"), now=START).outcomes == ()
+    assert review_offsets(store, START) == {}
+    assert learning.current(now=START)["question"]["target_id"] == items[0]
+    dates = [learning.get_unit(cid, "understanding")["due_at_utc"] for cid in items]
+    assert change_focus(store, focus, now=START)
+    from kanamemory.tutor_context import build_learner_context
+    from kanamemory.tutor_review import ASK, restrict_context
+    context = {"question": question(target), "scope": {"targets": [], "background": []}}
+    restrict_context(context, target)
+    snapshot = build_learner_context(store, context, now=START, message=ASK)
+    evidence = snapshot["evidence"]["targets"]
+    assert len(evidence) == 1 and evidence[0]["target_id"] == target
+    assert evidence[0]["recent_outcomes"] == ["incorrect", "incorrect"]
+    assert all(e["ability"] == "understanding" for e in evidence[0]["patterns"])
+    offsets = review_offsets(store, START)
+    assert offsets[(target, "understanding")] > offsets[(items[1], "understanding")] > 0
+    assert learning.current(now=START)["question"]["target_id"] == target
+    assert [learning.get_unit(cid, "understanding")["due_at_utc"] for cid in items] == dates
+    assert not review_offsets(store, START + timedelta(days=3))
+    assert change_focus(store, focus, cancel=True, now=START)
+    assert not review_offsets(store, START)
+    assert change_focus(store, focus, now=START)
+    record(target, ":ok-1", True, 3)
+    record(target, ":ok-2", True, 2)
+    assert current_review(store, question(target), now=START).status == "improving"
+    assert not review_offsets(store, START)
+    assert not change_focus(store, focus, now=START)
+    ledger.retract(items[1] + ":first-error", "incorrect attribution", now=START)
+    assert current_review(store, question(items[1]), now=START).status == "uncertain"
+    assert current_review(store, question(items[1], revision="v2"), now=START).outcomes == ()
+
+
 def test_old_new_intro_cannot_hide_later_due_review(stores):
     store, learning = stores
     result = scored(learning, "grammar:old", START - timedelta(days=30), 4)

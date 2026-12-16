@@ -431,6 +431,23 @@ class StudyQueries:
             })
         return result
 
+    def review_observations(self, start, end, *, target=None, ability=None):
+        """Only independent, unretracted results for the current course revision."""
+        from .learning_evidence import tables_present
+        if not tables_present(self._connection) or not self.has_course_table():
+            return []
+        sql = """SELECT e.target_id,e.ability,e.content_revision,e.outcome
+                 FROM learning_evidence e JOIN learning_content c
+                 ON e.target_id=c.content_id AND e.content_revision=c.revision
+                 WHERE e.eligible=1 AND e.retracted=0 AND e.assisted=0
+                 AND e.outcome IN ('correct','incorrect') AND e.occurred_at_utc BETWEEN ? AND ?"""
+        args = [start.isoformat(), end.isoformat()]
+        if target is not None:
+            sql += " AND e.target_id=? AND e.ability=?"
+            args.extend([target, ability])
+        sql += " ORDER BY e.occurred_at_utc DESC,e.event_id DESC LIMIT ?"
+        return self._connection.execute(sql, (*args, 5 if target is not None else 256)).fetchall()
+
     def recent_evidence_rows(self) -> list[sqlite3.Row]:
         """Bounded raw 64-row tail; callers keep eligibility/retraction policy."""
         from .learning_evidence import tables_present

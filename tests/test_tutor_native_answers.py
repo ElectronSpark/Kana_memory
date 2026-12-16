@@ -64,6 +64,19 @@ def texts(app):
     return [w.text for w in descendants(app.body) if w.text]
 
 
+def test_tutor_focus_request_only_valid_for_mounted_input(app, monkeypatch):
+    from kanamemory import ui_components as u
+    focus = Mock()
+    monkeypatch.setattr(u, "focus_answer", focus)
+    show(app, row())
+    field, active = focus.call_args.args
+    assert field is rt.answer_input(app) and active()
+    show(app, row())
+    assert not active() and focus.call_args.args[1]()
+    show(app, row("pick", input_mode="choice", choices=["甲", "乙"]))
+    assert focus.call_count == 2
+
+
 def test_tutor_reentry_keeps_raw_script_and_two_pending_inputs_until_unlock(app):
     app.loop.call_later = Mock()
     one, two = row(), row("two")

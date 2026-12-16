@@ -147,8 +147,13 @@ def show_romaji_tool(app, u):
 
     def apply(text):
         output.value = text
+        copy_button.enabled = True
 
     def changed(source, convention, exposed):
+        # Invalidate even when clearing the field or changing script/convention.
+        output.value = ""
+        copy_button.enabled = False
+        status.text = ""
         if not exposed:
             return True
         try:
@@ -168,17 +173,25 @@ def show_romaji_tool(app, u):
     status = u.label("", size=12, color=u.MUTED)
 
     def copy(widget=None):
-        if not active() or not output.value:
+        if not active() or not copy_button.enabled or not output.value:
             return
+        text = output.value
+
         async def run():
+            if not active() or output.value != text:
+                return
             try:
-                succeeded = await app.platform.copy_text(output.value)
-                if active(): status.text = "已复制" if succeeded else "复制未完成"
+                succeeded = await app.platform.copy_text(text)
+                message = "已复制" if succeeded else "复制未完成"
             except Exception:
-                if active(): status.text = "复制未完成，可长按选取文字。"
+                message = "复制未完成，可长按选取文字。"
+            if active() and output.value == text:
+                status.text = message
         app.loop.create_task(run())
 
+    copy_button = u.button("复制假名", copy)
+    copy_button.enabled = False
     app.screen("romaji_tool", "罗马音转假名", *composer.nodes, output,
-        u.button("复制假名", copy), status,
+        copy_button, status,
         u.label("shi→し · chi→ち · tsu→つ · xya→ゃ · xtsu→っ · n'→ん · -→ー", size=12, color=u.MUTED),
         u.label("本 App：ti→ティ、wo→ウォ；输入法：ti→ち、wo→を。不会猜测助词或同音字形。", size=12, color=u.MUTED))

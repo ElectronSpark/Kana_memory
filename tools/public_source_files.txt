@@ -407,6 +407,7 @@ app/src/kanamemory/reading_reflection.py
 app/src/kanamemory/semantic_errors.py
 app/src/kanamemory/shared_tables.py
 app/src/kanamemory/tutor_context.py
+app/src/kanamemory/tutor_review.py
 app/src/kanamemory/tutor_retrieval.py
 app/src/kanamemory/tutor_memory.py
 app/src/kanamemory/tutor_suggestions.py

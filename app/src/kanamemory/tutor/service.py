@@ -341,6 +341,28 @@ class TutorAppService:
 
     # --- Request preparation & memory updates ------------------------------------------------------------
 
+    def current_review_focus(self):
+        from .. import app_clock, tutor_review
+        key = tutor_review.active_focus(self.store, app_clock.utc_now())
+        if not key:
+            return None
+        item = self.learning_store.get_item(key[0])
+        if not item:
+            return None
+        review = tutor_review.current_review(self.store, dict(target_id=key[0], ability=key[1], revision=key[2]))
+        title = item.get("title") or item.get("instruction", {}).get("title") or "已选项目"
+        return review, title
+
+    def review_summary(self, question):
+        from .. import app_clock, tutor_review
+        now = app_clock.utc_now()
+        return (tutor_review.current_review(self.store, question, now=now),
+                tutor_review.active_focus(self.store, now))
+
+    def change_review_focus(self, review, *, cancel=False):
+        from ..tutor_review import change_focus
+        return change_focus(self.store, review, cancel=cancel)
+
     def prepare_request(
         self,
         *,
@@ -351,7 +373,12 @@ class TutorAppService:
         state: dict,
         message: str,
     ) -> tuple[dict[str, Any], dict[str, Any], str]:
+        from .. import tutor_review
         messages = state.get("messages", [])
+        if (intent == "ask" and message.startswith(tutor_review.ASK) and context.get("result")
+                and origin.get("target_id") and (context.get("question") or {}).get("target_id") == origin["target_id"]):
+            tutor_review.restrict_context(context, origin["target_id"])
+            messages = [m for m in messages if m.get("target_id") == origin["target_id"]]
         if intent == "ask" and origin.get("target_id"):
             messages = [row for row in messages if origin["target_id"] in display.tutor_message_targets(row)]
         wire_messages = [{"role": row["role"], "text": row["text"]} for row in messages[-6:]]

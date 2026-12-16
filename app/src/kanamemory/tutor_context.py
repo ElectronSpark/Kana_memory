@@ -22,7 +22,8 @@ def build_learner_context(store, context, *, message_evidence='', message='', no
     target = context.get('target') or {}
     question = context.get('question') or {}
     from .tutor_retrieval import retrieve_question_material
-    matches = retrieve_question_material(store, message, limit=2) if message.strip() else []
+    matches = (retrieve_question_material(store, message, limit=2)
+               if message.strip() and not context.get("review_only") else [])
     for value in [question.get('target_id'), target.get('id'),
                   *(r['target_id'] for r in matches),
                   *((r.get('question') or {}).get('target_id') for r in context.get('candidates', [])[:4] if not message.strip())]:
@@ -37,6 +38,25 @@ def build_learner_context(store, context, *, message_evidence='', message='', no
             # public_item deliberately omits content provenance and private data.
             facts.append(public_item(item))
     evidence = LearningEvidenceStore(store).context(ids, now=now, limit=4)
+    if context.get("review_only"):
+        from . import app_clock
+        from .tutor_review import current_review, WINDOW
+        timestamp = now or app_clock.utc_now()
+        review = current_review(store, question, now=timestamp)
+        for row in evidence['targets']:
+            # Never substitute old aggregate totals for the recent, per-ability count.
+            row.pop("semantic_patterns", None)
+            patterns = []
+            for pattern in row["patterns"]:
+                if not review or pattern["ability"] != review.ability or pattern["content_revision"] != review.revision:
+                    continue
+                examples = [e for e in pattern["examples"]
+                            if (timestamp - WINDOW).isoformat() <= e["occurred_at_utc"] <= timestamp.isoformat()]
+                if examples:
+                    patterns.append({k: pattern[k] for k in ("kind", "ability", "conditions")} | {"examples": examples})
+            row.clear()
+            row.update(target_id=question["target_id"], patterns=patterns,
+                       recent_outcomes=list(review.outcomes) if review else [])
     labels = {}
     for row in evidence['targets']:
         if row.get('semantic_patterns'):
@@ -67,6 +87,8 @@ def build_learner_context(store, context, *, message_evidence='', message='', no
     result = {'format': FORMAT, 'version': 1, 'policy': policy, 'facts': facts,
               'evidence': evidence, 'notes': TutorMemoryStore(store).current(ids, now=now),
               'message_evidence': message_evidence}
+    if context.get("review_only"):
+        result["notes"] = [n for n in result["notes"] if set(n["target_ids"]) <= set(ids)]
     if matches:
         result['retrieval'] = [{key: value for key, value in row.items() if key != 'fact'} for row in matches]
     # Recent evidence and opposing successes are not silently truncated to fit.

@@ -11,7 +11,7 @@ from .. import learning_content as _learning_content
 from .. import personal_content_versions as _personal_versions
 from .. import personal_graph as _personal_graph
 from .. import sentence_annotations as _sentence_annotations
-from ..library_search import readings_of, romaji_matches, romaji_needle
+from ..library_search import LessonQuery, PICKER_FIELDS
 from ..presentation import payload
 from ..previews import _sense_preview
 from .display import (
@@ -127,18 +127,8 @@ class ExampleAppService:
         page_size: int = 12,
     ) -> TargetPickerPageModel:
         unavailable = self.store.library_unavailable_ids()  # 08 section 8.2: no new links to them
-        romaji = romaji_needle(query)
-        needle = query.strip().casefold()
-        matched = [
-            x
-            for x in available_items
-            if x["id"] not in unavailable
-            and (
-                not needle
-                or needle in " ".join(str(x.get(k, "")) for k in ("title", "meaning", "reading")).casefold()
-                or romaji_matches(romaji, readings_of(x))
-            )
-        ]
+        search = LessonQuery(query, fields=PICKER_FIELDS)
+        matched = [x for x in available_items if x["id"] not in unavailable and search.matches(x)]
         slice_items = tuple(
             TargetPickerItem(target_id=item["id"], title=item["title"])
             for item in matched[offset : offset + page_size]

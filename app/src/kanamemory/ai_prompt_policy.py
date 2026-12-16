@@ -99,6 +99,13 @@ def tutor_instructions(request, *, dispatch_only=False):
             + ("memory_updates=[]; this routing task creates no notes." if has_memory else ""))
     else:
         blocks.extend([EXPLANATION_RULES, EVIDENCE_RULES, DISCLOSURE_RULES])
+        if request.get("learner_context", {}).get("policy", {}).get("mode") == "review":
+            blocks.append(
+                "Only discuss this item's current ability. Start with one short Chinese sentence and one minimal "
+                "Japanese contrast. recent_outcomes lists independent attempts newest first, for this ability only. "
+                "Use this record over any message summary. With insufficient evidence, one miss or two latest "
+                "successes, report uncertainty or improvement and offer a self-check, not extra priority. "
+                "For repeated difficulty suggest one focus for the next few days. Never claim a change was applied.")
         if request["intent"] in {"ask", "explain"}:
             blocks.append(
                 "CURRENT TASK: answer this ask/explain request only. action=explain; candidate_id=\"\"; question=null. "

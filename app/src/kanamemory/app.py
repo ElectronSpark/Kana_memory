@@ -443,7 +443,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.title_label.text = title
         # Keep the old page intact while building the next question off screen.
         batch = scroll and ui.current_platform == "android" and name in {
-            "learning_question", "learning_feedback", "question", "feedback", "learning_guide", "practice_deck"}
+            "learning_question", "learning_feedback", "question", "feedback", "learning_guide", "practice_deck",
+            "ai_question", "ai_feedback", "tutor_question", "tutor_feedback"}
         if not batch:
             self.content_slot.clear()
         if name in PRACTICE_PAGES:

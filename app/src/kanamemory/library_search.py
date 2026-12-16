@@ -4,7 +4,7 @@ Each search keeps its own substring match over its fields and also matches the q
 romaji of readings, with the dictionary search's normalisation and aliases (word_search:
 normalize_search, romanization_aliases; no second romaji table): `sensei` finds 先生（せんせい）,
 `koohii` and `kohi` find コーヒー. Substring, as for the other fields. A query without a Latin
-letter is never compared with romaji, so a kana, kanji or Chinese query finds what it found before.
+letter is never compared with romaji, and kana searches fold script and width like the dictionary.
 A lesson's title counts too: each run of two or more kana in it is compared as a reading is, so a
 grammar lesson whose form is only in its title (「い形容词：かった／くなかった」) is found by `katta`.
 The aliases are computed once per reading (romaji_of's cache), not once per row per query, and the
@@ -97,6 +97,9 @@ def items_by_tab(items: Iterable[Mapping]) -> dict[str, list]:
     return tabs
 
 
+PICKER_FIELDS = ("title", "meaning", "reading")
+
+
 class LessonQuery:
     """One 学习库 search: a substring of form, reading, Chinese meaning or topic, or of a reading's romaji.
 
@@ -104,9 +107,10 @@ class LessonQuery:
     An empty query matches every lesson.
     """
 
-    def __init__(self, query):
+    def __init__(self, query, *, fields=LESSON_SEARCH_FIELDS):
         self.text = str(query or "")
-        self.needle = self.text.strip().casefold()
+        self.fields = fields
+        self.needle = normalize_search(self.text)
         self.romaji = romaji_needle(self.text)
 
     def __bool__(self):
@@ -115,5 +119,8 @@ class LessonQuery:
     def matches(self, item: Mapping) -> bool:
         if not self.needle:
             return True
-        return (self.needle in " ".join(str(item.get(key, "")) for key in LESSON_SEARCH_FIELDS).casefold()
-                or romaji_matches(self.romaji, readings_of(item)))
+        if self.needle in normalize_search(" ".join(str(item.get(key, "")) for key in self.fields)):
+            return True
+        if self.romaji:
+            return romaji_matches(self.romaji, readings_of(item))
+        return False

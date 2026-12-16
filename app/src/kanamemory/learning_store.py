@@ -2938,13 +2938,23 @@ class LearningStore:
         def recent_review(row, priority):
             return priority[0] == REVIEW_TIER and firsts.recent(row["unit_id"], now)
 
+        from .tutor_review import review_offsets
+        offsets = None
+
         def service_priority(row):
+            nonlocal offsets
             from .practice_round import frozen_priority
             priority = dispatch_priority(row)
             # The round owns its original semantic priority. Scope and recent
             # ordering only change this collection's sort key.
             frozen_priority(self.store, "cross-course", row["question_id"], priority)
             recent = recent_review(row, priority)
+            if priority[0] == REVIEW_TIER:
+                if offsets is None:
+                    offsets = review_offsets(self.store, now)
+                bonus = offsets.get((row["content_id"], row["ability"]), 0)
+                if bonus:
+                    priority = (priority[0], priority[1] - bonus)
             category = unassessed(row) if include_unassessed and priority[0] >= 4 else None
             return order.service_priority(priority, content_id=row["content_id"], recent=recent, unassessed=category)
 

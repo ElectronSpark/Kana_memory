@@ -3705,6 +3705,33 @@ def test_stale_chat_and_failed_help_receipt_never_send_the_current_question(app,
     assert stored_draft(app, q["id"])["hint_used"]
 
 
+def test_question_review_is_local_until_sent_and_only_offered_after_answer(app, monkeypatch):
+    from kanamemory import tutor_runtime as rt
+    from kanamemory.tutor_review import ASK, SETTING
+
+    q = course(app, "tutor-review")
+    monkeypatch.setattr(app, "ai_connection_status", lambda: {"ready": True})
+    monkeypatch.setattr(u.toga, "MultilineTextInput", lambda **kw: View(**kw))
+    client = Mock()
+    monkeypatch.setattr(app, "tutor_client", client, raising=False)
+    ask(app)
+    course_line.press(app, "问 AI")
+    assert "最近总卡在哪？" not in course_line.captions(app)
+    ask(app)
+    course_line.press(app, q["choices"][0])
+    course_line.press(app, "问 AI")
+    course_line.press(app, "最近总卡在哪？")
+    assert any("暂不建议加强" in label for label in course_line.texts(app))
+    assert "确认优先复习 3 天" not in course_line.captions(app)
+    course_line.press(app, "原题自测 · 不计分")
+    course_line.press(app, "核对参考答案")
+    assert q["answer"] in course_line.texts(app)
+    course_line.press(app, "填入问题 · 请 AI 分析")
+    assert rt.chat_input(app).value.startswith(ASK)
+    assert not app.store.get_setting(SETTING)
+    client.assert_not_called()
+
+
 def test_tutor_redraw_keeps_pending_text_on_lock_and_ignores_old_suggestion(app, monkeypatch):
     from kanamemory import tutor_runtime as rt
     from kanamemory.draft_debounce import DraftDebouncer

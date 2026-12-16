@@ -185,6 +185,22 @@ def test_tutor_gap_feedback_shows_the_checked_position_once(fake_ui):
     assert body.count("先核对第 1 空，再看第 2 空。") == 1 and "cloze1:" not in body
 
 
+def test_review_panel_gates_self_check_and_keeps_confirmation_separate(fake_ui):
+    events = []
+    panel = pages.build_review_panel("近期反复出错", prompt="本（　）読む", answer="を",
+        focus_caption="确认优先复习 3 天", on_focus=lambda w: events.append("confirm"),
+        on_ask=lambda w: events.append("ask"))
+    assert "を" not in text_of(View(*panel))
+    _click_in(panel, "原题自测 · 不计分")
+    assert "本（　）読む" in text_of(View(*panel)) and "を" not in text_of(View(*panel))
+    _click_in(panel, "核对参考答案")
+    assert "を" in text_of(View(*panel)) and not events
+    _click_in(panel, "填入问题 · 请 AI 分析")
+    assert events == ["ask"]
+    _click_in(panel, "确认优先复习 3 天")
+    assert events == ["ask", "confirm"]
+
+
 def test_feedback_chat_and_profile_pages(fake_ui):
     events = []
     fb = pages.build_feedback_page(

@@ -123,6 +123,8 @@ AI_PICKER = AIUIMixin._render_ai_target_picker
 def test_each_target_picker_finds_a_lesson_by_the_romaji_of_its_reading(picker, render):
     assert picker(render, "sensei") == ["先生"] and picker(render, "SEN") == ["先生"]
     assert picker(render, "koohii") == ["珈琲"]
+    assert picker(render, "こーひー") == ["珈琲"]
+    assert picker(render, "ｾﾝｾｲ") == ["先生"]
     assert picker(render, "kanojo") == []
 
 
@@ -146,6 +148,16 @@ TITLE_LESSONS = [PAST, TOPIC, NO_KANA, SPOKEN]
 def _found(query, lessons=TITLE_LESSONS):
     search = LessonQuery(query)
     return [lesson["id"] for lesson in lessons if search.matches(lesson)]
+
+
+def test_lesson_search_folds_kana_width_and_script_but_preserves_small_kana_and_voicing():
+    lesson = {"title": "日本語", "reading": "にほんご"}
+    for query in ("ニホンゴ", " にほんご ", "ﾆﾎﾝｺﾞ", "ニホンゴ", "NIHONGO"):
+        assert LessonQuery(query).matches(lesson)
+    assert not LessonQuery("ニホンコ").matches(lesson)
+    assert _found("ｶｯﾀ") == [PAST["id"]]
+    assert not _found("カツタ")
+    assert lesson["reading"] == "にほんご"
 
 
 def test_a_lesson_without_a_reading_is_found_by_the_romaji_of_its_title_s_kana():
