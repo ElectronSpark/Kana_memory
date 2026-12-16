@@ -40,28 +40,33 @@ def recent_limit(store, now):
     return pace_limit(days[today - timedelta(days=i)] for i in range(1, 8))
 
 
-def first_checks(store, now, *, scope=None, skipped=(), projection=None):
-    """Reserve two of six opportunities, with a third only for a first check delayed two days."""
+def first_checks(store, now, *, scope=None, skipped=(), projection=None, focus=None):
+    """Reserve first checks, including an aged backlog in very short sessions."""
     from .review_dispatch import reviews_today
     _, counts = reviews_today(store, now, course=True, projection=projection)
     position = sum(counts.values()) % 6
-    if position not in (1, 3, 4):
+    if position not in (1, 2, 3, 4):
+        return ()
+
+    # Protect the second slot and an aged backlog even in a difficult run.
+    # Extra openings must not displace a pending targeted review.
+    if focus and position in (3, 4):
         return ()
 
     def eligible(rows):
         return [row for row in rows if row["content_id"] not in skipped
                 and (scope is None or row["content_id"] in scope)]
 
-    if position == 3:
-        # Give short sessions one extra chance to cover an untouched direction.
-        # Only primary checks qualify. Never spend this slot on another review.
-        delayed = store.teaching_queries.waiting_word_checks(now - 2 * ACTIVE_WINDOW)
-        return tuple(row["unit_id"] for row in eligible(delayed))
-
-    # Once the first meaning/reading checks have had their turn, let the
-    # earlier opportunity reach an untouched use or listening task as well.
+    # A learner stopping after three answers never reaches the fourth slot.
+    # Use that learner's last slot only for a genuine backlog.
+    age = {1: 1, 2: 4, 3: 2, 4: 1}[position]
+    secondary_age = {1: 3, 2: 6, 3: 3, 4: 6}[position]
     checks = eligible(store.teaching_queries.waiting_word_checks(
-        now - ACTIVE_WINDOW, extension_cutoff=now - timedelta(days=7) if position == 1 else None))
+        now - age * ACTIVE_WINDOW, extension_cutoff=now - secondary_age * ACTIVE_WINDOW))
+    if position == 2:
+        # Oldest first across directions here only. Elsewhere keep reading
+        # and meaning first, even with many untouched use tasks.
+        checks.sort(key=lambda row: row["guided_at_utc"])
     if position == 4:
         # Share the later opportunity with first reviews, but stop pushing an
         # untouched reading or meaning back after four days. Preserve oldest first.

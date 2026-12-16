@@ -42,13 +42,22 @@ def word_pace(samples):
     """
     if not samples:
         return None
+    # A reveal is neither a failed recall nor credit towards mastery.
+    if (len(samples) >= 2 and samples[0][1] == samples[1][1] == "reveal"
+            and timedelta(0) <= samples[0][0] - samples[1][0] <= timedelta(days=21)):
+        return "support"
     clean = []
     for at, outcome, choice in samples:
         if outcome not in ("good", "easy"):
             break
         clean.append((at, outcome, choice))
     if len(clean) >= 2 and clean[0][0] - clean[-1][0] >= timedelta(hours=18):
-        if len(clean) >= 3 or (not all(r[2] for r in clean) and all(r[1] == "easy" for r in clean)):
+        # Keep a third check after difficulty or when a reading was
+        # recognized only from a list of candidates.
+        spaced_pair = (len(clean) == len(samples) and not any(r[2] for r in clean)
+                       and clean[0][0] - clean[-1][0] >= timedelta(days=1))
+        easy_pair = not all(r[2] for r in clean) and all(r[1] == "easy" for r in clean)
+        if len(clean) >= 3 or spaced_pair or easy_pair:
             return "secure"
     if len(clean) < 2:
         difficulties = [r[1] for r in samples[:4] if r[1] in ("miss", "hard")
@@ -73,7 +82,7 @@ def word_due(due, last, first, now, pace):
         return min(due, max(ordinary, last + timedelta(days=3)))
     # Two recent difficulties earn one extra check. Two clean answers end
     # that preference. Never pull an early review inside the formal spacing.
-    gap = {"weak": 1, "hard": 3, "recovering": 2}[pace]
+    gap = {"weak": 1, "hard": 3, "recovering": 2, "support": 2}[pace]
     return min(ordinary, last + timedelta(days=gap))
 
 

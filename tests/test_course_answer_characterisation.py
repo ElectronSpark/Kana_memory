@@ -3918,6 +3918,35 @@ def reads(log):
     return {name: names.count(name) for name in ("prompt_preferences", "known_ids", "enabled_kinds")}
 
 
+@pytest.mark.parametrize("system", [False, True])
+def test_android_reading_focus_keeps_editor_with_prompt(app, monkeypatch, system):
+    from kanamemory.answer_input import SETTING
+
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    focus = Mock()
+    monkeypatch.setattr(u, "focus_answer", focus)
+    app.store.set_setting(SETTING, {"system_japanese": system})
+    kind = "vocab_reading"
+    cid = "word:s5-answer:stable-reading"
+    now = app._test_clock[0] - timedelta(days=2)
+    app.store.set_setting(PREFS, {"enabled": [kind]})
+    learning = app.learning_store
+    learning.enroll(item(cid, family="word", title="お母さん", reading="おかあさん", abilities=["reading"]), now=now)
+    learning.advance_instruction(cid, "intro_done", now=now)
+    learning.advance_instruction(cid, "guide_correct", now=now)
+    learning.append_questions(question(cid, "stable-reading", kind=kind, family="word", ability="reading",
+        input_mode="text", prompt="友達のお母さんは先生です。", task="标记部分怎么读？", answer="おかあさん",
+        choices=[], strict=True, feedback="合成结果"), now=now + timedelta(days=1))
+    ask(app, kind)
+    field = course_line.answer_field(app)
+    focus.assert_called_once()
+    assert focus.call_args.args[0] is field and not field.readonly
+    assert not any(hasattr(child, "_answer_targets") for child in app.body.children)
+    assert {"提交", "更多"} <= set(course_line.captions(app))
+
+
 @pytest.mark.parametrize("correct_index", range(4))
 def test_android_thumb_placement_keeps_each_original_choice_position(app, monkeypatch, correct_index):
     monkeypatch.setattr(u, "current_platform", "android")

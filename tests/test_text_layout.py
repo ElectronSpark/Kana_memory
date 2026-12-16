@@ -147,6 +147,23 @@ def test_inline_options_borrow_only_empty_space_and_keep_order_for_long_question
             assert tops[0] == 650 and body.layout.content_height > 714
 
 
+@pytest.mark.parametrize("mode", ["text", "typing", "free_text"])
+@pytest.mark.parametrize("width,prompt_height", [(384, 100), (320, 164), (412, 230)])
+def test_reading_editor_stays_with_prompt_during_keyboard_resize(phone, mode, width, prompt_height):
+    from kanamemory.question_instruction_ui import question_answer_space
+
+    prompt, field, submit, keys = (phone.col(height=h) for h in (prompt_height, 54, 52, 110))
+    question = dict(kind="vocab_reading", input_mode=mode, prompt="友達のお母さんは先生です。")
+    body = phone.answer_body(prompt, *question_answer_space(phone, question, submit), field, submit, keys)
+    for height in (750, 570, 410, 320, 410, 750):
+        body.style._layout_node(width, height, True, True)
+        assert prompt.layout.content_top == 0
+        assert field.layout.content_top == prompt_height
+        assert submit.layout.content_top == prompt_height + 54
+        assert keys.layout.content_top == prompt_height + 106
+        assert body.layout.content_height >= prompt_height + 216
+
+
 def test_submit_and_field_move_together_and_give_space_back_to_keyboard(phone):
     prompt, field, submit = (phone.col(height=h) for h in (100, 60, 48))
     spacer, = phone.answer_space(submit)

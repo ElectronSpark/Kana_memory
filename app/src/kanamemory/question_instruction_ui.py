@@ -3,9 +3,21 @@ from .question_control_help import (
     context_choice_help as context_choice_help, control_help as control_help, instruction_view as instruction_view,
     listening_choice_cue as listening_choice_cue, single_gap_help as single_gap_help,
 )
-from .question_presentation import prominent_instruction
+from .question_presentation import prominent_instruction, response_operation
 
 SHOW_HINT, HIDE_HINT = "中文提示", "收起提示"
+
+
+def question_answer_space(ui, question, *targets):
+    """Keep the reading editor directly below its prompt before and after IME resize."""
+    if (getattr(ui, "current_platform", None) == "android"
+            and question.get("input_mode") in ("text", "typing", "free_text")
+            and (question.get("kind") == "vocab_reading"
+                 or (question.get("kind") == "vocab_usage" and response_operation(question) == "word_reading"))):
+        # A flex spacer would first lower the editor, then collapse on focus.
+        # The scroll container still reveals a covered editor on short screens.
+        return []
+    return ui.answer_space(*targets)
 
 
 def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=None, on_instruction=None):

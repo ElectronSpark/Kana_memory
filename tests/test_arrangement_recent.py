@@ -32,6 +32,11 @@ def test_word_frequency_needs_spaced_success_and_releases_difficulty_after_two_c
     assert recent.word_pace([sample(2, "easy", True), sample(0, "easy", True)]) is None
     assert recent.word_pace([sample(2, "easy"), sample(0, "easy", True)]) == "secure"
     assert recent.word_pace([sample(n, "good") for n in (5, 2, 0)]) == "secure"
+    assert recent.word_pace([sample(1, "good"), sample(0, "good")]) == "secure"
+    assert recent.word_pace([sample(.99, "good"), sample(0, "good")]) is None
+    assert recent.word_pace([sample(2, "good", True), sample(0, "good")]) is None
+    assert recent.word_pace([sample(2, "reveal"), sample(0, "reveal")]) == "support"
+    assert recent.word_pace([sample(22, "reveal"), sample(0, "reveal")]) is None
     misses = [sample(1, "miss"), sample(0, "hard")]
     assert recent.word_pace(misses[:1]) is None
     assert recent.word_pace(misses) == "weak"
@@ -43,13 +48,13 @@ def test_word_frequency_needs_spaced_success_and_releases_difficulty_after_two_c
 
 def test_word_adjustment_respects_real_due_and_never_delays_a_short_step():
     due = T0 + 30 * DAY
-    for pace in (None, "easy", "secure", "weak", "hard", "recovering"):
+    for pace in (None, "easy", "secure", "weak", "hard", "recovering", "support"):
         short = T0 + timedelta(minutes=10)
         assert recent.word_due(short, T0, T0, T0, pace) == short
         assert recent.word_due(None, T0, T0, T0, pace) is None
     assert recent.word_due(due, T0, T0, T0, "easy") == T0 + 3 * DAY
     assert recent.word_due(due, T0, T0, T0, "secure") == due
-    for pace, days in (("weak", 1), ("hard", 3), ("recovering", 2)):
+    for pace, days in (("weak", 1), ("hard", 3), ("recovering", 2), ("support", 2)):
         assert recent.word_due(due, T0, T0 - 40 * DAY, T0, pace) == T0 + days * DAY
 
 

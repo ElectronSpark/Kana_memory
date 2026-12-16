@@ -13,7 +13,7 @@ from . import tutor_runtime as _tutor_rt
 from . import ui_components as u
 from .answer_result_ui import answer_furigana_block
 from .navigation import page_view
-from .question_instruction_ui import instruction_widgets
+from .question_instruction_ui import instruction_widgets, question_answer_space
 from .question_support import (
     build_prompt_block,
     learning_question_display,
@@ -393,7 +393,7 @@ class TutorUIMixin:
             if can_submit:
                 focus_field = answer_input
                 send = u.button("提交", lambda w: submit(answer_input.value or ""), primary=True)
-                children.extend(u.answer_space(send))
+                children.extend(question_answer_space(u, q, send))
                 children.extend(controls)
                 children.append(send)
             else:

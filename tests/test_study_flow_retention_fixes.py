@@ -334,6 +334,13 @@ def test_unseen_use_can_borrow_a_free_check_after_a_week(path_app, monkeypatch):
     assert first_checks(app.store, NOW) == (unit["unit_id"],)
     assert not first_checks(app.store, NOW, skipped=(cid,))
     assert not list(app.store.teaching_queries.waiting_word_checks(NOW))
+    _early_words(app, 1, first_at=NOW, prefix="second")
+    assert first_checks(app.store, NOW) == (unit["unit_id"],)
+    _early_words(app, 1, first_at=NOW, prefix="third")
+    assert first_checks(app.store, NOW) == (unit["unit_id"],)
+    assert not first_checks(app.store, NOW, focus="support")
+    learning.set_suspended(cid, "use", True)
+    assert not first_checks(app.store, NOW)
 
 
 def test_intake_falls_back_to_fresh_lesson_if_formal_steps_wait_too_long(path_app, monkeypatch):

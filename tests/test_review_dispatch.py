@@ -243,6 +243,17 @@ def test_word_evidence_boundaries_and_uncertain_reading_do_not_promote_a_streak(
                heard=False, finalized=None, occurred_at_utc=START.isoformat())
     reports = {("q", "word:one", "1"): "guessed"}
     assert _observations([row], reports)[0][1] == "hard"
+    reveal = dict(row, eligible=False, assisted=True, rating=1, correct=False, outcome="revealed")
+    assert word_pace(_observations([reveal, reveal, row], reports)) == "support"
+    assert word_pace(_observations([reveal, row, reveal], reports)) is None
+    assert word_pace(_observations([row, reveal, row], reports)) is None
+    for boundary in (dict(retracted=True), dict(content_revision="2"), dict(scheduled=False)):
+        assert word_pace(_observations([reveal, dict(reveal, **boundary), reveal], reports)) is None
+    from kanamemory.course_line.answer_display import practice_reason
+    current = dict(question={"ability": "reading"}, word_focus="support")
+    assert "读音时都看了答案" in practice_reason(current)
+    resume = dict(current, dispatch_priority=(1, 0))
+    assert "上次的输入已保留" in practice_reason(resume, started=True)
     assert not _observations([dict(row, eligible=False, rating=1, outcome="incorrect", correct=False)], {})
     for changed in (dict(retracted=True), dict(heard=True), dict(assisted=True), dict(eligible=False),
                     dict(content_revision="2"), dict(translated=True), dict(scheduled=False)):

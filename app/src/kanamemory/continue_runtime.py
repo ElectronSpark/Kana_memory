@@ -749,7 +749,8 @@ def _first_word_check(app, current, now, read, *, scope, skipped):
         return None
     if current.get("input_recovery") or promoted(app.store):
         return None
-    units = first_checks(app.store, now, scope=scope, skipped=skipped, projection=read)
+    units = first_checks(app.store, now, scope=scope, skipped=skipped, projection=read,
+                         focus=current.get("word_focus"))
     if not units:
         return None
     head = app.learning_store.current(app.learning_preferences()["enabled"], now=now,

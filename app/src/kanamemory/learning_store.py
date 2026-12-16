@@ -2965,7 +2965,7 @@ class LearningStore:
             # order. Do not let a single recurrent error monopolize the queue.
             if daily_counts.get(row["unit_id"], 0) < 2:
                 pace = firsts.pace(row["unit_id"])
-                if pace in ("weak", "hard", "recovering"):
+                if pace in ("weak", "hard", "recovering", "support"):
                     return pace
             return None
 
@@ -2986,7 +2986,7 @@ class LearningStore:
                 # compete with newly learned work, without resetting its age.
                 if pace:
                     recent = True
-                    bonus += {"weak": 48, "hard": 24, "recovering": 12}[pace] * 3600
+                    bonus += {"weak": 96, "hard": 48, "recovering": 12, "support": 72}[pace] * 3600
                 if bonus:
                     priority = (priority[0], priority[1] - bonus)
             category = unassessed(row) if include_unassessed and priority[0] >= 4 else None

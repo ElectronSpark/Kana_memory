@@ -79,6 +79,15 @@ def _observations(rows, reports):
             break
         choice = row["kind"] == "vocab_reading_choice"
         key = row["question_id"], row["content_id"], row["revision"]
+        if row["assisted"] and row["outcome"] == "revealed" and row["rating"] == 1:
+            # Keep only a leading run of explicit reveals. Never bridge two
+            # independent answers across a hint or infer a miss from it.
+            if samples and samples[0][1] != "reveal":
+                break
+            samples.append((_instant(row["finalized"] or row["occurred_at_utc"]), "reveal", choice))
+            continue
+        if samples and samples[0][1] == "reveal":
+            break
         if (not row["eligible"] or row["assisted"] or row["translated"]
                 or (row["ability"] == "reading" and row["heard"])):
             break

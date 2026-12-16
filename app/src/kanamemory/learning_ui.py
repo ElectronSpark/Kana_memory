@@ -21,7 +21,7 @@ from .learning_questions import (build_learning_question, question_kinds, grade_
                                  AUDIO_WORD_KIND, READING_CHOICE_KIND, CONTEXT_CHOICE_KIND,
                                  PREFERENCE_VERSION, SOUND_PREFERENCE_VERSION,
                                  audio_ready_kinds, stored_enabled_kinds)
-from .question_instruction_ui import instruction_widgets, listening_choice_cue
+from .question_instruction_ui import instruction_widgets, listening_choice_cue, question_answer_space
 from .question_support import (clean_prompt_preferences, build_prompt_block, prompt_audio_text, accent_caption,
                                learning_text_role, option_labels, lesson_title_role, course_answer_audio_text)
 from .typography import configure_text_role, configure_study_ranges
@@ -1483,19 +1483,20 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                             else self._learning_prompt_block(q, size=20, known_ids=known))
         from .home_runtime import practice_progress_subtitle
         progress = practice_progress_subtitle(self)
+        spacing = question_answer_space(u, q, *choices)
         if practice:
             demonstration = self._learning_guide_demonstration(q, checkpoint)
             self.screen("learning_guide", "跟着做", *stimulus, *([guide_prompt] if guide_prompt is not None else []),
                 *task,
                 *(self._learning_context_support(q, known) if public_prompt else []),
-                demonstration, *u.answer_space(*choices), *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
+                demonstration, *spacing, *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         else:
             self.screen("learning_guide", "跟着做",
                 *([] if shared_intro else [teaching_block(u, item, compact=True, question=q, **card)]), *task,
                 *stimulus,
                 *([] if is_pitch_question(q) or guide_prompt is None else [guide_prompt]),
-                *reference, *u.answer_space(*choices), *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
+                *reference, *spacing, *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
                 subtitle=progress)
         if checkpoint.get("guide_answer") is not None:
             self.render_learning_guide_result(bool(checkpoint.get("guide_correct")),
@@ -2178,7 +2179,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 children.extend([u.label("这道旧题需要额外的日文输入。可换题，草稿保留且不计错。", size=13, color=u.MUTED),
                     u.button("换一道题", while_current(lambda w: self.skip_unavailable_learning_input(q["id"])), primary=True),
                     u.button("作答设置", while_current(self.show_learning_settings), compact=True)])
-        children[answer_start:answer_start] = u.answer_space(*targets)
+        children[answer_start:answer_start] = question_answer_space(u, q, *targets)
         course_answer_runtime.set_status_label(self, status_label)
         if not audio_choice:
             children.append(status_label)

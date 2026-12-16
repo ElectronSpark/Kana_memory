@@ -30,9 +30,11 @@ def practice_reason(current, *, day0=False, early=False, started=False):
     question = current.get("question") or {}
     reason = question.get("selection_reason")
     focus = current.get("word_focus")
-    if focus in ("weak", "hard", "recovering") and not started and not reason:
+    if focus in ("weak", "hard", "recovering", "support") and not started and not reason:
         direction = {"understanding": "词义", "reading": "读音", "use": "用法",
                      "listening": "听辨"}.get(question.get("ability"), "这个方向")
+        if focus == "support":
+            return f"最近两次练{direction}时都看了答案。这次试试自己想起来。"
         if focus == "recovering":
             return f"上次已经答对了。这次再确认一下{direction}，答稳后会减少加练。"
         return f"最近练{direction}时有几次不太顺，先练这一项。这个词的其他方向分开安排。"

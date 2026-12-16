@@ -12,7 +12,7 @@ from typing import Any
 
 from kanamemory.answer_feedback import build_answer_feedback
 from kanamemory.answer_result_ui import entered_answer_row
-from kanamemory.question_instruction_ui import instruction_widgets
+from kanamemory.question_instruction_ui import instruction_widgets, question_answer_space
 import kanamemory.ui_components as u
 
 from ..model import (
@@ -106,7 +106,7 @@ def build_ai_question_page(
         children.extend(options)
     else:
         submit = u.button("提交", lambda _w: on_submit_typed(), primary=True)
-        children.extend(u.answer_space(submit))
+        children.extend(question_answer_space(u, model.question, submit))
         children.extend(typed_controls)
         children.append(submit)
     status_label = u.label("", size=12, color=u.MUTED)
