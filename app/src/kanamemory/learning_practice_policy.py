@@ -919,6 +919,34 @@ def _rotate_short_word_prompt(pool, latest, chosen, state):
             or [(i, c) for i, c in others if c["cued_text"]] or pool)
 
 
+def _alternate_task(rows, pool, chosen, recent, seen):
+    """A two-attempt pattern can change the exercise, never its ability or support level."""
+    if len(rows) < 2:
+        return None, None
+    pair = rows[-2:]
+    for row in pair:
+        if (row.get("role") != "primary" or row.get("scheduled") is not True or row.get("retracted")
+                or row.get("assisted") or row.get("audio_used") or row.get("reading_uncertain")
+                or row["question"].get("guided") or row["question"].get("kind") != chosen["kind"]):
+            return None, None
+    if all(row.get("outcome") == "incorrect" for row in pair):
+        reason = "change_after_misses"
+    elif all(row.get("outcome") == "correct" and row.get("correct") is True
+             and row.get("rating") in (3, 4) for row in pair):
+        reason = "check_another_form"
+    else:
+        return None, None
+    # Never trade an available safe task for one with an extra prerequisite,
+    # a recycled example, or a harder response mode after a pair of misses.
+    peers = [(i, c) for i, c in pool if c["kind"] != chosen["kind"]
+             and c["stage"] == chosen["stage"] and c["fingerprint"] not in recent
+             and i not in seen and c["context"] not in {r["context"] for r in pair}
+             and not any(c.get(k) for k in ("relaxed", "early_rules", "stem_gloss", "top_up", "fallback"))
+             and (reason != "change_after_misses" or c["input_mode"] not in _TEXT_MODES
+                  or chosen["input_mode"] in _TEXT_MODES)]
+    return peers, reason
+
+
 def _waiting_word_task(assessed):
     """Within use, revisiting spelling and producing the word are different tasks.
 
@@ -1234,6 +1262,16 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             item, observations[transfer_start:], pool, state["word_recovery_attempts"], templates if shared else None)
         if kana_recovery is not None:
             index, chosen = kana_recovery, candidates[kana_recovery]
+    switched = switch_reason = None
+    if (avoid is None and len(observations) - transfer_start >= 2 and ability in ("reading", "use", "understanding", "application")
+            and item.get("family") in ("word", "grammar") and not item.get("personal_revision")
+            and not item.get("ai_generated") and not transfer and not transfer_contexts
+            and not retry_kind and segment is None and kana_recovery is None and not awaiting_cue
+            and not waiting and not uncertain):
+        peers, switch_reason = _alternate_task(observations, pool, chosen, recent_fingerprints, sentence_met)
+        if peers:
+            index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+            switched = index
     exposed, shared_parts = _exposed_alternatives(pool, chosen, state.get("exposed_audio"),
                                                  state.get("exposed_segments"))
     changed_word_sentence = False
@@ -1330,6 +1368,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             plan["selection_reason"] = "listening_sentence_change"
         elif changed_part:
             plan["selection_reason"] = "listening_part_change"
+        elif index == switched:
+            plan["selection_reason"] = switch_reason
         elif changed_grammar:
             plan["selection_reason"] = "later_day_grammar"
         elif changed_reading:

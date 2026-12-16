@@ -2914,7 +2914,7 @@ class LearningStore:
                           else self.content_exposure_times(now))
         firsts = self._first_rated(exposure_times)
         facts = _DispatchFacts.of(self, projection, ready_ids)
-        from .arrangement.rules.recent import REVIEW_TIER
+        from .arrangement.rules.recent import BACKLOG_SECONDS, FOCUS_HOURS, REVIEW_TIER, review_order
         from .learning.course_order import CourseOrder, resume_priority
         order = CourseOrder(fair_new=fair_new, prefer_unassessed=prefer_unassessed, focus_scope=focus_scope)
 
@@ -2965,7 +2965,9 @@ class LearningStore:
             # order. Do not let a single recurrent error monopolize the queue.
             if daily_counts.get(row["unit_id"], 0) < 2:
                 pace = firsts.pace(row["unit_id"])
-                if pace in ("weak", "hard", "recovering", "support"):
+                if pace == "persistent" and daily_counts.get(row["unit_id"]):
+                    return None
+                if pace in FOCUS_HOURS:
                     return pace
             return None
 
@@ -2982,13 +2984,8 @@ class LearningStore:
                     offsets = review_offsets(self.store, now)
                 bonus = offsets.get((row["content_id"], row["ability"]), 0)
                 pace = word_focus(row)
-                # Only reorder eligible reviews. An older weak direction may
-                # compete with newly learned work, without resetting its age.
-                if pace:
-                    recent = True
-                    bonus += {"weak": 96, "hard": 48, "recovering": 12, "support": 72}[pace] * 3600
-                if bonus:
-                    priority = (priority[0], priority[1] - bonus)
+                recent, rank = review_order(priority[1], now.timestamp(), recent=recent, focus=pace, bonus=bonus)
+                priority = (priority[0], rank)
             category = unassessed(row) if include_unassessed and priority[0] >= 4 else None
             return order.service_priority(priority, content_id=row["content_id"], recent=recent, unassessed=category)
 
@@ -3133,6 +3130,8 @@ class LearningStore:
                 waiting.append(due)
                 continue
             if result["dispatch_priority"][0] == REVIEW_TIER and not q["result"]:
+                if now.timestamp() - result["dispatch_priority"][1] >= BACKLOG_SECONDS:
+                    result["backlog_review"] = True
                 pace = word_focus(row)
                 if pace:
                     result["word_focus"] = pace

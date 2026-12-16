@@ -33,6 +33,24 @@ REVIEW_TIER = 3   # ordinary due reviews; tiers 0-2 (feedback, a started answer,
 LEARNING_DAY = timedelta(hours=24)  # the day a state is learned: its formal answers then are new content (N3)
 
 
+# Hours of ordering priority, never changes to the stored memory model.
+FOCUS_HOURS = {"weak": 96, "hard": 48, "recovering": 12, "support": 72, "persistent": 144}
+BACKLOG_SECONDS = 7 * 86400
+
+
+def review_order(due, now, *, recent, focus, bonus):
+    """Age ordinary overdue work into the same group as recent reviews.
+
+    Beyond a week, each further week counts as one day for ordering.
+    Keep chronological ties deterministic without letting a long absence
+    outweigh every subsequent difficulty. The caller retains the real due.
+    """
+    boundary = now - BACKLOG_SECONDS
+    backlog = due <= boundary
+    ranked = boundary - (boundary - due) / 7 if backlog else due
+    return recent or backlog or bool(focus), ranked - bonus - FOCUS_HOURS.get(focus, 0) * 3600
+
+
 def word_pace(samples):
     """Newest first (time, outcome, choice-only reading). Never pool a word's abilities.
 
@@ -65,6 +83,12 @@ def word_pace(samples):
         if len(difficulties) >= 2:
             if clean:
                 return "recovering"
+            # A string of immediate retries is not evidence of a durable
+            # difficulty. Require independent misses across separate days.
+            misses = [at for at, outcome, _ in samples[:6] if outcome == "miss"
+                      and timedelta(0) <= samples[0][0] - at <= timedelta(days=21)]
+            if len(misses) >= 3 and misses[0] - misses[-1] >= timedelta(days=1):
+                return "persistent"
             return "weak" if "miss" in difficulties else "hard"
     if clean and clean[0][1] == "easy" and not clean[0][2] and len(clean) == len(samples):
         return "easy"
@@ -82,7 +106,7 @@ def word_due(due, last, first, now, pace):
         return min(due, max(ordinary, last + timedelta(days=3)))
     # Two recent difficulties earn one extra check. Two clean answers end
     # that preference. Never pull an early review inside the formal spacing.
-    gap = {"weak": 1, "hard": 3, "recovering": 2, "support": 2}[pace]
+    gap = {"persistent": 1, "weak": 1, "hard": 3, "recovering": 2, "support": 2}[pace]
     return min(ordinary, last + timedelta(days=gap))
 
 

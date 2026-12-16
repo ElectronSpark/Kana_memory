@@ -46,6 +46,27 @@ def test_word_frequency_needs_spaced_success_and_releases_difficulty_after_two_c
     assert recent.word_pace([sample(2, "hard"), sample(1, "hard")]) == "hard"
 
 
+def test_persistent_needs_three_misses_on_separate_days_and_releases_after_success():
+    samples = [(T0 - i * DAY, "miss", False) for i in range(3)]
+    assert recent.word_pace(samples) == "persistent"
+    assert recent.word_pace(samples[:1] * 3) == "weak"
+    assert recent.word_pace([*samples[:2], (T0 - 22 * DAY, "miss", False)]) == "weak"
+    clean = (T0 + DAY, "good", False)
+    assert recent.word_pace([clean, *samples]) == "recovering"
+    assert recent.word_pace([clean, clean, *samples]) is None
+
+
+def test_long_break_keeps_oldest_first_but_limits_the_weight_of_elapsed_time():
+    def key(age, pace=None):
+        front, stamp = recent.review_order(-age * 86400, 0, recent=False, focus=pace, bonus=0)
+        return not front, stamp
+    assert key(7) < key(6)
+    assert key(35) < key(28)
+    assert key(7, "persistent") < key(35)
+    assert key(70) < key(7, "persistent")
+    assert key(0, "weak") < key(0, "recovering")
+
+
 def test_word_adjustment_respects_real_due_and_never_delays_a_short_step():
     due = T0 + 30 * DAY
     for pace in (None, "easy", "secure", "weak", "hard", "recovering", "support"):
@@ -54,7 +75,7 @@ def test_word_adjustment_respects_real_due_and_never_delays_a_short_step():
         assert recent.word_due(None, T0, T0, T0, pace) is None
     assert recent.word_due(due, T0, T0, T0, "easy") == T0 + 3 * DAY
     assert recent.word_due(due, T0, T0, T0, "secure") == due
-    for pace, days in (("weak", 1), ("hard", 3), ("recovering", 2), ("support", 2)):
+    for pace, days in (("weak", 1), ("hard", 3), ("recovering", 2), ("support", 2), ("persistent", 1)):
         assert recent.word_due(due, T0, T0 - 40 * DAY, T0, pace) == T0 + days * DAY
 
 

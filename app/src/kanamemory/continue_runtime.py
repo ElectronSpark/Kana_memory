@@ -439,9 +439,7 @@ def _thorough_hold_notice(app, priority, now, read):
     if not lessons or not arrangement.hold_note_once():
         return None
     from .arrangement.display import THOROUGH_HOLD_TEXT, UNCHOSEN_TEXT
-    from .first_teaching_dispatch import teaching_review_threshold
-    text = THOROUGH_HOLD_TEXT.format(count=teaching_review_threshold(now.timestamp() - priority[1]),
-                                     lessons=lessons)
+    text = THOROUGH_HOLD_TEXT.format(lessons=lessons)
     if arrangement.preferences.chosen_orientation() is None:
         text = UNCHOSEN_TEXT + " " + text
     return {"text": text, "new_ids": frozenset(), "anchor": None}
@@ -481,6 +479,14 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
         memo=arrangement.probe_memo, scope_contents=scope,
         lines=arrangement.line_turn(now),
         hold_course_new=None if intake is None else intake.hold_protected_word)
+    if (normal == "course" and priority and priority[0] == REVIEW_TIER and current.get("backlog_review")
+            and not learned_only and (scope is None or current["content"]["id"] in scope)):
+        # Do not let the recent-only probe undo the queue's recovery order.
+        # Share two out of three positions with the usual first checks.
+        from .review_dispatch import reviews_today
+        _, counts = reviews_today(app.store, now, course=True, projection=read)
+        if sum(counts.values()) % 3 == 0:
+            return None, "course"
     if intake is not None and normal == "course" and priority and priority[0] == REVIEW_TIER:
         check = _first_word_check(app, current, now, read, scope=scope, skipped=skipped)
         if check is not None:
@@ -925,7 +931,24 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
     share_lane = None
     intake = _intake_preference(app, now, read, serve=serve, scope=scope, skipped=skipped,
                                 current=current, normal_kana=normal_kana, availability=availability)
-    if StudyPathRuntimeMixin.study_arrangement(app).dispatcher.active():
+    from .practice_round import collecting
+    from .explicit_learning_start import active as explicit_start
+    from .first_teaching_dispatch import opening_lesson
+    arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    breadth = arrangement.dispatcher.active()
+    # A refresh inside the same round is not a new sitting. Feedback,
+    # unfinished answers and a learner's explicit selection retain priority.
+    opening = (collecting(app.store) and rearrange and not getattr(serve, "learned_only", False)
+               and not (current and current.get("input_recovery"))
+               and all(p is None or p[0] >= 2 for p in (kana_priority, course_priority))
+               and not explicit_start(app.store))
+    protected = None
+    if opening and breadth:
+        protected = opening_lesson(app.store, app.learning_store,
+            enabled_kinds=app.learning_preferences()["enabled"],
+            kana_kinds=K._queue_kinds(app, pending) if pending else (), now=now,
+            projection=read, skipped=skipped, scope=scope, lines=arrangement.line_turn(now))
+    if breadth and not protected:
         # Breadth first (design 12 B2-B5): new content and review share time.
         protected, share_lane = share_dispatch(
             app, K, pending, normal_course, normal_kana, kana_priority, course_priority, now, read, skipped,
@@ -933,12 +956,14 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
             **({"intake": intake} if intake is not None else {}))
         if isinstance(protected, Rearrange):
             return protected
-    else:
-        protected = None
     if isinstance(protected, Consolidate):
         seal(app.store)
         return protected
-    if not StudyPathRuntimeMixin.study_arrangement(app).dispatcher.active():
+    if not breadth and opening and any(p and p[0] in (2, 3) for p in (course_priority, kana_priority)):
+        # Earned new-content credit and untouched directions cannot spend
+        # the opening review. The regular rule applies again after it.
+        intake = None
+    elif not breadth:
         # Design 12 E11: inside 加练 no protected first teaching (new content) is chosen.
         protected = (None if sealed(app.store) or getattr(serve, "learned_only", False)
                      else choose_protected(app.store, app.learning_store, normal_kana, normal_course,

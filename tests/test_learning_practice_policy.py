@@ -534,6 +534,23 @@ def test_reported_guess_rechecks_a_fresh_reading_choice_without_changing_the_sco
         assert plan([difficult, broken]).get("selection_reason") != "reading_before_choices"
 
 
+@pytest.mark.parametrize("correct,reason", [(False, "change_after_misses"), (True, "check_another_form")])
+def test_alternate_task_requires_two_same_kind_attempts_and_fresh_equal_support(correct, reason):
+    from kanamemory.learning_practice_policy import _alternate_task
+
+    row = dict(question={"kind": "grammar_cloze"}, role="primary", scheduled=True, context="door",
+               correct=correct, rating=3 if correct else 1, outcome="correct" if correct else "incorrect")
+    chosen = dict(kind="grammar_cloze", stage=0, input_mode="choice")
+    peer = dict(kind="grammar_reorder", stage=0, input_mode="reorder", context="window", fingerprint="new")
+    pool = [(1, peer), (2, dict(peer, stage=2)), (3, dict(peer, relaxed=True)), (4, dict(peer, context="door"))]
+    assert _alternate_task([row, row], pool, chosen, set(), set()) == ([(1, peer)], reason)
+    assert not _alternate_task([row, row], pool, chosen, {"new"}, set())[0]
+    assert not _alternate_task([row, row], pool, chosen, set(), {1})[0]
+    for change in (dict(scheduled=False), dict(assisted=True), dict(retracted=True),
+                   dict(question={"kind": "grammar_transform"}), dict(reading_uncertain=True)):
+        assert not _alternate_task([row, dict(row, **change)], pool, chosen, set(), set())[0]
+
+
 def test_spelling_difficulties_are_not_erased_by_a_different_word_task():
     from kanamemory.learning_practice_policy import _waiting_word_task
     miss = dict(question={"kind": "vocab_orthography"}, outcome="incorrect", rating=1)

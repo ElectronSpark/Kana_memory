@@ -15,18 +15,18 @@ from .rules.depth import KanaDepth
 
 # Fixed wording (design 12 UI1, UI3, UI4, UI5).
 BREADTH_TITLE = "广度优先"
-BREADTH_TEXT = "新内容和复习穿插着来；刚学的先巩固，旧课的复习做不完也继续学新的。"
+BREADTH_TEXT = "每轮先学一个可学的新知识点，再穿插复习。没有可学的新内容时继续复习。"
 # The learner-facing name of THOROUGH since 2026-11-18 (it reads as the counterpart of 广度优先).
 THOROUGH_TITLE = "深度优先"
-THOROUGH_TEXT = "先把到期的复习做完，再学新的。"
+THOROUGH_TEXT = "每轮先练到期的复习，再学新的。没有到期题就直接学新内容。"
 DEPTH_TITLES = {KanaDepth.RECOGNITION: "只认读", KanaDepth.SPELLING: "认读＋拼写",
                 KanaDepth.HANDWRITING: "认读＋拼写＋手写"}
 KEEP_TITLE = "保持现在的题型设置"
 KEEP_TEXT = "不改动现在的题型开关。"
 INVITE_TEXT = "可以调整学习方式：现在是先复习完再学新的。去看看"
 # The orientation never chosen (stored): said in plain words on the home card and the orientation screen.
-UNCHOSEN_TEXT = "学习方式还没有选。现在按“深度优先”运行：先把到期的复习做完，再学新的。"
-UNCHOSEN_PAGE_TEXT = "还没有选择学习方式。现在按“深度优先”运行：先把到期的复习做完，再学新的。"
+UNCHOSEN_TEXT = "学习方式还没有选。当前按深度优先运行，每轮先练到期题。"
+UNCHOSEN_PAGE_TEXT = "还没有选择学习方式。当前按深度优先运行，每轮先练到期题。"
 CHOOSE_BREADTH = "改为广度优先"
 KEEP_THOROUGH = "保持深度优先"
 # The orientation screen's two cards (2026-11-18): the one in force says so; the other has its button.
@@ -35,7 +35,7 @@ RECOMMENDED = "推荐"
 SWITCH_TO = {"breadth": "改用广度优先", "thorough": "改用深度优先"}
 CHANGED_TEXT = "已改为{title}，从下一题起生效。"
 # 深度优先 holds new lessons back while reviews are due: the rule, said once per round on the practice page.
-THOROUGH_HOLD_TEXT = "深度优先：新课在一轮开始时、或答完 {count} 道到期复习后才开始；已加入 {lessons} 课还没学。"
+THOROUGH_HOLD_TEXT = "深度优先 · 本轮先复习。还有 {lessons} 课已加入，尚未学习。"
 NO_NEW_TEXT = "已加入的内容都学过了"
 ADD_NEXT = "加入下一小节"   # the home page's existing caption, followed by " · <section title>"
 ADD_NEXT_AND_START = "加入下一小节并开始"
@@ -65,7 +65,7 @@ TILT_TITLES = {Tilt.ONLY_NEW: "新内容优先", Tilt.NEW: "多学新的", Tilt.
                Tilt.ONLY_REVIEW: "复习优先"}
 TILT_FALLBACK_TEXT = "只剩一类可练时会接着练。只想复习，可在「今日」选「加练已学内容」。"
 KANA_TILT_TITLES = {KanaTilt.LESS: "假名少", KanaTilt.NORMAL: "正常", KanaTilt.MORE: "假名多"}
-TILT_THOROUGH_TEXT = "偏重只在广度优先时起作用；深度优先是先把到期的复习做完再学新的，没有份额可调。"
+TILT_THOROUGH_TEXT = "偏重只在广度优先时起作用。深度优先会先练到期题，没有份额可调。"
 KANA_SHARE_TEXT = "假名只占自己的那一份；课程复习用不完的时间留给新内容。"
 # The third group (design 12 LS4): the line tilt between words and grammar inside the course.
 LINE_TILT_HEADING = "课程里的词汇与语法"

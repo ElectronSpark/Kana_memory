@@ -225,8 +225,8 @@ def test_continue_learning_small_intake_yields_only_to_eligible_nearby_work(
     assert app.store._db.execute("SELECT COUNT(*) FROM learning_event WHERE role='primary'").fetchone()[0] == 2
 
 
-@pytest.mark.parametrize("mode", ["off", "normal"])
-def test_native_intake_interleaves_old_review_before_one_protected_introduction(path_app, monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["off", "normal", "short"])
+def test_breadth_round_opens_with_new_lesson_even_with_active_words(path_app, monkeypatch, mode):
     from kanamemory.adaptive_word_intake import SETTING
     from kanamemory.arrangement.model import Orientation, Usage
     from kanamemory.teaching_queries import TeachingQueries
@@ -247,15 +247,35 @@ def test_native_intake_interleaves_old_review_before_one_protected_introduction(
         monkeypatch.setattr(TeachingQueries, "active_intake_words", must_not_query)
 
     app.continue_study_path()
-    if mode == "normal":
-        assert app.page == "learning_question"
-        question = _cs.course_question(app)
-        assert question["target_id"] in {item["id"] for item in old}
-        app.submit_learning_answer(question["answer"], question_id=question["id"])
-        _press(app, "很轻松")
-    # The protected introduction may open now even with another old review due.
     assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
-    assert app.learning_store.get_unit(recent[0]["id"], "understanding")["review_count"] == 1
+    for word in old + recent:
+        assert app.learning_store.get_unit(word["id"], "understanding")["review_count"] == 1
+    assert practice_round.sealed(app.store)
+
+
+@pytest.mark.parametrize("breadth", [False, True])
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("age", [timedelta(minutes=25), timedelta(days=3), timedelta(days=60)])
+def test_round_opening_uses_orientation_before_review_pressure(
+        path_app, monkeypatch, breadth, standalone, age):
+    from kanamemory.arrangement.model import Orientation
+
+    app = _setup_path_app(path_app, monkeypatch)
+    old = _early_words(app, 1, first_at=NOW - age, prefix="opening-review")[0]
+    fresh = _enroll_words(app, 1, prefix="opening-new")[0]
+    app.study_arrangement().choose_orientation(Orientation.BREADTH if breadth else Orientation.THOROUGH)
+    before = app.learning_store.get_unit(old["id"], "understanding")["due_at_utc"]
+    assert datetime.fromisoformat(before) <= NOW
+    if standalone:
+        app.continue_learning()
+    else:
+        app.continue_study_path()
+    if breadth:
+        assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+    else:
+        assert app.page == "learning_question"
+        assert _cs.course_question(app)["target_id"] == old["id"]
+    assert app.learning_store.get_unit(old["id"], "understanding")["due_at_utc"] == before
 
 
 def test_two_short_days_lower_automatic_intake_on_main_route(path_app, monkeypatch):

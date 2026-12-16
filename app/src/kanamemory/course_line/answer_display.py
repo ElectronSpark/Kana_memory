@@ -30,14 +30,18 @@ def practice_reason(current, *, day0=False, early=False, started=False):
     question = current.get("question") or {}
     reason = question.get("selection_reason")
     focus = current.get("word_focus")
-    if focus in ("weak", "hard", "recovering", "support") and not started and not reason:
+    if focus in ("weak", "hard", "recovering", "support", "persistent") and not started and not reason:
         direction = {"understanding": "词义", "reading": "读音", "use": "用法",
                      "listening": "听辨"}.get(question.get("ability"), "这个方向")
+        if focus == "persistent":
+            return f"隔天再练{direction}时仍有困难，今天先确认一次。其他方向分开安排。"
         if focus == "support":
             return f"最近两次练{direction}时都看了答案。这次试试自己想起来。"
         if focus == "recovering":
             return f"上次已经答对了。这次再确认一下{direction}，答稳后会减少加练。"
         return f"最近练{direction}时有几次不太顺，先练这一项。这个词的其他方向分开安排。"
+    if current.get("backlog_review") and not started and not reason:
+        return "这项复习已经等了一周。先补一题，再穿插其他内容。"
     first = current.get("service_reason") == "first_ability_check" and current.get("protected_unassessed_ability")
     prefix = "这个方向还没有正式评分。" if first else ""
     if reason == "listening_background_wait":
@@ -74,6 +78,10 @@ def practice_reason(current, *, day0=False, early=False, started=False):
         return "句子里和单独看词时都写对了读音。这次换一句再试。"
     if reason == "requested_again":
         return "上次答对后，你选了「再学一次」。这次再巩固一下。"
+    if reason == "change_after_misses":
+        return "前两次用同一种问法都没答对。换一种问法，练同一个知识点。"
+    if reason == "check_another_form":
+        return "前两次都独立答对了。换一种问法，看看还能不能想起来。"
     if reason == "reading_before_choices":
         return "连续两次选对了读音。先自己读一遍，再看选项。本题仍按选择题计分。"
     if reason == "reading_uncertain":

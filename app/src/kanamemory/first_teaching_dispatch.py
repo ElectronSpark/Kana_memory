@@ -566,6 +566,45 @@ class ShareProbe(NamedTuple):
     stopped: bool = False   # kept for callers; share_probe no longer stops on unscored checks (B8, 2026-11-18)
 
 
+def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projection,
+                   skipped, scope=None, lines=None):
+    """First choice of a new breadth round. Only real lesson heads qualify.
+
+    An additional direction, delayed check or already taught word is not
+    a new lesson. Use the same filters, prerequisite checks and frozen IDs
+    as the regular dispatcher. Never create an enrollment here.
+    """
+    from .first_teaching_kana import probe
+    from .practice_round import promote_initial
+
+    def read(only=None):
+        return learning.current(enabled_kinds, now=now, fair_new=True, teaching_only=True,
+                                skip_teaching_ids=skipped, only_contents=only,
+                                **_shared(projection), **_scoped(scope))
+
+    course = read()
+    if course and course.get("type") != "instruction":
+        course = None
+    if course and lines is not None and not course.get("new_dispatch_continue"):
+        course = _line_course(course, lines, scope, read)
+    kana = probe(store, kana_kinds, now, new_only=True, **_kana_scoped(scope)) if kana_kinds else None
+    if kana and kana["type"] != "introduction":
+        kana = None
+    block = _chosen(store, kana, course, bool(course and course.get("new_dispatch_continue")),
+                    _scope_inside(kana, course, scope))
+    head = block.selected
+    if head is None:
+        return None
+    if block.lane == "course":
+        registered = promote_initial(store, course_id=head["question"]["id"])
+    else:
+        registered = promote_initial(store, session_id=head["session_id"], question=head["question"])
+    if not registered:
+        return None
+    return block.lane, {**head, "first_teaching_protected": True, "new_dispatch_continue": True,
+                        "dispatch_priority": (2.5, 0)}
+
+
 def share_probe(store, learning, *, enabled_kinds, kana_kinds, now, projection=None,
                 skip_teaching_ids=frozenset(), scope=None, lines=None) -> ShareProbe:
     """The new-content head of the time-share rule (design 12 B3).

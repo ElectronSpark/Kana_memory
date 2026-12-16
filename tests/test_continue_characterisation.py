@@ -1473,7 +1473,9 @@ def test_w2_resumed_on_the_kana_lane_passes_the_prepared_token(app, monkeypatch)
 def test_breadth_an_explicit_start_armed_in_a_sealed_round_is_not_protected(app, monkeypatch):
     """No D1 under breadth once the round is sealed: a course item explicitly started after the round was
     collected gets no _selected_current; the round's kana review goes on."""
-    ArrangementPreferences(app.store).set_orientation(Orientation.BREADTH)
+    # Collect with review first, so the unstarted lesson really is still
+    # behind the review when breadth and the manual request become active.
+    ArrangementPreferences(app.store).set_orientation(Orientation.THOROUGH)
     practice_round.enable(app.store)
     reviewed(app, "あ")
     seed_main(app)
@@ -1481,6 +1483,8 @@ def test_breadth_an_explicit_start_armed_in_a_sealed_round_is_not_protected(app,
     log = cs.record_entries(app, monkeypatch, real=False)
     app.continue_study_path()
     assert practice_round.sealed(app.store)
+    assert [call.name for call in log] == ["resume_practice"]
+    ArrangementPreferences(app.store).set_orientation(Orientation.BREADTH)
     arm_course(app, cid)
     app.continue_study_path()
     assert [call.name for call in log] == ["resume_practice", "resume_practice"]
@@ -1536,18 +1540,32 @@ def test_a_context_kana_word_does_not_interrupt_an_opened_course_block(app, monk
 
 
 def test_a_course_heads_priority_stays_frozen_in_its_sealed_round(app, monkeypatch):
-    """D1 in a collecting round, then D4: the protected course head (its first check) is promoted when the round
-    is collected; in the sealed round that frozen priority still puts it before the due kana review, although
-    its own priority now ranks it after (a first check is tier 4, the review tier 3)."""
+    """A new lesson selected at the breadth opening keeps its place on resume.
+
+    A due kana review would outrank its live priority outside the frozen round.
+    """
+    ArrangementPreferences(app.store).set_orientation(Orientation.BREADTH)
     practice_round.enable(app.store)
     reviewed(app, "あ")
     seed_main(app)
-    course(app, "frozen")
+    course(app, "frozen", taught=False)
     log = cs.record_entries(app, monkeypatch, real=False)
     app.continue_study_path()
     app.continue_study_path()
     assert [call.name for call in log] == ["continue_learning", "continue_learning"]
     assert "_selected_current" in log[0].kwargs and set(log[1].kwargs) == {"_projection"}
+
+
+def test_depth_selects_due_kana_before_a_course_first_check(app, monkeypatch):
+    ArrangementPreferences(app.store).set_orientation(Orientation.THOROUGH)
+    practice_round.enable(app.store)
+    reviewed(app, "あ")
+    seed_main(app)
+    course(app, "depth-check")
+    log = cs.record_entries(app, monkeypatch, real=False)
+    app.continue_study_path()
+    app.continue_study_path()
+    assert [call.name for call in log] == ["resume_practice", "resume_practice"]
 
 
 def test_an_add_restarts_the_round(app, monkeypatch):

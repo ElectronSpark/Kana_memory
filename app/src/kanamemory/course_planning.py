@@ -375,7 +375,7 @@ def carry_selection_reason(plan, question):
     if reason in ("grammar_transfer", "segment_followup", "kana_recovery", "cued_step", "after_cue", "context_retrieval",
                   "meaning_in_context", "meaning_alone", "word_sentence_change", "requested_again",
                   "reading_in_context", "reading_alone", "reading_context_return", "reading_uncertain",
-                  "reading_before_choices",
+                  "reading_before_choices", "change_after_misses", "check_another_form",
                   "listening_background_wait", "listening_background_practice",
                   "background_reading", "background_word", "listening_sentence_change", "listening_part_change",
                   "later_day_grammar", "later_day_word"):

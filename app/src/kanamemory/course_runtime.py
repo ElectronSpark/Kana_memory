@@ -159,6 +159,21 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
     current = selected or app.learning_store.current(enabled, fair_new=fair_enabled(app),
                                                      **({"skip_teaching_ids": skipped} if skipped else {}),
                                                      **shared, **scope)
+    if not sealed_before and selected_current is None and current and not current.get("input_recovery"):
+        from .practice_round import collecting
+        from .arrangement.model import Orientation
+        from .arrangement.services.preferences import ArrangementPreferences
+        from .first_teaching_dispatch import opening_lesson
+        from .explicit_learning_start import active as explicit_start
+        if (collecting(app.store) and getattr(app.store, "practice_lane", "main") == "main"
+                and current.get("dispatch_priority", (0,))[0] >= 2
+                and ArrangementPreferences(app.store).orientation() is Orientation.BREADTH
+                and not explicit_start(app.store)):
+            from .domain import _utc
+            first = opening_lesson(app.store, app.learning_store, enabled_kinds=enabled,
+                                   kana_kinds=(), now=_utc(None), projection=projection, skipped=skipped)
+            if first is not None:
+                current = first[1]
     # A withdrawn task form or an unstarted, unassisted retired variant is never shown while a current
     # task can take its place: one the queue pass has not reached (its time budget, a round sealed earlier)
     # is exchanged here. One that already has a started draft, help/reveal, or cannot be exchanged stays.
