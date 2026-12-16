@@ -1,7 +1,8 @@
 """Kana drills keep their original fixed/partial table and conversion policy."""
 from . import kana_practice_runtime as practice
 from .spelling_input import KEYBOARD, TABLE, TAP, SpellingDeck, default_mode, initial_mode
-from .spelling_input_ui import ModeBar, TapPad
+from .spelling_input_ui import ModeBar, TapPad, clear_native_editor_composition, mark
+from .native_answer_ui import refresh
 
 
 def word_pad(app, u, question, label, keyboard, conversion):
@@ -35,6 +36,7 @@ def word_pad(app, u, question, label, keyboard, conversion):
         app._keystroke_checkpoint()
 
     def clear():
+        clear_native_editor_composition(editor())
         if converter:
             current = session()
             converter.restore("", current.word_conversion_convention)
@@ -73,7 +75,7 @@ def word_pad(app, u, question, label, keyboard, conversion):
             edit(value()[:-1])
 
     def submit(widget=None):
-        if not active():
+        if not active() or getattr(editor(), "_native_answer_composing", False):
             return
         if converter and converter.source_input.value:
             converter.commit_value()
@@ -107,6 +109,8 @@ def word_pad(app, u, question, label, keyboard, conversion):
     u.bind_enter_submit(editor(), submit, active=lambda: active() and bar.mode == KEYBOARD)
 
     submit_button = u.button("提交答案", submit, primary=True)
+    mark(submit_button, advance="submit", weight=4)
+    keyboard._native_answer_dock = True
 
     def render():
         nonlocal pad, restoring
@@ -121,7 +125,10 @@ def word_pad(app, u, question, label, keyboard, conversion):
             bar.tools.add(pad.tools)
             body.add(label, pad.panel)
         else:
-            bar.tools.add(u.button("删除末字", back, compact=True, flex=1, font_size=12))
+            backspace = mark(u.button("删除末字", back, compact=True, flex=1, font_size=12), repeatable=True)
+            if bar.mode == TABLE:
+                mark(backspace, advance="backspace")
+            bar.tools.add(backspace)
             if bar.mode == TABLE:
                 body.add(label, submit_button, keyboard)
             elif converter:
@@ -144,6 +151,7 @@ def word_pad(app, u, question, label, keyboard, conversion):
             bar.mode = initial_mode(default, state.get("word_input_mode"), value())
         render()
         focus()
+        refresh(app)
 
     label.restore_spelling = restore
     label.refresh_spelling = bar.refresh

@@ -1,4 +1,5 @@
 """Explicit handoff from the device share inbox to independent editable drafts."""
+from .native_widget_controls import form_args as native_form_args
 from . import material_runtime as _mat_rt
 from .materials.display import build_share_inbox_model, pending_share_count
 from .materials.ui.pages import build_share_inbox_page, build_share_notice_button
@@ -10,11 +11,18 @@ class MaterialShareUIMixin:
         return _mat_rt.sync_shared_material_rows(self, sync=sync)
 
     def refresh_shared_material_notice(self):
-        slot = getattr(getattr(self, "_study_home", None), "material_slot", None)   # the home's showing (design 13 S3)
+        showing = getattr(self, "_study_home", None)
+        slot = getattr(showing, "material_slot", None)
         if slot is None:
             return
         rows = self.shared_material_rows()
         count = pending_share_count(rows)
+        if showing is not None and getattr(showing, "native_model", None) is not None:
+            from .native_ui import request_refresh
+
+            showing.shared_count = count
+            if self.page == "home":
+                request_refresh(self)
         slot.clear()
         if count:
             slot.add(build_share_notice_button(count, self.show_material_share_inbox))
@@ -40,7 +48,8 @@ class MaterialShareUIMixin:
             on_refresh=self.show_material_share_inbox,
             on_back=self.show_ai_center,
         )
-        self.screen("material_share_inbox", "分享文本", *widgets)
+        self.screen("material_share_inbox", "分享文本", *widgets,
+                    **native_form_args("material_share_inbox", widgets))
 
     def discard_material_share(self, identity):
         if self.page != "material_share_inbox":

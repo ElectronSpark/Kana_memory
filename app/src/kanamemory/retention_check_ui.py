@@ -23,11 +23,11 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
 
     @page_view()
     def show_retention_check_center(self, widget=None, **kwargs):
+        from .native_study_pages import native_args, retention_center
+
         svc = _ret_rt.service(self)
         model = svc.load_center()
-        children = build_center_page(
-            model,
-            CenterCallbacks(
+        callbacks = CenterCallbacks(
                 on_continue_diagnostic=self.continue_diagnostic,
                 on_continue_check=self.continue_retention_check,
                 on_open_scope=self.show_diagnostic_scope,
@@ -37,9 +37,9 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
                 on_restore_ai_plan=self.restore_diagnostic_ai,
                 on_open_scope_form=lambda fid: self.show_diagnostic_scope(form_id=fid),
                 on_open_settings=self.show_learning_settings,
-            ),
         )
-        self.screen("retention_center", "先测再决定", *children)
+        children = build_center_page(model, callbacks)
+        self.screen("retention_center", "掌握检查", *children, **native_args(lambda: retention_center(model, callbacks)))
 
     def start_retention_check(self, family):
         enabled = self.learning_preferences()["enabled"]
@@ -133,8 +133,10 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
             context["field"] = field
             children.extend(controls)
             if can_submit:
+                from .ui_components import mark_native_answer as mark
                 children.append(
-                    u.button("提交", lambda w: self.submit_retention_check(context, field.value or ""), primary=True)
+                    mark(u.button("提交", lambda w: self.submit_retention_check(context, field.value or ""), primary=True),
+                         advance="submit")
                 )
             else:
                 def skip(widget=None):

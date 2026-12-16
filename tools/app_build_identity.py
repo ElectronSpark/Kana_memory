@@ -180,11 +180,25 @@ def validate_launcher(path, badging):
                      "incomplete; re-create it")
 
 
-def verify_apk(path, aapt, identity):
+def validate_native_ui(path):
+    required = {'Lorg/example/kanamemory/KanaNativeHost;', 'Lorg/example/kanamemory/KanaNativeControls;',
+                'Lorg/example/kanamemory/NativeAnswerLayout;', 'Lorg/example/kanamemory/KanaNativeStudyPage;'}
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            if re.fullmatch(r"classes\d*\.dex", name):
+                required.difference_update(dex_defined_classes(archive.read(name)))
+                if not required:
+                    return
+    raise ValueError('APK lacks compiled native UI classes: ' + ', '.join(sorted(required)))
+
+
+def verify_apk(path, aapt, identity, *, native_ui=False):
     result = subprocess.run([str(aapt), "dump", "badging", str(path)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
     validate_badging(result.stdout, identity)
     validate_launcher(path, result.stdout)
+    if native_ui:
+        validate_native_ui(path)
 
 
 def main():
@@ -194,6 +208,7 @@ def main():
     parser.add_argument("--gradle", type=Path)
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--aapt", type=Path)
+    parser.add_argument("--native-ui", action="store_true")
     parser.add_argument("--identity-file", type=Path,
                         help="a build identity file (see the module text); apply writes it into the build copy")
     args = parser.parse_args()
@@ -209,7 +224,7 @@ def main():
     elif args.action == "verify-apk":
         if not args.apk or not args.aapt:
             parser.error("--apk and --aapt are required")
-        verify_apk(args.apk, args.aapt, identity)
+        verify_apk(args.apk, args.aapt, identity, native_ui=args.native_ui)
     print(json.dumps(identity))
 
 

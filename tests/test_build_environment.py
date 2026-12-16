@@ -106,6 +106,11 @@ def test_a_generated_project_that_lost_a_source_file_is_reported(generated):
     assert not android_errors(generated, value)
 
 
+def test_generated_project_cannot_silently_disable_builtin_kotlin(generated):
+    (generated / 'gradle.properties').write_text('android.builtInKotlin=false\n', 'utf8')
+    assert android_errors(generated, declarations()) == ['Generated Android mismatch: built-in Kotlin']
+
+
 def test_the_toolchain_is_never_kept_in_the_temporary_directory():
     # The system deletes old files there; a generated project lost its sources that way (2026-11-14).
     scripts = sorted((ROOT / 'environment').glob('*.ps1'))

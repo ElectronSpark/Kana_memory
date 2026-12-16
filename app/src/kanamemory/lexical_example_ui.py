@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from .native_widget_controls import form_args as native_form_args
 from . import example_runtime as _example_rt
 from . import ui_components as u
 from .examples.display import (
@@ -142,7 +143,8 @@ class LexicalExampleUIMixin:
 
         append_notes(self, u, children, "lexical_example", example, page="lexical_example_detail")
         children.append(u.button("审校与来源", lambda w: self.show_lexical_example_sources(identity), compact=True))
-        self.screen("lexical_example_detail", "例句", *children)
+        self.screen("lexical_example_detail", "例句", *children,
+                    **native_form_args("lexical_example_detail", children))
 
     @page_view(detail=True)
     def show_lexical_example_sources(self, identity):
@@ -167,7 +169,8 @@ class LexicalExampleUIMixin:
             ),
             on_open_url=lambda address, caption, summary: self.open_url(address, title=caption, summary=summary),
         )
-        self.screen("lexical_example_sources", "审校与来源", *children)
+        self.screen("lexical_example_sources", "审校与来源", *children,
+                    **native_form_args("lexical_example_sources", children))
 
     def _lexical_source_credit(self, source):
         return build_lexical_source_credit_widgets(
@@ -256,7 +259,8 @@ class LexicalExampleUIMixin:
             children.append(
                 u.button("下一页", lambda w: self._render_lexical_example_library(query, state, offset + 10))
             )
-        self.screen("lexical_example_library", "词库例句", *children)
+        self.screen("lexical_example_library", "词库例句", *children,
+                    **native_form_args("lexical_example_library", children))
 
     def _lexical_sentence_width(self):
         try:

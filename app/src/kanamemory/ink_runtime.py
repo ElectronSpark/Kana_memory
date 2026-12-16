@@ -265,6 +265,9 @@ def refresh_ink_action(app: Any) -> None:
     from .kana_practice.ui import ink_pages
 
     ink_pages.apply_ink_action_state(btn, model_state=app.model_state, busy=is_busy(app))
+    if getattr(app, "page", None) in INK_PAGES:
+        from .native_answer_ui import refresh
+        refresh(app)
 
 
 def ink_resize(app: Any, widget: Any, width: float, height: float) -> None:

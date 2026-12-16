@@ -16,6 +16,7 @@ import toga
 from toga.platform import current_platform
 from toga.style import Pack
 
+from .native_widget_controls import form_args as native_form_args
 from . import app_clock
 from . import ui_components as ui
 from .ui_components import col, row, wrapped, switch, selection, label, button, speaker_button
@@ -75,6 +76,7 @@ from . import practice_setup_runtime as _setup_rt
 from . import app_views_runtime as _views_rt
 from . import ink_runtime as _ink_rt
 from . import swipe_runtime as _swipe_rt
+from .native_ui import flush_editor, request_refresh as request_native_refresh
 from . import kanji_profiles as _kanji_profiles
 from .swipe_navigation import SWIPE_NEXT, SWIPE_PREVIOUS
 from .kana_practice.model import KanaStepKind
@@ -307,6 +309,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         ], padding=6, background_color=WHITE)
         self.root = ui.col(self.header, self.content_slot, self.navigation, background_color=PAPER, flex=1)
         self.main_window.content = self.root
+        if current_platform == "android":
+            from .native_ui import install
+            install(self)
         self.show_home()
         self.main_window.show()
         self.platform.fit_content_above_keyboard()
@@ -362,6 +367,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return False
         if not KanaMemory.diagnostic_leaving(self):
             return False
+        flush_editor(self)
         if KanaMemory.flush_drafts(self) is False:
             # Like an unsaved kana checkpoint: stay open; the draft stays queued.
             self.alert(KanaMemory._unsaved_notice(self, exiting=True))
@@ -394,6 +400,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             retry.cancel()
             self._draft_retry_handle = None
         _ret_rt.cancel_visit_retry(self)
+        native_ui = getattr(self, "_native_ui", None)
+        if native_ui is not None:
+            native_ui.close()
         self.platform.close()
         if getattr(self, "_feedback_store", None) is not None:
             self._feedback_store.close()
@@ -401,10 +410,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.store.close()
         return True
 
-    def screen(self, name, title, *children, scroll=True, subtitle=None, answer_id=None):
+    def screen(self, name, title, *children, scroll=True, subtitle=None, answer_id=None, native=None):
         if _backup_rt.is_busy(self):
             return
         # The old page is still current: persist its debounced draft first.
+        flush_editor(self)
         unsaved = KanaMemory.flush_drafts(self) is False
         if getattr(self, 'page', None) in DIAGNOSTIC_RUNNING and not self.diagnostic_leaving(name):
             return
@@ -460,6 +470,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             banner = ui.label(KanaMemory._unsaved_notice(self), size=13, color=INK, bold=True)
             children = (banner, *children)
         bind_banner(self, banner)
+        native_ui = getattr(self, "_native_ui", None)
+        if native_ui is not None and native is None:
+            native = next((source for child in children if
+                           (source := getattr(child, "_kana_native_page", None)) is not None), None)
+            if native is None:
+                from .native_answer_ui import answer_page
+                native = answer_page(self, name, (child for child in children if child is not banner),
+                                     answer_id=answer_id)
         dock = next((w for w in children if getattr(w, "_answer_dock", False) is True), None) if batch else None
         if dock is not None:
             children = tuple(w for w in children if w is not dock)
@@ -477,12 +495,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             ui.sync_children(self.content_slot, [container])
         else:
             self.content_slot.add(container)
-        _swipe_rt.sync(self, answer_card=(name, answer_id) if answer_id is not None else None)
         self._checkpoint()
+        if native_ui is not None:
+            native_ui.show(native)
+        native_visible = native_ui is not None and native_ui.is_current(native_ui.display_token)
+        _swipe_rt.sync(self, answer_card=(name, answer_id) if answer_id is not None and not native_visible else None)
         return container if dock is not None else body
 
     def _capture_page(self):
         # Before any builder reads the store or rebinds this page's widgets.
+        flush_editor(self)
         KanaMemory.flush_drafts(self)
         if self._view_key is None:
             return None
@@ -497,12 +519,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if self.page in {"learning_wait", "kana_intro_wait"}:
             bindings["_learning_wait_due"] = getattr(self, "_learning_wait_due", None)
         from .personal_content_refresh import generation
+        native_ui = getattr(self, "_native_ui", None)
         return PageState(
             self._view_key, self.page, self.title_label.text,
             self.content_slot.children[0], bindings, self._page_scroll,
             tuple(self._page_scroll.position) if self._page_scroll else (0, 0), generation(self),
             subtitle=self.subtitle_label.text if hasattr(self, "subtitle_label") else None,
             explicit_subtitle=bool(getattr(getattr(self, "subtitle_label", None), "_explicit", False)),
+            native_state=native_ui.capture() if native_ui is not None else None,
         )
 
     def _sync_back_handler(self):
@@ -597,6 +621,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if _backup_rt.is_busy(self):
             from .backup_ui import request_cancel
             request_cancel(self)
+            return True
+        flush_editor(self)
+        native_ui = getattr(self, "_native_ui", None)
+        if native_ui is not None and native_ui.dismiss_overlay():
             return True
         unsaved = KanaMemory.flush_drafts(self) is False
         if not unsaved:
@@ -1113,6 +1141,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 continue
             self._origin_image_views.add(view)
             view._origin_columns = columns
+            view._native_image_description = image.label
             card = self.entry_card(ui.label(image.label, size=12, color=MUTED, bold=True, margin_bottom=2),
                                    view, index=len(cards))
             if compact:
@@ -1380,6 +1409,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 self._study_home = previous
             raise
         self.refresh_shared_material_notice()
+        from .native_study_pages import home_page, native_args
         self.screen("home", "今日学习",
             showing.action_slot, showing.secondary_slot, showing.material_slot,
             self.entry_card(ui.label("学习概况", size=14, color=MUTED, bold=True),
@@ -1387,6 +1417,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             ui.button("针对性练习 · 问 AI", self.show_tutor_center, multiline=True),
             ui.button("继续掌握检查" if _ret_rt.has_active_diagnostic(self) else "检查掌握情况", self.show_retention_check_center, multiline=True),
             ui.button("学习记录", self.show_progress, multiline=True),
+            **native_args(lambda: home_page(self, showing)),
         )
         KanaMemory._arm_home_review_refresh(self)
 
@@ -1493,7 +1524,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def _refresh_draft_notice(self, unsaved):
         label = getattr(self, "_draft_notice_label", None)
         if label is not None:
-            label.text = KanaMemory._unsaved_notice(self) if unsaved else ""
+            text = KanaMemory._unsaved_notice(self) if unsaved else ""
+            if label.text != text:
+                label.text = text
+                request_native_refresh(self)
 
     def _refresh_course_banner(self):
         draft = getattr(self, "_learning_draft", None)
@@ -1596,6 +1630,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if not visible:
             interrupt_listening(self)
             # Android may kill a backgrounded process without further callbacks.
+            flush_editor(self)
             if KanaMemory.flush_drafts(self) is False:
                 KanaMemory._retry_drafts_later(self)
             draft = getattr(self, "_learning_draft", None)
@@ -1699,6 +1734,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         finally:
             runtime.restoring_practice = False
         self._checkpoint()
+        from .native_answer_ui import refresh
+        refresh(self)
 
     async def export_learning_backup(self, widget=None, **kwargs):
         from .backup_ui import export
@@ -1758,9 +1795,27 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         await _views_rt.check_model(self)
 
     @page_view()
-    def show_kana(self, widget=None, **kwargs):
+    def show_kana(self, widget=None, *, library_tab=None, library_return=None,
+                  library_restore_scroll=False, **kwargs):
+        from .native_study_pages import kana_library, native_args
+
         handles = _views_rt.build_kana_page(self, large_table=ui.font_scale() > 1.2)
-        self.screen("kana", "假名表", *handles.children, scroll=handles.scroll)
+        filter_control = handles.binding.kana_filter
+        if library_return is not None and library_return.kana_filter in tuple(filter_control.items):
+            filter_control.value = library_return.kana_filter
+
+        def native():
+            if library_return is not None:
+                from dataclasses import replace
+                from .learning_runtime import remember_native_library_visit
+                remember_native_library_visit(self, replace(library_return, kana_filter=str(filter_control.value)))
+            page = kana_library(handles.children, library_tab)
+            if page is not None:
+                page.restore_root_scroll = library_restore_scroll
+            return page
+
+        self.screen("kana", "假名表", *handles.children, scroll=handles.scroll,
+                    **native_args(native))
         self.refresh_kana()
 
     def refresh_kana(self, widget=None, **kwargs):
@@ -1795,6 +1850,11 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return ui.col(*children, width=cell_width, margin=2, background_color=background)
 
         history_heading = False
+        def table_row(*children):
+            widget = ui.row(*children)
+            widget._kana_browse_row = True
+            return widget
+
         for section in merge_voicing_sections(build_kana_table(items)):
             if section.historical and not history_heading:
                 yield self.heading("历史字形 · 现代通常不用")
@@ -1802,12 +1862,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 history_heading = True
             yield self.heading(section.title)
             if section.rows:
-                yield ui.row(ui.label("行", width=gutter_width, size=12, wrap=False, color=MUTED),
+                yield table_row(ui.label("行", width=gutter_width, size=12, wrap=False, color=MUTED),
                     *[ui.label(vowel, width=cell_width, margin=2, size=15, bold=True,
                             wrap=False, text_align="center", color=GREEN) for vowel in VOWELS])
                 for index, spec in enumerate(section.rows):
                     background = ENTRY_BACKGROUNDS[index % len(ENTRY_BACKGROUNDS)]
-                    yield ui.row(ui.label(spec.label, width=gutter_width, size=12,
+                    yield table_row(ui.label(spec.label, width=gutter_width, size=12,
                                               wrap=False, color=GREEN, bold=True, margin_top=14),
                                         *[cell(entries, background) for entries in spec.cells])
             if section.extras:
@@ -1817,7 +1877,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                     entries = section.extras[start:start + 5]
                     cells = [cell((item,), ENTRY_BACKGROUNDS[(start // 5) % len(ENTRY_BACKGROUNDS)]) for item in entries]
                     cells.extend(ui.col(width=cell_width, margin=2) for _ in range(5 - len(cells)))
-                    yield ui.row(ui.col(width=gutter_width), *cells)
+                    yield table_row(ui.col(width=gutter_width), *cells)
 
     def source_buttons(self, source_ids):
         result = []
@@ -1911,7 +1971,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             children.append(self.disclosure("字形核查与待核示意", lambda: self.origin_review_cards(item)))
         if source_ids:
             children.append(self.disclosure("字形与词例来源", lambda: self.source_buttons(source_ids)))
-        self.screen("kana_detail", "假名详情", *children)
+        self.screen("kana_detail", "假名详情", *children,
+                    **native_form_args("kana_detail", children))
 
     @page_view(detail=True)
     def show_kana_readings(self, kana_id):
@@ -1923,7 +1984,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     @page_view()
     def show_words(self, widget=None, **kwargs):
         handles = _views_rt.build_words_page(self)
-        self.screen("words", "词库与例句", *handles.children)
+        self.screen("words", "词库与例句", *handles.children,
+                    **native_form_args("words", handles.children))
         self.refresh_words()
 
     def toggle_word_help(self, widget=None, **kwargs):
@@ -1945,6 +2007,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             ),
             empty_label_fn=lambda: ui.label("没有找到对应词条。可试试其他写法、假名、罗马音或释义。"),
         )
+        from .native_ui import request_refresh
+        request_refresh(self)
 
     @page_view(detail=True)
     def show_word_detail(self, word_id):
@@ -2064,7 +2128,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             evidence = candidate.get("etymology_evidence", {})
             if evidence.get("permalink"):
                 children.append(ui.button("英语词源证据 · " + short(candidate.get("english_source_expression", ""), 18), lambda w, url=evidence["permalink"], text=candidate.get("english_source_expression", ""), **kw: self.open_url(url, title="英语词源证据", summary=text)))
-        self.screen("word_detail", "词条详情", *children)
+        self.screen("word_detail", "词条详情", *children, **native_form_args("word_detail", children))
 
     def open_word_references(self, word_id):
         word = self.repo.get_word(word_id)
@@ -2087,7 +2151,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if page + 1 < pages:
             children.append(ui.button("下一页资料", lambda w, **kw: self.show_word_references((word_id, page+1))))
         children += [self.heading("来源与许可"), *self.source_buttons(payload(word).get("source_ids", []))]
-        self.screen("word_references", "英语与汉语参照", *children)
+        self.screen("word_references", "英语与汉语参照", *children,
+                    **native_form_args("word_references", children))
 
     def open_character_readings(self, character):
         key = ("show_character_readings", character)
@@ -2131,7 +2196,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 offset=offset,
                 include_notes=include_notes,
             )
-            self.screen("character_catalog", "汉字详解目录", *handles.children)
+            self.screen("character_catalog", "汉字详解目录", *handles.children,
+                        **native_form_args("character_catalog", handles.children))
             return
         children = [self.note("收录字源字与异体比较字的历史资料，按字分别查看。ゐ、ゑ等直接以假名讨论的音系证据见各假名详情。")]
         characters = self.repo.historical_characters()
@@ -2162,7 +2228,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             more.on_press = expand
             section = ui.col(entries, more)
             children.append(section)
-        self.screen("character_catalog", "历史字音目录", *children)
+        self.screen("character_catalog", "历史字音目录", *children,
+                    **native_form_args("character_catalog", children))
 
     @page_view(detail=True)
     def show_character_readings(self, character):
@@ -2197,7 +2264,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if source_ids:
             children.append(self.disclosure("字形关系来源", lambda: self.source_buttons(source_ids)))
         children.extend(bottom_sections)
-        self.screen("character_readings", "汉字详情" if model.has_profile else "汉字读音参照", *children)
+        self.screen("character_readings", "汉字详情" if model.has_profile else "汉字读音参照", *children,
+                    **native_form_args("character_readings", children))
         _swipe_rt.sync_inplace_view_key(self, "show_character_readings", character)
         if model.previous_character is not None or model.next_character is not None:
             def on_step(direction: int) -> bool:
@@ -2228,7 +2296,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                                     ui.label(info.get("usage_note") or info.get("attribution_requirement") or info.get("changes") or "保留来源及版本。个人可阅读不自动等于可再分发。", size=14), index=2)]
         if source.get("url"):
             children += [ui.label(source["url"], size=11, color=MUTED), ui.button("在浏览器查看来源", lambda w, **kw: self.open_url(source["url"], title="资料来源", summary=source["title"]))]
-        self.screen("source", "资料出处", *children)
+        self.screen("source", "资料出处", *children,
+                    **native_form_args("source", children))
 
     @page_view()
     def show_settings(self, widget=None, **kwargs):
@@ -2241,7 +2310,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             sample_label_widget=self.mixed_label("试播内容：", ContentText("こんにちは")),
             on_pitch_change=lambda w, **kw: KanaMemory.change_pitch_display(self, w),
         )
-        self.screen("settings", "模型、语音与资料", *handles.children)
+        self.screen("settings", "模型、语音与资料", *handles.children,
+                    **native_form_args("settings", handles.children))
 
     async def refresh_services(self, widget=None, **kwargs):
         await _views_rt.refresh_services(self, ink_pages=INK_PAGES)
@@ -2266,17 +2336,18 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         notice_path = Path(__file__).parent / "resources" / "NOTICE.txt"
         raw = notice_path.read_text(encoding="utf-8") if notice_path.exists() else "来源和许可逐条保留在内容数据库中。"
         children = _views_rt.build_notices_page(self, raw, page)
-        self.screen("notices", "来源与内容说明", *children)
+        self.screen("notices", "来源与内容说明", *children,
+                    **native_form_args("notices", children))
 
     @page_view()
     def show_progress(self, widget=None, **kwargs):
         """学习记录 (design 02): 时间与进度 and the course records button (with a course store), then the
         kana figures, then the recent kana reviews; texts from home_counts."""
-        rows = (
-            list(StudyPathRuntimeMixin.progress_rows(self))
-            if getattr(self, "learning_store", None) is not None
-            else []
-        )
+        from .native_study_pages import ProgressPage, native_args
+        progress_model = (StudyPathRuntimeMixin.read_progress_model(self)
+                          if getattr(self, "learning_store", None) is not None else None)
+        rows = list(StudyPathRuntimeMixin.progress_rows(self, progress_model)) if progress_model is not None else []
+        groups = {}
         from .extra_practice_runtime import practice_page_guard
         mounted = None
         children = _views_rt.build_progress_page(
@@ -2284,8 +2355,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             current=lambda: mounted is not None and mounted(),
             progress_rows=rows,
             event_row_builder=lambda title, meta: self.mixed_label(ContentText(title), meta, size=14),
+            native_parts=groups,
         )
-        body = self.screen("progress", home_counts.RECORDS_TITLE, *children)
+        body = self.screen("progress", home_counts.RECORDS_TITLE, *children,
+                           **native_args(ProgressPage(self, progress_model, groups).page))
         mounted = practice_page_guard(self, "progress", body)
 
     def _activate_practice_lane(self, lane):
@@ -2318,7 +2391,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             on_resume=self.resume_word_drill,
         )
         binding = handles.binding
-        self.screen("word_drill_setup", "单词拼写", *handles.children)
+        self.screen("word_drill_setup", "单词拼写", *handles.children,
+                    **native_form_args("word_drill_setup", handles.children))
         for control in (
             binding.direction_picker,
             binding.script_picker,
@@ -2346,6 +2420,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             needs_update_fn=lambda pending: KanaMemory._word_drill_needs_update(self, pending),
             config_fn=lambda: KanaMemory._word_drill_config(self),
         )
+        from .native_ui import request_refresh
+        request_refresh(self)
 
     def resume_word_drill(self, widget=None, **kwargs):
         if KanaMemory._activate_practice_lane(self, "word_romaji") is not False:
@@ -2386,7 +2462,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             on_orientation=lambda w: self.show_study_orientation(w),
         )
         binding = handles.binding
-        self.screen("practice_setup", "选择练习", *handles.children)
+        self.screen("practice_setup", "选择练习", *handles.children,
+                    **native_form_args("practice_setup", handles.children))
         for control in (
             binding.kind_picker,
             binding.script_picker,
@@ -2491,7 +2568,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def show_cards(self, widget=None, **kwargs):
         handles = _views_rt.build_cards_page(self)
         binding = handles.binding
-        self.screen("cards", "管理记忆卡片", *handles.children)
+        self.screen("cards", "管理记忆卡片", *handles.children,
+                    **native_form_args("cards", handles.children))
         binding.card_state_picker.on_change = self.refresh_cards
         KanaMemory._debounce_text_input(self, binding.card_query, "cards", self.refresh_cards)
         self.refresh_cards()
@@ -2501,6 +2579,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def refresh_cards(self, widget=None, *, reset=True, **kwargs):
         _views_rt.refresh_cards(self, widget, reset=reset, card_manager_cls=CardManager)
+        from .native_ui import request_refresh
+        request_refresh(self)
 
     @staticmethod
     def _local_due(value):
@@ -2510,7 +2590,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
     def show_card_detail(self, content_id):
         children = _views_rt.build_card_detail_page(self, content_id, card_manager_cls=CardManager)
         if children is not None:
-            self.screen("card_detail", "记忆卡片", *children)
+            self.screen("card_detail", "记忆卡片", *children,
+                        **native_form_args("card_detail", children))
 
     def change_card_status(self, content_id, action):
         _views_rt.change_card_status(
@@ -2553,6 +2634,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             available_kinds_fn=lambda kinds: KanaMemory._practice_available_kinds(self, kinds),
             on_enable_mixed=lambda w, **kw: KanaMemory.enable_mixed_practice(self),
         )
+        from .native_ui import request_refresh
+        request_refresh(self)
 
     async def start_practice(self, widget=None, *, replace_session_id=None, **kwargs):
         await _setup_rt.start_practice(
@@ -2776,6 +2859,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         _kana_rt.review_wait_status_label(self).text = review_wait_status(wait_until, now, session.review_wait_checked)
         ready = now >= wait_until
         _kana_rt.review_wait_button(self).text = "继续复习" if ready else "检查并继续复习"
+        from .native_answer_ui import refresh
+        refresh(self)
         # Re-dispatch once at the deadline. Waiting ticks never save progress
         # or navigate over a confirmation/another page.
         if ready and not getattr(self, "_leave_confirmation_active", False):
@@ -3330,6 +3415,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         # Every outcome has the same compact details entry, including revealed
         # answers and restored feedback. Grading remains independent of lookup.
         self.preview_practice_answer(answer, question)
+        from .native_answer_ui import refresh
+        refresh(self)
         autoplay_answer(self, model.audio_text, ("practice", self._attempt_key()))
 
     def save_rating(self, rating):
@@ -3417,9 +3504,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .arrangement.services import DeckPresenter
         from .arrangement.ui.practice_deck_flow import DeckFlow
         from .domain import utc_now
+        from .native_answer_ui import refresh as refresh_answer
 
         def show(header, widgets, back):
-            body = self.screen("practice_deck", header, *widgets)
+            body = self.screen("practice_deck", header, *widgets, answer_id=id(widgets))
             if body is not None:   # the back key acts through the page's own leave button (_go_back_navigate)
                 body._back_action = back
             token = self._page_token
@@ -3463,9 +3551,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 return False
             return autoplay_answer(self, text, key)
 
+        def deck_play_listening(text, key, done):
+            def complete(success):
+                done(success)
+                refresh_answer(self)
+
+            return play_deck_listening(self, text, key, complete)
+
         flow.setdefault("leave", lambda: self.show_question())
         flow.setdefault("autoplay_prompt", deck_autoplay_prompt)
-        flow.setdefault("play_listening", lambda text, key, done: play_deck_listening(self, text, key, done))
+        flow.setdefault("play_listening", deck_play_listening)
         flow.setdefault("autoplay_answer", deck_autoplay_answer)
         return DeckFlow(deck, presenter or DeckPresenter(), show=show, failed=failed, unreadable=unreadable,
                         speak=self.speak_text, now=utc_now, **flow).start()

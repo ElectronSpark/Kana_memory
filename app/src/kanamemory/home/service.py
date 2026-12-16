@@ -86,7 +86,8 @@ class HomeOverviewService:
         # preview share the moment, prerequisite evidence and exposure times.
         with learning.read_operation() as read:
             enabled = self._course_kinds()
-            counts = learning.counts(enabled, projection=read)
+            count_options = {"backlog": True} if inputs.native_overview else {}
+            counts = learning.counts(enabled, projection=read, **count_options)
             courses, teaching = self._course_preview(projection=read)
             # The same AvailabilityView that filtered the counts above.
             view = learning.availability(projection=read)
@@ -158,7 +159,9 @@ class HomeOverviewService:
                                     paused_members=None if arrangement is None else arrangement.review_filter.paused_members)
                           if not scope_done and callable(recommend) else None)
         from ..domain import _utc
-        rows = presenter.home_model(_utc(None), facts, no_new_content=nothing_new and recommendation is None)
+        native_options = {"include_overview": True} if inputs.native_overview else {}
+        rows = presenter.home_model(_utc(None), facts, no_new_content=nothing_new and recommendation is None,
+                                    **native_options)
         # The line button the add page's suggestion names carries 建议先加 while both are drawn: under the
         # orientation home_model read (rows.breadth, no read of its own), as the add page suggests.
         marked = lines.suggestion if rows.breadth else lines.route_next
@@ -167,6 +170,12 @@ class HomeOverviewService:
         # Every other route with work counts as work above; the column lists two of them.
         listed = [OtherRoute(row["route_id"], row["title"], row["in_progress_sections"],
                              row["next_section"]["title"] if row["next_section"] else None) for row in others[:2]]
+        checkpoint = pending.get("state", {}) if pending else {}
+        resume_label = None
+        if counts.get("feedback"):
+            resume_label = "完成上次评价"
+        elif availability.ready_count and checkpoint.get("page") not in {None, "session_wait", "session_done"}:
+            resume_label = "继续上题"
         return compose(
             rows=rows, focus=focus, route=facts, no_new_content=nothing_new, route_id=current, route_title=short,
             core=not route, has_work=has_work, ready=ready, waiting=waiting, instruction=counts["instruction"],
@@ -181,7 +190,7 @@ class HomeOverviewService:
             paused_line=presenter.paused_line(apart) if apart is not None else None,
             extra_entry=self._extra_entry(arrangement), line_sections=listed_lines,
             suggested_section=(marked.section_id, SUGGEST_MARK) if marked is not None and recommendation is None else None,
-            recommendation=recommendation)
+            recommendation=recommendation, resume_label=resume_label)
 
     @staticmethod
     def line_view(lines: RouteLines) -> tuple:

@@ -17,6 +17,13 @@ REPORT_BINDINGS = {
     "feedback_analysis": ["_feedback_page"],
     "feedback_batch": ["_feedback_page"],
 }
+_FEEDBACK_BACKDROP_PAGES = frozenset({
+    "home", "practice_hub", "learning_library", "settings_hub", "study_path",
+    "question", "word_question", "ink_question", "practice_deck",
+    "learning_question", "learning_guide", "learning_batch_quiz",
+    "retention_question", "diagnostic_question",
+    "feedback", "learning_feedback", "retention_feedback", "diagnostic_feedback",
+})
 
 
 class FeedbackLifecycleMixin:
@@ -48,7 +55,8 @@ class FeedbackLifecycleMixin:
         try:
             context = capture_feedback_context(self, overlay=overlay)
             image_error = None
-            if self.page in PRIVATE_READER_PAGES:
+            private_image = self.page in PRIVATE_READER_PAGES or self.page == "ai_service"
+            if private_image:
                 screenshot = None
             elif screenshot is None and overlay is None:
                 capture = getattr(self.platform, "capture_feedback_screenshot", None)
@@ -61,7 +69,8 @@ class FeedbackLifecycleMixin:
                 "sha256": hashlib.sha256(screenshot).hexdigest() if screenshot else None,
             }
             if not screenshot:
-                reason = "personal_material_omitted" if self.page in PRIVATE_READER_PAGES else "unavailable"
+                reason = ("sensitive_settings_omitted" if self.page == "ai_service"
+                          else "personal_material_omitted" if private_image else "unavailable")
                 context["completeness"]["warnings"].append({"path": "screenshot", "reason": reason, "error_type": image_error})
                 context["completeness"]["warning_count"] = context["completeness"].get("warning_count", 0) + 1
                 context["completeness"]["complete"] = False
@@ -77,9 +86,11 @@ class FeedbackLifecycleMixin:
         extra["_active_stroke"] = _ink_rt.active_stroke(self)
         from .course_answer_runtime import answer_session
         from .kana_practice_runtime import kana_evidence
+        backdrop = (getattr(previous, "native_state", None)
+                    if overlay is None and not private_image and self.page in _FEEDBACK_BACKDROP_PAGES else None)
         frame = {"page": previous, "stack": list(self.back_stack.pages), "bindings": extra,
                  "entered": time.monotonic(), "question_started": kana_evidence(self).question_started,
-                 "course_question_started": answer_session(self).started_at}
+                 "course_question_started": answer_session(self).started_at, "native_backdrop": backdrop}
         self._feedback_return_stack.append(frame)
         self._audio_serial += 1
         _ink_rt.bump_revision(self)

@@ -175,6 +175,7 @@ def build_progress_page(
     on_reading_week: Callable[[], tuple[Sequence[str], tuple[str, int] | None] | None] | None = None,
     on_integrity_check: Callable[[], Sequence[str] | None] | None = None,
     on_open_check: Callable[[str], Any] | None = None,
+    native_parts: dict | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = []
     if model.has_course_store:
@@ -218,6 +219,9 @@ def build_progress_page(
         children.append(u.button("学习记录浏览（只读）", on_open_records_browse))
     if on_manage_records is not None:
         children.append(u.button("管理学习记录（范围导出 / 清理历史）", on_manage_records))
+    if native_parts is not None:
+        native_parts["course"] = tuple(children[len(progress_rows):])
+    kana_start = len(children)
     children.extend(
         [
             heading_builder(model.kana_heading),
@@ -231,4 +235,6 @@ def build_progress_page(
         children.append(event_row_builder(event.title, event.meta_line))
     if not model.events:
         children.append(u.label(model.empty_text))
+    if native_parts is not None:
+        native_parts["kana"] = tuple(children[kana_start:])
     return tuple(children)

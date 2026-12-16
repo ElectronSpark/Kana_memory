@@ -42,6 +42,10 @@ class HomeShowing:
     next_change_at: datetime | None = None
     day_ends_at: datetime | None = None
     lines: Any = None
+    native_model: Any = None
+    native_checks: tuple = ()
+    shared_count: int = 0
+    show_all_pending: bool = False
 
 
 # The home page refreshes itself (design 02, 今日学习): while it is shown, one check per minute compares the
@@ -101,13 +105,14 @@ def start_line_readiness(app, drawn, read: Callable[[Any], Any]) -> bool:
     return True
 
 
-def home_inputs(app) -> HomeInputs:
+def home_inputs(app, *, native_overview=False) -> HomeInputs:
     """The app's device state and preferences in memory, read for one refresh (or one count); nothing is computed."""
     return HomeInputs(
         practice_preferences=getattr(app, "_practice_preferences", {}),
         speech_ready=bool(getattr(getattr(app, "platform", None), "tts_ready", False)),
         handwriting_ready=getattr(app, "model_state", None) == "ready",
-        libraries_page=callable(getattr(app, "show_content_libraries", None)))
+        libraries_page=callable(getattr(app, "show_content_libraries", None)),
+        native_overview=native_overview)
 
 
 def home_service(app, *, queue_kinds: Callable[[dict], Sequence[str]] | None = None,

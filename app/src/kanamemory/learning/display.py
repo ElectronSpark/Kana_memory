@@ -470,6 +470,10 @@ def build_learning_library_model(
                 item=item,
                 button_text=btn_text,
                 study_title_length=study_len,
+                reading=item.get("reading") or "",
+                meaning=meaning_text,
+                displayed_status=status,
+                library_label=labels[item["id"]] if multiple else "",
                 feedback_fragment={
                     "kind": "learning_library_entry",
                     "target_id": item["id"],

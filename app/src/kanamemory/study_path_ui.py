@@ -8,6 +8,7 @@ from collections.abc import Mapping
 import sqlite3
 from typing import Any, NamedTuple
 
+from .native_widget_controls import form_args as native_form_args
 from . import admission_runtime as _adm_rt
 from . import learning_runtime as _learning_rt
 from . import study_path_view_runtime as _view_rt
@@ -304,6 +305,8 @@ class StudyPathUIMixin:
             service, shown, session.selection.overview, resolved_plan
         )
         showing.page.set_header(header_widgets)
+        from .native_ui import request_refresh
+        request_refresh(self)
 
     def _open_study_node_detail(self, key, route_id):
         kind, node_id = key
@@ -334,9 +337,12 @@ class StudyPathUIMixin:
                 self.show_study_unit(node_id, stage_id, **route)
 
     def _show_study_path_page(self, *, route_id=None, selection_key=None, recommendation_id=None,
-                              expected_recommendation=None, additional_sections=()):
+                              expected_recommendation=None, additional_sections=(), select=False,
+                              start_after_submit=True):
         """Unified 学习路线 page: route management, next-step shortcuts, focus/pause, selection tree, and notes."""
         from .admission.service import AddOperations
+        from .native_route_pages import RoutePage
+        from .native_study_pages import native_args
 
         service = self.study_path_service()
         admission = self.study_admission().service
@@ -364,7 +370,8 @@ class StudyPathUIMixin:
                 and _adm_rt.peek_showing(self) is not None
                 and _adm_rt.peek_showing(self).page is page
             ),
-            on_submit=self._submit_study_selection,
+            on_submit=(self._submit_study_selection if start_after_submit else
+                       lambda shown: self._submit_study_selection(shown, start=False)),
             on_save_route=self._save_study_route,
             on_detail=self._show_study_selection_entry,
             on_switch_route=lambda rid: self.show_study_path(route_id=rid),
@@ -375,7 +382,10 @@ class StudyPathUIMixin:
             on_node_detail=lambda key: self._open_study_node_detail(key, shown),
         )
         showing = _adm_rt.set_showing(self, AddShowing(operations, page))
-        self.screen("study_path", add_text.PAGE_TITLE, *page.widgets())
+        native = RoutePage(self, page, session, shown=shown,
+                           select=select or selection_key is not None or recommendation_id is not None,
+                           start_after_submit=start_after_submit)
+        self.screen("study_path", add_text.PAGE_TITLE, *page.widgets(), **native_args(native.page))
         self._read_add_readiness(showing)
 
     @page_view()
@@ -406,7 +416,10 @@ class StudyPathUIMixin:
             unit_rows=_display.build_unit_rows(stage.get("units", [])),
             on_open_unit=lambda uid: self.show_study_unit(uid, identity, **route),
         )
-        self.screen("study_stage", stage["title"], *children)
+        from .native_route_pages import route_detail
+        from .native_study_pages import native_args
+        self.screen("study_stage", stage["title"], *children,
+                    **native_args(lambda: route_detail(children, f"stage:{identity}", heading="单元")))
 
     @page_view(detail=True)
     def show_study_unit(self, unit_id, stage_id, route_id=None):
@@ -435,7 +448,10 @@ class StudyPathUIMixin:
             ),
             on_open_section=lambda identity: self.show_study_section(identity, **route),
         )
-        self.screen("study_unit", unit["title"], *children)
+        from .native_route_pages import route_detail
+        from .native_study_pages import native_args
+        self.screen("study_unit", unit["title"], *children,
+                    **native_args(lambda: route_detail(children, f"unit:{unit_id}", heading="小节")))
 
     @page_view(detail=True)
     def show_study_section(self, identity, route_id=None):
@@ -468,7 +484,10 @@ class StudyPathUIMixin:
             on_open_kana_detail=lambda content_id: self.show_kana_detail(content_id),
             on_mark_read=lambda _w: self.mark_study_reference_read(identity, **route),
         )
-        self.screen("study_section", model.title, *children)
+        from .native_route_pages import route_detail
+        from .native_study_pages import native_args
+        self.screen("study_section", model.title, *children,
+                    **native_args(lambda: route_detail(children, f"section:{identity}", heading="本节内容")))
 
     def mark_study_reference_read(self, identity, route_id=None):
         route = route_kwargs(route_id)
@@ -490,7 +509,8 @@ class StudyPathUIMixin:
             on_play_audio=self.speak_text,
             on_finish=lambda _w: self.finish_study_reference(entry_id, **route),
         )
-        self.screen("study_reference", "认识字形", *children)
+        self.screen("study_reference", "认识字形", *children,
+                    **native_form_args("study_reference", children))
 
     def finish_study_reference(self, entry_id, route_id=None):
         # A delayed or double-tapped old button cannot acknowledge the next item.
@@ -509,14 +529,15 @@ class StudyPathUIMixin:
 
     @page_view()
     def show_study_path_add(self, widget=None, *, selection_key=None, route_id=None, recommendation_id=None,
-                            expected_recommendation=None, additional_sections=(), **kwargs):
+                            expected_recommendation=None, additional_sections=(), start_after_submit=True, **kwargs):
         """Compatibility entry point opening the unified 学习路线 page with optional preselection."""
         options = {"recommendation_id": recommendation_id} if recommendation_id is not None else {}
         if expected_recommendation is not None:
             options["expected_recommendation"] = expected_recommendation
         if additional_sections:
             options["additional_sections"] = additional_sections
-        self._show_study_path_page(route_id=route_id, selection_key=selection_key, **options)
+        self._show_study_path_page(route_id=route_id, selection_key=selection_key, select=True,
+                                   start_after_submit=start_after_submit, **options)
 
     def _rebase_study_selection(self):
         """Back (app.go_back), and a failed continue after 加入并继续: the page re-reads and redraws."""
@@ -619,7 +640,7 @@ class StudyPathUIMixin:
         StudyPathUIMixin._confirm_study_path_removals(self, destination=destination, on_confirmed=on_confirmed)
         return True
 
-    def _execute_study_selection_submit(self, showing, shown, *, confirmation=None):
+    def _execute_study_selection_submit(self, showing, shown, *, confirmation=None, start=True):
         """Commit staged removals and/or additions for the active study_path showing."""
         if _view_rt.is_adding(self):
             return
@@ -640,6 +661,9 @@ class StudyPathUIMixin:
                     self._guide_skipped_ids.clear()
                 if result.message:
                     return
+                if not start:
+                    self.go_back()
+                    return
                 if result.removed and not result.added:
                     route_id = showing.operations.session.route_id or CORE_ROUTE_ID
                     self._refresh_study_path_header(route_id, plan=result.model.plan if result.model else None)
@@ -652,7 +676,7 @@ class StudyPathUIMixin:
         finally:
             _view_rt.set_adding(self, False)
 
-    def _submit_study_selection(self, shown):
+    def _submit_study_selection(self, shown, *, start=True):
         """加入并继续 / 确认移出 / 保存变更并继续 (``shown``: the page's display state)."""
         if _view_rt.is_adding(self):
             return
@@ -665,11 +689,11 @@ class StudyPathUIMixin:
                 self,
                 destination="apply",
                 on_confirmed=lambda confirmation: StudyPathUIMixin._execute_study_selection_submit(
-                    self, showing, shown, confirmation=confirmation,
+                    self, showing, shown, confirmation=confirmation, start=start,
                 ),
             )
             return
-        StudyPathUIMixin._execute_study_selection_submit(self, showing, shown)
+        StudyPathUIMixin._execute_study_selection_submit(self, showing, shown, start=start)
 
     def _save_study_route(self, title):
         """创建路线: the personal route from the selection, then its route page."""
@@ -703,7 +727,7 @@ class StudyPathUIMixin:
         identities = [section if isinstance(section, str) else section["id"] for section in sections]
         self._add_study_sections(identities, **route)
 
-    def _add_study_sections(self, identities, route_id=None):
+    def _add_study_sections(self, identities, route_id=None, *, start_learning=True):
         """Enroll whole sections of one route (default: the core route), then continue."""
         if _view_rt.is_adding(self):
             return
@@ -714,19 +738,25 @@ class StudyPathUIMixin:
             identities = tuple(identities)
             if identities:
                 result = self.study_path_service().add_sections(
-                    list(identities), start_learning=True, preview_if_expanded=True, **route_kwargs(route_id)
+                    list(identities), start_learning=start_learning, preview_if_expanded=True, **route_kwargs(route_id)
                 )
                 if result is None:
+                    options = {} if start_learning else {"start_after_submit": False}
                     self.show_study_path_add(selection_key=("section", identities[0]),
-                                             additional_sections=identities[1:], route_id=route_id or CORE_ROUTE_ID)
+                                             additional_sections=identities[1:], route_id=route_id or CORE_ROUTE_ID,
+                                             **options)
                     return
                 _view_rt.service(self).restart_main_round()
                 from .study_path_runtime import enrollment_notice
 
-                continue_state(self).notice = enrollment_notice(result, identities)
+                if start_learning:
+                    continue_state(self).notice = enrollment_notice(result, identities)
+                else:
+                    self.refresh_home_actions()
             else:
                 continue_state(self).notice = None
-            self.continue_study_path()
+            if start_learning:
+                self.continue_study_path()
         except (ValueError, KeyError) as exc:
             self.alert(str(exc))
         except (sqlite3.Error, OSError):
@@ -739,4 +769,5 @@ class StudyPathUIMixin:
         children = _pages.build_notes_page(
             on_open_url=lambda url, title, summary: self.open_url(url, title=title, summary=summary)
         )
-        self.screen("study_path_notes", "课程说明", *children)
+        self.screen("study_path_notes", "课程说明", *children,
+                    **native_form_args("study_path_notes", children))

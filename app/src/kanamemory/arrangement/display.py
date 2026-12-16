@@ -221,6 +221,8 @@ class HomeRowsModel:
     note: SectionNote | None = None
     usage_note: str | None = None   # RECENT_UNITS_NOTE under the usage line (design 12 N3)
     breadth: bool = False   # the orientation read for these rows is 广度优先 (the home's line mark follows it)
+    total_minutes: int | None = None
+    recent_lessons: int | None = None
 
 
 @dataclass(frozen=True)
@@ -437,6 +439,7 @@ class DayMinutes:
     course: int
     kana: int
     line: str = ""
+    total: int | None = None
 
 
 @dataclass(frozen=True)
@@ -500,6 +503,9 @@ class ProgressModel:
     reviews_heading: str = REVIEWS_HEADING
     note: str = PROGRESS_NOTE
     units_note: str = RECENT_UNITS_NOTE
+    route_completed: int = 0
+    route_added: int = 0
+    route_partial: int = 0
 
 
 # The consolidation deck of what was taught today (design 12 N5).

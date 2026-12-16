@@ -899,6 +899,11 @@ class AndroidPlatform:
         if self._swipe_native is not None:
             self._swipe_native.setSwipeEnabled(enabled)
 
+    def set_swipe_target(self, target):
+        if self._swipe_native is not None:
+            impl = getattr(target, "_impl", None)
+            self._swipe_native.setTargetView(impl.native if impl is not None else target)
+
     def remove_swipe_handler(self):
         """Call on the UI thread; safe when no swipe handler is registered."""
         if getattr(self, "_swipe_native", None) is not None:
@@ -970,7 +975,8 @@ class AndroidPlatform:
         for start, end, kana_id in offsets:
             linked_text.setSpan(span_type(kana_id, events), start, end, flags)
         widget._kana_link_original = original
-        widget._kana_link_state = {"callback": on_open, "events": events, "token": token}
+        widget._kana_link_state = {"callback": on_open, "events": events, "token": token,
+                                   "text": text, "offsets": tuple(offsets)}
         native.setText(linked_text)
         from .text_layout import apply_static_readings
         apply_static_readings(native, text)

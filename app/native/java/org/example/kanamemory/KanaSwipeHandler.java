@@ -113,7 +113,10 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
     }
 
     public void setTargetView(View view) {
-        targetView = view;
+        if (targetView != view) {
+            targetView = view;
+            resetGesture();
+        }
     }
 
     /** Called on the UI thread after replacing the contents of the answer slot. */
@@ -193,7 +196,7 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
     }
 
     private boolean isInsideView(View view, float rawX, float rawY) {
-        if (view == null || view.getVisibility() != View.VISIBLE) {
+        if (view == null || !view.isShown()) {
             return false;
         }
         int width = view.getWidth();
@@ -207,7 +210,7 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
     }
 
     private boolean hasHorizontalConsumer(View root, float rawX, float rawY) {
-        if (root == null || root.getVisibility() != View.VISIBLE || !isInsideView(root, rawX, rawY)) {
+        if (!isInsideView(root, rawX, rawY)) {
             return false;
         }
         if (root instanceof EditText) {

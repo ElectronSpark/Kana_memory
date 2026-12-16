@@ -638,6 +638,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         if model.ratings is None and model.pause_retry is not None:
             actions.reverse()  # Keep 保存并继续 on the same last row as 记住了.
         holder = u.answer_dock(*actions, tools=tools)
+        if tools is not None:
+            u.mark_native_answer(holder, first=tools)
         if pinned:
             # Keep the answer at the top and the recall row just above the
             # ratings. Opening a long explanation consumes the spacer first.

@@ -289,6 +289,17 @@ def expose_in_transaction(store, question, now):
     store._db.execute('INSERT INTO app_setting VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json', (key, _dump(value)))
 
 
+def read_diagnostic(store, identity):
+    raw = store.get_setting(PREFIX + identity, None)
+    return validate_episode(raw) if raw is not None else None
+
+
+def read_active_diagnostic(store):
+    """Read the active session without constructing its study or example services."""
+    identity = store.get_setting(ACTIVE_KEY, None)
+    return read_diagnostic(store, identity) if isinstance(identity, str) else None
+
+
 class DiagnosticStore:
     def __init__(self, store, learning=None, *, repo=None, examples=None):
         from .learning_store import LearningStore
@@ -300,8 +311,7 @@ class DiagnosticStore:
         bind_resources(store, repo=repo, examples=examples)
 
     def get(self, identity):
-        raw = self.store.get_setting(PREFIX + identity, None)
-        return validate_episode(raw) if raw is not None else None
+        return read_diagnostic(self.store, identity)
 
     def active(self):
         identity = self.store.get_setting(ACTIVE_KEY, None)

@@ -47,11 +47,26 @@ def register(app: Any) -> None:
 
 def sync(app: Any, *, answer_card=None) -> None:
     """Sync the mounted card and opt in to swipes only on pages with a browse step."""
-    enabled = _active_step(app) is not None
     platform = getattr(app, "platform", None)
     card = getattr(platform, "set_answer_card", None)
     if callable(card):
         card(answer_card)
+    sync_target(app)
+
+
+def sync_target(app: Any) -> None:
+    """Point the same window gesture detector at the currently visible body."""
+    platform = getattr(app, "platform", None)
+    enabled = _active_step(app) is not None
+    set_target = getattr(platform, "set_swipe_target", None)
+    if callable(set_target):
+        bridge = getattr(app, "_native_ui", None)
+        if bridge is not None and bridge.is_current(bridge.display_token):
+            target = bridge.host.swipeTarget()
+            enabled = enabled and target is not None
+        else:
+            target = getattr(app, "content_slot", None)
+        set_target(target)
     setter = getattr(platform, "set_swipe_enabled", None)
     if callable(setter):
         setter(enabled)

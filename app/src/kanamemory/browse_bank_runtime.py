@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from threading import Event
 from typing import Any
 
+from .native_widget_controls import form_args as native_form_args
 from . import swipe_runtime as _swipe_rt
 from .browse_bank.model import (
     ALL_FAMILIES,
@@ -93,7 +94,7 @@ class _BankPage:
     def show(self, name, title, *children):
         app = self.app
         before = getattr(app, "_page_token", None)
-        app.screen(name, title, *children)
+        app.screen(name, title, *children, **native_form_args(name, children))
         self.token = getattr(app, "_page_token", None)
         if before is not None and before == self.token:
             return False
@@ -501,7 +502,8 @@ def show_records_browse(
         on_open_kana_detail=open_kana if callable(open_kana) else (lambda cid: show_records_browse_kana_detail(app, cid)),
         on_page_move=lambda off: show_records_browse(app, offset=off),
     )
-    body = app.screen("records_browse", "学习记录浏览（只读）", *handles.children)
+    body = app.screen("records_browse", "学习记录浏览（只读）", *handles.children,
+                **native_form_args("records_browse", handles.children))
     mounted = practice_page_guard(app, "records_browse", body)
 
 
@@ -535,7 +537,8 @@ def show_records_browse_item_detail(app: Any, content_id: str) -> None:
         on_move_item=move_item,
         mounted=lambda: bool(mounted and mounted()),
     )
-    body = app.screen("records_browse_item_detail", "课程记录详情（只读）", *children)
+    body = app.screen("records_browse_item_detail", "课程记录详情（只读）", *children,
+                **native_form_args("records_browse_item_detail", children))
     mounted = practice_page_guard(app, "records_browse_item_detail", body)
     _swipe_rt.sync_inplace_view_key(app, "show_records_browse_item_detail", content_id)
     _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_item))
@@ -556,7 +559,8 @@ def show_records_browse_kana_detail(app: Any, content_id: str) -> None:
             show_records_browse_kana_detail(app, cid)
 
     children = pages.build_records_browse_kana_detail_page(model, on_move_kana=move_kana)
-    body = app.screen("records_browse_kana_detail", "假名记录详情（只读）", *children)
+    body = app.screen("records_browse_kana_detail", "假名记录详情（只读）", *children,
+                **native_form_args("records_browse_kana_detail", children))
     mounted = practice_page_guard(app, "records_browse_kana_detail", body)
     _swipe_rt.sync_inplace_view_key(app, "show_records_browse_kana_detail", content_id)
     _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_kana))

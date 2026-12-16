@@ -13,6 +13,10 @@ app/native/java/org/example/kanamemory/KanaSwipeHandler.java
 app/native/java/org/example/kanamemory/KanaTreeCheckBox.java
 app/native/java/org/example/kanamemory/KanaTtsListener.java
 app/native/java/org/example/kanamemory/KanaTextShareActivity.java
+app/native/kotlin/org/example/kanamemory/KanaNativeControls.kt
+app/native/kotlin/org/example/kanamemory/KanaNativeHost.kt
+app/native/kotlin/org/example/kanamemory/KanaNativeStudyPage.kt
+app/native/kotlin/org/example/kanamemory/NativeAnswerLayout.kt
 app/native/res/xml/kana_data_extraction_rules.xml
 app/pyproject.toml
 app/src/kanamemory/backup_activity.py
@@ -1450,3 +1454,12 @@ app/src/kanamemory/spelling_input.py
 app/src/kanamemory/spelling_input_ui.py
 app/src/kanamemory/word_input_ui.py
 tests/test_spelling_input.py
+app/src/kanamemory/native_answer_ui.py
+app/src/kanamemory/native_route_pages.py
+app/src/kanamemory/native_service_settings.py
+app/src/kanamemory/native_study_pages.py
+app/src/kanamemory/native_ui.py
+app/src/kanamemory/native_widget_controls.py
+tests/test_native_answer_ui.py
+tests/test_native_study_pages.py
+tests/test_native_ui_bridge.py

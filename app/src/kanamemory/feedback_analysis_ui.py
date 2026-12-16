@@ -1,6 +1,7 @@
 """Explicit small outbound manifests; reports remain opt-in during practice."""
 import asyncio  # noqa: F401 - kept for test monkeypatch seam
 
+from .native_widget_controls import form_args as native_form_args
 from . import feedback_runtime as _rt
 from .feedback import display as _display
 from .feedback.model import FIELD_LABELS, KINDS
@@ -63,7 +64,8 @@ class FeedbackAnalysisUIMixin:
         view["items"] = handles.items
         view["reports"] = handles.reports
         _rt.bind_analysis_view(self, view)
-        self.screen("feedback_analysis", "AI 检查反馈", *handles.children)
+        self.screen("feedback_analysis", "AI 检查反馈", *handles.children,
+                    **native_form_args("feedback_analysis", handles.children))
         self._render_feedback_fragments(view)
         self._render_feedback_reports(view)
         try:

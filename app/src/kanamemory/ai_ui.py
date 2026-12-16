@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 from uuid import uuid4
 
+from .native_widget_controls import form_args as native_form_args
 from . import ai_assistant_runtime as _ai_rt
 from . import material_runtime as _mat_rt
 from . import ui_components as u
@@ -92,7 +93,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_back=lambda _w: self.show_ai_proposal(proposal_id),
         )
         built_holder.append(built)
-        self.screen("material_usage", "材料使用设置", *built.children)
+        self.screen("material_usage", "材料使用设置", *built.children,
+                    **native_form_args("material_usage", built.children))
 
     @page_view(detail=True, refresh=True)
     def show_material_source_copies(self, proposal_id, *, offset=0):
@@ -149,7 +151,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_back=lambda: self.show_material_usage(proposal_id),
         )
         built_holder.append(built)
-        self.screen("material_source_copies", "例句库副本", *built.children)
+        self.screen("material_source_copies", "例句库副本", *built.children,
+                    **native_form_args("material_source_copies", built.children))
 
     @page_view(detail=True, refresh=True)
     def show_material_revision(self, identity):
@@ -165,7 +168,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_start_revision=lambda claim_ids: self.start_material_revision(identity, claim_ids),
             on_back=lambda: self.show_material_task(identity),
         )
-        self.screen("material_revision", "材料修订", *children)
+        self.screen("material_revision", "材料修订", *children,
+                    **native_form_args("material_revision", children))
 
     @staticmethod
     def _material_field_text(value):
@@ -448,7 +452,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_inbox=self.show_ai_inbox,
             on_service_settings=self.show_ai_service_settings,
         )
-        self.screen("ai_center", "AI 学习助手", *children)
+        self.screen("ai_center", "AI 学习助手", *children,
+                    **native_form_args("ai_center", children))
 
     @page_view()
     def show_ai_target_picker(self, widget=None, *, query="", offset=0, **kwargs):
@@ -464,7 +469,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_next=lambda: self._render_ai_target_picker(query, offset + 12),
         )
         _ai_rt.bind_target_picker(self, built.query_input)
-        self.screen("ai_target_picker", "为哪一项生成例句", *built.children)
+        self.screen("ai_target_picker", "为哪一项生成例句", *built.children,
+                    **native_form_args("ai_target_picker", built.children))
 
     @page_view()
     def show_ai_form(self, mode, *, target_id=None, input_id=None, ability=None, revision=None):
@@ -541,7 +547,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         if mode == "analyze":
             self.refresh_material_selection()
         self.refresh_ai_form_connection()
-        self.screen("ai_form", model.screen_title, *built.children)
+        self.screen("ai_form", model.screen_title, *built.children,
+                    **native_form_args("ai_form", built.children))
         # The scope label already reflects this text; refresh again only when it changes.
         _ai_rt.set_form_selection_marker(self, (key, saved.get("source_text", "")) if mode == "analyze" else None)
         if _ai_rt.has_active_request(self):
@@ -901,7 +908,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_prev=lambda: self.show_material_tasks(offset=max(0, offset - 12)),
             on_next=lambda: self.show_material_tasks(offset=offset + 12),
         )
-        self.screen("material_tasks", "材料任务", *children)
+        self.screen("material_tasks", "材料任务", *children,
+                    **native_form_args("material_tasks", children))
 
     @staticmethod
     def _material_task_status(job):
@@ -948,7 +956,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_cancel=lambda: self.cancel_material_task(identity),
             on_back_to_list=self.show_material_tasks,
         )
-        self.screen("material_task", "材料任务", *children)
+        self.screen("material_task", "材料任务", *children,
+                    **native_form_args("material_task", children))
 
     @page_view(detail=True, refresh=True)
     def show_material_verification(self, identity, *, offset=0):
@@ -963,7 +972,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_next=lambda: self.show_material_verification(identity, offset=offset + 12),
             on_back=lambda: self.show_material_task(identity),
         )
-        self.screen("material_verification", "核验详情", *children)
+        self.screen("material_verification", "核验详情", *children,
+                    **native_form_args("material_verification", children))
 
     @page_view()
     def show_ai_inbox(self, widget=None, *, show_all=False, offset=0, **kwargs):
@@ -976,7 +986,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_prev=lambda: self.show_ai_inbox(show_all=show_all, offset=offset - 12),
             on_next=lambda: self.show_ai_inbox(show_all=show_all, offset=offset + 12),
         )
-        self.screen("ai_inbox", "待确认内容", *children)
+        self.screen("ai_inbox", "待确认内容", *children,
+                    **native_form_args("ai_inbox", children))
 
     @page_view(detail=True, refresh=True)
     def show_ai_proposal(self, proposal_id):
@@ -1060,7 +1071,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_back_inbox=self.show_ai_inbox,
         )
         _ai_rt.bind_proposal_page(self, proposal_id, built.review_controls)
-        self.screen("ai_proposal", "确认新内容", *built.children)
+        self.screen("ai_proposal", "确认新内容", *built.children,
+                    **native_form_args("ai_proposal", built.children))
 
     def _ai_related_targets(self, proposal, retained):
         """Recover targets from durable references, including old proposals."""
@@ -1117,7 +1129,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             example_widgets=example_widgets,
             question_order_widgets=question_order_widgets,
         )
-        self.screen("ai_candidate", "待确认学习项", *children)
+        self.screen("ai_candidate", "待确认学习项", *children,
+                    **native_form_args("ai_candidate", children))
 
     def decide_ai_proposal(self, keep, *, proposal_id=None):
         active_id = _ai_rt.proposal_id(self)

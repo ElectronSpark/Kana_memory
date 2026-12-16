@@ -18,7 +18,7 @@ from ..retention_ai import DiagnosticAIStore
 from ..retention_check import RetentionCheckStore
 from ..retention_schedule import ACTIVITY, dismiss, visit
 from ..retention_scope_form import ScopeFormStore
-from ..retention_session import BUDGETS, DiagnosticStore
+from ..retention_session import BUDGETS, DiagnosticStore, read_active_diagnostic
 from .display import (
     build_center_model,
     build_check_done_model,
@@ -126,6 +126,14 @@ class RetentionService:
             saved_ai_plan=self.diagnostic_ai().latest(),
             recent_forms=self.scope_forms().recent(),
         )
+
+    def home_check_shortcuts(self):
+        checks = []
+        for kind, current in (("diagnostic", read_active_diagnostic(self.store)), ("check", self.checks().active())):
+            if current is not None:
+                remaining = sum(not item["completed"] for item in current["entries"])
+                checks.append((kind, current["id"], remaining))
+        return tuple(checks)
 
     def pick_check_targets(self, family: str, enabled_kinds, available_items) -> list[str]:
         known = self.store.queries.instruction_ready_ids()

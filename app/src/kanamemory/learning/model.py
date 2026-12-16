@@ -111,6 +111,17 @@ class LearningLibraryPageBinding:
 
 
 @dataclass(frozen=True)
+class NativeLibraryVisit:
+    family: str
+    offset: int
+    query: str
+    draft: str
+    category: str
+    library: str
+    kana_filter: str | None = None
+
+
+@dataclass(frozen=True)
 class LibraryTabCountModel:
     family: str
     label: str
@@ -122,6 +133,10 @@ class LibraryEntryRowModel:
     button_text: str
     study_title_length: int
     feedback_fragment: dict[str, Any]
+    reading: str = ""
+    meaning: str = ""
+    displayed_status: str = ""
+    library_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -211,3 +226,5 @@ class LearningViewState:
     learning_steps_picker: Any = None
     prompt_kana_switch: Any = None
     prompt_number_switch: Any = None
+    native_library: NativeLibraryVisit | None = None
+    native_library_store: Any = None

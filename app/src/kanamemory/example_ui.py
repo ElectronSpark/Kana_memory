@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import wraps
 import weakref
 
+from .native_widget_controls import form_args as native_form_args
 from . import example_runtime as _example_rt
 from . import ui_components as u
 from .example_highlight import overlap_regions
@@ -570,7 +571,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
                     )
                 )
         children.append(u.button("添加例句", lambda w: self.show_example_editor(target_id)))
-        self.screen("item_examples", "例句", *children)
+        self.screen("item_examples", "例句", *children,
+                    **native_form_args("item_examples", children))
 
     @page_view(detail=True)
     def show_example_detail(self, example_id, *, reference_id=None):
@@ -672,7 +674,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             u.button("关联其他学习项", lambda w: self.show_example_target_picker(example_id)),
             u.button("资料", lambda w: self.show_example_sources(example_id), compact=True),
         ])
-        self.screen("example_detail", "例句", *children)
+        self.screen("example_detail", "例句", *children,
+                    **native_form_args("example_detail", children))
 
     @page_view(detail=True)
     def show_example_sources(self, example_id):
@@ -685,7 +688,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             provenance_builder=lambda snap, pair: self._lexical_provenance_children(snap, shown_review_pair=pair),
             on_open_lexical_sources=self.show_lexical_example_sources,
         )
-        self.screen("example_sources", "资料", *children)
+        self.screen("example_sources", "资料", *children,
+                    **native_form_args("example_sources", children))
 
     @page_view(detail=True)
     def show_example_target_picker(self, example_id=None, *, query="", offset=0):
@@ -711,7 +715,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             on_prev=lambda w: self._render_example_target_picker(example_id, query, offset - 12),
             on_next=lambda w: self._render_example_target_picker(example_id, query, offset + 12),
         )
-        self.screen("example_picker", "选择学习项", *children)
+        self.screen("example_picker", "选择学习项", *children,
+                    **native_form_args("example_picker", children))
 
     @page_view(detail=True)
     def show_example_editor(self, target_id, *, example_id=None):
@@ -742,7 +747,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             self, target=target_id, existing=example, fields=fields_map, preview=preview
         )
         children.extend([u.button("预览强调和提示", self.preview_example_edit, primary=True), preview])
-        self.screen("example_editor", form.screen_title, *children)
+        self.screen("example_editor", form.screen_title, *children,
+                    **native_form_args("example_editor", children))
 
     def preview_example_edit(self, widget=None):
         fields_map = _example_rt.editor_fields(self) or {}
@@ -866,7 +872,8 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             children.append(u.button("下一页", lambda w: self._render_example_library(query, offset + 10)))
         if getattr(getattr(self, "repo", None), "lexical_review", None):
             children.append(u.button("词库例句与审校", self.show_lexical_example_library, compact=True))
-        self.screen("example_library", "例句库", *children)
+        self.screen("example_library", "例句库", *children,
+                    **native_form_args("example_library", children))
 
     @page_view()
     def show_example_exchange(self, widget=None):
@@ -875,15 +882,15 @@ class ExampleUIMixin(LexicalExampleUIMixin):
         )
         import_preview = u.col()
         _example_rt.set_exchange_controls(self, json_input, import_preview)
-        self.screen(
-            "example_exchange",
-            "导入／导出例句",
+        children = (
             u.button("导出我的例句与关联", self.export_examples),
             u.button("读取 JSON 文件", self.read_examples),
             json_input,
             u.button("检查并预览", self.preview_example_import, primary=True),
             import_preview,
         )
+        self.screen("example_exchange", "导入／导出例句", *children,
+                    **native_form_args("example_exchange", children))
 
     async def export_examples(self, widget=None):
         from .example_store import serialize_pack

@@ -12,11 +12,20 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
                     skip_label: str, actions: ListeningActions, initial: ListeningView, replay=None):
     """Return the three page children and a renderer for subsequent transitions."""
     panel = u.col()
-    controls = [u.button(label, lambda _w, answer=value: actions.submit(answer),
+    previous = None
+
+    def choose(answer):
+        if previous is not None and previous.stage is Stage.CHOICE:
+            actions.submit(answer)
+
+    controls = [u.button(label, lambda _w, answer=value: choose(answer),
                          multiline=True, text_role=text_role) for value, label in options]
     alternative = u.col()
+    if u.current_platform == "android":
+        bank = object()
+        for button in controls:
+            u.mark_native_answer(button, bank=bank)
     option_status = None
-    previous = None
 
     def short_reply(prompt):
         field = u.toga.TextInput(placeholder="中文或日文均可", style=u.Pack(flex=1))
@@ -60,13 +69,13 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
                                          compact=True, multiline=True))
         if old is not None and old.stage == view.stage:
             return
+        for control in controls:
+            control.enabled = view.stage is Stage.CHOICE
         if view.stage is Stage.HIDDEN:
             u.sync_children(panel, [u.button("显示选项", lambda w: actions.preview(), compact=True)])
         elif view.stage is Stage.REPLY:
             short_reply(view.prompt)
         elif view.stage in (Stage.PREVIEW, Stage.CHOICE):
-            for control in controls:
-                control.enabled = view.stage is Stage.CHOICE
             rows = []
             if view.stage is Stage.PREVIEW:
                 option_status = u.label("播放成功后可作答。", size=13, color=u.MUTED)
@@ -86,6 +95,7 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
     render(initial)
     if replay is not None:
         play = u.button("🔊", replay, flex=1, height=52, font_size=16, compact=True)
+        u.mark_native_answer(play, repeatable=True)
         u.describe_android(play, "播放题目")
         tools = u.row(u.button(skip_label, lambda w: actions.skip(), compact=True, multiline=True, flex=1),
                       play)

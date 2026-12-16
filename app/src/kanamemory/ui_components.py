@@ -51,6 +51,19 @@ def row(*children: toga.Widget, **style: Any) -> toga.Box:
     return toga.Box(children=list(children), style=Pack(direction=ROW, **style))
 
 
+def mark_native_answer(widget, **properties):
+    """Attach display metadata used by Android's answer renderer."""
+    widget._native_answer = {**getattr(widget, "_native_answer", {}), **properties}
+    return widget
+
+
+def clear_native_editor_composition(widget):
+    """Let an explicit clear replace an Android editor's active composing text."""
+    if widget is not None and getattr(widget, "_native_answer_composing", False):
+        widget._native_answer_composing = False
+        widget._native_answer_force_text = True
+
+
 def describe_android(widget, description: str) -> None:
     if current_platform == "android":
         native = getattr(getattr(widget, "_impl", None), "native", None)
@@ -164,7 +177,12 @@ def rating_style(rating):
 def rating_rows(again, hard, good, easy):
     """Only move already-bound ratings. Question choices never use this grid."""
     lower = (easy, good) if current_platform == "android" else (good, easy)
-    return [row(again, hard), row(*lower)]
+    upper, lower_row = row(again, hard), row(*lower)
+    if current_platform == "android":
+        for button, rating in ((again, "again"), (hard, "hard"), (good, "good"), (easy, "easy")):
+            mark_native_answer(button, style=rating)
+        mark_native_answer(lower_row, children=(good, easy))
+    return [upper, lower_row]
 
 
 def has_answer_dock():
@@ -176,6 +194,8 @@ def answer_dock(*rows, tools=None):
     """A marker consumed by the shell. Keep one scrolling surface on short displays."""
     dock = col(*rows) if tools is None else col(*rows, tools)
     dock._answer_dock = has_answer_dock()
+    dock._native_answer_dock = True
+    dock._native_answer_pin = True
     if tools is not None:
         dock._answer_anchor = rows[-1]
     return dock
@@ -194,6 +214,12 @@ def practice_footer(actions, advance):
 def focus_answer(field, active, *, user_initiated=False):
     """Request the IME once after mount. Never edit a draft or reopen a dismissed keyboard."""
     if current_platform != "android" or field is None or getattr(field, "readonly", False):
+        return
+    field._native_answer_focus = True
+    app = getattr(field, "app", None)
+    bridge = getattr(app, "_native_ui", None)
+    if bridge is not None and bridge.is_current(bridge.display_token):
+        bridge.request_refresh()
         return
     from .text_layout import request_answer_focus
     request_answer_focus(field, active, keep_above_keyboard, user_initiated=user_initiated)
@@ -232,6 +258,12 @@ def bind_enter_submit(
     active: Callable[[], bool] | None = None,
 ) -> None:
     """Submit ``control`` when the user presses Enter / Done on desktop or Android IME."""
+    if current_platform == "android":
+        def native_confirm():
+            if getattr(control, "enabled", True) and (active is None or active()):
+                return handler(control)
+
+        control._native_answer_confirm = native_confirm
     configure_enter_submit(
         control,
         handler,
@@ -295,6 +327,8 @@ def button(text: str, handler: Callable[..., Any], *, primary: bool = False, sel
     widget = toga.Button(text, on_press=handler, style=text_style(**options))
     configure_text_role(widget, text_role, options["font_family"])
     if current_platform == "android":
+        mark_native_answer(widget, style="primary" if primary else "secondary", selected=selected,
+                           size=options["font_size"], weight=options.get("flex", 1))
         native = widget._impl.native
         native.setAllCaps(False)
         if multiline:
@@ -346,6 +380,7 @@ def speaker_button(handler: Callable[..., Any], description: str = "播放读音
     widget = button("🔊", handler, compact=True, width=52, height=52, font_size=16,
                     margin_left=6, margin_bottom=0)
     if current_platform == "android":
+        mark_native_answer(widget, repeatable=True)
         widget._impl.native.setContentDescription(description)
     return widget
 

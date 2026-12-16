@@ -236,7 +236,8 @@ class ArrangementPresenter:
 
     # UI2, UI3, UI5 ---------------------------------------------------------
 
-    def home_model(self, now: datetime, route: RouteFacts, *, no_new_content: bool = False) -> HomeRowsModel:
+    def home_model(self, now: datetime, route: RouteFacts, *, no_new_content: bool = False,
+                   include_overview: bool = False) -> HomeRowsModel:
         """The home rows; ``no_new_content``: no_new_content() of the facts the home page read (B10).
 
         The lines come from the clock window the dispatcher keeps; a number
@@ -249,22 +250,27 @@ class ArrangementPresenter:
         still has a section not added (H6), else at the route's.
         """
         chosen = self._preferences.chosen_orientation()
-        if chosen is not Orientation.BREADTH:
+        if chosen is not Orientation.BREADTH and not include_overview:
             return HomeRowsModel(invite=chosen is None, invite_text=UNCHOSEN_TEXT if chosen is None else None)
         days = self.study_days(now)
         cut = self._events.window_cut(now)
         # The window drops every event at or before its cut: it holds all of a study day after the cut's day.
         held_from = None if cut is None else self._store.study_day(cut).isoformat()
-        usage_line = None
+        usage_line = total_minutes = None
         if held_from is None or held_from < days[-1]:
             today = self._dispatcher.today(now, days[-1])
+            total_minutes = minutes(today.new + today.course + today.kana)
             spent = (minutes(today.new), minutes(today.course), minutes(today.kana))
             if any(spent):
                 usage_line = f"今日 新内容 {spent[0]} 分 · 课程复习 {spent[1]} 分 · 假名练习 {spent[2]} 分"
         lessons = len(self._events.learned(now, days).lessons) if held_from is None or held_from < days[0] else None
+        if chosen is not Orientation.BREADTH:
+            return HomeRowsModel(invite=chosen is None, invite_text=UNCHOSEN_TEXT if chosen is None else None,
+                                 total_minutes=total_minutes, recent_lessons=lessons)
         return HomeRowsModel(progress_line=self._progress_line(route, lessons), usage_line=usage_line,
                              note=self._note(route, no_new_content),
-                             usage_note=RECENT_UNITS_NOTE if usage_line else None, breadth=True)
+                             usage_note=RECENT_UNITS_NOTE if usage_line else None, breadth=True,
+                             total_minutes=total_minutes, recent_lessons=lessons)
 
     # UI6 -------------------------------------------------------------------
 
@@ -636,7 +642,8 @@ class ArrangementPresenter:
         for event, seconds in charges(activity.events):
             if event.day in spent:
                 spent[event.day][event.unit] += seconds
-        day_rows = tuple(_day_minutes(day, *(minutes(spent[day][unit]) for unit in (Unit.NEW, Unit.COURSE, Unit.KANA)))
+        day_rows = tuple(_day_minutes(day, *(minutes(spent[day][unit]) for unit in (Unit.NEW, Unit.COURSE, Unit.KANA)),
+                                      total=minutes(sum(spent[day].values())))
                          for day in days)
         lessons, kana = len(activity.learned.lessons), len(activity.learned.kana)
         # Design 12 LS9: the course time of each study line on the 7 days (new content and course review).
@@ -650,6 +657,7 @@ class ArrangementPresenter:
         return ProgressModel(
             days=day_rows, new_lessons=lessons, new_kana=kana,
             route_position=route.position, route_total=route.total, route_line=self._route_part(route),
+            route_completed=route.completed,
             learned_line=f"近 {DAYS} 天新学 {lessons} 课 · 新假名 {kana} 个",
             reviews=(self._course_figures(backlog, answered), *self._kana_figures(now)),
             days_heading=f"近 {len(days)} 天每天用时（分钟）", lines_line=lines_line)
@@ -714,9 +722,9 @@ def _unique_titles(choices: Iterable[tuple[FocusScope, str]]) -> tuple[ScopeOpti
     return tuple(options)
 
 
-def _day_minutes(day: str, new: int, course: int, kana: int) -> DayMinutes:
+def _day_minutes(day: str, new: int, course: int, kana: int, *, total: int | None = None) -> DayMinutes:
     """One day's minutes with its shown line ("MM-DD  新内容 … · 课程复习 … · 假名练习 …")."""
-    return DayMinutes(day, new, course, kana, f"{day[5:]}  新内容 {new} · 课程复习 {course} · 假名练习 {kana}")
+    return DayMinutes(day, new, course, kana, f"{day[5:]}  新内容 {new} · 课程复习 {course} · 假名练习 {kana}", total)
 
 
 def review_line(title: str, due: int, wait: timedelta | None, pass_percent: int | None, reviews: int, *,

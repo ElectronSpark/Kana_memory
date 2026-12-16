@@ -29,6 +29,10 @@ def mount_retained_content(app, previous: PageState) -> None:
 
 def schedule_scroll_restore(app, previous: PageState, *, only_if_changed: bool) -> None:
     """Wait for layout; a newer page invalidates this callback."""
+    bridge = getattr(app, '_native_ui', None)
+    if bridge is not None and bridge.page_token != app._page_token:
+        retained = previous.native_state
+        bridge.show(retained.source if retained is not None else None, retained=retained)
     if previous.scroll:
         token = app._page_token
         def restore_position():

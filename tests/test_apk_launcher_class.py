@@ -59,3 +59,14 @@ def test_the_package_check_runs_the_launcher_check_after_the_identity_check(tmp_
         identity_tool.verify_apk(broken, tmp_path / "aapt.exe", IDENTITY)
     with pytest.raises(ValueError, match="stale"):  # a stale identity is still reported first
         identity_tool.verify_apk(broken, tmp_path / "aapt.exe", {**IDENTITY, "version": "9.9.9"})
+
+
+def test_native_ui_assemblies_need_defined_classes_across_dex_files(tmp_path):
+    definitions = [f'Lorg/example/kanamemory/{name};' for name in
+                   ('KanaNativeHost', 'KanaNativeControls', 'NativeAnswerLayout', 'KanaNativeStudyPage')]
+    good = write_apk(tmp_path / 'native.apk', {'classes.dex': minimal_dex([MAIN, definitions[0]]),
+                                              'classes2.dex': minimal_dex(definitions[1:])})
+    identity_tool.validate_native_ui(good)
+    broken = write_apk(tmp_path / 'compat-only.apk', {'classes.dex': minimal_dex([MAIN], referenced=definitions)})
+    with pytest.raises(ValueError, match='lacks compiled native UI classes'):
+        identity_tool.validate_native_ui(broken)

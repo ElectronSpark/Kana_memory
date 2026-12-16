@@ -1,4 +1,5 @@
 """Continuous material preview and explicit enrollment, outside normal queues."""
+from .native_widget_controls import form_args as native_form_args
 from . import ai_assistant_runtime as _ai_rt
 from . import material_runtime as _mat_rt
 from . import ui_components as u
@@ -78,7 +79,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                                       can_listen=getattr(self.platform, "tts_ready", False),
                                       on_guide=lambda guide, listen: self.show_material_reader(
                                           owner, guide=guide, listen_first=listen))
-        self.screen("material_local", "本地阅读与摘录", *children)
+        self.screen("material_local", "本地阅读与摘录", *children,
+                    **native_form_args("material_local", children))
 
     @page_view()
     def show_material_reader(self, expected, *, review=False, local=None, listen_first=False, from_wait=False, guide=None):
@@ -148,7 +150,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             children = build_guide_page(guide, active=active, on_back=self.go_back,
                                         on_lookup=with_notice(svc.reader_dictionary), on_speak=speaker, on_stop=stop,
                                         listen_first=listen_first)
-            self.screen("material_reader", "短篇精读", *children)
+            self.screen("material_reader", "短篇精读", *children,
+                        **native_form_args("material_reader", children))
             return
 
         from .materials.model import ReaderPage
@@ -198,7 +201,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             return
         context = _mat_rt.begin_selection_page(self)
         title = "先听原稿" if listen_first else "摘录复习" if review else "本地逐句读"
-        self.screen("material_reader", title, *children)
+        self.screen("material_reader", title, *children,
+                    **native_form_args("material_reader", children))
 
     @page_view()
     def show_material_selection(self, widget=None, **kwargs):
@@ -246,7 +250,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             on_apply_selected=lambda: apply(False),
             on_apply_full=lambda: apply(True),
         )
-        self.screen("material_selection", "选择发送范围", *widgets)
+        self.screen("material_selection", "选择发送范围", *widgets,
+                    **native_form_args("material_selection", widgets))
 
     async def read_material_file(self, widget=None, **kwargs):
         context = _ai_rt.form_context(self)
@@ -337,7 +342,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             on_speak=speak,
             on_back=lambda: self.show_material_task(identity),
         )
-        self.screen("material_candidate_facts", "核对内容", *widgets)
+        self.screen("material_candidate_facts", "核对内容", *widgets,
+                    **native_form_args("material_candidate_facts", widgets))
 
     def material_enrollment_actions(self, identity):
         decision = _mat_rt.service(self).enrollment_action(identity, workflow=self.material_workflow())
@@ -404,7 +410,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
         # The visible meaning itself is an exposure, still owned by the
         # candidate. Accepted mappings project its actual timestamp read-only.
         self.diagnostics().expose_visible([(cid, "understanding") for cid in controls])
-        self.screen("material_enrollment", "选择已核能力", *widgets)
+        self.screen("material_enrollment", "选择已核能力", *widgets,
+                    **native_form_args("material_enrollment", widgets))
 
     def start_material_pretest(self, identity, *, append=False):
         try:
@@ -441,7 +448,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                     on_refresh=refresh,
                     on_later=lambda: self.show_material_task(identity),
                 )
-                self.screen("material_study", "讲解已更新", *widgets)
+                self.screen("material_study", "讲解已更新", *widgets,
+                            **native_form_args("material_study", widgets))
             else:
                 self.alert(error_msg)
             return
@@ -454,7 +462,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
                 on_pretest=lambda: self.start_material_pretest(identity),
                 on_back=lambda: self.show_material_task(identity),
             )
-            self.screen("material_study", "本批讲解已看完", *widgets)
+            self.screen("material_study", "本批讲解已看完", *widgets,
+                        **native_form_args("material_study", widgets))
             return
 
         item = row["item"]
@@ -489,7 +498,8 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             on_advance=advance,
             on_later=lambda: self.show_material_task(identity),
         )
-        self.screen("material_study", "先看讲解", *widgets)
+        self.screen("material_study", "先看讲解", *widgets,
+                    **native_form_args("material_study", widgets))
 
     @page_view(detail=True, refresh=True)
     def show_material_enrollment(self, identity):
@@ -522,4 +532,5 @@ class MaterialStudyUIMixin(MaterialShareUIMixin):
             on_cancel=lambda: self.show_material_task(identity),
         )
         _mat_rt.set_ability_controls(self, controls)
-        self.screen("material_enrollment", "加入相关内容", *widgets)
+        self.screen("material_enrollment", "加入相关内容", *widgets,
+                    **native_form_args("material_enrollment", widgets))

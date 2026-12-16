@@ -48,6 +48,8 @@ def show_continue_wait(app, page, loop):
         if getattr(app, "page", None) != page or app._page_token != token or late.children:
             return
         populate_continue_wait_overdue(late, on_retry=app.continue_study_path)
+        from .native_answer_ui import refresh
+        refresh(app)
     cancel_continue_wait(app)
     try:
         continue_state(app).wait_timer = loop.call_later(CONTINUE_WAIT_SECONDS, overdue)
@@ -517,7 +519,8 @@ class StudyPathRuntimeMixin:
         from .home_runtime import home_inputs, home_service, record_drawing, run_action
         home = home_service(self, queue_kinds=lambda pending: KanaMemory._queue_kinds(self, pending),
                             word_count=lambda pending: KanaMemory._word_drill_remaining(self, pending))
-        model = home.overview(home_inputs(self))
+        inputs = home_inputs(self, native_overview=getattr(self, "_native_ui", None) is not None)
+        model = home.overview(inputs)
         showing = self._study_home
 
         def on_action(action, widget=None):
@@ -526,6 +529,12 @@ class StudyPathRuntimeMixin:
                   stats_label=showing.stats_label, on_action=on_action)
         record_drawing(self, showing, model.next_change_at)
         showing.lines = getattr(home, "drawn_lines", None)
+        if inputs.native_overview:
+            from . import native_ui, retention_runtime
+            showing.native_checks = retention_runtime.service(self).home_check_shortcuts()
+            showing.native_model = model
+            if self.page == "home":
+                native_ui.request_refresh(self)
         StudyPathRuntimeMixin.home_line_readiness(self, showing.lines)
         KanaMemory._arm_home_review_refresh(self)
 
@@ -557,20 +566,34 @@ class StudyPathRuntimeMixin:
     def show_section_prompt(self, widget=None, *, note, on_add_and_start, on_review_first, **kwargs):
         """B10's once-per-launch prompt before the first "继续学习" (page: arrangement/ui/section_note)."""
         from .arrangement.ui.section_note import section_prompt
-        self.screen("study_section_prompt", "继续学习",
-                    *section_prompt(note, on_add_and_start=on_add_and_start, on_review_first=on_review_first))
+        from .native_study_pages import StudyPage, caption, native_args, section
 
-    def progress_rows(self):
+        def native():
+            model = StudyPage()
+            return model.page([section(note.title, caption(note.text), *([caption(note.reason)] if note.reason else []),
+                                      model.button("prompt.review", note.review_first, on_review_first))],
+                              dock=[model.button("prompt.join", note.add_and_start, on_add_and_start, style="primary")])
+        self.screen("study_section_prompt", "继续学习",
+                    *section_prompt(note, on_add_and_start=on_add_and_start, on_review_first=on_review_first),
+                    **native_args(native))
+
+    def progress_rows(self, model=None):
         """The records page's "时间与进度" block (design 12 UI4)."""
-        from .arrangement.model import RouteFacts
         from .arrangement.ui.progress_block import progress_block
+        return progress_block(model if model is not None else StudyPathRuntimeMixin.read_progress_model(self))
+
+    def read_progress_model(self):
+        from dataclasses import replace
+        from .arrangement.model import RouteFacts
         from .home_runtime import home_service
         from .study_path_display import active_route, route_kwargs
         service = self.study_path_service()
-        facts = RouteFacts.from_overview(service.overview(**route_kwargs(active_route(service))))
+        overview = service.overview(**route_kwargs(active_route(service)))
+        facts = RouteFacts.from_overview(overview)
         model = StudyPathRuntimeMixin.study_arrangement(self).presenter.progress_model(
             facts, backlog=home_service(self).course_backlog())
-        return progress_block(model)
+        return replace(model, route_added=overview.get("required_added_sections", 0),
+                       route_partial=overview.get("required_partial_sections", 0))
 
     def recompute_study_queue(self, widget=None, **kwargs):
         """Drop only this run's frozen main-lane order and rebuild the view.
@@ -692,8 +715,9 @@ class StudyPathRuntimeMixin:
             from .domain import _utc as utc
             arrangement.review_filter.lift(utc(None))
             self.continue_study_path()   # as 开始新一轮: a finished round starts afresh, now without the scope limit
-        self.screen("learning_done", model.title, *scope_done_page(
-            model, on_extra=lambda: start_extra(self), on_lift=lift, on_back=self.leave_learning))
+        children = scope_done_page(model, on_extra=lambda: start_extra(self), on_lift=lift, on_back=self.leave_learning)
+        from .native_widget_controls import form_args
+        self.screen("learning_done", model.title, *children, **form_args("scope.done", children))
 
     def _sealed_round_left_out(self, current, read):
         """The course state "disabled" only means the sealed round could not queue that work.

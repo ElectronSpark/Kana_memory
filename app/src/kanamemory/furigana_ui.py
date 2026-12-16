@@ -102,7 +102,7 @@ def furigana_block(app, segments, *, size=20, available_width=None, reserved_wid
     the result-page speaker button) so wrapped furigana lines never push that control off screen.
     bold: the surfaces are bold (an emphasised answer); the kana above stay regular.
     """
-    from .ui_components import label, col, row, INK, MUTED
+    from .ui_components import label, col, row, INK, MUTED, mark_native_answer
     from .text_layout import font_scale
 
     try:
@@ -139,7 +139,9 @@ def furigana_block(app, segments, *, size=20, available_width=None, reserved_wid
                                   width=cell["width"], margin_bottom=0, text_role=text_role))
             cells.append(col(*children, width=cell["width"]))
         rows.append(row(*cells, align_items="end", margin_bottom=6))
-    return col(*rows, margin_bottom=margin_bottom, **style), lines, available_width, scale
+    block = col(*rows, margin_bottom=margin_bottom, **style)
+    mark_native_answer(block, ruby=tuple(segments))
+    return block, lines, available_width, scale
 
 
 def cell_segment(cell):

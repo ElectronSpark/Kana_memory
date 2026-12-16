@@ -129,6 +129,168 @@ def stored_draft(app, qid):
     return app.learning_store.get_question(qid)["draft"]
 
 
+@pytest.fixture
+def native_course_screen(app, monkeypatch):
+    """Run real screen/navigation and the native wire protocol without Android."""
+    from json import loads
+    from types import MethodType
+
+    from kanamemory import native_answer_ui
+    from kanamemory.feedback_lifecycle import FeedbackLifecycleMixin
+    from kanamemory.native_ui import NativeUI
+    from support.fake_ui import ScrollView
+
+    class Box(View):
+        pass
+
+    class Label(View):
+        _impl = SimpleNamespace(native=Mock())
+
+    class Button(View):
+        pass
+
+    class ScrollContainer(ScrollView):
+        pass
+
+    class TextInput(View):
+        @property
+        def value(self):
+            return self._value
+
+        @value.setter
+        def value(self, value):
+            self._value = value
+            if callable(getattr(self, "on_change", None)):
+                self.on_change(self)
+
+    def button(caption, handler, **style):
+        widget = Button(text=caption, style=SimpleNamespace(**style))
+        widget.on_press = lambda *_: handler(widget)
+        return u.mark_native_answer(widget, style="primary" if style.get("primary") else "secondary")
+
+    def tree(direction):
+        return lambda *children, **style: Box(*children, style=SimpleNamespace(direction=direction, **style))
+
+    def confirm(field, action, *, active=None):
+        field._native_answer_confirm = lambda: action(field) if active is None or active() else None
+
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(u, "has_answer_dock", lambda: True)
+    monkeypatch.setattr(u, "button", button)
+    monkeypatch.setattr(u, "label", lambda text, **style: Label(text=text, style=SimpleNamespace(**style)))
+    monkeypatch.setattr(u, "col", tree("column"))
+    monkeypatch.setattr(u, "row", tree("row"))
+    monkeypatch.setattr(u.toga, "ScrollContainer", ScrollContainer)
+    monkeypatch.setattr(u.toga, "TextInput", TextInput)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": button(description, handler))
+    for name in ("announce_changes", "focus_answer", "dismiss_keyboard", "keep_above_keyboard", "describe_android"):
+        monkeypatch.setattr(u, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(u, "bind_enter_submit", confirm)
+    monkeypatch.setattr(native_answer_ui, "_text", lambda widget: str(widget.text))
+    monkeypatch.setattr(native_answer_ui, "_description", lambda widget: "")
+    app.content_label = u.label
+    app.mixed_label = lambda *parts, **style: u.label("".join(str(getattr(part, "text", part)) for part in parts), **style)
+    app.heading = app.note = u.label
+    app.entry_card = u.col
+    use_real_detail_back(app)
+    monkeypatch.setattr(KanaMemory, "_update_chrome", lambda self: None)
+    app.navigation, app.root = Box(), Box()
+    app.header_title_box, app.header_back_slot, app.header_back_button = Box(), Box(), Button()
+    app._feedback_return_stack = []
+    for name in ("begin_page_feedback", "return_from_feedback", "_restore_feedback_page"):
+        setattr(app, name, MethodType(getattr(FeedbackLifecycleMixin, name), app))
+    captured = {"page": {"name": "learning_question"}, "completeness": {"complete": True, "warnings": []}}
+    monkeypatch.setattr("kanamemory.feedback_lifecycle.capture_feedback_context", lambda *_args, **_kw: deepcopy(captured))
+    app.render_feedback_editor = lambda *_: app.screen("report_editor", "页面反馈")
+    current, frame, restores = {}, object(), []
+
+    def render(payload):
+        current.clear()
+        current.update(loads(payload))
+
+    def restore(payload, retained):
+        restores.append(retained)
+        render(payload)
+
+    # The application tests use SimpleNamespace; NativeUI needs a weakrefable owner.
+    class Owner:
+        def __getattr__(self, name):
+            return getattr(app, name)
+
+    owner = Owner()
+    app._native_ui = NativeUI(owner, SimpleNamespace(render=render, restore=restore, capture=lambda: frame,
+                                                     compat=current.clear, flushEditor=lambda: None))
+
+    def all_nodes(nodes):
+        for node in nodes:
+            yield node
+            yield from all_nodes(node.get("children", ()))
+
+    def controls():
+        return all_nodes(current["body"] + current["dock"])
+
+    def press(caption):
+        target = next(node for node in controls() if node.get("text") == caption and node.get("enabled"))
+        return app._native_ui.dispatch(current["token"], target["id"], "click", "")
+
+    yield SimpleNamespace(screen=current, bridge=app._native_ui, controls=controls, press=press,
+                          restores=restores, frame=frame, owner=owner)
+
+
+@pytest.mark.parametrize("mode", ["text", "reorder", "multi_cloze"])
+def test_real_native_answer_round_trip_and_report_cancel(app, native_course_screen, mode, request):
+    import json
+
+    port = native_course_screen
+    if mode == "text":
+        row = typed_course(app, "native-typing")
+    elif mode == "reorder":
+        row = blocks_course(app, "native-reorder")
+    else:
+        case = request.getfixturevalue("cloze_case")
+        app.store, app.learning_store = case.store, case.learning
+        app.store.set_setting(PREFS, {"enabled": [GAP_KIND]})
+        row = enqueue(case, "native")
+    ask(app, row["kind"])
+    assert port.screen["route"] == "learning_question"
+    showing = port.screen["token"]
+    if mode == "text":
+        field = next(node for node in port.controls() if node["kind"] == "field")
+        assert port.bridge.dispatch(showing, field["id"], "edit", json.dumps({"text": "正在", "composing_start": 0}))
+        assert port.press("提交")
+        assert app.learning_store.get_question(row["id"])["result"] is None
+        assert port.bridge.dispatch(showing, field["id"], "edit", json.dumps({"text": "正在", "composing_start": -1}))
+    elif mode == "reorder":
+        assert port.press("本を")
+    else:
+        assert port.press("は")
+    assert port.bridge.dispatch(showing, "@feedback", "click", "")
+    assert app.page == "report_editor"
+    app.return_from_feedback()
+    assert port.restores == [port.frame] and port.screen["route"] == "learning_question"
+    assert port.screen["token"] != showing
+    assert not port.bridge.dispatch(showing, "@feedback", "click", "")
+    if mode == "text":
+        kept = next(node for node in port.controls() if node["kind"] == "field")
+        assert kept["id"] == field["id"] and kept["text"] == "正在"
+        assert port.bridge.dispatch(port.screen["token"], kept["id"], "edit", json.dumps({"text": "正在读书"}))
+    elif mode == "reorder":
+        assert stored_draft(app, row["id"])["parts"] == ["本を"]
+        assert port.press("読んで") and port.press("います")
+    else:
+        assert stored_draft(app, row["id"])["cloze_state"]["values"] == {"slot1": "は"}
+        assert port.press("へ")
+    assert port.press("提交")
+    result = app.learning_store.get_question(row["id"])["result"]
+    assert result["correct"] and port.screen["route"] == "learning_feedback"
+    ratings = [(node["text"], node["style"]) for node in port.controls()
+               if node.get("style") in {"again", "hard", "good", "easy"}]
+    assert ratings == [("再学一次", "again"), ("有些困难", "hard"), ("记住了", "good"), ("很轻松", "easy")]
+    app.continue_learning = Mock()
+    assert port.press("记住了")
+    assert app.learning_store.get_question(row["id"])["status"] == "completed"
+
+
 def with_loop(app):
     """The app gets an event loop that can arm timers (a Mock): typing then waits for a pause."""
     app.loop.call_later = Mock()

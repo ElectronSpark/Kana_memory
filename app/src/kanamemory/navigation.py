@@ -17,6 +17,7 @@ class PageState:
     content_generation: int = 0
     subtitle: str | None = None
     explicit_subtitle: bool = False
+    native_state: Any = None
 
 
 class BackStack:

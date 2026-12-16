@@ -73,6 +73,14 @@ class OtherRoute(NamedTuple):
 
 
 @dataclass(frozen=True)
+class HomeNextLine:
+    line: str
+    title: str
+    mark: str
+    button: HomeButton
+
+
+@dataclass(frozen=True)
 class HomeModel:
     """The home page of one refresh: the arrangement's rows, the primary card, the column and the stats label.
 
@@ -120,6 +128,13 @@ class HomeModel:
     extra_entry: HomeButton | None = None   # design 12 E9: 加练… while a learned state exists
     # The first part of the two-line design: 下一节词汇：… / 下一节语法：…, drawn where add_next is.
     line_next: tuple[HomeButton, ...] = ()
+    next_lines: tuple[HomeNextLine, ...] = ()
+    route_title: str = ""
+    ready_count: int = 0
+    instruction_count: int = 0
+    restrictions: tuple[str, ...] = ()
+    restriction_actions: tuple[tuple[str, str], ...] = ()
+    resume_label: str | None = None
 
 
 def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFacts, no_new_content: bool,
@@ -129,7 +144,8 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
             libraries_page: bool, word_count: int, completed: int, total: int, added: int, partial: int | None,
             next_change_at: datetime | None, scope_done: bool = False, paused_line: str | None = None,
             extra_entry: bool = False, line_sections: Sequence[tuple[str, str, str]] = (),
-            suggested_section: tuple[str, str] | None = None, recommendation=None, paused_text: int = 0) -> HomeModel:
+            suggested_section: tuple[str, str] | None = None, recommendation=None, paused_text: int = 0,
+            resume_label: str | None = None) -> HomeModel:
     """The home page from the numbers one refresh read (HomeOverviewService.overview).
 
     ``route_id``: the current route (CORE_ROUTE_ID for the core route), ``core``
@@ -155,16 +171,15 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         lines.append(TEACHING.format(count=instruction))
     if waiting:
         lines.append(WAITING.format(count=waiting))
-    if blocked_content:
-        lines.append(COURSE_GATED.format(count=blocked_content))
-    if blocked_material:
-        lines.append(MATERIAL_HELD.format(count=blocked_material))
-    if blocked_input:
-        lines.append(INPUT_BLOCKED.format(count=blocked_input))
-    if paused_text:
-        lines.append(PAUSED_TEXT.format(count=paused_text))
-    if blocked_kana:
-        lines.append(KANA_GATED.format(count=blocked_kana))
+    overview_line_count = len(lines)
+    restrictions = tuple((kind, label.format(count=count)) for kind, label, count in (
+        ("course", COURSE_GATED, blocked_content),
+        ("material", MATERIAL_HELD, blocked_material),
+        ("input", INPUT_BLOCKED, blocked_input),
+        ("paused", PAUSED_TEXT, paused_text),
+        ("kana", KANA_GATED, blocked_kana),
+    ) if count)
+    lines.extend(label for _, label in restrictions)
     grammar_action = (HomeAction(HomeActionKind.PREVIEW_RECOMMENDATION, route_id=route_id,
                                  recommendation_id=recommendation.entry_id, recommendation=recommendation)
                       if recommendation is not None else None)
@@ -200,10 +215,12 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         offered.add(then.section_id)
     drawn = [(line, section_id, title) for line, section_id, title in line_sections if section_id not in offered]
     marked, mark = suggested_section if suggested_section is not None and len(drawn) == 2 else (None, "")
-    line_next = tuple(HomeButton(LINE_NEXT.format(line=line) + title
-                                 + (LINE_MARK.format(mark=mark) if section_id == marked else ""),
-                                 HomeAction(HomeActionKind.ADD_SECTIONS, section_id=section_id, route_id=route_id))
-                      for line, section_id, title in drawn)
+    next_lines = tuple(HomeNextLine(
+        line, title, mark if section_id == marked else "",
+        HomeButton(LINE_NEXT.format(line=line) + title
+                   + (LINE_MARK.format(mark=mark) if section_id == marked else ""),
+                   HomeAction(HomeActionKind.ADD_SECTIONS, section_id=section_id, route_id=route_id)))
+        for line, section_id, title in drawn)
     listed = []
     for other in others:
         parts = (([OTHER_IN_PROGRESS.format(count=other.in_progress)] if other.in_progress else [])
@@ -231,4 +248,6 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         note_add=(HomeAction(HomeActionKind.ADD_SECTIONS, section_id=note.section_id, route_id=note.route_id or route_id)
                   if note is not None else None),
         paused_line=paused_line, extra_entry=HomeButton(EXTRA_ENTRY, OPEN_EXTRA) if extra_entry else None,
-        line_next=line_next)
+        line_next=tuple(line.button for line in next_lines), next_lines=next_lines, route_title=route_title,
+        ready_count=ready, instruction_count=instruction, restrictions=tuple(lines[overview_line_count:]),
+        restriction_actions=restrictions, resume_label=resume_label)

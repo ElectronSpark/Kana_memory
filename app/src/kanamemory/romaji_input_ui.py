@@ -187,11 +187,15 @@ def show_romaji_tool(app, u):
                 message = "复制未完成，可长按选取文字。"
             if active() and output.value == text:
                 status.text = message
+                from .native_ui import request_refresh
+                request_refresh(app)
         app.loop.create_task(run())
 
     copy_button = u.button("复制假名", copy)
     copy_button.enabled = False
-    app.screen("romaji_tool", "罗马音转假名", *composer.nodes, output,
+    children = (*composer.nodes, output,
         copy_button, status,
         u.label("shi→し · chi→ち · tsu→つ · xya→ゃ · xtsu→っ · n'→ん · -→ー", size=12, color=u.MUTED),
         u.label("本 App：ti→ティ、wo→ウォ；输入法：ti→ち、wo→を。不会猜测助词或同音字形。", size=12, color=u.MUTED))
+    from .native_widget_controls import form_args
+    app.screen("romaji_tool", "罗马音转假名", *children, **form_args("romaji_tool", children))

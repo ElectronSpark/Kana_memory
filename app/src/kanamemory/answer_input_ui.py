@@ -5,14 +5,16 @@ from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, mix
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
 from .question_support import learning_text_role
 from .typography import configure_text_role
-from .ui_components import bind_enter_submit, bind_keyboard_companion, dismiss_keyboard, keep_above_keyboard
+from .ui_components import (bind_enter_submit, bind_keyboard_companion, clear_native_editor_composition,
+                            dismiss_keyboard, keep_above_keyboard, mark_native_answer as mark)
 
 INCOMPLETE_ROMAJI = "请补全罗马音，或切换假名按键修改。"
+INCOMPLETE_IME = "请先确认输入法中的文字。"
 # Latin letters typed into a kana keypad field (via ABC) when the kind has no
 # romaji composition: refused, never graded as a wrong kana answer.
 KANA_ONLY = "请用假名作答（可切到罗马音输入）"
 KANA_ONLY_PLAIN = "请用假名作答"
-REFUSALS = frozenset({INCOMPLETE_ROMAJI, KANA_ONLY, KANA_ONLY_PLAIN, PARTIAL_CORRECTION_REFUSAL})
+REFUSALS = frozenset({INCOMPLETE_ROMAJI, INCOMPLETE_IME, KANA_ONLY, KANA_ONLY_PLAIN, PARTIAL_CORRECTION_REFUSAL})
 SYSTEM_KEYBOARD = "系统键盘 · 直接输入假名或汉字"
 
 
@@ -56,6 +58,13 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
     `field` is the answer_controls input, whose script choice matches its preview.
     A kana keypad field (`kana_only`) refuses Latin letters it cannot convert.
     """
+    if not revealed and getattr(field, "_native_answer_composing", False):
+        field.refused_status = status
+        if status is not None:
+            status.text = INCOMPLETE_IME
+        if note := getattr(field, "refusal_note", None):
+            note(INCOMPLETE_IME)
+        return False, answer
     script = getattr(field, "kana_script", None) or "hiragana"
     composer = getattr(field, "inline_kana", None)
     if (not revealed and getattr(field, "kana_question", None) is question
@@ -236,6 +245,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     field.kana_script = state["script"]
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
+    if u.current_platform == "android":
+        mark(field, key="draft", inline=inline, latin=live and native)
     if live:
         field.inline_kana = composer
         if native:
@@ -387,6 +398,34 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             clear_refusal()
             refresh_preview(reveal=True)
     field.on_change = on_change
+    if live:
+        def native_edit(event):
+            if not active() or not field.enabled or field.readonly:
+                return
+            raw = event["text"][:10000]
+            composing = event.get("composing_start", -1) >= 0
+            offset = event.get("end", -1)
+            encoded = raw.encode("utf-16-le")
+            caret = len(encoded[:2 * offset].decode("utf-16-le", errors="ignore")) if offset >= 0 else len(raw)
+            # The system IME owns the live composing span. Save the visible
+            # draft and keep the last committed conversion for the next edit.
+            if not composing:
+                composer.update(raw, caret, state["script"])
+            value = raw if composing else composer.text
+            state["editing"] = True
+            try:
+                if field.value != value:
+                    field.value = value
+            finally:
+                state["editing"] = False
+            selected = gap_ui._units(composer.text[:composer.caret])
+            field._native_answer_selection = (selected, selected) if value != raw else None
+            original_change(field)
+            clear_refusal()
+            if not composing:
+                refresh_preview()
+
+        field._native_answer_edit = native_edit
     if on_submit is not None:
         bind_enter_submit(field, on_submit, active=active)
 
@@ -507,8 +546,15 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         edit(raw[:start] + raw[end:], start)
 
     backspace = u.button("⌫", erase, compact=True, flex=1)
+    if u.current_platform == "android":
+        mark(backspace, repeatable=True)
     _describe_key(u, backspace, "删除选中内容或光标前一个字符" if live else "删除最后一个字符")
-    clear = u.button("清空", lambda w: edit(""), compact=True, flex=1)
+    def erase_all(widget):
+        if active():
+            clear_native_editor_composition(field)
+            edit("")
+
+    clear = u.button("清空", erase_all, compact=True, flex=1)
     _describe_key(u, clear, "清空本题输入")
     _describe_key(u, extra[1], "切换到系统键盘输入罗马音" if romaji else "切换到系统键盘直接输入")
     extra.extend([backspace, clear])
@@ -526,6 +572,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     # on Android and showed only the first four rows of 清音.
     keys = u.toga.ScrollContainer(content=keyboard, horizontal=True, vertical=False,
                                    style=u.Pack(margin_bottom=6))
+    if u.current_platform == "android":
+        mark(typed, key="conversion-preview")
+        mark(key_slot, key="kana-keys")
     render()
     # Keep the live kana preview directly under the input field (above the keypad
     # tab rows) so typing with the Android soft keyboard never hides the preview.

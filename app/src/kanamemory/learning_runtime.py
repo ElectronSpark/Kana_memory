@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from . import app_clock
-from .learning.model import LearningLibraryPageBinding, LearningPitchBinding, LearningViewState
+from .learning.model import LearningLibraryPageBinding, LearningPitchBinding, LearningViewState, NativeLibraryVisit
 from .learning.service import LearningViewService
 
 
@@ -205,6 +205,17 @@ def bind_library_page(
         category_control=category_control,
         owner_control=owner_control,
     )
+
+
+def native_library_visit(app: Any) -> NativeLibraryVisit | None:
+    current = peek_state(app)
+    return current.native_library if current is not None and current.native_library_store is app.store else None
+
+
+def remember_native_library_visit(app: Any, visit: NativeLibraryVisit) -> None:
+    current = state(app)
+    current.native_library_store = app.store
+    current.native_library = visit
 
 
 def library_family(app: Any) -> str | None:

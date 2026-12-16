@@ -283,7 +283,7 @@ function Assert-PackagedBuildIdentity {
         ForEach-Object { Join-Path $_.FullName 'aapt.exe' } |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $aapt) { throw 'Android aapt missing; cannot verify APK build identity.' }
-    & $Python -X utf8 $IdentityTool verify-apk $AppSource --apk $Apk --aapt $aapt @identityArgs | Out-Null
+    & $Python -X utf8 $IdentityTool verify-apk $AppSource --apk $Apk --aapt $aapt --native-ui @identityArgs | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'APK build identity check failed; rebuild the current app version.' }
 }
 
@@ -567,6 +567,7 @@ try {
     try {
         $gradleFile = Join-Path $appBuild 'build\kanamemory\android\gradle\app\build.gradle'
         $nativeJava = Join-Path $appSource 'native\java'
+        $nativeKotlin = Join-Path $appSource 'native\kotlin\org\example\kanamemory'
         function Assert-AndroidEnvironment {
             param([switch]$Tools)
             $arguments = @('-X', 'utf8', $environmentTool, '--android-project', (Split-Path (Split-Path $gradleFile -Parent) -Parent))
@@ -588,6 +589,19 @@ try {
             $targetJava = Join-Path $appBuild 'build\kanamemory\android\gradle\app\src\main\java'
             if ((Test-Path -LiteralPath $nativeJava) -and (Test-Path -LiteralPath $targetJava)) {
                 Copy-Item -LiteralPath (Join-Path $nativeJava 'org') -Destination $targetJava -Recurse -Force
+            }
+            # AGP 9 compiles src/main/kotlin with built-in Kotlin support.
+            $targetKotlin = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (
+                Join-Path (Split-Path $gradleFile -Parent) 'src\main\kotlin\org\example\kanamemory')
+            $kotlinSources = @(Get-ChildItem -LiteralPath $nativeKotlin -Filter '*.kt' -File)
+            New-Item -ItemType Directory -Force -Path $targetKotlin | Out-Null
+            foreach ($stale in @(Get-ChildItem -LiteralPath $targetKotlin -Filter '*.kt' -File)) {
+                if ($stale.Name -notin $kotlinSources.Name) {
+                    Remove-Item -LiteralPath $stale.FullName -ErrorAction Stop
+                }
+            }
+            foreach ($source in $kotlinSources) {
+                Copy-Item -LiteralPath $source.FullName -Destination $targetKotlin -Force
             }
             $targetRes = Join-Path $appBuild 'build\kanamemory\android\gradle\app\src\main\res'
             Copy-Item -LiteralPath (Join-Path $appSource 'native\res\xml') -Destination $targetRes -Recurse -Force

@@ -440,6 +440,9 @@ def refresh_kana(
                 await asyncio.sleep(0)
             grid.clear()
             grid.add(*children)
+            from .native_ui import request_refresh
+            if peek_kana_page(app) is binding:
+                request_refresh(app)
         except asyncio.CancelledError:
             return
 
@@ -634,7 +637,8 @@ def change_card_status(app: Any, content_id: str, action: str, *, card_manager_c
     render_detail_fn(content_id)
 
 
-def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder: Any, current) -> tuple[Any, ...]:
+def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder: Any, current,
+                        native_parts=None) -> tuple[Any, ...]:
     svc = ProgressResetService(app.store, app.repo)
     stats = svc.stats()
     events = svc.recent_kana_events(limit=20)
@@ -697,6 +701,7 @@ def build_progress_page(app: Any, *, progress_rows: list[Any], event_row_builder
         on_integrity_check=integrity_check,
         on_open_check=open_check,
         on_manage_records=getattr(app, "show_record_manager", None),
+        native_parts=native_parts,
     )
 
 

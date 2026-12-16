@@ -1,6 +1,7 @@
 """Secondary reference workspace; sources stay out of learning screens."""
 from uuid import uuid4
 
+from .native_widget_controls import form_args as native_form_args
 from . import material_runtime as _mat_rt
 from .materials.display import (
     build_claim_citations,
@@ -131,7 +132,8 @@ class MaterialReferenceUIMixin:
             on_choose=choose,
             on_cancel=lambda: self.show_material_task(identity),
         )
-        self.screen("material_senses", "选择对应词义", *widgets)
+        self.screen("material_senses", "选择对应词义", *widgets,
+                    **native_form_args("material_senses", widgets))
 
     @page_view(detail=True, refresh=True)
     def show_material_references(self, identity, *, offset=0):
@@ -156,7 +158,8 @@ class MaterialReferenceUIMixin:
             on_page=lambda off: self.show_material_references(identity, offset=off),
             on_back=lambda: self.show_material_task(identity),
         )
-        self.screen("material_references", "参考核据", *widgets)
+        self.screen("material_references", "参考核据", *widgets,
+                    **native_form_args("material_references", widgets))
 
     @page_view(detail=True, refresh=True)
     def show_material_reference_source(self, identity):
@@ -228,7 +231,8 @@ class MaterialReferenceUIMixin:
             saved_text="草稿已保存。",
             save_draft=save_draft,
         )
-        self.screen("material_reference_source", "添加参考", *widgets)
+        self.screen("material_reference_source", "添加参考", *widgets,
+                    **native_form_args("material_reference_source", widgets))
 
     @page_view(detail=True, refresh=True)
     def show_material_reference_claim(self, identity, claim_id):
@@ -331,4 +335,5 @@ class MaterialReferenceUIMixin:
             saved_text=None,
             save_draft=save_draft,
         )
-        self.screen("material_reference_claim", "逐项核对", *widgets)
+        self.screen("material_reference_claim", "逐项核对", *widgets,
+                    **native_form_args("material_reference_claim", widgets))

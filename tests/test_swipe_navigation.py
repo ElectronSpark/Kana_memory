@@ -132,6 +132,25 @@ def _ensure_two_lessons(app, monkeypatch):
 # ------------------------------------------------------------------ Pure rule tests
 
 
+def test_swipe_runtime_rebinds_native_body_and_disables_covered_body():
+    legacy = SimpleNamespace(children=[SimpleNamespace(_swipe_step=lambda direction: True)])
+    native = object()
+    bound, enabled = [], []
+    app = SimpleNamespace(content_slot=legacy,
+        platform=SimpleNamespace(set_swipe_target=bound.append, set_swipe_enabled=enabled.append))
+    _swipe_rt.sync_target(app)
+    bridge = SimpleNamespace(display_token='2', is_current=lambda token: True,
+                             host=SimpleNamespace(swipeTarget=lambda: native))
+    app._native_ui = bridge
+    _swipe_rt.sync_target(app)
+    bridge.host.swipeTarget = lambda: None
+    _swipe_rt.sync_target(app)
+    bridge.is_current = lambda token: False
+    _swipe_rt.sync_target(app)
+    assert bound == [legacy, native, None, legacy]
+    assert enabled == [True, True, False, True]
+
+
 def test_adjacent_ids_handles_boundaries_missing_and_short_sequences():
     assert adjacent_ids([], "a") == (-1, 0, None, None)
     assert adjacent_ids(["a"], "a") == (-1, 1, None, None)
@@ -410,6 +429,9 @@ def test_android_platform_swipe_handler_lifecycle():
         def setSwipeEnabled(self, value):
             self.enabled = bool(value)
 
+        def setTargetView(self, target):
+            self.target = target
+
         def unregister(self):
             self.unregistered = True
 
@@ -443,11 +465,16 @@ def test_android_platform_swipe_handler_lifecycle():
     assert native.density == 3.0
     assert native.enabled is False
 
-    page = SimpleNamespace(platform=service)
+    page = SimpleNamespace(platform=service, content_slot=target_widget)
     for key in [None, ("learning_question", "1"), ("learning_question", "1"),
                 ("learning_question", "2"), None, None, ("ai_question", "2"), None]:
         _swipe_rt.sync(page, answer_card=key)
     assert native.cards == [True, True, False, True, False]
+    assert native.target == "native-slot"
+    service.set_swipe_target("native-body")
+    assert native.target == "native-body"
+    service.set_swipe_target(target_widget)
+    assert native.target == "native-slot"
 
     service.set_swipe_enabled(True)
     assert native.enabled is True
@@ -583,6 +610,7 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
                 public int left = 0, top = 0, width = 400, height = 800;
                 public boolean horizScroll = false;
                 public int getVisibility() { return visibility; }
+                public boolean isShown() { return visibility == VISIBLE; }
                 public int getWidth() { return width; }
                 public int getHeight() { return height; }
                 public void getLocationOnScreen(int[] loc) { loc[0] = left; loc[1] = top; }
@@ -819,10 +847,26 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
                     handler.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 120, 305, 9120L, 0));
                     check(swipes.size() == 4, "multi-touch canceled");
 
+                    ViewGroup recreated = new ViewGroup();
+                    recreated.top = 150;
+                    EditText nativeField = new EditText();
+                    nativeField.left = 116;
+                    nativeField.top = 372;
+                    nativeField.width = 145;
+                    nativeField.height = 80;
+                    recreated.children.add(nativeField);
+                    handler.setTargetView(recreated);
+                    SystemClock.now = 10000L;
+                    swipe(handler, 240, 400, 320, 402, 10000L, 100L);
+                    check(swipes.size() == 4, "native editor keeps its own horizontal touch");
+                    SystemClock.now = 11000L;
+                    swipe(handler, 300, 300, 130, 305, 11000L, 120L);
+                    check(swipes.size() == 5, "new native browse body retains its horizontal gesture");
+
                     // 11. Lifecycle ON_DESTROY unregisters and restores original Window.Callback.
                     handler.setAnswerCard(true);
                     handler.onStateChanged(null, Lifecycle.Event.ON_DESTROY);
-                    check(slot.tree.listener == null, "no pending frame after teardown");
+                    check(recreated.tree.listener == null, "no pending frame after teardown");
                     check(activity.window.getCallback() == base, "original callback restored");
                     check(activity.lifecycle.observers.isEmpty(), "lifecycle observer removed");
                     System.out.println("KanaSwipeHandler native tests passed");

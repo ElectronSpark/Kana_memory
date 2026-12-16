@@ -105,6 +105,10 @@ def android_errors(project: Path, value: dict) -> list[str]:
         'template_format': info['briefcase']['target_version'] == expected['template_format'],
         'python_series': f'version "{expected["python_series"]}"' in app,
     }
+    properties = project / 'gradle.properties'
+    if properties.is_file():
+        checks['built-in Kotlin'] = not re.search(r'(?m)^\s*android\.builtInKotlin\s*[=:]\s*false\s*$',
+                                                properties.read_text('utf8'))
     for key, keyword in [('min_sdk', 'minSdkVersion'), ('compile_sdk', 'compileSdkVersion'), ('target_sdk', 'targetSdkVersion')]:
         match = re.search(r'\b' + keyword + r'\s+(\d+)\b', app)
         checks[key] = bool(match and int(match[1]) == expected[key])

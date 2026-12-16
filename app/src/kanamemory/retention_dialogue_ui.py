@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 
+from .native_widget_controls import form_args as native_form_args
 from . import retention_runtime as _ret_rt
 from .navigation import page_view
 from .retention_dialogue import DiagnosticDialogueStore, generate
@@ -70,7 +71,8 @@ class DiagnosticDialogueUIMixin:
             view["starters"],
             u.button("返回检查", lambda w: self.diagnostic_dialogue_back(), compact=True),
         ]
-        self.screen("diagnostic_dialogue", "问 AI", *children)
+        self.screen("diagnostic_dialogue", "问 AI", *children,
+                    **native_form_args("diagnostic_dialogue", children))
         self._diagnostic_budget_label(context, value)
         self._arm_diagnostic_timer(context)
         self._render_diagnostic_dialogue(view)

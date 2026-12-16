@@ -1,5 +1,6 @@
 """Shared compact switch and six-key pad for native spelling exercises."""
 from .spelling_input import KEYBOARD, MODES, TABLE, TAP, SpellingDeck, beats, initial_mode
+from .ui_components import clear_native_editor_composition, mark_native_answer as mark
 
 
 class ModeBar:
@@ -14,6 +15,10 @@ class ModeBar:
         self.menu = u.col()
         self.tools = u.row(flex=2.5)
         self.row = u.row(self.toggle, self.tools, self.clear)
+        self.row._native_answer_dock = True
+        self.menu._native_answer_dock = True
+        mark(self.toggle, key="spelling.mode", weight=2)
+        mark(self.clear, style="quiet")
         self.refresh()
 
     def refresh(self):
@@ -63,9 +68,15 @@ class TapPad:
         self._extra = False
         self._buttons = [u.button("", self._press, compact=True, text_role="study", flex=1,
                                   font_size=18, height=60, margin=3) for _ in range(6)]
+        for index, button in enumerate(self._buttons):
+            mark(button, key=f"spelling.key.{index}", repeatable=True, same_caption=True)
         self.panel = u.col(*(u.row(*self._buttons[i:i + 3]) for i in (0, 3)))
+        mark(self.panel, layout="grid", children=tuple(self._buttons), layout_args={"columns": 3})
+        self.panel._native_answer_dock = True
         self.more = u.button("换一组", self._swap, compact=True, flex=1, font_size=12)
+        mark(self.more, key="spelling.group", repeatable=True, same_caption=True)
         self.undo = u.button("退格", self._undo, compact=True, flex=1, font_size=12)
+        mark(self.undo, advance="backspace", style="secondary", weight=1, repeatable=True)
         self.tools = u.row(self.more, self.undo)
         self._history = []
         self.refresh()
@@ -133,6 +144,7 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
         return field.value or ""
 
     def clear():
+        clear_native_editor_composition(field)
         edit("")
         if pad is not None:
             pad.refresh()
@@ -170,13 +182,17 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
                          font_size=12, compact=True, flex=1) for name in groups]
         cols = 3 if narrow_controls() or len(tabs) > 4 else 4
         for start in range(0, len(tabs), cols):
-            holder.add(u.row(*tabs[start:start + cols]))
+            row = u.row(*tabs[start:start + cols])
+            row._native_answer_dock = True
+            holder.add(row)
         keys, height, _ = key_table(u, list(chars), lambda k: edit(value() + k)
                                     if live() and bar.mode == TABLE and keys is field.spelling_keys else None,
                                     scale=font_scale())
         field.spelling_keys = keys
-        holder.add(u.toga.ScrollContainer(content=keys, horizontal=True, vertical=False,
-                                          style=u.Pack(height=height, margin_bottom=6)))
+        scroll = u.toga.ScrollContainer(content=keys, horizontal=True, vertical=False,
+                                        style=u.Pack(height=height, margin_bottom=6))
+        scroll._native_answer_dock = True
+        holder.add(scroll)
 
     def render():
         nonlocal pad
@@ -199,7 +215,8 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
             bar.tools.add(pad.tools)
             holder.add(pad.panel)
         elif bar.mode == TABLE:
-            bar.tools.add(script, u.button("退格", delete, compact=True, flex=1, font_size=12))
+            bar.tools.add(script, mark(u.button("退格", delete, compact=True, flex=1, font_size=12),
+                                       advance="backspace", repeatable=True))
             if actions:
                 holder.add(*actions)
             table()

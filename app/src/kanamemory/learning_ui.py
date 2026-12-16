@@ -6,6 +6,7 @@ never replaces them, and uses the additional LearningStore for explicit study.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from .native_widget_controls import form_args as native_form_args
 from . import app_clock
 from copy import deepcopy
 import asyncio
@@ -472,6 +473,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     @page_view()
     def show_practice_hub(self, widget=None, **kwargs):
+        from .native_study_pages import native_args, practice_hub
+
         children = _settings_pages.build_practice_hub_page(
             on_kana_setup=self.show_practice_setup,
             on_word_drill=self.show_word_drill_setup,
@@ -480,7 +483,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_ai_center=self.show_ai_center,
             on_learning_settings=self.show_learning_settings,
         )
-        self.screen("practice_hub", "练习", *children)
+        self.screen("practice_hub", "练习", *children, **native_args(lambda: practice_hub(self)))
 
     @page_view()
     def show_romaji_input_tool(self, widget=None, **kwargs):
@@ -488,10 +491,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         show_romaji_tool(self, u)
 
     @page_view()
-    def show_learning_library(self, widget=None, *, family="grammar", offset=0, query="", category="全部主题",
+    def show_learning_library(self, widget=None, *, family=None, offset=0, query="", category="全部主题",
                               library=ALL_LIBRARIES, **kwargs):
         from .library_search import LessonQuery
         from .material_runtime import saved_listening_action
+        from .native_study_pages import LibraryPage, native_args
+        native = u.current_platform == "android"
+        restore_root = family is None and offset == 0 and not query and category == "全部主题" and library == ALL_LIBRARIES
+        visit = _learning_rt.native_library_visit(self) if native and restore_root else None
+        if visit is not None and visit.kana_filter is not None:
+            def open_from_kana(*, family):
+                return self.show_learning_library(family=family, query=visit.draft, category=visit.category,
+                                                  library=visit.library)
+            return self.show_kana(library_tab=open_from_kana, library_return=visit, library_restore_scroll=True)
+        if visit is not None:
+            family, offset, query, category, library = visit.family, visit.offset, visit.query, visit.category, visit.library
+        family = family or "grammar"
         search = LessonQuery(query)
         loaded = self.learning_items_available(family=None if family == "pronunciation" or search else family,
                                                views=True)
@@ -503,6 +518,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             category=category,
             library=library,
         )
+        on_listen_saved = saved_listening_action(self, lambda: handles.query_control)
         handles = _library_pages.build_learning_library_page(
             model,
             on_open_kana=self.show_kana,
@@ -513,7 +529,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_words=self.show_words,
             on_open_examples=self.show_example_library,
             on_open_reader=getattr(self, "show_local_reading", None),
-            on_listen_saved=saved_listening_action(self, lambda: handles.query_control),
+            on_listen_saved=on_listen_saved,
             on_open_ai=self.show_ai_center,
             on_open_other_tab=lambda other: self.show_learning_library(
                 family=other, query=query, category=model.category, library=model.library
@@ -535,7 +551,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             owner_control=handles.owner_control,
         )
         _learning_rt.set_detail_browse_ids(self, model.matched_ids)
-        self.screen("learning_library", "学习库", *handles.children)
+        page = LibraryPage(self, model, saved_listening=on_listen_saved,
+                           draft=visit.draft if visit is not None else None,
+                           remember=lambda view: _learning_rt.remember_native_library_visit(self, view),
+                           restore_scroll=restore_root)
+        self.screen("learning_library", "学习库", *handles.children, **native_args(page.page))
         self.retention_checks().expose_many(list(model.exposed_summary_items), "summary")
 
     @page_view(detail=True)
@@ -623,7 +643,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_move_item=move_item if (prev_id is not None or next_id is not None) else None,
             kanji_supplement_widgets=kanji_supplement_widgets,
         )
-        self.screen("learning_detail", model.page_title, *children)
+        self.screen("learning_detail", model.page_title, *children,
+                    **native_form_args("learning_detail", children))
         _swipe_rt.sync_inplace_view_key(self, "show_learning_detail", item["id"])
         if prev_id is not None or next_id is not None:
             def on_step(direction: int) -> bool:
@@ -685,7 +706,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 reviewed_pairs.add((text, translation))
         model = _learning_display.build_references_page_model(item, known)
         children = _detail_pages.build_references_page(model, review_sections=review_sections)
-        self.screen("learning_sources", "资料", *children)
+        self.screen("learning_sources", "资料", *children,
+                    **native_form_args("learning_sources", children))
 
     @page_view(detail=True)
     def show_learning_dependencies(self, item):
@@ -696,7 +718,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_prerequisite=self.show_learning_detail,
             on_start=lambda _w: self.enroll_learning(item),
         )
-        self.screen("learning_dependencies", "前置知识", *children)
+        self.screen("learning_dependencies", "前置知识", *children,
+                    **native_form_args("learning_dependencies", children))
 
     def enroll_learning(self, item):
         svc = _learning_rt.service(self)
@@ -741,7 +764,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         sense_items = [learning_item_from_word(word, index) for index in range(len(senses))]
         model = _learning_display.build_word_sense_picker_model(word, sense_items)
         children = _detail_pages.build_word_sense_picker_page(model, on_open_sense=self.show_learning_detail)
-        self.screen("learning_detail", "选择词义", *children)
+        self.screen("learning_detail", "选择词义", *children,
+                    **native_form_args("learning_detail", children))
 
     def _learning_question_plans(self, item, facts=None):
         return _learning_rt.queue_service(self).question_plans(
@@ -863,7 +887,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             grammar_size_picker=handles.grammar_size_picker,
             learning_steps_picker=handles.learning_steps_picker,
         )
-        self.screen("learning_settings", "学习安排", *handles.children)
+        self.screen("learning_settings", "学习安排", *handles.children,
+                    **native_form_args("learning_settings", handles.children))
 
     @page_view()
     def show_study_orientation(self, widget=None, *, then=None, changed=None, **kwargs):
@@ -878,7 +903,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .study_path_runtime import StudyPathRuntimeMixin
         presenter = StudyPathRuntimeMixin.study_arrangement(self).presenter
         model = presenter.orientation_model(_utc(None), changed=changed)
-        self.screen("study_orientation", STUDY_ORIENTATION_TITLE, *orientation_page(
+        children = orientation_page(
             model, focus=presenter.focus_model(),
             on_confirm=lambda orientation, depth, focus: self._confirm_study_orientation(
                 orientation, depth, then, focus=focus),
@@ -886,7 +911,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_only=lambda on: self._review_filter_action(lambda service: service.set_only(on), then),
             on_restore=lambda scope: self._review_filter_action(lambda service: service.restore(scope), then),
             on_pause_add=lambda: self.show_pause_chooser(then=then),
-            on_restore_members=lambda: self._review_filter_action(lambda service: service.restore_all_members(), then)))
+            on_restore_members=lambda: self._review_filter_action(lambda service: service.restore_all_members(), then))
+        from .native_route_pages import orientation_view
+        from .native_study_pages import native_args
+        self.screen("study_orientation", STUDY_ORIENTATION_TITLE, *children,
+                    **native_args(lambda: orientation_view(self, children, model)))
 
     def _review_filter_action(self, change, then):
         """只做范围内 / 恢复 on the 学习重点 part (design 12 H8, H9): stored at once through the review filter
@@ -903,9 +932,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .arrangement.ui.pause_chooser import pause_chooser_page
         from .study_path_runtime import StudyPathRuntimeMixin
         model = StudyPathRuntimeMixin.study_arrangement(self).presenter.pause_chooser()
-        self.screen("study_pause_chooser", model.header, *pause_chooser_page(
+        children = pause_chooser_page(
             model, on_pick=lambda scope: self._review_filter_action(lambda service: service.pause(scope), then),
-            on_back=lambda: self.show_study_orientation(then=then)))
+            on_back=lambda: self.show_study_orientation(then=then))
+        self.screen("study_pause_chooser", model.header, *children,
+                    **native_form_args("study_pause_chooser", children))
 
     def _choose_study_orientation(self, mode, then):
         """A card's button on the 学习方式 screen: store ``mode`` at once (one re-arrangement), show the screen again.
@@ -955,6 +986,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     @page_view()
     def show_settings_hub(self, widget=None, **kwargs):
         from .build_info import VERSION, BUILD_NUMBER
+        from .native_study_pages import native_args, settings_hub
         model = _learning_display.build_settings_hub_model(VERSION, BUILD_NUMBER)
         children = _settings_pages.build_settings_hub_page(
             model,
@@ -967,7 +999,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_ai_service=self.show_ai_service_settings,
             on_notices=self.show_notices,
         )
-        self.screen("settings_hub", "设置", *children)
+        self.screen("settings_hub", "设置", *children, **native_args(lambda: settings_hub(self, model)))
 
     @page_view()
     def show_learning_data(self, widget=None, **kwargs):
@@ -981,7 +1013,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_delete_data=self.delete_learning_data,
             on_manage_records=getattr(self, "show_record_manager", None),
         )
-        self.screen("learning_data", "学习数据", *children)
+        self.screen("learning_data", "学习数据", *children,
+                    **native_form_args("learning_data", children))
 
     @page_view()
     def show_record_manager(self, widget=None, **kwargs):
@@ -1086,12 +1119,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_convert_legacy=self.convert_legacy_learning_records,
         )
         holder[0] = handles
-        self.screen("record_manager", "管理学习记录", *handles.children)
+        self.screen("record_manager", "管理学习记录", *handles.children,
+                    **native_form_args("record_manager", handles.children))
 
     @page_view()
     def show_learning_records(self, widget=None, **kwargs):
         from .learning_records import build_learning_records
-        self.screen("learning_records", "课程学习记录", build_learning_records(self))
+        children = (build_learning_records(self),)
+        self.screen("learning_records", "课程学习记录", *children,
+                    **native_form_args("learning_records", children))
 
     @page_view()
     def show_prompt_settings(self, widget=None, **kwargs):
@@ -1102,7 +1138,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_pitch_settings=self.show_settings,
         )
         _learning_rt.bind_prompt_controls(self, kana_switch=handles.kana_switch, number_switch=handles.number_switch)
-        self.screen("prompt_settings", "显示", *handles.children)
+        self.screen("prompt_settings", "显示", *handles.children,
+                    **native_form_args("prompt_settings", handles.children))
 
     def change_prompt_settings(self):
         kana_switch = _learning_rt.prompt_kana_switch(self)
@@ -1851,6 +1888,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.continue_learning()
 
     def show_learning_question(self, current):
+        from .ui_components import mark_native_answer as mark
+
         if not course_answer_runtime.open_question(self, current):
             return
         answering = course_answer_runtime.service(self)
@@ -2098,8 +2137,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
                     panel.add(u.label("先试着读一遍，想不起来也可以直接看选项。", size=14, color=u.MUTED))
                     panel.add(u.button("显示选项", while_current(show_options), primary=True))
+                    if u.current_platform == "android":
+                        mark(options, layout="grid", layout_args={"columns": 2})
+                        panel._native_answer_dock = True
                     children.append(panel)
                 else:
+                    if u.current_platform == "android":
+                        bank = object()
+                        for button in buttons:
+                            mark(button, bank=bank)
                     children.extend(buttons)
                 targets = children[answer_start:]
         elif mode == "reorder":
@@ -2137,6 +2183,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 context["button_indices"].append(index)
             chip_buttons, chip_rows = self._reorder_chip_rows(specs)
             context["buttons"].extend(chip_buttons)
+            if touch_blocks:
+                for row in chip_rows:
+                    row._native_answer_dock = True
             children.extend(chip_rows)
             if public_prompt:
                 optional_words("查词块里的生词", "收起生词")
@@ -2155,6 +2204,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 self._draw_reorder_slots(context, state)
                 more = more_button("点词块填入最左空位，点已填词块放回原位。", context["undo"])
                 controls = u.row(more, context["reset"], context["submit"])
+                mark(controls, children=(context["reset"], more, context["submit"]))
                 action_group = u.answer_dock(controls)
                 if action_group._answer_dock:
                     practice_dock = action_group
@@ -2169,6 +2219,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             submit = u.button("提交", submit_text, primary=True,
                               **({"flex": 3, "height": 52} if fold_tools else {})) if can_submit else None
             if submit is not None and secondary is not None:
+                mark(submit, advance="submit", weight=4)
+                mark(secondary, advance="more", style="quiet", weight=1)
                 submit = u.row(submit, secondary)
                 secondary = None
             android_course = u.current_platform == "android"
@@ -2370,6 +2422,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         return buttons, rows
 
     def _draw_reorder_slots(self, context, state):
+        from .ui_components import mark_native_answer as mark
         from .word_blocks import block_slots, reorder_blanks_left, reorder_filled_prompt, reorder_undo_notice, slot_segments
         question, panel = context["question"], context["slot_panel"]
         choices, fixed, labels = question["choices"], context["cue_index"], context["labels"]
@@ -2404,9 +2457,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     named.append((len(specs), position, index))
                     specs.append((caption(index), lambda w, i=index: put_back(w, i), True))
             controls, rows = self._reorder_chip_rows(specs, sentence=True)
+            for control, (text, action, enabled) in zip(controls, specs):
+                if action is None and not enabled:
+                    mark(control, placeholder=True, style="slot")
+                elif action is None:
+                    mark(control, style="prompt", size=24)
             for n, position, index in named:
+                mark(controls[n], key=f"reorder.slot.{position}")
                 u.describe_android(controls[n], f"第 {position + 1} 个位置，{caption(index)}，点按放回")
-            body = u.col(*rows)
+            body = mark(u.col(*rows), layout="flow", children=tuple(controls))
         panel.clear()
         panel.add(body)
         # Retain each original tray widget and its measured row allocation.

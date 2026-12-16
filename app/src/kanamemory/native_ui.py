@@ -1,0 +1,296 @@
+"""State and action boundary for the Android renderer.
+
+Only registered callbacks are reachable from Kotlin. Page sources may use the
+same presentation models and handlers as the corresponding desktop screen.
+"""
+from dataclasses import dataclass, field
+from inspect import isawaitable
+import json
+import weakref
+
+from .diagnostic_events import record_error
+from .swipe_runtime import sync_target as sync_swipe_target
+
+
+ROOT_TABS = (('home', '今日', 'show_home'), ('practice_hub', '练习', 'show_practice_hub'),
+             ('learning_library', '学习库', 'show_learning_library'), ('settings_hub', '设置', 'show_settings_hub'))
+
+
+def node(kind, id=None, **props):
+    result = {'kind': kind, **props}
+    if id is not None:
+        result['id'] = id
+    return result
+
+
+@dataclass
+class Page:
+    body: list
+    actions: dict = field(default_factory=dict)
+    inputs: dict = field(default_factory=dict)
+    dock: list = field(default_factory=list)
+    key: object = None
+    guard_ms: int = 0
+    layout: str = ''
+    edits: dict = field(default_factory=dict)
+    card: str = ''
+    overlay: list = field(default_factory=list)
+    overlay_close: str = ''
+    images: dict = field(default_factory=dict)
+    backdrop: object = None
+    backdrop_close: str = ''
+    restore_root_scroll: bool = True
+
+
+@dataclass
+class RetainedPage:
+    source: object
+    key: object
+    frame: object
+
+
+class NativeUI:
+    def __init__(self, app, host):
+        self.app = weakref.proxy(app)
+        self.host = host
+        self.sequence = 0
+        self.page_token = None
+        self.display_token = ''
+        self.source = None
+        self.key = None
+        self.actions = {}
+        self.inputs = {}
+        self.edits = {}
+        self.images = {}
+        self.pending_refresh = None
+        self.dispatching = False
+        self.overlay_close = ''
+
+    def is_current(self, token):
+        return bool(token and token == self.display_token and self.app._page_token == self.page_token)
+
+    def _cancel_refresh(self):
+        if self.pending_refresh is not None:
+            self.pending_refresh.cancel()
+            self.pending_refresh = None
+
+    def show(self, source, retained=None):
+        self._cancel_refresh()
+        self.source = source
+        self.page_token = self.app._page_token
+        self.display_token = ''
+        self.key = None
+        self._render(retained)
+
+    def _render(self, retained=None):
+        app = self.app
+        try:
+            page = self.source() if callable(self.source) else self.source
+            if page is None:
+                self._compat()
+                return
+            if not isinstance(page, Page):
+                raise TypeError('Native page source must yield a Page')
+            for callbacks in (page.actions, page.inputs, page.edits):
+                if any(not isinstance(key, str) or not key or key.startswith('@') or not callable(callback)
+                       for key, callback in callbacks.items()):
+                    raise ValueError('Invalid native control id or callback')
+            if not self.display_token or self.key != page.key:
+                self.sequence += 1
+                self.display_token = str(self.sequence)
+                self.key = page.key
+            if retained is not None and retained.key != page.key:
+                retained = None
+            self.actions = dict(page.actions)
+            self.inputs = dict(page.inputs)
+            self.edits = dict(page.edits)
+            self.images = dict(page.images)
+            if page.backdrop is not None and page.backdrop_close not in page.actions:
+                raise ValueError('Native backdrop requires a registered close action')
+            if page.overlay and page.overlay_close not in page.actions:
+                raise ValueError('Native overlay requires a registered close action')
+            self.overlay_close = page.overlay_close if page.overlay else ''
+            self.actions['@back'] = self.actions[self.overlay_close] if self.overlay_close else app.go_back
+            self.actions['@feedback'] = app.begin_page_feedback
+            nav_visible = app.navigation in app.root.children
+            tabs = []
+            if nav_visible:
+                active_tab = 'learning_library' if app.page == 'kana' else app.page
+                for route, text, callback in ROOT_TABS:
+                    control = '@tab.' + route
+                    self.actions[control] = getattr(app, callback)
+                    tabs.append({'id': control, 'text': text, 'selected': active_tab == route})
+            banner = getattr(app, '_draft_notice_label', None)
+            warning = getattr(banner, 'text', '')
+            body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
+                    *page.body] if warning else page.body
+            display = json.dumps({
+                'route': app.page, 'token': self.display_token, 'title': str(app.title_label.text),
+                'subtitle': str(app.subtitle_label.text) if app.subtitle_label in app.header_title_box.children else '',
+                'back': app.header_back_button in app.header_back_slot.children,
+                'tabs': tabs, 'body': body, 'dock': page.dock, 'layout': page.layout, 'card': page.card or '',
+                'actions': list(self.actions), 'inputs': list(set(self.inputs) | set(self.edits)),
+                'guard_ms': max(0, min(int(page.guard_ms), 250)),
+                'overlay': page.overlay, 'overlay_close': self.overlay_close,
+                'restore_root_scroll': page.restore_root_scroll,
+            }, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            if page.backdrop is not None and page.backdrop.frame is not None:
+                self.host.renderWithBackdrop(display, retained.frame if retained is not None else None,
+                                             page.backdrop.frame, page.backdrop_close)
+            elif retained is None:
+                self.host.render(display)
+            else:
+                self.host.restore(display, retained.frame)
+            sync_swipe_target(app)
+        except Exception as error:
+            record_error('platform_native_ui', 'refresh', error)
+            self._compat()
+
+    def _compat(self):
+        self.display_token = ''
+        self.overlay_close = ''
+        self.actions.clear()
+        self.inputs.clear()
+        self.edits.clear()
+        self.images.clear()
+        self.host.compat()
+        sync_swipe_target(self.app)
+
+    def refresh(self):
+        if self.page_token == self.app._page_token and self.source is not None:
+            self._render()
+
+    def request_refresh(self):
+        if self.pending_refresh is not None or self.source is None or self.page_token != self.app._page_token:
+            return
+        generation = self.page_token
+
+        def apply():
+            self.pending_refresh = None
+            if generation == self.app._page_token:
+                self.refresh()
+
+        self.pending_refresh = self.app.loop.call_soon(apply)
+
+    def capture(self):
+        if self.is_current(self.display_token):
+            return RetainedPage(self.source, self.key, self.host.capture())
+        return None
+
+    def dismiss_overlay(self):
+        return bool(self.overlay_close and self.dispatch(self.display_token, self.overlay_close, 'click', ''))
+
+    def dispatch(self, token, control, event, payload):
+        if not self.is_current(token) or self.dispatching:
+            return False
+        if event == 'click':
+            callback = self.actions.get(control)
+            args = ()
+        elif event == 'edit':
+            callback = self.edits.get(control) or self.inputs.get(control)
+            if callback is None:
+                return False
+            edit = json.loads(payload)
+            args = (edit if control in self.edits else edit['text'],)
+        else:
+            return False
+        if callback is None:
+            return False
+        self.dispatching = True
+        try:
+            result = callback(*args)
+            if isawaitable(result):
+                self.app.loop.create_task(self._run(result, token))
+        finally:
+            self.dispatching = False
+        if self.is_current(token):
+            self.request_refresh()
+        return True
+
+    async def _run(self, result, token):
+        if not self.is_current(token):
+            if hasattr(result, 'close'):
+                result.close()
+            return
+        try:
+            await result
+        except Exception as error:
+            record_error('platform_native_ui', 'callback', error)
+        if self.is_current(token):
+            self.request_refresh()
+
+    def close(self):
+        self.host.close()
+        self.invalidate()
+
+    def invalidate(self):
+        self._cancel_refresh()
+        self.source = None
+        self.display_token = ''
+        self.overlay_close = ''
+        self.actions.clear()
+        self.inputs.clear()
+        self.edits.clear()
+        self.images.clear()
+
+
+def install(app):
+    """Mount on BeeWare's running activity so platform services keep owning their lifecycle."""
+    from java import dynamic_proxy, jclass
+
+    try:
+        app_ref = weakref.ref(app)
+        host_class = jclass('org.example.kanamemory.KanaNativeHost')
+
+        class Events(dynamic_proxy(jclass('org.example.kanamemory.KanaNativeHost$Events'))):
+            def onEvent(self, token, control, event, payload):
+                current = app_ref()
+                if current is None:
+                    return False
+                try:
+                    return current._native_ui.dispatch(str(token), str(control), str(event), str(payload))
+                except Exception as error:
+                    record_error('platform_native_ui', 'callback', error)
+                    return False
+
+            def onClosed(self):
+                current = app_ref()
+                bridge = getattr(current, '_native_ui', None)
+                if bridge is not None:
+                    bridge.invalidate()
+
+            def onImage(self, token, control):
+                current = app_ref()
+                bridge = getattr(current, '_native_ui', None)
+                if bridge is not None and bridge.is_current(str(token)):
+                    return bridge.images.get(str(control))
+                return None
+
+        activity = jclass('org.beeware.android.MainActivity').singletonThis
+        host = host_class(activity, app.root._impl.native, Events())
+        app._native_ui = NativeUI(app, host)
+    except Exception as error:
+        record_error('platform_native_ui', 'refresh', error)
+
+
+def refresh(app):
+    bridge = getattr(app, '_native_ui', None)
+    if bridge is not None:
+        bridge.refresh()
+
+
+def flush_editor(app):
+    bridge = getattr(app, '_native_ui', None)
+    if bridge is not None:
+        bridge.host.flushEditor()
+
+
+def request_refresh(app):
+    bridge = getattr(app, '_native_ui', None)
+    if bridge is not None:
+        bridge.request_refresh()
+
+
+def is_current(app, token):
+    bridge = getattr(app, '_native_ui', None)
+    return bridge is not None and bridge.is_current(token)

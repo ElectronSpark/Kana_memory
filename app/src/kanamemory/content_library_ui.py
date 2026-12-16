@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
+from .native_widget_controls import form_args as native_form_args
 from . import backup_runtime as _backup_rt
 from . import content_library_rules as rules
 from . import content_library_runtime as _rt
@@ -266,7 +267,8 @@ class ContentLibraryUIMixin:
             if working:
                 state.label = handles.status_label
                 state.name_label = handles.status_name_label
-            self.screen("content_libraries", "内容库", *handles.children)
+            self.screen("content_libraries", "内容库", *handles.children,
+                        **native_form_args("content_libraries", handles.children))
             return
 
         rows = overview["rows"]
@@ -309,7 +311,8 @@ class ContentLibraryUIMixin:
             state.label = handles.status_label
             state.name_label = handles.status_name_label
         _rt.set_switches(self, handles.switches)
-        self.screen("content_libraries", "内容库", *handles.children)
+        self.screen("content_libraries", "内容库", *handles.children,
+                    **native_form_args("content_libraries", handles.children))
         if self.page == "content_libraries":
             state.slot = handles.restart_slot
 
@@ -490,7 +493,8 @@ class ContentLibraryUIMixin:
             ),
             on_trust_key=lambda _w: self.trust_content_library_key(),
         )
-        self.screen("content_library_precheck", "添加内容库", *children)
+        self.screen("content_library_precheck", "添加内容库", *children,
+                    **native_form_args("content_library_precheck", children))
 
     @staticmethod
     def _content_library_replaceable(check, differences):
@@ -736,7 +740,8 @@ class ContentLibraryUIMixin:
                 self.delete_content_library_versions(target_id, tuple(sorted(_rt.version_view(self)[4])))
             ),
         )
-        self.screen("content_library_versions", model.title, *children)
+        self.screen("content_library_versions", model.title, *children,
+                    **native_form_args("content_library_versions", children))
         if self.page == "content_library_versions":
             state.slot = restart_slot
 

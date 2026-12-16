@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 
+from .native_widget_controls import form_args as native_form_args
 from . import tutor_runtime as _tutor_rt
 from . import ui_components as u
 from .answer_result_ui import answer_furigana_block
@@ -81,6 +82,8 @@ class TutorUIMixin:
 
     @page_view()
     def show_tutor_center(self, widget=None, **kwargs):
+        from .native_study_pages import StudyPage, native_args, section
+
         self.tutor_store().start()
         state = self.tutor_store().snapshot()
         model = build_center_model(state)
@@ -92,18 +95,37 @@ class TutorUIMixin:
             on_profile=self.show_tutor_profile,
             on_settings=self.show_ai_service_settings,
         )
-        if self.ai_connection_status().get("ready"):
-            widgets.append(u.button("问 AI · 帮我选下一题", lambda w: self.continue_tutor(
-                use_ai=True, force_ai=True) if self.page == "tutor_center" else None, compact=True))
+        ai_ready = self.ai_connection_status().get("ready")
+
+        def choose_online(widget=None):
+            if self.page == "tutor_center":
+                return self.continue_tutor(use_ai=True, force_ai=True)
+
+        if ai_ready:
+            widgets.append(u.button("问 AI · 帮我选下一题", choose_online, compact=True))
         focus = _tutor_rt.service(self).current_review_focus()
         if focus:
             review, title = focus
-            def cancel(widget):
+            def cancel(widget=None):
                 if self.page == "tutor_center":
                     self._change_review_focus(review, cancel=True)
                     self.show_tutor_center()
             widgets.append(u.button(f"取消复习重点 · {title}", cancel, compact=True, multiline=True))
-        self.screen("tutor_center", "针对性练习", *widgets)
+        def native():
+            p = StudyPage()
+            primary = p.button("tutor.continue", model.primary_caption, self.continue_tutor, style="primary")
+            coach = [p.button("tutor.ask", "问 AI", lambda: self.show_tutor_chat(general=True))]
+            if model.show_resume_chat:
+                coach.append(p.button("tutor.resume.chat", "继续上次对话", self.show_tutor_chat))
+            if ai_ready:
+                coach.append(p.button("tutor.ask.next", "问 AI · 帮我选下一题", choose_online))
+            profiles = [p.button("tutor.profile", "学习画像", self.show_tutor_profile),
+                        p.button("tutor.settings", "AI 服务", self.show_ai_service_settings)]
+            if focus:
+                profiles.append(p.button("tutor.focus.cancel", f"取消复习重点 · {title}", cancel))
+            return p.page([section("主动提问", *coach), section("学习画像与重点", *profiles)], dock=[primary])
+
+        self.screen("tutor_center", "针对性练习", *widgets, **native_args(native))
 
     @page_view(replace=True)
     def continue_tutor(self, widget=None, *, use_ai=False, force_ai=False, **kwargs):
@@ -145,7 +167,8 @@ class TutorUIMixin:
     def _show_tutor_wait(self, context):
         model = build_wait_model(context)
         widgets = build_wait_page(model, on_continue=self.continue_tutor, on_back=self.show_ai_center)
-        self.screen("tutor_wait", "稍后再练", *widgets)
+        self.screen("tutor_wait", "稍后再练", *widgets,
+                    **native_form_args("tutor_wait", widgets))
 
     def _tutor_use_local(self, context=None):
         context = context or self._tutor_context()
@@ -551,6 +574,7 @@ class TutorUIMixin:
 
         async def play():
             from .diagnostic_events import record_error
+            from .native_answer_ui import refresh
 
             if not active():
                 return
@@ -560,6 +584,7 @@ class TutorUIMixin:
                 if active() and not getattr(exc, "app_stopped", False):
                     record_error("tutor_audio", "play", exc)
                     _tutor_rt.status(self).text = AUDIO_FOCUS_RETRY if getattr(exc, "audio_focus_denied", False) else failed
+                    refresh(self)
                 return
             if active():
                 state = _tutor_rt.answer_state(self)
@@ -568,12 +593,14 @@ class TutorUIMixin:
                 except Exception as exc:
                     record_error("tutor_audio", "save", exc)
                     _tutor_rt.status(self).text = unsaved
+                    refresh(self)
                     return
                 state.update(audio_ok=True)
                 if _tutor_rt.status(self).text in (failed, AUDIO_FOCUS_RETRY, unsaved, "请先成功播放题目。"):
                     _tutor_rt.status(self).text = ""
                 if on_heard:
                     on_heard()
+                refresh(self)
 
         if automatic:
             return play()
@@ -829,6 +856,9 @@ class TutorUIMixin:
             self.alert("数据库正忙，暂时无法打开提问。请重试。")
 
     def _draw_tutor_chat(self, general):
+        from .native_study_pages import StudyPage, caption, native_args, section
+        from .native_widget_controls import set_value, widget_parts
+
         self.tutor_store().start()
         state = self.tutor_store().snapshot()
         if general:
@@ -903,7 +933,35 @@ class TutorUIMixin:
                     self, task_loop.create_task(self._load_tutor_suggestions(
                         deepcopy(origin_copy), deepcopy(row), self._page_token, box)))
             controls.suggestions_box.add(u.button("问 AI · 推荐问法", here(suggest), compact=True))
-        self.screen("tutor_chat", "问 AI", *widgets)
+        def native():
+            p = StudyPage()
+            body = [
+                section("导师" if message.is_assistant else "我的问题", caption(message.text, "body"))
+                for message in model.latest_messages
+            ]
+            if not body and model.empty_history_hint:
+                body.append(caption(model.empty_history_hint))
+            if controls.history_toggle is not None:
+                body[:0] = widget_parts(p, [controls.history_toggle, controls.history_box], "tutor.history")
+            body.extend(widget_parts(p, widgets[3:3 + int(model.show_diagnostic_button)], "tutor.practice"))
+            if row and row.get("result") and origin_copy.get("after_answer"):
+                index = widgets.index(controls.suggestions_box)
+                body.extend(widget_parts(p, [widgets[index - 1]], "tutor.review"))
+            body.extend(widget_parts(p, [controls.suggestions_box], "tutor.suggestions"))
+            if controls.chat_status.text:
+                body.append(caption(controls.chat_status.text))
+            dock = [
+                p.field("tutor.question", str(controls.chat_input.value or ""),
+                        lambda value: set_value(controls.chat_input, value), hint="继续提问…", multiline=True),
+                p.button("tutor.send", "发送", here(self.send_tutor_message), style="primary"),
+            ]
+            if model.finished:
+                body.append(p.button("tutor.continue.after", "继续练习", here(self.continue_after_tutor_explanation)))
+            else:
+                body.append(p.button("tutor.chat.back", model.back_caption, here(self.tutor_chat_back), style="quiet"))
+            return p.page(body, dock=dock)
+
+        self.screen("tutor_chat", "问 AI", *widgets, **native_args(native))
 
     def _change_review_focus(self, review, *, cancel):
         from .draft_debounce import is_database_locked
@@ -994,6 +1052,8 @@ class TutorUIMixin:
 
             for text in suggestions:
                 box.add(build_suggestion_button(text, use))
+            from .native_ui import request_refresh
+            request_refresh(self)
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -1189,7 +1249,8 @@ class TutorUIMixin:
             intent=intent,
             loading_status_widget=loading_status,
         )
-        self.screen("tutor_loading", loading_model.title, *widgets)
+        self.screen("tutor_loading", loading_model.title, *widgets,
+                    **native_form_args("tutor_loading", widgets))
         token = self._page_token
         _tutor_rt.set_request_task(
             self,
@@ -1364,7 +1425,8 @@ class TutorUIMixin:
             )
             for cid in exposed:
                 self.tutor_store().mark_exposed(cid)
-        self.screen("tutor_profile", "当前学习画像", *widgets)
+        self.screen("tutor_profile", "当前学习画像", *widgets,
+                    **native_form_args("tutor_profile", widgets))
 
     def correct_tutor_note(self, claim_id, text):
         _tutor_rt.service(self).correct_note(claim_id, text)

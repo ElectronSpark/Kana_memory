@@ -45,6 +45,9 @@ def mount(binding: answers.QuestionBinding, options, *, text_role, cue, replay=N
                 and status.text in ("", LEARNING_AUDIO_OPTIONS_BUSY, *_PLAYBACK_NOTICES)):
             status.text = "短答已记下，本题按选择计分。"
         render(view)
+        if binding.active():
+            from .native_answer_ui import refresh
+            refresh(app)
 
     def preview():
         if not binding.active() or view.stage is not Stage.HIDDEN:

@@ -1,0 +1,228 @@
+"""Android route views over the existing study-path selection session."""
+from __future__ import annotations
+
+from functools import partial
+
+from . import native_ui
+from .admission import display as labels
+from .native_study_pages import StudyPage, caption, entry, form, node, row, section
+from .native_widget_controls import UnsupportedWidget, widget_parts
+from .study_path_display import route_kwargs, route_title
+from .study_path_views.display import ROUTE_DELETE_HINT, build_route_list_model
+
+
+class RoutePage:
+    def __init__(self, app, add_page, session, *, shown, select=False, start_after_submit=True):
+        self.app = app
+        self.add = add_page
+        self.session = session
+        self.shown = shown
+        self.select = select
+        self.start_after_submit = start_after_submit
+        self.manage = False
+        self.delete = None
+
+    def update(self, part, value):
+        setattr(self, part, value)
+        native_ui.request_refresh(self.app)
+
+    def page(self):
+        p = StudyPage(f"route:{self.shown}")
+        overview = self.session.selection.overview
+        route = route_kwargs(self.shown)
+        plan = self.add.last_plan
+        title = route_title(self.app.study_path_service(), self.shown)
+        count = overview.get("required_added_sections", 0)
+        partial_count = overview.get("required_partial_sections", 0)
+        current = section("当前路线", caption(title, "title"),
+                          caption(f"已加入 {count} 节 · 部分加入 {partial_count} 节"),
+                          p.button("route.manage", "收起管理" if self.manage else "切换与管理",
+                                   partial(self.update, "manage", not self.manage), style="quiet"))
+        body = [current]
+        if self.manage:
+            body += self._route_manager(p)
+        recommendation = self.add._recommendation
+        next_section = overview.get("next_section")
+        if next_section:
+            identity = str(next_section["id"])
+            body.append(section("当前进度",
+                                p.button("route.current.details", next_section["title"],
+                                         partial(self.app.show_study_section, identity, **route)),
+                                p.button("route.current.learn", "学习下一小节",
+                                         partial(self.app._add_study_sections, (identity,), **route)),
+                                p.button("route.current.continue", "继续已加入的学习", self.app.continue_study_path)))
+        elif not self.select:
+            body.append(p.button("route.current.continue", "继续已加入的学习", self.app.continue_study_path))
+
+        if self.select:
+            controls = [
+                p.button("route.selection.exit", "返回目录", partial(self.update, "select", False), style="quiet"),
+                p.button("route.selection.clear", labels.CLEAR, self.add.clear, style="quiet"),
+                p.button("route.selection.count", "按数量", self.add.toggle_shortcut,
+                         selected=self.add.shortcut_open, style="quiet"),
+            ]
+            body.append(section("自选内容", row(*controls), caption(plan.summary, "body"),
+                                *([caption(plan.workload_text)] if plan.workload_text else [])))
+            if self.add.shortcut_open:
+                body.append(form("按顺序选多节", *widget_parts(p, [self.add.shortcut], "route.count")))
+            if plan.prerequisite_count or (plan.removal and plan.removal.active):
+                body.append(section("加入前检查", *widget_parts(p, [self.add.dependencies], "route.check")))
+            if self.add.lines.children:
+                body.append(section("背景词建议", *widget_parts(p, [self.add.lines], "route.supplement")))
+            if self.add.recommendation_box.children:
+                body.append(section("推荐语法", *widget_parts(p, [self.add.recommendation_box], "route.proposal")))
+        elif recommendation is not None:
+            body.append(section("推荐语法",
+                                p.button("route.recommendation", recommendation.title,
+                                         partial(self.app.show_study_path_add,
+                                                 recommendation_id=recommendation.entry_id,
+                                                 expected_recommendation=recommendation, **route))))
+        if self.add._route_progress is not None:
+            if self.add._route_progress.texts:
+                body.extend(caption(line) for line in self.add._route_progress.texts)
+            if self.add._route_progress.has_filter:
+                body.append(row(*(p.button(f"route.tree.filter.{key or 'all'}", label,
+                                           partial(self.add.set_line_filter, key), selected=self.add.line_filter == key)
+                                  for key, label in labels.LINE_FILTER_OPTIONS)))
+
+        if self.add.header_slot.children:
+            extra = self._route_scope(p)
+            if extra:
+                body.append(section("范围设定", *extra))
+        body.append(section("路线目录", *self._tree(p)))
+        if self.select and plan.can_save_route:
+            body.append(form("个人路线",
+                                p.button("route.create", labels.SAVE_ROUTE, self.add.toggle_route_save),
+                                *widget_parts(p, [self.add.route_save_form], "route.create.form")))
+        body.append(row(p.button("route.notes", "课程说明", self.app.show_study_path_notes, style="quiet"),
+                        p.button("route.library", "自由查阅学习库", self.app.show_learning_library, style="quiet")))
+        action_label = plan.action_caption
+        if not self.start_after_submit and not (plan.removal and plan.removal.active):
+            action_label = "加入所选内容"
+        dock = [
+            p.button("route.submit", action_label, self.add.submit, style="primary", enabled=plan.can_submit)
+            if self.select else p.button("route.selection.open", "自选要加入的内容",
+                                         partial(self.update, "select", True), style="primary")
+        ]
+        return p.page(body, dock=dock)
+
+    def _route_scope(self, p):
+        from .arrangement.model import FocusScope
+        from .study_path_runtime import StudyPathRuntimeMixin
+        from .study_path_ui import focus_models
+        scope = FocusScope("route", self.shown)
+        model = focus_models(self.app, scope, include_pause=False)[0]
+        if model is None:
+            return []
+
+        def update():
+            StudyPathRuntimeMixin.study_arrangement(self.app).focus.with_scope(None if model.current else model.scope)
+            self.app._refresh_study_path_header(self.shown)
+
+        rows = [caption(value) for value in (*model.lines, *model.pause_lines)]
+        if model.caption:
+            rows.append(p.button("route.scope.focus", model.caption, update))
+        return rows
+
+    def _route_manager(self, p):
+        app = self.app
+        service = app.study_path_service()
+        from .study_path_view_runtime import service as view_service
+        from .study_path_views import display
+
+        overview = service.routes_overview()["routes"]
+        other = {item["route_id"]: item.get("next_section") for item in overview}
+        model = build_route_list_model(overview, self.shown, view_service(app).library_titles())
+        body = []
+        for item in model.rows:
+            rid = item.route_id
+            key = "route.manage." + rid
+            actions = []
+            if next_section := other.get(rid):
+                actions.append(caption("下一小节 · " + next_section["title"]))
+            if item.can_view:
+                actions.append(p.button(key + ".view", "查看", partial(app.show_study_path, route_id=rid)))
+            if item.can_activate:
+                actions.append(p.button(key + ".activate", "设为当前", partial(app.set_study_route_active, rid)))
+            if item.available and item.show_enable_switch:
+                actions.append(p.check(key + ".enabled", "启用此路线", item.enabled,
+                                       partial(app.set_study_route_enabled, rid, not item.enabled)))
+            if item.is_local:
+                if self.delete == rid:
+                    actions.extend([
+                        caption(ROUTE_DELETE_HINT),
+                        row(p.button(key + ".delete.confirm", "确认删除路线",
+                                     partial(app.delete_study_route, rid, shown=self.shown), style="danger"),
+                            p.button(key + ".delete.cancel", "取消", partial(self.update, "delete", None))),
+                    ])
+                else:
+                    actions.append(p.button(key + ".delete", "删除路线", partial(self.update, "delete", rid),
+                                            style="quiet"))
+            body.append(section("", *actions, subtitle=item.body_text))
+        if not body:
+            body.append(caption(display.ROUTE_STATUS.get("active", "当前路线")))
+        return body
+
+    def _tree(self, p):
+        from .admission.display import NodeModel
+
+        items = self.add.native_tree
+        if not items:
+            return [caption(labels.FILTER_EMPTY)]
+        result = []
+        for item in items:
+            if not isinstance(item, NodeModel):
+                parent, shown, total, _depth = item
+                result.append(p.button(f"route.tree.{parent[0]}.{parent[1]}.more",
+                                       f"展开更多（已显示 {shown}/{total} 项）", partial(self.add.show_more, parent)))
+                continue
+            key = f"route.tree.{item.key[0]}.{item.key[1]}"
+            opened = item.key in self.add.expanded
+            open_action = partial(self.add.open_detail, item.detail) if item.detail else partial(self.add.expand, item.key)
+            title = item.title if item.detail else ("收起 · " if opened else "展开 · ") + item.title
+            primary = p.button(key + ".open", title, open_action)
+            actions = []
+            if not item.detail:
+                actions.append(p.button(key + ".detail", "详情", partial(self.add.open_node_detail, item.key),
+                                        style="quiet"))
+            contents = [entry(primary, *actions), caption(item.readable_status())]
+            if self.select:
+                check, _, _, _ = self.add.node_controls[item.key]
+                controls = [p.check(key + ".selected", f"选择{item.title}", check.value,
+                                    partial(self.add.tick, item.key), enabled=item.enabled)]
+                review = self.add.review_controls.get(item.key)
+                if review is not None:
+                    controls.append(p.check(key + ".review", f"复习{item.title}", review.value,
+                                            partial(self.add.tick_review, item.key), enabled=review.enabled))
+                contents += controls
+            result.append(node("study_outline", depth=item.depth, children=contents))
+        return result
+
+
+def route_detail(children, key, *, heading):
+    p = StudyPage(key)
+    try:
+        parts = widget_parts(p, children, key)
+    except UnsupportedWidget:
+        return None
+    return p.page([form(heading, *parts)])
+
+
+def orientation_view(app, children, model):
+    p = StudyPage()
+    cards_end = 1 + int(model.chosen is None) + int(bool(model.notice)) + len(model.orientations)
+    try:
+        choice = widget_parts(p, children[1:cards_end], "orientation.mode")
+        level = widget_parts(p, children[cards_end + 1:cards_end + 3], "orientation.depth")
+        focus = widget_parts(p, children[cards_end + 3:-1], "orientation.focus")
+        confirm = widget_parts(p, children[-1:], "orientation.confirm")
+    except UnsupportedWidget:
+        return None
+    body = [
+        section("每一轮从哪里开始", *choice),
+        form("题型与假名学习深度", *level,
+             p.button("orientation.types", "题型与新学节奏", app.show_learning_settings, style="quiet")),
+        form("当前范围", *focus,
+             p.button("orientation.ai.focus", "管理 AI 建议的复习重点", app.show_tutor_center, style="quiet")),
+    ]
+    return p.page(body, dock=confirm)

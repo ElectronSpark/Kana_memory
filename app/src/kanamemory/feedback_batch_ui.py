@@ -1,6 +1,7 @@
 """Explicit batch selection, one in-flight diagnosis, durable opt-in continuation."""
 import asyncio  # noqa: F401 - kept for test monkeypatch seam
 
+from .native_widget_controls import form_args as native_form_args
 from . import feedback_runtime as _rt
 from .feedback import display as _display
 from .feedback.model import BATCH_STATES as STATES
@@ -53,7 +54,8 @@ def show(app, identity=None):
     view["jobs"] = handles.jobs
     view["archive"] = handles.archive
     _rt.bind_batch_view(app, view)
-    app.screen("feedback_batch", "批量 AI 检查", *handles.children)
+    app.screen("feedback_batch", "批量 AI 检查", *handles.children,
+                **native_form_args("feedback_batch", handles.children))
     if saved:
         render_jobs(app, view)
         return

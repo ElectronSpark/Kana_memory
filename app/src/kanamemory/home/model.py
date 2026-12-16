@@ -27,6 +27,7 @@ class HomeInputs:
     speech_ready: bool                  # Japanese speech is ready (heard kinds and audio context words)
     handwriting_ready: bool             # the handwriting model is ready
     libraries_page: bool                # the app can open the content libraries (the disabled-library line needs it)
+    native_overview: bool = False
 
 
 class HomeActionKind(Enum):

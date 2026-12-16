@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 
+from .native_widget_controls import form_args as native_form_args
 from . import feedback_runtime as _rt
 from .feedback import display as _display
 from .feedback.model import (
@@ -42,6 +43,11 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
         return _pages.build_context_panel(_display.preview_json_text(context), has_screenshot=bool(has_screenshot))
 
     def render_feedback_editor(self, context, screenshot=None):
+        from .native_study_pages import StudyPage, caption, native_args, node, row, section
+        from .native_widget_controls import set_value
+        from .native_ui import request_refresh
+        from functools import partial
+
         context = deepcopy(context)
         model = _display.build_editor_model(context, has_screenshot=bool(screenshot))
         handles = _pages.build_editor_page(
@@ -62,7 +68,43 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
             "message": handles.message,
         }
         _rt.bind_editor(self, state)
-        self.screen("report_editor", "记录反馈", *handles.children)
+        expanded = False
+        stack = getattr(self, "_feedback_return_stack", ())
+        backdrop = stack[-1].get("native_backdrop") if stack else None
+
+        def toggle_context():
+            nonlocal expanded
+            expanded = not expanded
+            request_refresh(self)
+
+        def native():
+            p = StudyPage()
+            body = [
+                row(p.button("feedback.capture", "收起捕获信息" if expanded else "查看捕获信息",
+                             toggle_context, style="quiet"),
+                    p.button("feedback.cancel", "取消", self.request_report_back, style="quiet")),
+            ]
+            if expanded:
+                body.append(section(model.page_title, caption(model.preview_json, "body")))
+            body.append(p.field("feedback.note", str(handles.note.value or ""), partial(set_value, handles.note),
+                                hint="哪里有问题，或者哪里没看懂？", multiline=True))
+            if model.incomplete_warning:
+                body.append(caption("页面信息未能完整捕获。"))
+            body.append(node("grid", columns=2, children=[
+                p.button("feedback.category." + code, label, partial(set_value, handles.category, label),
+                         selected=handles.category.value == label)
+                for label, code in CATEGORIES.items()]))
+            if handles.message.text:
+                body.append(caption(handles.message.text))
+            page = p.page(body, dock=[
+                p.button("feedback.save", "保存并返回", self.save_page_feedback, style="primary"),
+                p.button("feedback.analyze", "保存并让 AI 检查", partial(self.save_page_feedback, analyze=True)),
+            ])
+            page.backdrop = backdrop
+            page.backdrop_close = "feedback.cancel" if backdrop is not None else ""
+            return page
+
+        self.screen("report_editor", "记录反馈", *handles.children, **native_args(native))
 
     def save_page_feedback(self, widget=None, *, analyze=False, **kwargs):
         if self.page != "report_editor":
@@ -143,6 +185,9 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
                 state["message"].text = "暂时无法确认退出，未保存的内容仍保留：" + str(exc)
             finally:
                 state["confirming"] = False
+                from .native_ui import request_refresh
+                if current_editor():
+                    request_refresh(self)
 
         self.loop.create_task(confirm())
         return True
@@ -222,7 +267,8 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
             export_actions=handles.export_actions,
         )
         self._refresh_feedback_selection()
-        self.screen("report_list", "反馈记录", *handles.children)
+        self.screen("report_list", "反馈记录", *handles.children,
+                    **native_form_args("report_list", handles.children))
 
     def _refresh_feedback_selection(self):
         selected = _rt.selected_ids(self)
@@ -613,7 +659,8 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
             export_status=handles.export_status,
             export_actions=handles.export_actions,
         )
-        self.screen("report_detail", "反馈详情", *handles.children)
+        self.screen("report_detail", "反馈详情", *handles.children,
+                    **native_form_args("report_detail", handles.children))
 
     def export_feedback_detail(self, widget=None, **kwargs):
         if self.page != "report_detail":

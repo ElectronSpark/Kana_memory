@@ -145,6 +145,7 @@ GapPack._ALL_PROPERTIES = Pack._ALL_PROPERTIES.copy()
 
 
 def inline_gap(u, field, gap, role):
+    from .ui_components import mark_native_answer as mark
     parts, prompt = gap
     fragment = prompt._feedback_fragment
     plan = fragment["plan"]
@@ -165,6 +166,9 @@ def inline_gap(u, field, gap, role):
             body = u.label(text, size=size, text_role=role, text_align="center", margin_bottom=0, wrap=False)
             widget = u.col(u.label(ruby, size=ruby_size, text_role="study", color=u.MUTED,
                                    text_align="center", margin_bottom=0, wrap=False), body) if ruby else body
+            if ruby:
+                mark(body, reading=ruby)
+                mark(widget, children=(body,))
         cells.append((text, width, newline))
         widgets.append(widget)
         newline = False

@@ -569,9 +569,10 @@ class AddPage:
         self.node_controls = {}
         self.review_controls = {}
         self._row_headings = {}
+        self.native_tree = self._window_items(rows)
         blocks = [
             self._row_block(item) if isinstance(item, NodeModel) else self._more_block(*item)
-            for item in self._window_items(rows)
+            for item in self.native_tree
         ]
         self.tree.clear()
         if blocks:
@@ -588,7 +589,8 @@ class AddPage:
         self.review_controls = {}
         self._row_headings = {}
         blocks = []
-        for item in self._window_items(rows):
+        self.native_tree = self._window_items(rows)
+        for item in self.native_tree:
             if not isinstance(item, NodeModel):
                 blocks.append(self._more_block(*item))
                 continue
@@ -680,6 +682,8 @@ class AddPage:
             row = shown
         else:
             self.node_controls[key] = (check, heading, block, row)
+            self.native_tree = [row if isinstance(item, NodeModel) and item.key == key else item
+                                for item in self.native_tree]
         title = f"选修，{row.title}" if row.status.optional else row.title
         if (getattr(check, "_study_render_status", None) != (row.status, title)
                 or bool(check.value) != (getattr(check, "_study_selection_state", None) in {"all", "added"})

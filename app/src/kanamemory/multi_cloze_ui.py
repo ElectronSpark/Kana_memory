@@ -230,7 +230,11 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         context["reset"] = u.button("重置", reset, compact=True, flex=1, font_size=13, height=52, multiline=True)
         context["submit"] = u.button("提交", submit, primary=True, flex=2, multiline=True, font_size=16)
         actions = u.row(*([more] if more is not None else []), context["reset"], context["submit"])
+        if more is not None:
+            actions._native_answer = {"children": (context["reset"], more, context["submit"])}
         holder.add(status, choices_box)
+        prompt._native_answer = {"layout": "flow", "key": "cloze.sentence"}
+        choices_box._native_answer_dock = True
         if more is None:
             holder.add(actions)
         else:
@@ -259,6 +263,7 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
 
             button = u.button(value or numbers[key], edit, compact=True, multiline=True,
                               font_size=16, primary=selected, selected=bool(value), **style)
+            button._native_answer_key = f"cloze.slot.{positions[key]}"
             button.enabled = not context["locked"]
             if hasattr(u, "describe_android"):
                 label = f"第 {positions[key]} 空，" + (f"{value}，点按改填" if value else "未填")
@@ -268,6 +273,7 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
 
         rows = _sentence_rows(app, u, text, ranges, {**numbers, **current["values"]}, make_slot)
         context["slots"] = slots
+        prompt._native_answer["sentence"] = (text, tuple(ranges), slots)
         u.sync_children(prompt, rows)
 
     if inline:
@@ -305,6 +311,9 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
                 button = u.button(caption, lambda w=None, i=identity, v=raw: choose_value(i, v, choices),
                                   flex=1, multiline=True, text_role="ui" if caption == "不加字" else "study")
                 choices.append(button)
+            if inline:
+                choices_box._native_answer = {"layout": "grid", "children": tuple(choices),
+                                              "layout_args": {"columns": min(3, len(choices))}}
             context["choices"] = choices
             choice_slot = identity
             columns = _columns(app, u, captions)

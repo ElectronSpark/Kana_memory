@@ -104,9 +104,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         purpose.on_change = lambda w, **kw: self._scope_changed(context)
         self._render_diagnostic_scope()
         ai_controls = self.diagnostic_ai_controls(context, message=message)
-        self.screen(
-            "diagnostic_scope",
-            "检查掌握情况",
+        children = (
             purpose,
             budget,
             context["count"],
@@ -116,6 +114,9 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             *ai_controls,
             u.button("返回", self.show_retention_check_center),
         )
+        from .native_widget_controls import form_args
+        self.screen("diagnostic_scope", "检查掌握情况", *children,
+                    **form_args("diagnostic_scope", children))
         if saved["ai_plan"]:
             job = self.diagnostic_ai().get(saved["ai_plan"])
             if job and job["status"] == "completed":
@@ -555,6 +556,8 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                                 audio_panel.add(*options)
                     else:
                         context["status"].text = failed
+                    from .native_answer_ui import refresh
+                    refresh(self)
 
             children.append(u.speaker_button(play, "播放题目"))
         if q.get("input_mode") in {"pitch_fill", "pitch_identify"}:
@@ -642,8 +645,10 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             )
             context["field"] = field
             children.extend(controls)
+            from .ui_components import mark_native_answer as mark
             children.append(
-                u.button("提交", lambda w: self.submit_diagnostic(context, field.value or ""), primary=True)
+                mark(u.button("提交", lambda w: self.submit_diagnostic(context, field.value or ""), primary=True),
+                     advance="submit")
             )
         children.extend([context["status"], u.button("暂停检查", lambda w: self.diagnostic_back() if active() else None,
                                                     compact=True)])

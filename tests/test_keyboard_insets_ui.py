@@ -821,6 +821,8 @@ def test_phone_dock_and_atomic_option_order(setup_app, monkeypatch):
     render(preview)
     lead, *buttons = children[0].children
     assert not any(button.enabled for button in buttons)
+    buttons[0].on_press(buttons[0])
+    actions.submit.assert_not_called()
     render(preview.playback_saved())
     assert children[0].children == [lead, *buttons]
     assert lead.text == "播放完成，可作答。" and all(button.enabled for button in buttons)

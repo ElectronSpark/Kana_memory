@@ -1,0 +1,457 @@
+"""Publish the current answer controls to Android's native answer layout.
+
+The retained course, check and practice bindings own all mutations. This adapter
+publishes the controls those bindings expose, including their current enabled
+state. It never sends an option, grade or page name back to the engine as code.
+"""
+from __future__ import annotations
+
+from itertools import count
+
+
+QUESTIONS = frozenset({
+    "learning_question", "learning_guide", "learning_batch_quiz", "question", "word_question",
+    "practice_deck", "retention_question", "diagnostic_question", "tutor_question", "ai_question", "ink_question",
+})
+RESULTS = frozenset({"learning_feedback", "feedback", "retention_feedback", "diagnostic_feedback",
+                     "tutor_feedback", "ai_feedback"})
+SUPPORT = frozenset({
+    "learning_intro", "learning_card", "learning_prerequisite", "learning_dependencies", "learning_wait",
+    "learning_done", "kana_queue_assembly", "free_ink", "learning_familiarity", "study_reference", "tutor_wait",
+    "kana_detail", "kana_readings", "learning_sources",
+    "learning_feedback_detail", "course_recovery_reference", "kana_introduction", "kana_intro_wait",
+    "session_wait", "dependency_wait", "session_done", "extra_intro", "retention_wait", "retention_done",
+    "diagnostic_wait", "diagnostic_done", "ai_question_preview", "ai_practice_done",
+})
+
+
+class UnsupportedControl(ValueError):
+    """A retained page needs a control for which the native shell has no view."""
+
+
+def refresh(app):
+    if getattr(app, "page", None) in QUESTIONS | RESULTS | SUPPORT:
+        from .native_ui import request_refresh
+        request_refresh(app)
+
+
+_PAGE_IDS = count(1)
+
+
+def answer_page(app, name, children, *, answer_id=None):
+    if name not in QUESTIONS | RESULTS | SUPPORT:
+        return None
+    capture = _AnswerPage(app, name, tuple(children), _card(app, name, answer_id))
+    return capture.build
+
+
+def _card(app, name, identity):
+    if name in {"question", "word_question", "ink_question", "feedback"}:
+        from .kana_practice_runtime import attempt_key
+
+        session, position = attempt_key(app)
+        if session is not None and position is not None:
+            return f"{name}.{session}.{position}"
+    if name == "learning_feedback":
+        from .course_answer_runtime import answer_session
+
+        identity = (answer_session(app).question or {}).get("id")
+    if identity is not None:
+        return f"{name}.{identity if isinstance(identity, (str, int)) else id(identity)}"
+    return None
+
+
+class _AnswerPage:
+    def __init__(self, app, name, children, card):
+        self.app = app
+        self.name = name
+        self.children = children
+        self.key = f"{name}.{next(_PAGE_IDS)}"
+        self.card = card
+        self.guard_ms = 100 if card or name in RESULTS else 0
+        self._ids = count(1)
+        self._identity = object()
+
+    def build(self):
+        from .native_ui import Page, node
+        self.node = node
+        self.actions, self.edits, self.images = {}, {}, {}
+        self.advance = {}
+        self.banks = {}
+        body, dock = [], []
+        targets = {id(target) for child in self.children for target in getattr(child, "_answer_targets", ())}
+        try:
+            for widget in self.children:
+                in_dock = (getattr(widget, "_answer_dock", False)
+                           or getattr(widget, "_native_answer_dock", False))
+                converted, extracted = self._control(widget)
+                dock.extend(extracted)
+                if converted is not None:
+                    if self._dock_bank(widget, converted, dock):
+                        continue
+                    single_button = id(widget) in targets and len(targets) == 1 and converted["kind"] == "button"
+                    target = id(widget) in targets and (len(targets) > 1 or single_button)
+                    if getattr(widget, "_native_answer_pin", False) or single_button:
+                        converted["pin"] = True
+                    if in_dock or target:
+                        dock.append(converted)
+                    else:
+                        body.append(converted)
+        except UnsupportedControl:
+            return None
+        if self.advance:
+            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "submit", "backspace")
+                                                        if role in self.advance]))
+        # The platform uses the dock's natural size, which allows the body to
+        # scroll on a short display. Large multi-row forms remain in the body.
+        return Page(body=body, actions=self.actions, edits=self.edits, dock=dock,
+                    key=self.key, card=self.card or "", guard_ms=self.guard_ms, layout="answer", images=self.images)
+
+    def _dock_bank(self, widget, item, dock):
+        bank = getattr(widget, "_native_answer", {}).get("bank")
+        if bank is None:
+            return False
+        if bank not in self.banks:
+            group = self.node("grid", f"{item['id']}.bank", columns=2, children=[])
+            self.banks[bank] = group
+            dock.append(group)
+        self.banks[bank]["children"].append(item)
+        return True
+
+    def _id(self, widget):
+        previous = getattr(widget, "_native_answer_identity", ())
+        if previous and previous[0] is self._identity:
+            return previous[1]
+        name = (getattr(widget, "_native_answer_key", None) or getattr(widget, "_native_answer", {}).get("key")
+                or type(widget).__name__.lower())
+        identity = f"answer.{name}.{next(self._ids)}"
+        widget._native_answer_identity = (self._identity, identity)
+        return identity
+
+    def _control(self, widget):
+        if (getattr(widget, "visible", True) is False
+                or str(getattr(getattr(widget, "style", None), "display", "")) == "none"):
+            return None, []
+        accessibility = _accessibility(widget)
+        item, dock = self._project(widget, accessibility)
+        if item is not None:
+            item.update(accessibility)
+        return item, dock
+
+    def _project(self, widget, accessibility):
+        meta = getattr(widget, "_native_answer", {})
+        kind = next((base.__name__ for base in type(widget).__mro__ if base.__name__ in _CONTROLS), None)
+        if kind == "Button":
+            identity = self._id(widget)
+            enabled = bool(widget.enabled)
+            text = _text(widget)
+
+            def press():
+                if not widget.enabled or (meta.get("same_caption") and _text(widget) != text):
+                    return None
+                result = widget.on_press()
+                if callable(getattr(result, "add_done_callback", None)):
+                    result.add_done_callback(lambda _: refresh(self.app))
+                    return None
+                return result
+
+            if enabled:
+                self.actions[identity] = press
+            style = meta.get("style", "secondary")
+            item = self.node("button", identity, text=text, style=style, enabled=enabled,
+                             selected=meta.get("selected", False), description=_description(widget),
+                             size=meta.get("size", 16), study=getattr(widget, "_text_role", "ui") == "study",
+                             weight=meta.get("weight", 1), repeatable=meta.get("repeatable", False))
+            if role := meta.get("advance"):
+                self.advance[role] = item
+                return None, []
+            return item, []
+        if kind in ("TextInput", "MultilineTextInput", "PasswordInput"):
+            if kind == "PasswordInput":
+                raise UnsupportedControl(kind)
+            identity = self._id(widget)
+            readonly = bool(widget.readonly or not widget.enabled)
+            submit = None
+            if not readonly:
+                self.edits[identity] = lambda edit: _edit(widget, edit)
+                if confirm := getattr(widget, "_native_answer_confirm", None):
+                    submit = f"{identity}.submit"
+                    self.actions[submit] = confirm
+            selection = getattr(widget, "_native_answer_selection", None)
+            force_text = getattr(widget, "_native_answer_force_text", False)
+            if force_text:
+                widget._native_answer_force_text = False
+            return self.node("field", identity, text=widget.value or "", hint=widget.placeholder or "",
+                             readonly=readonly, multiline=kind == "MultilineTextInput", submit=submit,
+                             focus="editor" if not readonly and getattr(widget, "_native_answer_focus", False) else "none",
+                             inline=meta.get("inline", False), latin=meta.get("latin", False), forceText=force_text,
+                             **({"selectionStart": selection[0], "selectionEnd": selection[1]} if selection else {})), []
+        if kind == "Label":
+            if not (text := _text(widget)) and not (meta.get("placeholder") or accessibility.get("live")):
+                return None, []
+            return self._label(widget, text, meta), []
+        if kind == "Selection":
+            identity = self._id(widget)
+            if len(widget.items) > 12:
+                raise UnsupportedControl(kind)
+            options = []
+            for index, value in enumerate(widget.items):
+                action = f"{identity}.{index}"
+                if widget.enabled:
+                    self.actions[action] = lambda option=value: setattr(widget, "value", option)
+                options.append(self.node("button", action, text=str(value), enabled=widget.enabled,
+                                         selected=value == widget.value, style="secondary"))
+            return self.node("flow", identity, children=options), []
+        if kind == "Switch":
+            identity = self._id(widget)
+            if widget.enabled:
+                self.actions[identity] = lambda: setattr(widget, "value", not widget.value)
+            return self.node("checkbox", identity, text=_text(widget), checked=bool(widget.value),
+                             enabled=bool(widget.enabled)), []
+        if kind == "Canvas" and self.name in {"ink_question", "free_ink"}:
+            from . import ink_runtime
+
+            identity = self._id(widget)
+            w, h = ink_runtime.ink_dimensions(self.app)
+
+            def stroke(event):
+                points = event.get("points", [])
+                if not points or not 0 < event.get("width", 0) or not 0 < event.get("height", 0):
+                    return
+                ink_runtime.ink_resize(self.app, widget, event["width"], event["height"])
+                ink_runtime.ink_touch_batch(self.app, widget, "down", points[:1])
+                ink_runtime.ink_touch_batch(self.app, widget, "up", points[1:])
+
+            enabled = not ink_runtime.is_busy(self.app)
+            if enabled:
+                self.edits[identity] = stroke
+            return self.node("ink", identity, inkWidth=w, inkHeight=h, enabled=enabled,
+                             strokes=ink_runtime.strokes(self.app), description="假名手写区"), []
+        if kind == "Canvas":
+            if vector := vector_node(widget, self._id(widget)):
+                return vector, []
+        if kind == "ImageView":
+            return image_node(widget, self._id(widget), self.images), []
+        if kind in ("ActivityIndicator", "ProgressBar"):
+            return self.node("progress", self._id(widget), value=getattr(widget, "value", 0) or 0,
+                             max=getattr(widget, "max", 0) or 0), []
+        if kind == "Divider":
+            return self.node("divider"), []
+        if kind == "ScrollContainer":
+            if widget.content is None:
+                return None, []
+            return self._control(widget.content)
+        if kind != "Box":
+            raise UnsupportedControl(type(widget).__name__)
+        return self._box(widget, meta)
+
+    def _label(self, widget, text, meta):
+        size = float(meta.get("size") or getattr(widget.style, "font_size", 14) or 14)
+        bold = str(getattr(widget.style, "font_weight", "normal")) == "bold"
+        style = meta.get("style") or ("prompt" if size >= 20 else "title" if bold else "caption" if size < 14 else "body")
+        highlight = _ranges(text, getattr(widget, "_example_highlights", ()))
+        links = []
+        binding = getattr(widget, "_kana_link_state", None)
+        if binding and binding["text"] == text:
+            for index, (start, end, target) in enumerate(binding["offsets"]):
+                identity = f"{self._id(widget)}.link.{index}"
+
+                def follow(target=target):
+                    if widget._kana_link_state is binding:
+                        return binding["callback"](target)
+                    return None
+
+                self.actions[identity] = follow
+                links.append({"start": start, "end": end, "id": identity})
+        return self.node("text", self._id(widget), text=text, style=style, bold=bold,
+                         study=getattr(widget, "_text_role", "ui") == "study", highlight=highlight, links=links,
+                         weight=meta.get("weight", 1), size=size, description=_description(widget),
+                         **({"reading": meta["reading"]} if meta.get("reading") else {}))
+
+    def _box(self, widget, meta):
+        if segments := meta.get("ruby"):
+            highlights = getattr(widget, "_practice_target_spans", ()) or getattr(widget, "_cloze_selected_spans", ())
+            return self.node("flow", self._id(widget), children=ruby_nodes(segments, highlights=highlights)), []
+        if sentence := meta.get("sentence"):
+            return self._sentence(widget, *sentence), []
+        if cells := getattr(widget, "_gap_cells", ()):
+            converted = []
+            dock = []
+            for child, (_, _, line_break) in zip(widget.children, cells):
+                item, extracted = self._control(child)
+                dock.extend(extracted)
+                if item is not None:
+                    item["breakBefore"] = line_break
+                    converted.append(item)
+            return self.node("flow", self._id(widget), children=converted), dock
+        rendered, dock = [], []
+        flow = meta.get("layout") == "flow"
+        children = meta.get("children") or (_row_items(widget) if flow else widget.children)
+        first = meta.get("first")
+        if first is not None and first in children:
+            children = [first, *(child for child in children if child is not first)]
+        for child in children:
+            item, extracted = self._control(child)
+            dock.extend(extracted)
+            if item is None:
+                if meta.get("table_row"):
+                    rendered.append(self.node("spacer", dp=48, weight=1))
+                continue
+            if meta.get("table_row"):
+                item["weight"] = 1
+            if getattr(child, "_native_answer_pin", False):
+                item["pin"] = True
+            if self._dock_bank(child, item, dock):
+                continue
+            if getattr(child, "_native_answer_dock", False):
+                dock.append(item)
+            else:
+                rendered.append(item)
+        if not rendered:
+            return None, dock
+        layout = meta.get("layout") or ("row" if str(getattr(widget.style, "direction", "")) == "row" else "column")
+        layout_args = meta.get("layout_args", {})
+        if layout == "answer_table":
+            rendered = [self.node("column", children=rendered)]
+        return self.node(layout, self._id(widget), children=rendered, **layout_args), dock
+
+    def _sentence(self, widget, text, ranges, slots):
+        parts, offset = [], 0
+        for start, end, key in (*ranges, (len(text), len(text), None)):
+            parts.extend(ruby_nodes(({"surface": text[offset:start]},)))
+            if key is not None:
+                slot, _ = self._control(slots[key])
+                if text[offset:start].endswith("\n"):
+                    slot["breakBefore"] = True
+                parts.append(slot)
+            offset = end
+        return self.node("flow", self._id(widget), children=parts)
+
+
+def _row_items(widget):
+    for row in widget.children:
+        if type(row).__name__ == "Box" and str(getattr(row.style, "direction", "")) == "row":
+            yield from row.children
+        else:
+            yield row
+
+
+_CONTROLS = frozenset({"Box", "Button", "TextInput", "MultilineTextInput", "PasswordInput", "Label",
+                       "ActivityIndicator", "ProgressBar", "Divider", "ScrollContainer", "Selection", "Switch",
+                       "Canvas", "ImageView"})
+
+
+def _text(widget):
+    native = getattr(getattr(widget, "_impl", None), "native", None)
+    if callable(getattr(native, "getText", None)):
+        return str(native.getText())
+    return str(widget.text or "")
+
+
+def _description(widget):
+    native = getattr(getattr(widget, "_impl", None), "native", None)
+    getter = getattr(native, "getContentDescription", None)
+    return str(getter() or "") if callable(getter) else ""
+
+
+def _accessibility(widget):
+    native = getattr(getattr(widget, "_impl", None), "native", None)
+    result = {}
+    region = getattr(native, "getAccessibilityLiveRegion", None)
+    if callable(region):
+        value = region()
+        if value == 1:
+            result["live"] = "polite"
+        elif value == 2:
+            result["live"] = "assertive"
+    heading = getattr(native, "isAccessibilityHeading", None)
+    if callable(heading) and heading() is True:
+        result["heading"] = True
+    return result
+
+
+def _ranges(text, spans):
+    return [[len(text[:span[point]].encode("utf-16-le")) // 2 for point in ("start", "end")]
+            for span in spans if text[span["start"]:span["end"]] == span["quote"]]
+
+
+def ruby_nodes(segments, *, style="prompt", highlights=()):
+    from .furigana_ui import _annotation_text, _PLAIN_PROMPT_UNIT
+    from .native_ui import node
+
+    parts, next_line, offset = [], False, 0
+    for segment in segments:
+        reading = _annotation_text(segment)
+        surfaces = (segment["surface"],) if reading else _PLAIN_PROMPT_UNIT.findall(segment["surface"])
+        for surface in surfaces:
+            end = offset + len(surface)
+            if surface == "\n":
+                next_line = True
+            elif surface != "\r":
+                ranges = []
+                for span in highlights:
+                    start, stop = max(offset, span["start"]), min(end, span["end"])
+                    if start < stop:
+                        ranges.append([len(surface[:point - offset].encode("utf-16-le")) // 2 for point in (start, stop)])
+                parts.append(node("text", text=surface, reading=reading, style=style,
+                                  study=True, highlight=ranges, breakBefore=next_line))
+                next_line = False
+            offset = end
+    return parts
+
+
+def _edit(widget, edit):
+    if not widget.enabled or widget.readonly:
+        return
+    widget._native_answer_composing = edit.get("composing_start", -1) >= 0
+    if handler := getattr(widget, "_native_answer_edit", None):
+        handler(edit)
+    else:
+        text = edit["text"][:10000]
+        if text != widget.value:
+            widget.value = text
+
+
+def image_node(widget, identity, images):
+    """Share the decoded app-owned bitmap with the current native scene in memory."""
+    from .native_ui import node
+
+    bitmap = getattr(getattr(getattr(widget, "image", None), "_impl", None), "native", None)
+    if bitmap is None:
+        return None
+    images[identity] = bitmap
+    size = {}
+    for name in ("width", "height"):
+        value = getattr(widget.style, name, None)
+        if isinstance(value, (int, float)) and value > 0:
+            size[name] = int(value)
+    description = getattr(widget, "_native_image_description", None) or _description(widget)
+    return node("answer_image", identity, description=description, **size)
+
+
+def vector_node(widget, identity):
+    from .native_ui import node
+
+    scene = _vector(widget)
+    return node("answer_vector", identity, **scene, description=_description(widget)) if scene is not None else None
+
+
+def _vector(widget):
+    if scene := getattr(widget, "_pitch_scene", None):
+        layout = scene["layout"]
+        return dict(width=layout.get("content_width", layout["width"]), height=scene["height"],
+                    elements=scene["elements"])
+    if scene := getattr(widget, "_diagram_scene", None):
+        return {name: scene[name] for name in ("width", "height", "elements")}
+    if scene := getattr(widget, "_prosody_layout", None):
+        colors = ("#175E55", "#935121", "#4356A0", "#824467")
+        elements = []
+        for unit in scene["units"]:
+            color = colors[unit["color_index"]]
+            for first, second in zip(unit["points"], unit["points"][1:]):
+                elements.append(dict(kind="line", color=color, weight=2.5,
+                                     x1=first[0], y1=first[1], x2=second[0], y2=second[1]))
+            elements.append(dict(kind="text", text=unit["text"], x=unit["x"], baseline_y=unit["y"],
+                                 size=unit["font_size"], color=color, family="serif"))
+        return dict(width=scene["width"], height=scene["height"], elements=elements)
+    return None

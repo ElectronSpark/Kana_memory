@@ -105,7 +105,7 @@ def build_ai_question_page(
         children.extend(u.answer_space(*options))
         children.extend(options)
     else:
-        submit = u.button("提交", lambda _w: on_submit_typed(), primary=True)
+        submit = u.mark_native_answer(u.button("提交", lambda _w: on_submit_typed(), primary=True), advance="submit")
         children.extend(question_answer_space(u, model.question, submit))
         children.extend(typed_controls)
         children.append(submit)

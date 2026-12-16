@@ -1,6 +1,7 @@
 """Device-local AI service setup; discovery never sends learning records."""
 import asyncio
 
+from .native_widget_controls import form_args as native_form_args
 from . import ai_settings_runtime as _ai_settings_rt
 from .ai_connection import AUTH_MODES, OUTPUT_MODES, PROTOCOLS, fetch_models, preset_config, validate_token
 from .ai_service import AIServiceError
@@ -35,7 +36,8 @@ class AIServiceUIMixin:
         config, model = _ai_settings_rt.service(self).load_budget_page()
         built = _pages.build_material_budget_page(model, on_save=self._save_material_budget)
         _ai_settings_rt.bind_budget_page(self, config, built.fields, built.status_label)
-        self.screen("material_budget_settings", "材料调用预算", *built.children)
+        self.screen("material_budget_settings", "材料调用预算", *built.children,
+                    **native_form_args("material_budget_settings", built.children))
 
     def _save_material_budget(self, widget=None):
         page = _ai_settings_rt.peek_page(self)
@@ -48,6 +50,9 @@ class AIServiceUIMixin:
 
     @page_view()
     def show_ai_service_settings(self, widget=None):
+        from .native_service_settings import ServiceSettingsPage
+        from .native_study_pages import native_args
+
         rt = _ai_settings_rt.runtime(self)
         rt.discovery_token = object()
         rt.form_loading = True
@@ -72,7 +77,8 @@ class AIServiceUIMixin:
             _ai_settings_rt.bind_service_page(self, built)
         finally:
             rt.form_loading = False
-        self.screen("ai_service", "AI 服务", *built.children)
+        self.screen("ai_service", "AI 服务", *built.children,
+                    **native_args(ServiceSettingsPage(built).page))
 
     def _ai_form_config(self, *, require_models=True):
         rt = _ai_settings_rt.runtime(self)
@@ -143,6 +149,8 @@ class AIServiceUIMixin:
             )
             rt.fetch_button.enabled = False
             rt.discovery_label.text = _display.FETCHING_MODELS_TEXT
+            from .native_ui import request_refresh
+            request_refresh(self)
             models = await asyncio.to_thread(fetch_models, config, key)
             if token is not rt.discovery_token or self._page_token != page_token or self.page != "ai_service":
                 return

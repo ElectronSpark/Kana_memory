@@ -718,17 +718,19 @@ def capture_feedback_context(app, *, overlay=None):
         if root is not None:
             break
     private_reader = page in PRIVATE_READER_PAGES
-    if private_reader:
+    private_settings = page == "ai_service"
+    if private_reader or private_settings:
         # A selection can contain all the sentences, even when only one is visible.
-        result["widget_tree"] = {"path": "root", "capture_omitted": "personal_material"}
+        omission = "sensitive_settings" if private_settings else "personal_material"
+        result["widget_tree"] = {"path": "root", "capture_omitted": omission}
         result["page"]["view_key"] = None
         c.redact("widget_tree")
-        c.warn("widget_tree", "personal_material_omitted")
+        c.warn("widget_tree", omission + "_omitted")
     else:
         result["widget_tree"] = c.widget(root)
     result["fragments"] = c.fragments
-    result["content"] = {} if private_reader else _capture_content(c, app, page, key)
-    result["practice"] = {} if private_reader else _capture_practice(c, app, page)
+    result["content"] = {} if private_reader or private_settings else _capture_content(c, app, page, key)
+    result["practice"] = {} if private_reader or private_settings else _capture_practice(c, app, page)
     if page == "report_list":
         from . import feedback_runtime as _feedback_rt
 
