@@ -15,6 +15,25 @@ def scored(learning, cid, at, rating=3):
     return learning.finalize(q["id"], rating, now=when)
 
 
+def test_overdue_grammar_needs_completed_meaning_and_an_available_application(stores):
+    store, learning = stores
+    cid = "grammar:delayed"
+    learning.enroll(item(cid), now=START)
+    when = ready(learning, cid, START)
+    learn = question(cid, "meaning")
+    apply = question(cid, "apply", ability="application", kind="grammar_cloze")
+    learning.append_questions(learn, now=START)
+    learning.append_questions(apply, now=START)
+    checks = store.teaching_queries.waiting_grammar_checks
+    assert not list(checks(when))
+    learning.submit("meaning", learn["answer"], True, now=when)
+    learning.finalize("meaning", 3, now=when)
+    assert not list(checks(START - timedelta(seconds=1)))
+    assert [r["content_id"] for r in checks(when)] == [cid]
+    learning.set_suspended(cid, "application", True)
+    assert not list(checks(when))
+
+
 def test_recall_history_counts_delay_after_success_and_not_immediate_retries():
     from kanamemory.tutor_review import recall_history
     from kanamemory.tutor.display import recall_description

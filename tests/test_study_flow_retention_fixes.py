@@ -359,6 +359,9 @@ def test_unseen_use_can_borrow_a_free_check_after_a_week(path_app, monkeypatch):
     _early_words(app, 1, first_at=NOW, prefix="third")
     assert first_checks(app.store, NOW) == (unit["unit_id"],)
     assert not first_checks(app.store, NOW, focus="support")
+    _early_words(app, 2, first_at=NOW, prefix="last-two")
+    assert first_checks(app.store, NOW) == (unit["unit_id"],)
+    assert not first_checks(app.store, NOW, focus="persistent")
     learning.set_suspended(cid, "use", True)
     assert not first_checks(app.store, NOW)
 

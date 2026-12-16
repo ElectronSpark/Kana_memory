@@ -762,7 +762,7 @@ def _first_word_check(app, current, now, read, *, scope, skipped):
     head = app.learning_store.current(app.learning_preferences()["enabled"], now=now,
         fair_new=True, projection=read, first_checks=units, scope_content_ids=scope, skip_teaching_ids=skipped)
     if (head and head.get("type") == "question" and not head.get("input_recovery")
-            and not head.get("draft") and not head.get("result") and head["content"]["family"] == "word"):
+            and not head.get("draft") and not head.get("result") and head["content"]["family"] in ("word", "grammar")):
         if head.get("dispatch_priority", (None,))[0] == 3:
             return head
         return {**head, "service_reason": "first_ability_check", "protected_unassessed_ability": True}

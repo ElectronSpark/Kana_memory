@@ -143,6 +143,21 @@ class TeachingQueries:
             ORDER BY e.occurred_at_utc, e.rowid
             """, (cutoff.isoformat(),))
 
+    def waiting_grammar_checks(self, cutoff: datetime) -> Iterator[sqlite3.Row]:
+        """An application still untouched a week after teaching, with meaning already assessed."""
+        return self._connection.execute("""
+            SELECT u.unit_id, u.content_id, u.ability, c.guided_at_utc
+            FROM learning_unit u JOIN learning_content c ON c.content_id=u.content_id
+            WHERE c.family='grammar' AND c.stage='done' AND c.guided_at_utc<=?
+              AND u.ability='application' AND u.instruction_ready=1 AND u.suspended=0 AND u.review_count=0
+              AND EXISTS (SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id
+                          AND q.status='pending' AND q.result_json IS NULL)
+              AND EXISTS (SELECT 1 FROM learning_unit prior WHERE prior.content_id=u.content_id
+                          AND prior.ability='understanding' AND prior.review_count>0)
+              AND NOT EXISTS (SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id AND e.role='primary')
+            ORDER BY c.guided_at_utc, c.rowid
+            """, (cutoff.isoformat(),))
+
     def waiting_word_checks(self, cutoff: datetime, *, extension_cutoff=None) -> Iterator[sqlite3.Row]:
         """Pending first checks of taught words. Dispatch still owns all readiness gates."""
         return self._connection.execute("""

@@ -45,12 +45,12 @@ def first_checks(store, now, *, scope=None, skipped=(), projection=None, focus=N
     from .review_dispatch import reviews_today
     _, counts = reviews_today(store, now, course=True, projection=projection)
     position = sum(counts.values()) % 6
-    if position not in (1, 2, 3, 4):
+    if position not in (1, 2, 3, 4, 5):
         return ()
 
     # Protect the second slot and an aged backlog even in a difficult run.
     # Extra openings must not displace a pending targeted review.
-    if focus and position in (3, 4):
+    if focus and position in (3, 4, 5):
         return ()
 
     def eligible(rows):
@@ -59,14 +59,21 @@ def first_checks(store, now, *, scope=None, skipped=(), projection=None, focus=N
 
     # A learner stopping after three answers never reaches the fourth slot.
     # Use that learner's last slot only for a genuine backlog.
-    age = {1: 1, 2: 4, 3: 2, 4: 1}[position]
-    secondary_age = {1: 3, 2: 6, 3: 3, 4: 6}[position]
+    # After an opening review, an untouched direction of the same lesson
+    # may not clear the exposure guard until the last slot. Only week-old
+    # checks can borrow it, and never from a targeted review.
+    age = {1: 1, 2: 4, 3: 2, 4: 1, 5: 7}[position]
+    secondary_age = {1: 3, 2: 6, 3: 3, 4: 6, 5: 7}[position]
     checks = eligible(store.teaching_queries.waiting_word_checks(
         now - age * ACTIVE_WINDOW, extension_cutoff=now - secondary_age * ACTIVE_WINDOW))
     if position == 2:
         # Oldest first across directions here only. Elsewhere keep reading
         # and meaning first, even with many untouched use tasks.
         checks.sort(key=lambda row: row["guided_at_utc"])
+    if position in (2, 5):
+        # Short sessions can still reach a grammar application after the
+        # overdue word checks. Dispatch rechecks every admission constraint.
+        checks.extend(eligible(store.teaching_queries.waiting_grammar_checks(now - 7 * ACTIVE_WINDOW)))
     if position == 4:
         # Share the later opportunity with first reviews, but stop pushing an
         # untouched reading or meaning back after four days. Preserve oldest first.
