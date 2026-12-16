@@ -7,6 +7,7 @@ app/native/java/org/example/kanamemory/KanaBackupDocuments.java
 app/native/java/org/example/kanamemory/KanaInkTouchListener.java
 app/native/java/org/example/kanamemory/KanaKeyboardInsets.java
 app/native/java/org/example/kanamemory/KanaLinkSpan.java
+app/native/java/org/example/kanamemory/KanaRubySpan.java
 app/native/java/org/example/kanamemory/KanaSelectionAdapter.java
 app/native/java/org/example/kanamemory/KanaSwipeHandler.java
 app/native/java/org/example/kanamemory/KanaTreeCheckBox.java

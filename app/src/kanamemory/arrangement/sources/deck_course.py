@@ -150,9 +150,8 @@ class CourseDeckLane:
     def texts(self, ref: StateRef, question: Mapping[str, object]) -> DeckTexts:
         from ...answer_furigana import answer_cells, answer_pitch
         from ...answer_result_ui import answer_text
-        from ...course_planning import known_ids
         from ...question_presentation import has_public_prompt
-        from ...question_support import course_answer_audio_text, option_labels
+        from ...question_support import course_answer_audio_text
         from ...result_explanations import shown_course_explanation, shown_option_notes
         from ...word_blocks import reorder_cue_index, reorder_filled_prompt, reorder_labels, requires_all_blocks
         shown_dict = dict(question)
@@ -160,10 +159,7 @@ class CourseDeckLane:
         card_mode = self.mode(ref, question)
         options = (tuple(question.get("choices") or ())
                    if card_mode in (DeckAnswerMode.CHOICE, DeckAnswerMode.REORDER) else ())
-        queries = getattr(getattr(self, "_store", None), "queries", None)
-        known = known_ids(queries) if queries is not None else None
-        labels_map = (reorder_labels(options, option_labels(shown_dict, known))
-                      if card_mode is DeckAnswerMode.REORDER else {})
+        labels_map = reorder_labels(options) if card_mode is DeckAnswerMode.REORDER else {}
         cue_idx = reorder_cue_index(shown_dict) if card_mode is DeckAnswerMode.REORDER else None
         reorder_prompt = (
             (lambda parts, shown=dict(shown_dict), lm=dict(labels_map):

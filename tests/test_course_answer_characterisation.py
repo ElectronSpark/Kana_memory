@@ -3247,6 +3247,9 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
     monkeypatch.setattr(View, "_impl", Mock(), raising=False)
     monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
     first = {"parts": ["はい、"], "used": [1], "answer": "はい、"} if legacy else {}
+    # The normal option helper would add kana to every choice. Sorting must
+    # never consult it for either the fixed word or the tray.
+    monkeypatch.setattr("kanamemory.learning_ui.option_labels", Mock(side_effect=AssertionError("inline kana")))
     q = course(app, "move-slots", "grammar_reorder", input_mode="reorder",
                prompt="はい、 ＿＿ ＿＿ ＿＿", task="按自然语序排成一句话。",
                choices=["わかりました。", "はい、", "はい、", "よく"], answer="はい、はい、よくわかりました。", draft=first)
@@ -3257,6 +3260,11 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
         return [item.text for item in descendants(blocks_context(app)["slot_panel"]) if item.text]
 
     prefix = [1] if legacy else []
+    panel = blocks_context(app)["slot_panel"]
+    rows = app.body.children
+    first_option = blocks_context(app)["buttons"][0]
+    bank_index = next(i for i, row in enumerate(rows) if first_option in list(descendants(row)))
+    assert rows.index(panel) + 2 < bank_index  # flexible space and collapsed tools follow the sentence
     assert sentence() == ["はい、", "＿＿", "＿＿", "＿＿"]
     assert not {"调整顺序", "怎么答", "再看讲解", "问 AI", "为什么练这题", "显示答案"} & set(course_line.captions(app))
     assert "重排 · 第一个词块已给出" not in course_line.texts(app)
@@ -3273,11 +3281,12 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
         course_line.press(app, "重置")
         assert "输入未保存" in text_of(app.body)
         assert submit.enabled and not tray[0].enabled
+        assert submit.style.background_color == u.GREEN
         assert stored_draft(app, q["id"])["used"] == prefix + [2, 0, 3]
     stale = course_line.press(app, "わかりました。")
     assert tray[0].enabled and tray[0].text == "わかりました。"
     assert sentence() == ["はい、", "はい、", "＿＿", "よく"]
-    assert not submit.enabled
+    assert not submit.enabled and submit.style.background_color == u.NEUTRAL
     submit.on_press(submit)
     assert app.learning_store.get_question(q["id"])["result"] is None
     ask(app, q["kind"])

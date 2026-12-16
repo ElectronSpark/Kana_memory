@@ -351,7 +351,7 @@ class TutorUIMixin:
                                       reorder_labels, reorder_undo_notice)
             choices = q.get("choices", [])
             used = draft.get("parts", [])
-            labels = reorder_labels(choices, option_labels(q, course_known))
+            labels = reorder_labels(choices)
             fixed = reorder_cue_index(q)
             composed = None
             if fixed is not None:

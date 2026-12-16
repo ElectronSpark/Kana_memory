@@ -144,7 +144,14 @@ def wrap_editor(field):
         native.setMaxLines(4)
 
 
-def configure_text(widget, minimum_height=0, *, editor=False):
+def apply_static_readings(native, text):
+    """Retain the source text for copy, links, accessibility and feedback."""
+    if current_platform == "android" and "（" in str(text):
+        from java import jclass
+        jclass("org.example.kanamemory.KanaRubySpan").apply(native)
+
+
+def configure_text(widget, minimum_height=0, *, editor=False, static_label=False):
     """Configure only this widget; do not patch Toga's global widget factories."""
     if current_platform != "android":
         return widget
@@ -167,11 +174,17 @@ def configure_text(widget, minimum_height=0, *, editor=False):
     for setter_name in ("set_text", "set_font"):
         original = getattr(impl, setter_name, None)
         if callable(original) and getattr(original, "_kana_measure_wrapped", None) is not True:
-            def wrapped_setter(*args, _orig=original, **kwargs):
+            def wrapped_setter(*args, _orig=original, _name=setter_name, **kwargs):
                 impl._measure_cache = None
-                return _orig(*args, **kwargs)
+                result = _orig(*args, **kwargs)
+                if static_label and _name == "set_text":
+                    apply_static_readings(native, args[0] if args else native.getText())
+                return result
             wrapped_setter._kana_measure_wrapped = True
             setattr(impl, setter_name, wrapped_setter)
+
+    if static_label:
+        apply_static_readings(native, widget.text)
 
     def measure(owner, width=None):
         if width is not None:

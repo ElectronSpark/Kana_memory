@@ -21,6 +21,20 @@ from .structured_lesson_ui import block_widget, teaching_block
 INTRO_BATCH_PAGES = {CARD_PAGE, QUIZ_PAGE}
 
 
+def word_heading(app, item, speak, *, size=25):
+    """One confirmed reading over its headword, with the original speech action."""
+    if (u.current_platform != "android" or item.get("family") != "word" or not item.get("reading")
+            or item.get("personal_reading", {}).get("pending")):
+        return None
+    from .furigana_ui import cells_widget
+    title = str(item.get("title", ""))
+    if not any("一" <= c <= "鿿" or c == "々" for c in title):
+        return None
+    block = cells_widget(app, [(title, app.learning_reading_label(item))], size=size, bold=True,
+                         reserved_width=60, flex=1)
+    return u.row(block, u.speaker_button(lambda w: speak(item["reading"])))
+
+
 def origin_labels(item):
     """The loanword source line (and its note) of a word lesson, for pages shown after teaching or an
     answer only: never before or while a question is answered (loanword_origins rule 4)."""
@@ -75,10 +89,12 @@ class IntroBatchUIMixin:
         card = card or {}
         known = card.get("known_ids")
         word = item["family"] == "word"
-        children = [u.label(item["title"], size=25, bold=True, color=u.GREEN, text_role="study" if word else "ui")]
+        heading = word_heading(self, item, self.speak_text)
+        children = [heading if heading is not None else
+                    u.label(item["title"], size=25, bold=True, color=u.GREEN, text_role="study" if word else "ui")]
         instruction = item.get("instruction", {})
         if word:
-            if item.get("reading"):
+            if heading is None and item.get("reading"):
                 children.append(u.row(u.label(self.learning_reading_label(item), size=18, flex=1, text_role="study"),
                     *([] if item.get("personal_reading", {}).get("pending") else
                       [u.speaker_button(lambda w: self.speak_text(item["reading"]))])))

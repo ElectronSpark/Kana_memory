@@ -918,6 +918,8 @@ class AndroidPlatform:
             if original is not None:
                 widget._kana_link_state = None
                 native.setText(text)
+                from .text_layout import apply_static_readings
+                apply_static_readings(native, text)
                 movement, links, important, focusable, touch_focusable, clickable, long_clickable = original
                 native.setMovementMethod(movement)
                 native.setLinksClickable(links)
@@ -963,6 +965,8 @@ class AndroidPlatform:
         widget._kana_link_original = original
         widget._kana_link_state = {"callback": on_open, "events": events, "token": token}
         native.setText(linked_text)
+        from .text_layout import apply_static_readings
+        apply_static_readings(native, text)
         native.setMovementMethod(c("android.text.method.LinkMovementMethod").getInstance())
         native.setLinksClickable(True)
         native.setImportantForAccessibility(c("android.view.View").IMPORTANT_FOR_ACCESSIBILITY_YES)

@@ -234,6 +234,26 @@ def test_native_measurement_keeps_text_spans_and_updates_after_text_change(monke
     assert native.text == '未下载模型 → 识别笔迹'
 
 
+def test_static_readings_are_applied_only_to_annotated_android_labels(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    span = Mock()
+    native = object()
+    java = SimpleNamespace(jclass=Mock(return_value=span))
+    monkeypatch.setitem(sys.modules, "java", java)
+    monkeypatch.setattr(text_layout, "current_platform", "android")
+    text_layout.apply_static_readings(native, "図書館")
+    java.jclass.assert_not_called()
+    text_layout.apply_static_readings(native, "「図書館（としょかん）」")
+    java.jclass.assert_called_once_with("org.example.kanamemory.KanaRubySpan")
+    span.apply.assert_called_once_with(native)
+    monkeypatch.setattr(text_layout, "current_platform", "windows")
+    text_layout.apply_static_readings(native, "図書館（としょかん）")
+    assert span.apply.call_count == 1
+
+
 def test_desktop_style_remains_standard_pack(monkeypatch):
     monkeypatch.setattr(text_layout, 'current_platform', 'windows')
     assert type(text_layout.text_style(font_size=14)) is Pack

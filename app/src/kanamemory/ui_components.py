@@ -262,7 +262,7 @@ def label(text: object, size: float = 14, color: str = INK, bold: bool = False, 
     options["font_family"] = font_family(text_role, options.get("font_family"))
     widget = toga.Label(wrapped(text, columns=max(12, round(40 * 14 / max(14, size)))) if wrap else str(text), style=text_style(**options))
     configure_text_role(widget, text_role, options["font_family"])
-    return configure_text(widget)
+    return configure_text(widget, static_label=True)
 
 
 def button(text: str, handler: Callable[..., Any], *, primary: bool = False, selected: bool = False, compact: bool = False, dense: bool = False, multiline: bool = False, text_role: str = "ui", start_aligned: bool = False, **style: Any) -> toga.Button:

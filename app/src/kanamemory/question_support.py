@@ -1374,6 +1374,10 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
     """
     from .ui_components import MUTED, label, col
 
+    # During reconstruction the stimulus and every movable tile use the
+    # same unannotated spelling. A supplied post-answer plan stays intact.
+    if plan is None and question.get("input_mode") == "reorder":
+        preferences, known_ids = {"furigana": False, "number": False}, None
     plan = prompt_support(question, preferences, known_ids) if plan is None else plan
     if not plan["furigana_visible"] and not plan["accent_visible"]:
         recall_split = vocab_recall_meaning_context(question, plan["prompt"])

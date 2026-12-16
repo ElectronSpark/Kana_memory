@@ -34,7 +34,7 @@ from .ai_ui import AIUIMixin
 from .learning_pitch_ui import LearningPitchUIMixin, answer_diagram
 from .pitch_practice import is_pitch_question
 from .new_dispatch import study_path_available
-from .intro_batch_ui import IntroBatchUIMixin, INTRO_BATCH_PAGES, origin_labels
+from .intro_batch_ui import IntroBatchUIMixin, INTRO_BATCH_PAGES, origin_labels, word_heading
 from .content_library_ui import ContentLibraryUIMixin
 from . import course_answer_runtime, course_draft_runtime, course_listening_runtime
 from .course_listening_runtime import (LEARNING_AUDIO_PLAY_FAILED, LEARNING_AUDIO_SAVE_FAILED,
@@ -340,6 +340,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     def learning_reading_rows(self, item):
         """The reading line of the 单词 page (reading, pitch mark, speaker), also under the 详细 page's headword."""
+        heading = word_heading(self, item, self.speak_text, size=20)
+        if heading is not None:
+            return [heading]
         return [u.row(u.label(self.learning_reading_label(item), size=19, flex=1, text_role="study"),
             *([] if item.get('personal_reading', {}).get('pending') else [u.speaker_button(lambda w: self.speak_text(item["reading"]))]))] if item.get("reading") else []
 
@@ -1247,13 +1250,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                    "buttons": [], "locked": False}
         teaching.set_guide_context(self, context)
         mode = question.get("input_mode", "choice")
-        labels = option_labels(question, known_ids) if mode in {"choice", "reorder"} else {}
+        labels = option_labels(question, known_ids) if mode == "choice" else {}
         status = u.label("", size=12, color=u.MUTED)
         context["status"] = status
         if mode == "reorder":
             from .word_blocks import (can_undo_block, proposed_blocks, reorder_cue_index, reorder_filled_prompt,
                                       reorder_labels, requires_all_blocks)
-            labels = reorder_labels(question.get("choices", ()), labels)
+            labels = reorder_labels(question.get("choices", ()))
             cue_index = reorder_cue_index(question)
             context["cue_index"] = cue_index
 
@@ -1449,7 +1452,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         item, q, checkpoint, known, shared_intro = step.item, step.question, step.checkpoint, step.known, step.shared_intro
         practice = q.get("practice")
         # known (read above for the guided sequence) also decides the kana of unlearned words.
-        labels = option_labels(q, known)
+        labels = {} if q.get("input_mode") == "reorder" else option_labels(q, known)
         choices = ([self.learning_pitch_controls(q, checkpoint.get("guide_draft") or {}, guided=True)]
             if is_pitch_question(q) else
             self._learning_guide_controls(q, checkpoint.get("guide_draft") or {}, known) if practice or q.get('input_mode') == 'multi_cloze' else
@@ -1527,9 +1530,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         instruction = item.get("instruction", {})
         compact = bool(familiarity and familiarity.get("route") == "compact"
                        and familiarity.get("diagnostic_state") != "needs_teaching")
-        children = [u.label(item["title"], size=25, bold=True, color=u.GREEN,
-                            text_role=lesson_title_role(item))]
-        if item.get("reading"):
+        heading = word_heading(self, item, speak)
+        children = [heading if heading is not None else
+                    u.label(item["title"], size=25, bold=True, color=u.GREEN, text_role=lesson_title_role(item))]
+        if heading is None and item.get("reading"):
             children.append(u.row(u.label(self.learning_reading_label(item), size=18, flex=1, text_role="study"),
                 *([] if item.get('personal_reading', {}).get('pending') else [u.speaker_button(lambda w: speak(item["reading"]))])))
         children.extend(origin_labels(item))
@@ -1884,10 +1888,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         audio_choice = mode == "choice" and bool(q.get("audio_text"))
         lower_replay = audio_choice and u.current_platform == "android"
         # Display only: buttons may carry kana (all options or none), callbacks and drafts keep the raw option.
-        labels = option_labels(q, known) if mode in {"choice", "reorder"} and not is_pitch_question(q) else {}
+        labels = option_labels(q, known) if mode == "choice" and not is_pitch_question(q) else {}
         from .word_blocks import can_undo_block, reorder_cue_index, reorder_filled_prompt, reorder_labels
         if mode == "reorder":
-            labels = reorder_labels(q.get("choices", ()), labels)
+            labels = reorder_labels(q.get("choices", ()))
         used = list(state.get("used", [])) if mode == "reorder" else []
         cue_idx = reorder_cue_index(q) if mode == "reorder" and not is_pitch_question(q) else None
         touch_blocks = mode == "reorder" and u.current_platform == "android" and not is_pitch_question(q)
@@ -1931,7 +1935,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 script = "katakana"
         elif touch_blocks:
             from .question_instruction_ui import instruction_layout, instruction_view
-            cue, role, hint, folded = instruction_view(shown, known)
+            cue, role, hint, folded = instruction_view(shown)
             if cue in ("重排", "重排 · 第一个词块已给出"):
                 cue = ""
             task = instruction_layout(u, (cue, role, hint, folded), active=current_page, on_hint=open_translation)
@@ -1972,8 +1976,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # Keep indispensable context and one short response cue above the
         # answer controls; the help row is appended after them (see below).
         instruction = u.col(*batch_hints, *task, *([u.row(*prompt_speaker)] if prompt_speaker else []))
-        if not touch_blocks or cue_idx is None:
-            children.append(instruction)
+        children.append(instruction)
         # Keep the controls for advancing in place when the word list opens.
         word_rows = [] if u.current_platform == "android" else children
 
@@ -2043,13 +2046,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 targets = children[answer_start:]
         elif mode == "reorder":
             if touch_blocks:
-                # Keep the sentence and tray together above the one-handed controls.
-                more_panel = u.col()
-                children.append(more_panel)
-                if cue_idx is not None:
-                    children.append(instruction)
+                # The sentence grows down from the prompt. Only the word bank and
+                # optional tools follow the flexible space above the thumb controls.
                 slot_panel = prompt if cue_idx is not None else u.col(margin_bottom=8)
                 children.append(slot_panel)
+                answer_start = len(children)
+                more_panel = u.col()
+                children.append(more_panel)
                 course_answer_runtime.set_composition(self, slot_panel)
                 u.announce_changes(slot_panel)
             elif cue_idx is not None and prompt is not None:
@@ -2267,13 +2270,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     @staticmethod
     def _show_reorder_remaining(button, question, used, *, compact=False):
         from .word_blocks import reorder_blanks_left, reorder_undo_notice
-        if notice := reorder_undo_notice(question, used):
-            button.enabled = False
-            button.text = notice
-            return
+        notice = reorder_undo_notice(question, used)
         remaining = reorder_blanks_left(question, used)
-        button.enabled = not remaining
-        button.text = f"提交（还差 {remaining} 块）" if remaining and not compact else "提交"
+        button.enabled = not (notice or remaining)
+        button.text = notice or (f"提交（还差 {remaining} 块）" if remaining and not compact else "提交")
+        if compact:
+            button.style.background_color = u.GREEN if button.enabled else u.NEUTRAL
+            button.style.color = u.WHITE if button.enabled else u.MUTED
 
     def _reorder_chip_rows(self, specs, *, sentence=False):
         """Lay out reorder word-block buttons in wrapped horizontal rows instead of one full line each."""

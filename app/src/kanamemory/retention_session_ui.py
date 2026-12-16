@@ -592,10 +592,10 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             if reorder_cue_index(q) is not None:
                 # Reuse the original prompt's diagnostic metadata on the live composition.
                 children.remove(prompt)
-                children.append(self.diagnostic_word_blocks(context, option_labels(q, known),
+                children.append(self.diagnostic_word_blocks(context, {},
                                                             fragment=prompt._feedback_fragment))
             else:
-                children.append(self.diagnostic_word_blocks(context, option_labels(q, known)))
+                children.append(self.diagnostic_word_blocks(context, {}))
         elif q.get("input_mode", "choice") == "choice":
             labels = option_labels(q, known)
             options = [

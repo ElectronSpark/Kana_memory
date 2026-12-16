@@ -546,9 +546,11 @@ def test_d8_a_waiting_head_draws_the_wait_page_and_arms_its_timer(app, monkeypat
     due = head["due_at_utc"]
     assert head["type"] == "waiting" and due
     assert course_line.page(app) == ("learning_wait", "稍后继续")
-    assert course_line.texts(app) == [due_label(app, due), LATER, CHECK] + ROWS + EXTRA + ["题型设置", HOME]
+    assert head["initial_recall_wait"]
+    note = "刚学完，隔一会儿再试着回想。" + LATER
+    assert course_line.texts(app) == [due_label(app, due), note, CHECK] + ROWS + EXTRA + ["题型设置", HOME]
     assert course_line.page_made_with(app) == [
-        ("label", due_label(app, due), {"size": 20}), ("label", LATER, {"color": u.MUTED}),
+        ("label", due_label(app, due), {"size": 20}), ("label", note, {"color": u.MUTED}),
         ("button", CHECK, {"primary": True}), ("button", "题型设置", {}), ("button", HOME, {})]
     assert course_line.calls(extra) == [("extra_rows", (app,), {})]
     assert course_line.calls(arming) == [("arm_wait", (due,), {})] and arming[0].page == "learning_wait"
