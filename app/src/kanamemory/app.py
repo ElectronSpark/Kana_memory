@@ -1662,6 +1662,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 if question.kind in WORD_PRACTICE_KINDS:
                     from .romaji_input_ui import restore_word_converter
                     restore_word_converter(self, state)
+                    label = _kana_rt.word_answer_label(self)
+                    if callable(getattr(label, "restore_spelling", None)):
+                        label.restore_spelling(state)
             elif question.kind == "word_romaji":
                 if "word_romaji_parts" in state:
                     plan = word_romaji_unit_plan(question, state["word_romaji_plan"])
@@ -2979,7 +2982,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         # exercise scrollable, including a retained view after settings change.
         scroll_page = (question.kind in WORD_PRACTICE_KINDS or scale > 1.2
                        or getattr(window_size, "height", 820) < 740)
-        _kana_rt.replace_session(self, word_answer="")
+        _kana_rt.replace_session(self, word_answer="", word_input_mode="")
         answer_label = ui.label("＿", size=28, bold=True, color=GREEN, text_role="study")
         _kana_rt.set_word_answer_label(self, answer_label)
         keys = (normalize_word_keyboard_options(question.answer, question.options,
@@ -2991,9 +2994,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         full_table = (question.kind == "romaji_kana_full"
                       or question.metadata.get("word_table", "partial") == "full")
         keyboard_layout = key_table if full_table else candidate_keys
-        keyboard, table_height, table_width = keyboard_layout(ui_module, keys,
-            lambda value: self.append_word_key(value) if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None,
-            width=available_width, scale=scale)
+        def choose_key(value):
+            current = _kana_rt.kana_session(self)
+            if (current.question is question and self.page == "word_question"
+                    and _kana_rt.word_answer_label(self) is answer_label and current.word_input_mode in ("", "table")):
+                self.append_word_key(value)
+                if callable(getattr(answer_label, "refresh_spelling", None)):
+                    answer_label.refresh_spelling()
+
+        keyboard, table_height, table_width = keyboard_layout(ui_module, keys, choose_key,
+                                                             width=available_width, scale=scale)
         if scroll_page and table_width > available_width:
             keyboard = toga.ScrollContainer(content=keyboard, horizontal=True, vertical=False,
                                              style=Pack(height=table_height, margin_bottom=6))
@@ -3020,11 +3030,25 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 prompts.append(KanaMemory._pitch_slot(self, word, reading=question.answer,
                     size=16, masked=True, compact=True))
         from .home_runtime import practice_progress_subtitle
-        self.screen("word_question", title, _kana_rt.question_notice(self), *prompts, answer_hint(self), answer_label,
-                     *conversion,
-                     ui.row(ui.button("删除末字", lambda w, question=question, **kw: self.delete_word_key() if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1, margin_right=6), ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).word_answer) if _kana_rt.kana_session(self).question is question and self.page == "word_question" else None, flex=1)),
-                     keyboard if scroll_page else toga.ScrollContainer(content=keyboard, horizontal=True, style=Pack(flex=1, margin_bottom=6)),
-                     scroll=scroll_page, answer_id=question, subtitle=practice_progress_subtitle(self, main_lane_only=True))
+        if current_platform == "android" and question.kind in WORD_PRACTICE_KINDS:
+            from .word_input_ui import word_pad
+            controls = word_pad(self, ui_module, question, answer_label, keyboard, conversion)
+        else:
+            controls = [
+                answer_label, *conversion,
+                ui.row(ui.button("删除末字", lambda w: self.delete_word_key()
+                                 if _kana_rt.kana_session(self).question is question and self.page == "word_question"
+                                 else None, flex=1, margin_right=6),
+                       ui.button("提交答案", lambda w: self.check_answer(_kana_rt.kana_session(self).word_answer)
+                                 if _kana_rt.kana_session(self).question is question and self.page == "word_question"
+                                 else None, flex=1)),
+                keyboard if scroll_page else toga.ScrollContainer(content=keyboard, horizontal=True,
+                                                                 style=Pack(flex=1, margin_bottom=6)),
+            ]
+        self.screen("word_question", title, _kana_rt.question_notice(self), *prompts, answer_hint(self), *controls,
+                    scroll=scroll_page, answer_id=question, subtitle=practice_progress_subtitle(self, main_lane_only=True))
+        if callable(getattr(answer_label, "focus_spelling", None)) and not _kana_rt.kana_runtime(self).restoring_practice:
+            answer_label.focus_spelling()
         KanaMemory._autoplay_question_prompt(self)
 
     def append_word_key(self, text):

@@ -161,6 +161,8 @@ def build_learning_settings_page(
     on_kana_setup: Callable[[Any], Any],
     on_orientation: Callable[[Any], Any],
     on_change_learning_steps: Callable[[Any], Any] | None = None,
+    spelling_picker: tuple[str, Mapping[str, str]] | None = None,
+    on_spelling_mode: Callable[[str], Any] | None = None,
     on_toggle_operation_groups: Callable[[bool], Any] | None = None,
     saved_baseline: str = "",
     candidate_baseline: str = "",
@@ -194,6 +196,12 @@ def build_learning_settings_page(
             u.label("主线课程保留点选和重排。需要键入的待答题和草稿会暂存，关闭后可以继续。"
                     "不影响假名专项。", size=12, color=u.MUTED),
         )
+    if on_spelling_mode is not None and spelling_picker:
+        current, modes = spelling_picker
+        values = {label: key for key, label in modes.items()}
+        picker = u.selection(items=list(values), value=modes[current])
+        picker.on_change = lambda w: on_spelling_mode(values[w.value]) if w.value in values else None
+        input_controls += (u.label("单词拼写默认输入方式", bold=True), picker)
     system_input = u.switch(
         "使用系统日文键盘（可选）",
         value=model.system_japanese,

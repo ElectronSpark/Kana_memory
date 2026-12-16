@@ -120,6 +120,15 @@ class LearningViewService:
         self._store.set_setting(ANSWER_INPUT_SETTING, {"system_japanese": enabled is True})
         practice_round.interrupt_operations(self._store)
 
+    def spelling_mode(self) -> str:
+        from ..spelling_input import default_mode
+        return default_mode(self._store)
+
+    def set_spelling_mode(self, mode: str) -> None:
+        from ..spelling_input import MODES, SETTING
+        if mode in MODES and self._store.get_setting(SETTING, None) != mode:
+            self._store.set_setting(SETTING, mode)
+
     def non_typing_only(self) -> bool:
         from ..answer_input import course_non_typing
         return course_non_typing(self._store)

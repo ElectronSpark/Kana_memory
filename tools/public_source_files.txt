@@ -1446,3 +1446,7 @@ tests/test_keyboard_insets_ui.py
 tests/test_practice_progress_header.py
 tools/release_checks.py
 tests/test_release_checks.py
+app/src/kanamemory/spelling_input.py
+app/src/kanamemory/spelling_input_ui.py
+app/src/kanamemory/word_input_ui.py
+tests/test_spelling_input.py

@@ -819,11 +819,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         local_intake = svc.current_intake_override()
         from .course_operation_group import EXPERIENCES
         saved, candidate, trial, update_baseline = svc.operation_baseline()
+        from .spelling_input import MODES
         handles = _settings_pages.build_learning_settings_page(
             model,
             heading_builder=self.heading,
             on_change_kinds=while_bound(self.change_learning_kinds),
             on_toggle_system_input=while_bound(svc.set_system_japanese),
+            spelling_picker=(svc.spelling_mode(), MODES) if u.current_platform == "android" else None,
+            on_spelling_mode=while_bound(svc.set_spelling_mode) if u.current_platform == "android" else None,
             on_change_batch_sizes=while_bound(lambda _w: self.change_intro_batch_sizes()),
             on_change_learning_steps=while_bound(lambda _w: self.change_learning_steps()),
             on_toggle_operation_groups=while_bound(svc.set_group_course_operations),
@@ -1367,6 +1370,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 if active() and "input" in context:
                     field = context["input"]
                     value = {"answer": field.value or ""}
+                    if getattr(field, "spelling_mode", None):
+                        value["spelling_mode"] = field.spelling_mode
                     if (script_changed or "kana_script" in context["draft"]
                             or "kana_script" in context.get("pending_input", {})):
                         value["kana_script"] = field.kana_script
@@ -1383,6 +1388,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             context["input"], controls = answer_controls(u, question,
                 context["draft"].get("answer", ""), changed, active,
                 saved_script=context["draft"].get("kana_script"),
+                spelling=(course_answer_runtime.service(self).spelling_mode(), context["draft"].get("spelling_mode"))
+                if u.current_platform == "android" and can_submit else None,
                 on_script_change=lambda field: changed(field, script_changed=True),
                 system_japanese=system_input, on_submit=submit if can_submit else None)
             context["submit"] = u.button("提交", submit, primary=True)
@@ -2168,6 +2175,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             answer_input, controls = answer_controls(u, q, answer_session(self).answer,
                 while_current(self.save_learning_input), current_page, system_japanese=system_input,
                 saved_script=script, on_script_change=binding.save_script,
+                spelling=(answering.spelling_mode(), state.get("spelling_mode")) if android_course and can_submit else None,
                 gap=(gap_parts, prompt) if gap_parts is not None and prompt is not None else None,
                 submit_control=submit if android_course else None,
                 on_submit=submit_text if can_submit else None)

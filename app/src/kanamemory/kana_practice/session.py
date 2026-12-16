@@ -235,6 +235,8 @@ class KanaPracticeSession:
             if q.kind in KANA_WORD_PRACTICE_KINDS | {"romaji_kana_full"}:
                 state["word_answer"] = session.word_answer
                 if q.kind in WORD_PRACTICE_KINDS:
+                    if session.word_input_mode:
+                        state["word_input_mode"] = session.word_input_mode
                     state.update(
                         word_conversion_source=session.word_conversion_source,
                         word_conversion_convention=session.word_conversion_convention,

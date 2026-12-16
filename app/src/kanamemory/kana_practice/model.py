@@ -40,6 +40,7 @@ class KanaSession:
     research_enabled: bool = False
     use_full_keyboard: bool = False
     word_answer: str = ""
+    word_input_mode: str = ""
     romaji_answer: str = ""
     word_romaji_parts: tuple[str, ...] = ()
     word_romaji_plan: dict | None = None

@@ -101,6 +101,10 @@ class CourseAnswering:
         """How a prompt is displayed, as saved now."""
         return clean_prompt_preferences(self.store.get_setting(PROMPT_PREFS, {}))
 
+    def spelling_mode(self):
+        from ..spelling_input import default_mode
+        return default_mode(self.store)
+
     def system_japanese(self):
         """Whether the learner types with the system's Japanese keyboard."""
         from ..answer_input import system_japanese_enabled

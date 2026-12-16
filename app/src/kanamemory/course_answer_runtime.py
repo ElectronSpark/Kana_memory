@@ -312,6 +312,9 @@ def open_question(app, current) -> bool:
             live = {"answer": pending["answer"]}
             if pending.get("kana_script") in ("hiragana", "katakana"):
                 live["kana_script"] = pending["kana_script"]
+            for name in ("spelling_mode", "spelling_candidates_seen"):
+                if name in pending:
+                    live[name] = pending[name]
             current = {**current, "draft": {**(current.get("draft") or {}), **live}}
     set_session(app, answering.begin(answer_session(app), current))
     # Each question starts without an answer field; answer_controls sets one.

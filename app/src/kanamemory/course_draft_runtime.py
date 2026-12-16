@@ -24,6 +24,10 @@ def save_input(app, field, *, labels: Mapping[str, str], notice: Callable[[bool]
     session.state["answer"] = composer.source if composer is not None else field.value
     if getattr(field, "kana_script", None) == "katakana":
         session.state["kana_script"] = "katakana"
+    if getattr(field, "spelling_mode", None):
+        session.state["spelling_mode"] = field.spelling_mode
+        if field.spelling_mode == "tap":
+            session.state["spelling_candidates_seen"] = True
     key = session.question["id"]
     draft = answers.draft_debouncer(app, app.flush_learning_draft)
     if draft is None:

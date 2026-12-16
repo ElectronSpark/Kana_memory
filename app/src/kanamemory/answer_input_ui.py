@@ -188,13 +188,19 @@ def _short_gap(gap):
 
 
 def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
-                    saved_script=None, on_script_change=None, submit_control=None):
+                    saved_script=None, on_script_change=None, submit_control=None, spelling=None):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
     The fixed alphabet is never filtered to letters in a correct answer. The
     separate public-character drawer can only repeat characters already shown.
     """
+    spec = None
+    if spelling is not None and gap is None and u.current_platform == "android":
+        from .spelling_input import course_readings
+        paths = course_readings(question)
+        if paths:
+            spec = (*spelling, paths, question.get("id") or id(question))
     native = japanese_text(question) and not system_japanese
     romaji = romaji_reading_input(question)
     scope = _gap_scope(gap[0]) if gap is not None else _field_scope(question)
@@ -308,6 +314,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
 
     def refresh_preview(*, reveal=False):
         raw = field.value or ""
+        if spec and hasattr(field, "spelling_refresh"):
+            field.spelling_refresh()
         if resize_gap:
             resize_gap(raw)
         if live:
@@ -337,7 +345,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
                 wanted.append(pending)
             # A system keyboard can start a Latin draft too. Keep its switch
             # inside the preview so Android scrolls it above the IME.
-            if not native and result is not None:
+            if not native and result is not None and not spec:
                 wanted.append(script_row)
             u.sync_children(typed, wanted)
         if reveal and (romaji or gap is not None) and (not native or state["group"] in {"ABC", "罗马音"}):
@@ -387,7 +395,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         _describe_key(u, script, f"当前是{current}，切换到{other}")
 
     def switch_script(widget=None):
-        if active() and field.enabled and (live or native or has_latin(field.value)):
+        if spec and getattr(field, "spelling_mode", None) == "tap":
+            return
+        if active() and field.enabled and (live or native or spec or has_latin(field.value)):
             if live:
                 # Existing kana are fixed. A partially entered syllable uses the new script.
                 composer.accept(field.value or "", composer.caret)
@@ -395,7 +405,9 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             field.kana_script = state["script"]
             script.text = "アイウ" if state["script"] == "katakana" else "あいう"
             describe_script()
-            if native:
+            if spec:
+                field.spelling_render()
+            elif native:
                 render()
             else:
                 refresh_preview(reveal=True)
@@ -409,6 +421,12 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     # Keep the course action next to the draft. Switching from Latin input to
     # the full kana table must not push it down by the height of the keypad.
     actions = [submit_control] if submit_control is not None else []
+    if spec:
+        from .spelling_input_ui import course_pad
+        bar, menu, pad = course_pad(u, field, state, spec, edit=edit, active=active,
+                                    changed=original_change, script=script, refresh_preview=refresh_preview,
+                                    scope=scope, public="".join(public_characters(question)), actions=actions)
+        return field, [*answer_widgets, note_slot, typed, bar, menu, pad]
     if not native:
         if romaji:
             script_row = u.row(script)

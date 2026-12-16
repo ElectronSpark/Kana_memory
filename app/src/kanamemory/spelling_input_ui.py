@@ -1,0 +1,215 @@
+"""Shared compact switch and six-key pad for native spelling exercises."""
+from .spelling_input import KEYBOARD, MODES, TABLE, TAP, SpellingDeck, beats, initial_mode
+
+
+class ModeBar:
+    """Keep the chooser collapsed. Recheck the actual draft even for deferred callbacks."""
+
+    def __init__(self, u, mode, *, active, occupied, select, clear):
+        self.mode, self._active, self._occupied = mode, active, occupied
+        self._select, self._clear = select, clear
+        self._u = u
+        self.toggle = u.button("", self._toggle, compact=True, font_size=13, flex=2)
+        self.clear = u.button("清空", self._erase, compact=True, font_size=13, flex=1)
+        self.menu = u.col()
+        self.tools = u.row(flex=2.5)
+        self.row = u.row(self.toggle, self.tools, self.clear)
+        self.refresh()
+
+    def refresh(self):
+        locked = bool(self._occupied())
+        self.toggle.enabled = not locked
+        self.clear.enabled = locked
+        caption = MODES[self.mode] + ("" if locked else " ▾")
+        if self.toggle.text != caption:
+            self.toggle.text = caption
+        if locked and self.menu.children:
+            self.menu.clear()
+
+    def _toggle(self, widget):
+        if not self._active() or self._occupied():
+            return
+        if self.menu.children:
+            self.menu.clear()
+            return
+        row = self._u.row()
+
+        def choose(button, mode):
+            if (not self._active() or self._occupied() or row not in self.menu.children
+                    or button not in row.children):
+                return
+            self.menu.clear()
+            if mode != self.mode:
+                self.mode = mode
+                self.refresh()
+                self._select(mode)
+
+        for mode in MODES:
+            row.add(self._u.button(MODES[mode], lambda w, m=mode: choose(w, m),
+                                   compact=True, selected=mode == self.mode, font_size=12, flex=1))
+        self.menu.add(row)
+
+    def _erase(self, widget):
+        if self._active() and self._occupied():
+            self._clear()
+            self.refresh()
+
+
+class TapPad:
+    """The six buttons stay mounted across taps. Never schedule a second wave of keys."""
+
+    def __init__(self, u, deck, *, active, value, edit):
+        self.deck, self.active, self.value, self.edit = deck, active, value, edit
+        self._extra = False
+        self._buttons = [u.button("", self._press, compact=True, text_role="study", flex=1,
+                                  font_size=18, height=60, margin=3) for _ in range(6)]
+        self.panel = u.col(*(u.row(*self._buttons[i:i + 3]) for i in (0, 3)))
+        self.more = u.button("换一组", self._swap, compact=True, flex=1, font_size=12)
+        self.undo = u.button("退格", self._undo, compact=True, flex=1, font_size=12)
+        self.tools = u.row(self.more, self.undo)
+        self._history = []
+        self.refresh()
+
+    def refresh(self):
+        text = self.value()
+        if len(self._history) > len(text):
+            self._history.clear()
+        self._extra = False
+        self._render()
+
+    def _render(self):
+        value = self.value()
+        choices = self.deck.panel(value, more=self._extra)
+        for button, key in zip(self._buttons, choices):
+            if button.text != key:
+                button.text = key
+        self.more.text = "返回" if self._extra else "换一组"
+        self.undo.enabled = bool(value)
+
+    def _swap(self, widget):
+        if self.active():
+            self._extra = not self._extra
+            self._render()
+
+    def _press(self, widget):
+        if not self.active() or widget not in self._buttons:
+            return
+        old, key = self.value(), widget.text
+        if len(old) + len(key) > 10000:
+            return
+        self._history.append((len(old), key, self._extra))
+        self.edit(old + key)
+        self.refresh()
+
+    def _undo(self, widget):
+        if not self.active() or not (value := self.value()):
+            return
+        extra = False
+        if self._history and value[self._history[-1][0]:] == self._history[-1][1]:
+            length, _, extra = self._history.pop()
+        else:
+            length = len(value) - len(beats(value)[-1])
+            self._history.clear()
+        self.edit(value[:length])
+        self._extra = extra
+        self._render()
+
+
+def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_preview, scope, public, actions):
+    """Own only input controls. Preview, submission and persistence remain with the answer field."""
+    from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana
+    from .kana_keyboard_ui import key_table
+    from .text_layout import font_scale, narrow_controls
+
+    default, saved, paths, seed = spec
+    mode = initial_mode(default, saved, field.value or "")
+    holder = u.col()
+    pad = None
+
+    def live():
+        return active() and field.enabled
+
+    def value():
+        return field.value or ""
+
+    def clear():
+        edit("")
+        if pad is not None:
+            pad.refresh()
+
+    def switch(_mode):
+        render()
+        changed(field)
+        if bar.mode == KEYBOARD:
+            u.focus_answer(field, lambda: live() and bar.mode == KEYBOARD, user_initiated=True)
+        else:
+            u.dismiss_keyboard(field)
+
+    bar = ModeBar(u, mode, active=live, occupied=value, select=switch, clear=clear)
+    field.spelling_refresh = bar.refresh
+    group = "清音"
+
+    def tab(name):
+        nonlocal group
+        if live() and bar.mode == TABLE:
+            group = name
+            render()
+
+    def delete(_widget):
+        if live() and bar.mode == TABLE:
+            edit(value()[:-1])
+
+    def table():
+        groups = {"清音": BASIC, "浊音": VOICED, "小字": SMALL + "ー", "符号": SYMBOLS + EXTRA}
+        if public:
+            groups["题干用字"] = public
+        chars = groups[group]
+        if state["script"] == "katakana" and group in ("清音", "浊音", "小字"):
+            chars = katakana(chars)
+        tabs = [u.button(name, lambda w, k=name: tab(k), selected=name == group,
+                         font_size=12, compact=True, flex=1) for name in groups]
+        cols = 3 if narrow_controls() or len(tabs) > 4 else 4
+        for start in range(0, len(tabs), cols):
+            holder.add(u.row(*tabs[start:start + cols]))
+        keys, height, _ = key_table(u, list(chars), lambda k: edit(value() + k)
+                                    if live() and bar.mode == TABLE and keys is field.spelling_keys else None,
+                                    scale=font_scale())
+        field.spelling_keys = keys
+        holder.add(u.toga.ScrollContainer(content=keys, horizontal=True, vertical=False,
+                                          style=u.Pack(height=height, margin_bottom=6)))
+
+    def render():
+        nonlocal pad
+        holder.clear()
+        bar.tools.clear()
+        field.spelling_keys = None
+        field.spelling_mode = bar.mode
+        if field.readonly != (bar.mode != KEYBOARD):
+            field.readonly = bar.mode != KEYBOARD
+        state["group"] = "罗马音" if bar.mode == KEYBOARD else group
+        if bar.mode == KEYBOARD:
+            field.placeholder = f"{scope}（罗马音或假名）" if scope else "输入罗马音或假名"
+        else:
+            field.placeholder = scope or "点选下方假名"
+        if bar.mode == TAP:
+            if pad is None:
+                pad = TapPad(u, SpellingDeck(*paths, seed=seed), active=lambda: live() and bar.mode == TAP,
+                             value=value, edit=edit)
+            pad.refresh()
+            bar.tools.add(pad.tools)
+            holder.add(pad.panel)
+        elif bar.mode == TABLE:
+            bar.tools.add(script, u.button("退格", delete, compact=True, flex=1, font_size=12))
+            if actions:
+                holder.add(*actions)
+            table()
+        else:
+            bar.tools.add(script)
+        if bar.mode != TABLE and actions:
+            holder.add(*actions)
+        bar.refresh()
+        refresh_preview()
+
+    field.spelling_render = render
+    render()
+    return bar.row, bar.menu, holder

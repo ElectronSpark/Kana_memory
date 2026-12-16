@@ -116,6 +116,11 @@ def validate_session_state(state, question=None):
     for key in ("answered_text", "word_answer", "romaji_answer", "page", "word_conversion_source"):
         if key in state and (not isinstance(state[key], str) or len(state[key]) > 10000):
             _fail("练习文字格式不正确。")
+    if "word_input_mode" in state:
+        from .spelling_input import MODES
+        if (not isinstance(state["word_input_mode"], str) or state["word_input_mode"] not in MODES
+                or question is not None and question["kind"] not in {"word_kana", "word_meaning_kana"}):
+            _fail("单词拼写输入方式不正确。")
     if ("word_conversion_convention" in state
             and (not isinstance(state["word_conversion_convention"], str)
                  or state["word_conversion_convention"] not in {"reading", "keyboard"})):
