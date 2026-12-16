@@ -1248,7 +1248,7 @@
     "tests/test_practice_release_and_stem_gloss.py": "12f7c155d476467fc768f528b5b5ebbda7223fcb1034e9f9730c4d73ec2ade00",
     "tests/test_practice_rotation.py": "dc070130a30a501d566b22c3fbad9032131d62bddd85d580c14fa35bdc2df41a",
     "tests/test_practice_round.py": "ad8fe06138cef48a70c1d65a6f0aad5bee0b56fff32a0f653e5dc52e1704176a",
-    "tests/test_practice_round_lifecycle.py": "eb96ec3750611ffe47fe45b35d7adc7c0e231c7952f1dc2e65e5445462860fb4",
+    "tests/test_practice_round_lifecycle.py": "16677d4fdb8aaa84c96ae65d9369826cd6c8bcf40b44d0f6a044d038824e8a78",
     "tests/test_practice_setup.py": "b7860440974e011a3f6d4e2b471d86dcac1db096b442c82f52513b7f0d196143",
     "tests/test_practice_setup_pages.py": "c04f4bcb99ab7fc2e2f4294a77488213f51b5e52a1f29899a41af73c27d2666b",
     "tests/test_practice_setup_service.py": "0fa4866071a5772808de710edc83b6177ddff21eb0b5e126eea3aaabbc75848f",

@@ -41,6 +41,14 @@ def _operation_review(learning, suffix, *, mode="choice", offset=0, initial_at=S
     return queued
 
 
+def _ordinary_due(store, question, due):
+    # Keep a mature review outside the week-old backlog without changing its history.
+    with store._db:
+        changed = store._db.execute("UPDATE learning_unit SET due_at_utc=? WHERE content_id=?",
+                                    (due.isoformat(), question["target_id"]))
+        assert changed.rowcount == 1
+
+
 @pytest.mark.parametrize("fields, expected", [
     ({}, "choice"),
     ({"audio_text": "本を読む。"}, "listen_choice"),
@@ -272,6 +280,9 @@ def test_return_to_the_same_edited_review_and_its_unrated_feedback(learning_app,
                    task="用假名补全句子。", answer="カメラ"))
     q = _operation_review(learning, "editing", offset=int(trial), mode="reorder",
                           queued_fields=dict(fields, family="grammar", feedback="合成结果"))
+    due = now - timedelta(days=1)
+    _ordinary_due(app.store, other, due + timedelta(minutes=int(not trial)))
+    _ordinary_due(app.store, q, due + timedelta(minutes=int(trial)))
     kinds = ["grammar_meaning", q["kind"]]
     app.store.set_setting("learning_preferences_v1", {"enabled": kinds})
     app.store.set_setting(SETTING, trial)
@@ -577,8 +588,12 @@ def test_native_operation_group_stops_at_real_dispatch_boundaries(tmp_path, obst
         assert group.deferred == {}
 
 
-@pytest.mark.parametrize("rating, event_age", [(1, timedelta(hours=2)), (4, timedelta(days=3))])
-def test_native_operation_group_yields_to_due_learning_steps_and_recent_reviews(tmp_path, rating, event_age):
+@pytest.mark.parametrize("rating, event_age, backlog", [
+    (1, timedelta(hours=2), True),
+    (4, timedelta(days=3), False),
+    (4, timedelta(days=3), True),
+])
+def test_native_operation_group_respects_short_steps_recent_and_aged_reviews(tmp_path, rating, event_age, backlog):
     from types import SimpleNamespace
     from kanamemory.continue_runtime import _grouped_course_head
     from kanamemory.course_operation_group import SETTING
@@ -587,7 +602,9 @@ def test_native_operation_group_yields_to_due_learning_steps_and_recent_reviews(
     now = START + timedelta(days=41, hours=1)
     with StudyStore(tmp_path / "operation-priority", time_zone="UTC") as store:
         learning = LearningStore(store)
-        _operation_review(learning, "older-choice")
+        older = _operation_review(learning, "older-choice")
+        if not backlog:
+            _ordinary_due(store, older, now - timedelta(days=5))
         protected = _operation_review(learning, "protected", mode="reorder", initial_at=now - event_age,
                                       initial_rating=rating, queue_at=now - timedelta(minutes=2))
         rounds.enable(store)
@@ -598,6 +615,13 @@ def test_native_operation_group_yields_to_due_learning_steps_and_recent_reviews(
         app = SimpleNamespace(store=store, learning_store=learning, learning_preferences=lambda: {"enabled": kinds})
         original = learning.current(kinds, now=now, fair_new=True)
         rounds.seal(store)
+        if backlog and rating == 4:
+            assert original["question"]["id"] == older["id"]
+            assert original["dispatch_priority"][0] == 3
+            assert original["backlog_review"] and not original.get("recent_unit")
+            grouped = _grouped_course_head(app, original, now, None, scope=None, serve=None)
+            assert grouped["question"]["id"] == older["id"] and grouped["backlog_review"]
+            return
         assert original["question"]["id"] == protected["id"]
         assert original["dispatch_priority"][0] == (2 if rating == 1 else 3)
         assert original["recent_unit"] is True
@@ -761,6 +785,7 @@ def test_android_meaning_clock_ends_before_feedback_and_only_counts_a_saved_rati
     if interrupt == "background":
         interrupt_listening(app)
     if interrupt == "reason":
+        _cs.press(app, "更多")
         _cs.press(app, "为什么练这题")
     with monkeypatch.context() as clock:
         if interrupt == "detail":
