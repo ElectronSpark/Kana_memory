@@ -72,15 +72,13 @@ def test_older_positioned_cue_cannot_clip_the_last_block_and_undo_counts_use_pos
 
 
 def test_swapped_equal_chips_keep_the_printed_prefix_when_returning_a_block():
-    from kanamemory.word_blocks import can_undo_block, movable_blocks, proposed_blocks, proposed_move
+    from kanamemory.word_blocks import block_slots, can_undo_block, proposed_blocks
 
     q = dict(input_mode="reorder", choices=["です。", "猫", "猫"], prompt="猫 ＿＿ ＿＿")
     original = {"used": [2, 1], "parts": ["猫", "猫"], "answer": "猫猫", "translation_opened": True}
-    assert movable_blocks(q, [2, 1]) == (1,)
-    assert not movable_blocks(q, [0, 1])
-    assert movable_blocks(q, [2]) == (0,)
-    assert not proposed_move(q, original, 0, None)
-    updated = proposed_move(q, original, 1, None)
+    assert block_slots(q["choices"], original, 1) == [2, None]
+    assert not proposed_blocks(q["choices"], original, 1, fixed=1, action="return")
+    updated = proposed_blocks(q["choices"], original, 2, fixed=1, action="return")
     assert updated == proposed_blocks(q["choices"], original, fixed=1)
     assert updated == dict(used=[1], parts=["猫"], answer="猫", translation_opened=True)
     assert not can_undo_block(updated["used"], 1)
@@ -89,6 +87,35 @@ def test_swapped_equal_chips_keep_the_printed_prefix_when_returning_a_block():
     assert proposed_blocks(q["choices"], updated, 2, fixed=1)["used"] == [1, 2]
     assert proposed_blocks(q["choices"], {"used": [2]}, fixed=1)["used"] == []
     assert original["used"] == [2, 1]
+
+
+def test_sparse_slots_keep_identity_and_grade_in_visual_order():
+    from kanamemory.word_blocks import block_slots, proposed_blocks, slot_segments
+
+    choices = ["店員", "は", "人", "です。", "あの"]
+    q = dict(prompt="店員 ＿＿ ＿＿、＿＿ ＿＿")
+    draft = {"assisted": True, "translation_opened": True}
+
+    def edit(index=None, action=None):
+        return proposed_blocks(choices, draft, index, fixed=0, action=action)
+
+    for index in (2, 4, 1, 3):
+        draft = edit(index)
+    draft = edit(2, "return")
+    draft = edit(1, "return")
+    assert not edit(1, "return") and not edit(3) and not edit(0)
+    assert draft["block_slots"] == [None, 4, None, 3]
+    assert list(slot_segments(q, draft["block_slots"], 0)) == [
+        ("店員", None), ("", 0), ("", 1), ("、", None), ("", 2), ("", 3)]
+    assert edit()["block_slots"] == [None, 4, None, None]
+    assert block_slots(choices, {**draft, "block_slots": [3, None, 4, None]}, 0) == [4, 3, None, None]
+    empty = edit(action="reset")
+    assert empty == dict(assisted=True, translation_opened=True, used=[], answer="", parts=[], block_slots=[])
+    draft = edit(1)
+    assert draft["block_slots"] == [1, 4, None, 3]
+    draft = edit(2)
+    assert draft["used"] == [1, 4, 2, 3] and draft["answer"] == "はあの人です。"
+    assert not draft["block_slots"]
 
 
 def test_reorder_hides_no_chip_for_an_unavailable_stimulus_and_never_renders_its_text():

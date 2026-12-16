@@ -13,8 +13,58 @@ SHORT_WAIT = timedelta(minutes=2)
 
 
 def setting(store):
-    value = store.get_setting(SETTING, OFF)
+    value = store.get_setting(SETTING, NORMAL)
     return value if isinstance(value, str) and value in CAPACITIES else OFF
+
+
+def pace_limit(counts):
+    """One active word per six completed course questions, up to four.
+
+    Ignore days away and today's partial session. One small day alone should
+    not switch a returning learner to a different pace.
+    """
+    from statistics import median
+    active = [n for n in counts if n > 0]
+    if len(active) < 2:
+        return None
+    from math import ceil
+    return min(4, ceil(median(active) / 6))
+
+
+def recent_limit(store, now):
+    from collections import Counter
+    today = store.study_day(now)
+    # Read a margin at both ends, then apply the store's calendar (including DST).
+    days = Counter(store.study_day(datetime.fromisoformat(at))
+                   for at in store.teaching_queries.course_rating_times(now - timedelta(days=9), now))
+    return pace_limit(days[today - timedelta(days=i)] for i in range(1, 8))
+
+
+def first_checks(store, now, *, scope=None, skipped=(), projection=None):
+    """Spend one in three opportunities on a taught word waiting a day for its first check."""
+    from .review_dispatch import reviews_today
+    _, counts = reviews_today(store, now, course=True, projection=projection)
+    position = sum(counts.values()) % 6
+    if position not in (1, 4):
+        return ()
+
+    def eligible(rows):
+        return [row for row in rows if row["content_id"] not in skipped
+                and (scope is None or row["content_id"] in scope)]
+
+    # Once the first meaning/reading checks have had their turn, let the
+    # earlier opportunity reach an untouched use or listening task as well.
+    checks = eligible(store.teaching_queries.waiting_word_checks(
+        now - ACTIVE_WINDOW, extension_cutoff=now - timedelta(days=7) if position == 1 else None))
+    if position == 4:
+        # Share the later opportunity with first reviews, but stop pushing an
+        # untouched reading back once the lesson has already waited four days.
+        overdue = [row for row in checks if row["ability"] == "reading"
+                   and now - datetime.fromisoformat(row["guided_at_utc"]) >= 4 * ACTIVE_WINDOW]
+        reviews = eligible(store.teaching_queries.overdue_word_rechecks(now - 2 * ACTIVE_WINDOW))
+        promoted = {row["unit_id"] for row in overdue}
+        checks = overdue + reviews + [row for row in checks if row["unit_id"] not in promoted]
+    return tuple(row["unit_id"] for row in checks)
 
 
 def fresh_word(item):
@@ -88,6 +138,7 @@ class Intake:
     kana_ready: int
     deferred_here: set[str] = field(default_factory=set)
     difficult_words: Callable[[tuple[str, ...]], Iterable[str]] | None = None
+    pace: Callable[[], int | None] | None = None
     _difficult: dict[frozenset[str], int] = field(default_factory=dict, init=False)
     difficult_count: int = field(default=0, init=False)
     active_count: int = field(default=0, init=False)
@@ -118,10 +169,18 @@ class Intake:
             return None
         return other
 
+    @cached_property
+    def pace_cap(self):
+        return self.pace() if self.pace is not None else None
+
+    @property
+    def wait_horizon(self):
+        return timedelta(minutes=10) if self.pace_cap and self.pace_cap < CAPACITIES[self.mode] else SHORT_WAIT
+
     def _pressure(self, member):
         due = [priority[1] for review, priority in self.reviews
                if priority[0] == 3 and self.same_scope(member, review)]
-        capacity = CAPACITIES[self.mode]
+        capacity = min(CAPACITIES[self.mode], self.pace_cap or CAPACITIES[self.mode])
         if due:
             if self.now.timestamp() - min(due) >= ACTIVE_WINDOW.total_seconds() or self.kana_ready >= 8:
                 return 1, True

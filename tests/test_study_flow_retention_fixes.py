@@ -258,6 +258,81 @@ def test_native_intake_interleaves_old_review_before_one_protected_introduction(
     assert app.learning_store.get_unit(recent[0]["id"], "understanding")["review_count"] == 1
 
 
+def test_two_short_days_lower_automatic_intake_on_main_route(path_app, monkeypatch):
+    from kanamemory.adaptive_word_intake import recent_limit
+
+    app = _setup_path_app(path_app, monkeypatch)
+    for days in (2, 1):
+        past = _early_words(app, 1, first_at=NOW - timedelta(days=days), prefix=f"pace-{days}")[0]
+        app.learning_store.set_suspended(past["id"], "understanding", True)
+    assert recent_limit(app.store, NOW) == 1
+    _early_words(app, 1, first_at=NOW - timedelta(minutes=5), prefix="in-progress")
+    fresh = _enroll_words(app, 1, prefix="pace-intro")[0]
+    app.continue_study_path()
+    assert app.page == "learning_wait"
+    assert not app.learning_store.get_item(fresh["id"])["checkpoint"].get("instruction_exposed_at_utc")
+    _press(app, "先学一个新词")
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+
+
+@pytest.mark.parametrize("days", [3, 5])
+def test_first_and_spaced_word_checks_alternate_with_due_work(path_app, monkeypatch, days):
+    from kanamemory.adaptive_word_intake import first_checks
+
+    app = _setup_path_app(path_app, monkeypatch)
+    learning = app.learning_store
+    earlier = NOW - timedelta(days=days)
+    rated = _early_words(app, 1, first_at=earlier, prefix="spaced", graduation=4)[0]
+    next_q = build_learning_question(rated, "vocab_meaning", variant=0)
+    next_q["id"] = rated["id"] + ":second"
+    learning.append_questions(next_q, now=earlier)
+    app._test_clock[0] = earlier
+    new = _enroll_words(app, 1, prefix="first", abilities=("reading",))[0]
+    learning.advance_instruction(new["id"], "intro_done", now=earlier)
+    learning.advance_instruction(new["id"], "guide_correct", now=earlier, skip_guide=True)
+    app._test_clock[0] = NOW
+    first = learning.get_unit(new["id"], "reading")["unit_id"]
+    spaced = learning.get_unit(rated["id"], "understanding")["unit_id"]
+    assert not first_checks(app.store, NOW)
+    _early_words(app, 1, first_at=NOW, prefix="one")
+    assert first_checks(app.store, NOW) == (first,)
+    assert not first_checks(app.store, NOW, skipped=(new["id"],))
+    assert not first_checks(app.store, NOW, scope={rated["id"]})
+    _early_words(app, 3, first_at=NOW, prefix="rest")
+    units = first_checks(app.store, NOW)
+    assert units == ((spaced, first) if days == 3 else (first, spaced))
+    before = learning.get_unit(rated["id"], "understanding")["due_at_utc"]
+    head = learning.current(WORD_KINDS, now=NOW, first_checks=units)
+    assert head["question"]["target_id"] == (rated if days == 3 else new)["id"]
+    assert learning.get_unit(rated["id"], "understanding")["due_at_utc"] == before
+    learning.set_suspended(rated["id"], "understanding", True)
+    assert first_checks(app.store, NOW) == (first,)
+
+
+def test_unseen_use_can_borrow_a_free_check_after_a_week(path_app, monkeypatch):
+    from kanamemory.adaptive_word_intake import first_checks
+
+    app = _setup_path_app(path_app, monkeypatch)
+    learning = app.learning_store
+    at = NOW - timedelta(days=8)
+    app._test_clock[0] = at
+    word = _enroll_words(app, 1, prefix="older", abilities=("understanding", "use"))[0]
+    cid = word["id"]
+    learning.advance_instruction(cid, "intro_done", now=at)
+    learning.advance_instruction(cid, "guide_correct", now=at, skip_guide=True)
+    qid = f"{cid}:understanding:init"
+    when = at + timedelta(minutes=20)
+    learning.submit(qid, learning.get_question(qid)["answer"], True, now=when)
+    learning.finalize(qid, 4, now=when)
+    assert not first_checks(app.store, when)
+    app._test_clock[0] = NOW
+    _early_words(app, 1, first_at=NOW, prefix="current")
+    unit = learning.get_unit(cid, "use")
+    assert first_checks(app.store, NOW) == (unit["unit_id"],)
+    assert not first_checks(app.store, NOW, skipped=(cid,))
+    assert not list(app.store.teaching_queries.waiting_word_checks(NOW))
+
+
 def test_intake_falls_back_to_fresh_lesson_if_formal_steps_wait_too_long(path_app, monkeypatch):
     from kanamemory.adaptive_word_intake import SETTING
 
@@ -719,7 +794,7 @@ def test_word_intake_picker_is_explicit_and_recognizes_a_short_study_budget(lear
     labels = learning_display.WORD_INTAKE_CHOICES
     app.show_learning_settings()
     selector = next(w for w in descendants(app.body) if w.items == list(labels.values()))
-    assert selector.value == labels["off"]
+    assert selector.value == labels["normal"]
     selector.value = labels["short"]
     selector.on_change(selector)
     assert setting(app.store) == "short"

@@ -21,7 +21,7 @@ def kana_resume_priority(state):
     return None
 
 
-def reviews_today(store, now, *, course=False):
+def reviews_today(store, now, *, course=False, projection=None):
     """Read actual independent ratings across visits, using the learner's day.
 
     No counters are persisted or reset. Reopening, backup restoration and a
@@ -31,6 +31,9 @@ def reviews_today(store, now, *, course=False):
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Review accounting requires a timezone-aware instant")
     now = now.astimezone(timezone.utc)
+    if projection is not None:
+        return projection.kept(("review_counts", now.isoformat(), course),
+                               lambda: reviews_today(store, now, course=course))
     start, end = store._day_bounds(now)
     rows = store.queries.review_counts_between(course, start, end, now)
     counts = {row[0]: row[1] for row in rows}

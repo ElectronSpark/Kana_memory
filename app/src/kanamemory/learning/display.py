@@ -102,8 +102,8 @@ def learning_steps_code(label: str | None) -> str:
     return _LEARNING_STEPS_LABEL_TO_CODE.get(str(label or ""), "deep")
 
 
-WORD_INTAKE_CHOICES = {"off": "关闭", "normal": "普通（约 4 个进行中的新词）",
-                       "short": "时间紧（约 2 个进行中的新词）"}
+WORD_INTAKE_CHOICES = {"off": "关闭", "normal": "自动（同时 1–4 个新词）",
+                       "short": "时间紧（同时最多 2 个新词）"}
 
 
 def word_intake_code(label: str | None) -> str:

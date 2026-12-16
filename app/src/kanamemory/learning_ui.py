@@ -1890,6 +1890,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             labels = reorder_labels(q.get("choices", ()), labels)
         used = list(state.get("used", [])) if mode == "reorder" else []
         cue_idx = reorder_cue_index(q) if mode == "reorder" and not is_pitch_question(q) else None
+        touch_blocks = mode == "reorder" and u.current_platform == "android" and not is_pitch_question(q)
+
         def open_translation():
             from .draft_debounce import is_database_locked
             busy = "数据库正忙，中文提示尚未展开。请重试。"
@@ -1927,6 +1929,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if (not script and "answer" not in state and gap_view[0] == "补一处 · 片假名"
                     and not answering.system_japanese()):
                 script = "katakana"
+        elif touch_blocks:
+            from .question_instruction_ui import instruction_layout, instruction_view
+            cue, role, hint, folded = instruction_view(shown, known)
+            if cue in ("重排", "重排 · 第一个词块已给出"):
+                cue = ""
+            task = instruction_layout(u, (cue, role, hint, folded), active=current_page, on_hint=open_translation)
         elif is_pitch_question(q):
             task = [u.label(q["task"].replace("并分开助词", ""), size=13, color=u.MUTED)]
         elif audio_choice and q.get("kind") in LISTENING_KINDS:
@@ -1950,19 +1958,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 from .multi_cloze_ui import prompt_view
                 prompt = prompt_view(self, u, q, state, answering.prompt_preferences(), known_ids=known)
             elif cue_idx is not None:
-                prompt = u.label(reorder_filled_prompt(q, parts, labels=labels, used=used), size=20, text_role="study")
+                prompt = (u.col(margin_bottom=8) if touch_blocks else
+                          u.label(reorder_filled_prompt(q, parts, labels=labels, used=used), size=20, text_role="study"))
                 prompt._feedback_fragment = {"kind": "question_prompt", "question_id": q.get("id"),
                                              "target_id": q.get("target_id"), "font_size": 20}
             else:
                 prompt = self._learning_prompt_block(shown, answering.prompt_preferences(), size=20, known_ids=known)
-            if gap_parts is None:
+            if gap_parts is None and not (touch_blocks and cue_idx is not None):
                 children.append(prompt)
         # The submit path records the plan of the prompt this page drew (none: the plain plan as before).
         course_answer_runtime.assign(self, prompt_known=(q, known if prompt is not None else None))
         # The Japanese utterance or listening stimulus owns the first position.
         # Keep indispensable context and one short response cue above the
         # answer controls; the help row is appended after them (see below).
-        children.append(u.col(*batch_hints, *task, *([u.row(*prompt_speaker)] if prompt_speaker else [])))
+        instruction = u.col(*batch_hints, *task, *([u.row(*prompt_speaker)] if prompt_speaker else []))
+        if not touch_blocks or cue_idx is None:
+            children.append(instruction)
         # Keep the controls for advancing in place when the word list opens.
         word_rows = [] if u.current_platform == "android" else children
 
@@ -2011,12 +2022,37 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 children.extend(listening)
                 targets = listening[:1]  # The panel publishes all options together.
             else:
-                children.extend(u.button(labels.get(choice, choice), while_current(
-                                         lambda w, answer=choice: binding.submit(answer)), multiline=True,
-                                         text_role=learning_text_role(q, "choice")) for choice in choices)
+                buttons = [u.button(labels.get(choice, choice), while_current(
+                           lambda w, answer=choice: binding.submit(answer)), multiline=True,
+                           text_role=learning_text_role(q, "choice")) for choice in choices]
+                if (q.get("kind") == "vocab_reading_choice" and not current.get("draft")
+                        and q.get("selection_reason") == "reading_before_choices"):
+                    panel = u.col()
+                    options = u.col(*buttons)
+
+                    def show_options(widget):
+                        if widget in panel.children:
+                            panel.clear()
+                            panel.add(options)
+
+                    panel.add(u.label("先试着读一遍，想不起来也可以直接看选项。", size=14, color=u.MUTED))
+                    panel.add(u.button("显示选项", while_current(show_options), primary=True))
+                    children.append(panel)
+                else:
+                    children.extend(buttons)
                 targets = children[answer_start:]
         elif mode == "reorder":
-            if cue_idx is not None and prompt is not None:
+            if touch_blocks:
+                # Keep the sentence and tray together above the one-handed controls.
+                more_panel = u.col()
+                children.append(more_panel)
+                if cue_idx is not None:
+                    children.append(instruction)
+                slot_panel = prompt if cue_idx is not None else u.col(margin_bottom=8)
+                children.append(slot_panel)
+                course_answer_runtime.set_composition(self, slot_panel)
+                u.announce_changes(slot_panel)
+            elif cue_idx is not None and prompt is not None:
                 course_answer_runtime.set_composition(self, prompt)
                 u.announce_changes(prompt)
             else:
@@ -2043,33 +2079,44 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.extend(chip_rows)
             if public_prompt:
                 optional_words("查词块里的生词", "收起生词")
-            phone = u.current_platform == "android"
-            horizontal = phone and not u.narrow_controls()
-            wrap_caption = {"multiline": True} if phone else {}
             context["undo"] = u.button("撤回末项", while_current(lambda w: self.delete_learning_part(expected_question=q)),
-                                       **wrap_caption, **({"flex": 1} if horizontal else {}))
+                                       **({"compact": True, "font_size": 12, "multiline": True} if touch_blocks else {}))
             context["undo"].enabled = can_undo_block(used, cue_idx)
             context["submit"] = u.button("提交", lambda w: binding.submit_blocks(
-                enabled=context["submit"].enabled), primary=True, **wrap_caption,
-                **({"flex": 2} if horizontal else {}))
-            self._show_reorder_remaining(context["submit"], q, used)
-            reorder_actions = [context["undo"], context["submit"]]
-            if phone:
-                # Keep reveal/help out of the path from the last chip to submit.
-                tools = u.row(*actions, margin_top=10) if u.has_answer_dock() else None
-                rows = [u.row(*reorder_actions)] if horizontal else reorder_actions
-                action_group = u.answer_dock(*rows, tools=tools)
+                enabled=context["submit"].enabled), primary=True,
+                **({"flex": 2, "multiline": True, "font_size": 16} if touch_blocks else {}))
+            self._show_reorder_remaining(context["submit"], q, used, compact=touch_blocks)
+            if touch_blocks:
+                context["slot_panel"] = slot_panel
+                context["reset"] = u.button("重置", while_current(
+                    lambda w: self._edit_learning_parts(None, q, action="reset")),
+                    compact=True, flex=1, font_size=13, height=52, multiline=True)
+                self._draw_reorder_slots(context, state)
+                more_rows = [u.label("点词块填入最左空位，点已填词块放回原位。", size=13, color=u.MUTED),
+                             context["undo"], *word_rows]
+                # The action buttons use horizontal flex. Keep that axis even in a single-button row.
+                more_rows.extend([u.row(item) for item in actions] if u.narrow_controls() else [u.row(*actions)])
+                LearningUIMixin._append_practice_reason(self, more_rows, current, q, answering, current_page)
+
+                def toggle_more(widget):
+                    if more_panel.children:
+                        more_panel.clear()
+                        widget.text = "更多"
+                    else:
+                        more_panel.add(*more_rows)
+                        widget.text = "收起"
+
+                more = u.button("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
+                                color=u.MUTED, background_color=u.PAPER, height=52, multiline=True)
+                controls = u.row(more, context["reset"], context["submit"])
+                action_group = u.answer_dock(controls)
                 if action_group._answer_dock:
                     reorder_dock = action_group
                 else:
                     children.append(action_group)
+                    targets = (action_group,)
             else:
-                children.extend(reorder_actions)
-            if phone and len(specs) >= 2:
-                editor = u.col()
-                context["refresh_move"] = self._learning_move_panel(q, editor, labels, current_page, context["submit"])
-                context["refresh_move"](used)
-                children.append(editor)
+                children.extend([context["undo"], context["submit"]])
         else:
             from .answer_input_ui import answer_controls
             submit_text = while_current(lambda w: binding.submit(answer_input.value))
@@ -2095,11 +2142,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         course_answer_runtime.set_status_label(self, status_label)
         if not audio_choice:
             children.append(status_label)
-        if word_rows is not children:
+        if word_rows is not children and not touch_blocks:
             children.extend(word_rows)
         # Its own row below Submit and the status line, never beside Submit,
         # so "show answer" cannot be mistaken for submitting a draft.
-        if reorder_dock is None:
+        if not touch_blocks:
             children.append(u.row(*actions))
         old = answering.replaced(q)
         if old:
@@ -2108,7 +2155,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             else:
                 # Even a written predecessor or the learner's own draft can spell out today's audio.
                 children.append(u.label("答完后可在结果页查看原题与草稿。", size=13, color=u.MUTED))
-        LearningUIMixin._append_practice_reason(self, children, current, q, answering, current_page)
+        if not touch_blocks:
+            LearningUIMixin._append_practice_reason(self, children, current, q, answering, current_page)
         if reorder_dock is not None:
             children.append(reorder_dock)
         from .extra_practice_runtime import course_header
@@ -2133,9 +2181,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .day0_practice import is_day0_question
         from .course_line.answer_display import TRANSFER_DISPUTED, TRANSFER_REASON, practice_reason
         from .learning_dependencies import has_started_answer
-        reason = practice_reason(current, day0=is_day0_question(q), early=bool(early_submit(self, q["id"])),
-                                 started=has_started_answer(current.get("draft")))
+        day0, extra = is_day0_question(q), bool(early_submit(self, q["id"]))
+        reason = practice_reason(current, day0=day0, early=extra, started=has_started_answer(current.get("draft")))
         if reason:
+            if current.get("early_recent") and not day0 and not extra:
+                children.append(u.label("新学巩固 · 即使选了「很轻松」，前两周也可能提前复习。", size=13, color=u.MUTED))
             explanation = u.col()
 
             def dispute(widget):
@@ -2215,7 +2265,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.continue_added_learning()
 
     @staticmethod
-    def _show_reorder_remaining(button, question, used):
+    def _show_reorder_remaining(button, question, used, *, compact=False):
         from .word_blocks import reorder_blanks_left, reorder_undo_notice
         if notice := reorder_undo_notice(question, used):
             button.enabled = False
@@ -2223,9 +2273,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return
         remaining = reorder_blanks_left(question, used)
         button.enabled = not remaining
-        button.text = f"提交（还差 {remaining} 块）" if remaining else "提交"
+        button.text = f"提交（还差 {remaining} 块）" if remaining and not compact else "提交"
 
-    def _reorder_chip_rows(self, specs):
+    def _reorder_chip_rows(self, specs, *, sentence=False):
         """Lay out reorder word-block buttons in wrapped horizontal rows instead of one full line each."""
         from .word_blocks import pack_block_rows
         from .text_layout import font_scale
@@ -2251,10 +2301,17 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 style = {"flex": max(1, round(est_width)), "compact": True, "multiline": True, "text_role": "study"}
                 if pos < len(row_items) - 1:
                     style["margin_right"] = 6
-                b = u.button(caption, handler, **style)
-                if counts[caption] > 1:
-                    u.describe_android(b, f"第 {idx + 1} 个词块，{caption}")
-                b.enabled = enabled
+                if handler is None:
+                    b = u.label(caption, size=15, text_role="study", flex=style["flex"],
+                                margin_top=10, margin_right=style.get("margin_right", 0),
+                                color=u.INK if enabled else u.MUTED)
+                else:
+                    if sentence:
+                        style["selected"] = True
+                    b = u.button(caption, handler, **style)
+                    if counts[caption] > 1:
+                        u.describe_android(b, f"第 {idx + 1} 个词块，{caption}")
+                    b.enabled = enabled
                 buttons[idx] = b
                 row_widgets.append(b)
             slack = avail - row_used
@@ -2263,60 +2320,58 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             rows.append(u.row(*row_widgets))
         return buttons, rows
 
-    def _learning_move_panel(self, question, panel, labels, current, submit):
-        """Pick a filled block, then its final position. Selection alone never writes a draft."""
-        from .word_blocks import movable_blocks
+    def _draw_reorder_slots(self, context, state):
+        from .word_blocks import block_slots, reorder_blanks_left, reorder_filled_prompt, reorder_undo_notice, slot_segments
+        question, panel = context["question"], context["slot_panel"]
+        choices, fixed, labels = question["choices"], context["cue_index"], context["labels"]
+        used = state.get("used", [])
+        slots = block_slots(choices, state, fixed)
+        notice = reorder_undo_notice(question, used)
+        # A word bank with optional chips promises no particular answer length.
+        if reorder_blanks_left(question, used) is None:
+            last = max((i for i, tile in enumerate(slots) if tile is not None), default=-1)
+            slots = slots[:last + 2]
+        context["reset"].enabled = context["undo"].enabled
 
-        def refresh(indices):
-            used = tuple(indices)
-            positions = movable_blocks(question, used)
-            panel.clear()
-            if len(positions) < 2:
-                return
+        def caption(index):
+            return labels.get(choices[index], choices[index])
 
-            def draw(source=None, *, opened=False):
-                panel.clear()
-                body = u.col()
-                panel.add(body)
+        def put_back(widget, index):
+            if body in panel.children and context["binding"].active():
+                self._edit_learning_parts(index, question, action="return")
 
-                def live():
-                    return (current() and body in panel.children
-                            and tuple(answer_session(self).used or ()) == used)
+        if notice:
+            body = u.label(reorder_filled_prompt(question, state.get("parts"), labels=labels, used=used),
+                           size=18, text_role="study")
+        else:
+            specs, named = [], []
+            for literal, position in slot_segments(question, slots, fixed):
+                if position is None:
+                    specs.append((caption(fixed) if fixed is not None and literal == choices[fixed] else literal,
+                                  None, True))
+                elif (index := slots[position]) is None:
+                    specs.append(("＿＿", None, False))
+                else:
+                    named.append((len(specs), position, index))
+                    specs.append((caption(index), lambda w, i=index: put_back(w, i), True))
+            controls, rows = self._reorder_chip_rows(specs, sentence=True)
+            for n, position, index in named:
+                u.describe_android(controls[n], f"第 {position + 1} 个位置，{caption(index)}，点按放回")
+            body = u.col(*rows)
+        panel.clear()
+        panel.add(body)
+        # Retain each original tray widget and its measured row allocation.
+        for index, control in zip(context["button_indices"], context["buttons"]):
+            available = index not in used
+            text = caption(index) if available else "　"
+            if control.text != text:
+                control.text = text
+                configure_text_role(control, "study")
+            control.enabled = available
+            name = f"第 {index + 1} 个词块，" + (caption(index) if available else "已移入句子")
+            u.describe_android(control, name)
 
-                if not opened:
-                    self._show_reorder_remaining(submit, question, used)
-                    body.add(u.button("调整顺序", lambda w: live() and draw(opened=True), compact=True))
-                    return
-                submit.enabled = False
-                submit.text = "先完成或取消调整"
-
-                def choose(position):
-                    if not live():
-                        return
-                    if source is None:
-                        draw(position, opened=True)
-                    elif position != source:
-                        self._edit_learning_parts(None, expected_question=question, move=(source, position))
-
-                def caption(i):
-                    block = question["choices"][used[i]]
-                    return labels.get(block, block)
-
-                prompt = "点要移动的词块" if source is None else f"把「{caption(source)}」移到第几块？"
-                body.add(u.label(prompt, size=15))
-                specs = [(f"{n} · {caption(i)}", lambda w, p=i: choose(p), source != i)
-                         for n, i in enumerate(positions, 1)]
-                _, rows = self._reorder_chip_rows(specs)
-                body.add(*rows)
-                if source is not None:
-                    body.add(u.button("放回词块区", lambda w: choose(None), compact=True))
-                body.add(u.button("取消调整", lambda w: live() and draw(), compact=True))
-
-            draw()
-
-        return refresh
-
-    def _edit_learning_parts(self, index, expected_question=None, *, move=None):
+    def _edit_learning_parts(self, index, expected_question=None, *, action=None):
         session = answer_session(self)
         question = session.question
         if (self.page != "learning_question" or question.get("input_mode") != "reorder"
@@ -2325,7 +2380,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         context = course_answer_runtime.blocks_context(self)
         if not context or context.get("question") is not question:
             return
-        edited = context["binding"].edit_blocks(index, move=move)
+        edited = context["binding"].edit_blocks(index, action=action)
         if isinstance(edited, EditKept):
             return
         if isinstance(edited, EditFailed):
@@ -2336,21 +2391,22 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return
         parts, used = answer_session(self).parts, answer_session(self).used
         labels = context.get("labels", {})
-        self._show_reorder_remaining(context["submit"], question, used)
-        if context.get("cue_index") is not None:
+        from .word_blocks import can_undo_block
+        context["undo"].enabled = can_undo_block(used, context.get("cue_index"))
+        touch_blocks = "slot_panel" in context
+        self._show_reorder_remaining(context["submit"], question, used, compact=touch_blocks)
+        if touch_blocks:
+            self._draw_reorder_slots(context, edited.draft)
+        elif context.get("cue_index") is not None:
             from .word_blocks import reorder_filled_prompt
             self._learning_composition.text = reorder_filled_prompt(question, parts, labels=labels, used=used)
             configure_text_role(self._learning_composition, "study")
         else:
             self._learning_composition.text = "".join(labels.get(part, part) for part in parts) or "按顺序点选词块"
             configure_text_role(self._learning_composition, "study" if parts else "ui")
-        indices = context.get("button_indices", list(range(len(context["buttons"]))))
-        for position, control in zip(indices, context["buttons"]):
-            control.enabled = position not in used
-        from .word_blocks import can_undo_block
-        context["undo"].enabled = can_undo_block(used, context.get("cue_index"))
-        if refresh := context.get("refresh_move"):
-            refresh(used)
+        if not touch_blocks:
+            for position, control in zip(context["button_indices"], context["buttons"]):
+                control.enabled = position not in used
         self._learning_status.text = ""
 
     def add_learning_part(self, index, *, expected_question=None):

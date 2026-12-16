@@ -163,6 +163,13 @@ def prepare_tutor_context(learning_store, enabled_kinds, state, *, now=None):
     evidence = _evidence_context(learning_store, [row["id"] for row in targets[:MAX_TARGETS]], now)
     targets = rank_targets(targets, recent, evidence, completed_count=state["completed_count"])
     active = next((row for row in state["entries"] if row["status"] == "pending"), None)
+    directions = {}
+    offsets = {}
+    targeted = selection_mode(state["completed_count"]) == "targeted"
+    if targeted and not active:
+        from .tutor_review import interleave, review_offsets
+        offsets = review_offsets(learning_store.store, now)
+        targets, directions = interleave(targets, recent, offsets, KIND_ABILITIES)
     if active:
         targets.sort(key=lambda target: target["id"] != active["question"]["target_id"])
     cooldowns = {cid: datetime.fromisoformat(stamp) + timedelta(seconds=COOLDOWN_SECONDS)
@@ -177,14 +184,20 @@ def prepare_tutor_context(learning_store, enabled_kinds, state, *, now=None):
     else:
         decision = "empty"
     if active is None:
-        targeted = selection_mode(state["completed_count"]) == "targeted"
         priorities = {}
         for target in scope["targets"]:
             item = items[target["id"]]
             patterns = conditional_patterns(target["id"], item["revision"], evidence) if targeted else []
             from .answer_input import system_japanese_enabled
-            candidate, priority = _target_candidate(item, target, recent, state, now, patterns,
-                system_japanese=system_japanese_enabled(learning_store.store), known_background_ids=ready)
+            preferred = directions.get(target["id"])
+            settings = dict(system_japanese=system_japanese_enabled(learning_store.store), known_background_ids=ready)
+            candidate = None
+            if preferred:
+                kinds = [k for k in target["allowed_kinds"] if KIND_ABILITIES[k] == preferred]
+                candidate, priority = _target_candidate(item, {**target, "allowed_kinds": kinds},
+                                                        recent, state, now, patterns, **settings)
+            if not candidate:
+                candidate, priority = _target_candidate(item, target, recent, state, now, patterns, **settings)
             if candidate:
                 candidates.append(candidate)
                 priorities[target["id"]] = priority
@@ -194,7 +207,12 @@ def prepare_tutor_context(learning_store, enabled_kinds, state, *, now=None):
             last = recent[-1]["target_id"] if recent else None
             # Keep target recency protection; exact usable contexts win within
             # this slot. Each target still contributes at most one candidate.
-            candidates.sort(key=lambda c: (c["target_id"] == last, -priorities[c["target_id"]]))
+            held = {r["target_id"] for r in recent[-2:]} if offsets else set()
+            def targeted_key(c):
+                cid = c["target_id"]
+                bonus = offsets.get((cid, KIND_ABILITIES[c["kind"]]), 0)
+                return cid == last, cid in held, -bonus, -priorities[cid]
+            candidates.sort(key=targeted_key)
         # Preserve ordinary target coverage first; offer a second real response
         # direction for the leading targets instead of making the model choose
         # between knowledge points merely to change the control.

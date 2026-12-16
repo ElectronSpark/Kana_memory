@@ -160,14 +160,13 @@ class CourseAnswering:
         """Record 「还不会」 on a probe question without an answer; the lesson is taught next."""
         return self.learning_store.decline_probe(question_id)
 
-    def edit_parts(self, session: AnswerSession, index, *, move=None):
-        """Persist the append, undo or explicit move before changing the live editor."""
+    def edit_parts(self, session: AnswerSession, index, *, action=None):
+        """Persist the word-block edit before changing the live editor."""
         from ..day0_practice import is_day0_question
-        from ..word_blocks import proposed_blocks, proposed_move, reorder_cue_index
+        from ..word_blocks import proposed_blocks, reorder_cue_index
         question = session.question
-        proposed = (proposed_blocks(question["choices"], session.state, index, fixed=reorder_cue_index(question))
-                    if move is None
-                    else proposed_move(question, session.state, *move))
+        proposed = proposed_blocks(question["choices"], session.state, index,
+                                   fixed=reorder_cue_index(question), action=action)
         if proposed is None:
             return EditKept()
         if is_day0_question(question):

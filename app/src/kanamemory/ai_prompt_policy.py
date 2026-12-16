@@ -56,7 +56,9 @@ MEMORY_RULES = (
 
 GENERATION_RULES = (
     "Generate only when supplied candidates cannot meet a useful new context/contrast, and only a scope target's "
-    "allowed kind among vocab_meaning, vocab_usage, vocab_zh_ja_contrast, reading_comprehension, grammar_meaning, grammar_cloze. "
+    "allowed kind among vocab_meaning, vocab_reading_choice, vocab_usage, vocab_zh_ja_contrast, "
+    "reading_comprehension, grammar_meaning, grammar_cloze. For vocab_reading_choice, wrap the target title "
+    "once in 「」 in a short Japanese sentence and give its exact reading among distinct kana choices. "
     "Copy exact target_id and revision. Use familiar background and simple words, not untaught grammar/senses or a weak "
     "target as familiar background. Make one choice question with 2-4 distinct options and exactly one correct in the "
     "VISIBLE context. Equally valid forms such as だ/です need a visible Japanese register constraint, not a hidden preference. "
@@ -103,6 +105,10 @@ def tutor_instructions(request, *, dispatch_only=False):
             blocks.append(
                 "Only discuss this item's current ability. Start with one short Chinese sentence and one minimal "
                 "Japanese contrast. recent_outcomes lists independent attempts newest first, for this ability only. "
+                "If latest_pending_rating is set, recent_outcomes already includes the submitted answer once, "
+                "pending its rating. recall_history is up to 96 saved attempts in 180 days for this revision. "
+                "delayed counts first attempts at least 48 hours after a success, forgotten counts misses among them. "
+                "Do not infer a fixed forgetting curve or confuse immediate retries with delayed retention. "
                 "Use this record over any message summary. With insufficient evidence, one miss or two latest "
                 "successes, report uncertainty or improvement and offer a self-check, not extra priority. "
                 "For repeated difficulty suggest one focus for the next few days. Never claim a change was applied.")

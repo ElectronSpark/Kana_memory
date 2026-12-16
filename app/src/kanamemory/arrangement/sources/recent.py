@@ -14,7 +14,7 @@ import json
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from ..rules.recent import is_recent, serviceable_due, served_early
+from ..rules.recent import is_recent, served_early, word_due, word_pace
 
 
 def _instant(value) -> datetime | None:
@@ -31,12 +31,15 @@ class RecentFirsts:
     def __init__(self, store):
         self._store = store
         self._known: dict[str, datetime | None] = {}
+        self._paces: dict[str, str | None] = {}
+        self._unread: set[str] = set()
 
     def prime(self, unit_ids: Iterable[str]) -> None:
         """Read the units not yet known in one query."""
         missing = sorted({unit_id for unit_id in unit_ids if unit_id and unit_id not in self._known})
         if not missing:
             return
+        self._unread.update(missing)
         for unit_id in missing:
             self._known[unit_id] = None
         for row in self._store.teaching_queries.course_earliest_answers(missing):
@@ -47,8 +50,48 @@ class RecentFirsts:
             self.prime((unit_id,))
         return self._known.get(unit_id)
 
+    def pace(self, unit_id: str) -> str | None:
+        """Load bounded word evidence once per queue pass, not once per candidate."""
+        if unit_id not in self._paces:
+            missing = sorted(self._unread | {unit_id})
+            self._unread.clear()
+            self._paces.update(dict.fromkeys(missing))
+            rows = list(self._store.teaching_queries.word_review_evidence(missing))
+            choices = [(r["question_id"], r["content_id"], r["revision"]) for r in rows
+                       if r["kind"] == "vocab_reading_choice" and r["correct"]]
+            reports = self._store.queries.reading_reports(choices) if choices else {}
+            grouped = {}
+            for row in rows:
+                grouped.setdefault(row["unit_id"], []).append(row)
+            for key, history in grouped.items():
+                self._paces[key] = word_pace(_observations(history, reports))
+        return self._paces[unit_id]
+
     def recent(self, unit_id: str, now: datetime) -> bool:
         return is_recent(self.first(unit_id), now)
+
+
+def _observations(rows, reports):
+    samples = []
+    for row in rows:
+        if (not row["scheduled"] or row["retracted"] or row["rating"] not in (1, 2, 3, 4)
+                or row["content_revision"] != row["revision"]):
+            break
+        choice = row["kind"] == "vocab_reading_choice"
+        key = row["question_id"], row["content_id"], row["revision"]
+        if (not row["eligible"] or row["assisted"] or row["translated"]
+                or (row["ability"] == "reading" and row["heard"])):
+            break
+        if row["outcome"] == "incorrect" or row["rating"] == 1:
+            outcome = "miss"
+        elif not row["correct"] or row["outcome"] != "correct":
+            break
+        elif row["rating"] == 2 or (choice and reports.get(key) in ("guessed", "unsure")):
+            outcome = "hard"
+        else:
+            outcome = "easy" if row["rating"] == 4 else "good"
+        samples.append((_instant(row["finalized"] or row["occurred_at_utc"]), outcome, choice))
+    return samples
 
 
 def last_rated(unit: Mapping) -> datetime | None:
@@ -73,7 +116,7 @@ def serviceable(unit: Mapping, due: str | None, firsts: RecentFirsts, now: datet
     if when is None or stored is None or last is None or not unit.get("unit_id"):
         return due, False
     first = firsts.first(unit["unit_id"])
-    earliest = serviceable_due(stored, last, first, now)
+    earliest = word_due(stored, last, first, now, firsts.pace(unit["unit_id"]))
     if earliest is None or earliest >= when:
         return due, False
     return earliest.isoformat(), served_early(when, earliest, now)

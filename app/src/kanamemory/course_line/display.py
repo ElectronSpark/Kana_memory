@@ -204,10 +204,10 @@ def done_model(review_line: str | None = None) -> DoneModel:
 
 def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False,
                difficult_count: int = 0, intake_mode: str = "", active_count: int = 0,
-               due_first: bool = False) -> WaitModel:
+               due_first: bool = False, initial_recall: bool = False) -> WaitModel:
     """The model of 稍后继续 (or 马上开始 when ``short``); ``when`` is the due label (None: no due time)."""
     if adaptive_intake:
-        mode = {"normal": "普通", "short": "时间紧"}.get(intake_mode)
+        mode = {"normal": "自动", "short": "时间紧"}.get(intake_mode)
         prefix = f"新词穿插 · {mode}\n" if mode else ""
         if mode and active_count and (difficult_count or due_first):
             prefix += f"有 {active_count} 个新词正在初学。"
@@ -229,7 +229,8 @@ def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool =
         return WaitModel(page=WAIT_PAGE, title=SHORT_WAIT_TITLE,
                          when=WAIT_NO_DUE if when is None else when, note=SHORT_WAIT_TEXT,
                          check=None, settings=None, home=_button(HOME, CourseActionKind.HOME), short=True)
-    return WaitModel(page=WAIT_PAGE, title=WAIT_TITLE, when=WAIT_NO_DUE if when is None else when, note=WAIT_NOTE,
+    note = ("刚学完，隔一会儿再试着回想。" if initial_recall else "") + WAIT_NOTE
+    return WaitModel(page=WAIT_PAGE, title=WAIT_TITLE, when=WAIT_NO_DUE if when is None else when, note=note,
                      check=_button(CHECK, CourseActionKind.CHECK_WAIT),
                      settings=_button(KIND_SETTINGS, CourseActionKind.LEARNING_SETTINGS),
                      home=_button(HOME, CourseActionKind.HOME), short=False)

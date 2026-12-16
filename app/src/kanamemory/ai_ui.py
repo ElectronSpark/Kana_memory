@@ -410,7 +410,8 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             self.alert("上次输入暂不可用，请重新选择任务。")
             return
         if last:
-            self.show_ai_form(last["mode"], target_id=last["target_id"], input_id=last.get("input_id"))
+            extra = {name: last[name] for name in ("ability", "revision") if name in last}
+            self.show_ai_form(last["mode"], target_id=last["target_id"], input_id=last.get("input_id"), **extra)
 
     def _ai_unfinished_input(self):
         return _ai_rt.service(self).has_unfinished_input()
@@ -466,14 +467,14 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         self.screen("ai_target_picker", "为哪一项生成例句", *built.children)
 
     @page_view()
-    def show_ai_form(self, mode, *, target_id=None, input_id=None):
+    def show_ai_form(self, mode, *, target_id=None, input_id=None, ability=None, revision=None):
         self.cancel_ai_generation(navigation=True)
         if mode not in {"questions", "examples", "analyze"}:
             raise ValueError("Unknown AI activity")
         if mode == "examples" and not target_id:
             self.show_ai_target_picker()
             return
-        target = self._ai_target(target_id)
+        target = self._ai_target(target_id) if mode == "examples" else None
         if mode == "examples" and target is None:
             self.alert("该学习项暂不可用。")
             return
@@ -487,12 +488,30 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             except ValueError as exc:
                 self.alert(str(exc))
                 return
-        raw = svc.read_form_setting_raw()
-        saved = raw.get("drafts", {}).get(key, {}) if isinstance(raw, dict) else {}
         context = {"mode": mode, "target_id": target_id, "key": key}
         if input_id is not None:
             context["input_id"] = input_id
-        available_targets_count = len(self._ai_scope(request=True)["targets"]) if mode == "questions" else None
+        available_targets_count = None
+        defaults = {}
+        if mode == "questions" and any(v is not None for v in (target_id, ability, revision)):
+            from .ai_ui_state import focused_form_key
+            from .records.model import ABILITY_LABELS
+            try:
+                key = focused_form_key(target_id, ability, revision)
+                context.update(key=key, ability=ability, revision=revision)
+                scope = svc.focused_question_scope(self.learning_preferences()["enabled"], context)
+            except ValueError as exc:
+                self.alert(str(exc))
+                return
+            item = scope["targets"][0]
+            label = ABILITY_LABELS.get(ability, "本题")
+            target = {**item, "title": f"{item['title']} · {label}"}
+            available_targets_count = 1
+            defaults = {"count": "2", "topic": "每题换一个日常场景，只考这一项。优先用熟词和短句。"}
+        elif mode == "questions":
+            available_targets_count = len(self._ai_scope(request=True)["targets"])
+        raw = svc.read_form_setting_raw()
+        saved = raw.get("drafts", {}).get(key, defaults) if isinstance(raw, dict) else defaults
         model = _display.build_form_page_model(
             mode,
             target=target,
@@ -618,8 +637,12 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         context = _ai_rt.form_context(self)
         fields = _ai_rt.form_fields(self)
         source_raw = str(fields["source_text"].value or "") if "source_text" in fields else ""
-        target = self._ai_target(context["target_id"])
-        scope = self._ai_scope(request=True) if context["mode"] == "questions" else None
+        target = self._ai_target(context["target_id"]) if context["mode"] == "examples" else None
+        scope = None
+        if "ability" in context:
+            scope = _ai_rt.service(self).focused_question_scope(self.learning_preferences()["enabled"], context)
+        elif context["mode"] == "questions":
+            scope = self._ai_scope(request=True)
         return _ai_rt.service(self).build_generation_request(
             context,
             count_raw=str(fields["count"].value or ""),
@@ -740,7 +763,11 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             elif request["mode"] == "questions":
                 from .ai_questions import validate_question_proposals
 
-                scope = self._ai_scope()
+                enabled = self.learning_preferences()["enabled"]
+                validate_question_proposals(response.get("questions"), request["scope"], enabled)
+                context = _ai_rt.form_context(self)
+                scope = (svc.focused_question_scope(enabled, context)
+                         if "ability" in context else self._ai_scope())
                 questions = validate_question_proposals(
                     response.get("questions"),
                     scope,

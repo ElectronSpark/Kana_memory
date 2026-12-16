@@ -82,7 +82,8 @@ def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
     assert fields(model.Paused) == [("reason", MISSING), ("text", MISSING)]
     assert fields(model.Diagnostic) == [("episode_id", MISSING)]
     assert fields(model.Wait) == [("due", None), ("adaptive_intake", False), ("difficult_count", 0),
-                                  ("intake_mode", ""), ("active_count", 0), ("due_first", False)]
+                                  ("intake_mode", ""), ("active_count", 0), ("due_first", False),
+                                  ("initial_recall_wait", False)]
     assert fields(model.Prerequisite) == [("content", MISSING), ("due", None), ("taught", ()), ("readable", ())]
     assert fields(model.Teach) == [("content", MISSING)]
     assert fields(model.Ask) == [("current", MISSING)]
@@ -213,11 +214,14 @@ def test_only_an_intake_wait_offers_the_single_new_word_override():
     assert narrowed.open_word == intake.open_word and narrowed.home == intake.home
     assert wait_model("soon", difficult_count=2) == wait_model("soon")
     due = wait_model("soon", adaptive_intake=True, intake_mode="normal", active_count=1, due_first=True)
-    assert "新词穿插 · 普通" in due.note and "到期复习" in due.note and "1 个新词正在初学" in due.note
+    assert "新词穿插 · 自动" in due.note and "到期复习" in due.note and "1 个新词正在初学" in due.note
     assert "先巩固一下" not in due.note and due.open_word == intake.open_word
     empty = wait_model("soon", adaptive_intake=True, intake_mode="normal", due_first=True)
     assert "到期复习" in empty.note and "正在初学" not in empty.note
     assert wait_model("soon", intake_mode="short", active_count=4, due_first=True) == wait_model("soon")
+    initial = wait_model("soon", initial_recall=True)
+    assert "刚学完" in initial.note and initial.open_word is None
+    assert "刚学完" not in wait_model("soon").note
 
 
 def test_the_wait_model_with_without_due_time_and_short_variant():

@@ -22,7 +22,7 @@ from .arrangement.services.preferences import ArrangementPreferences
 from .learning_questions import KIND_ABILITIES, KIND_LABELS, question_kinds
 
 SCOPE_FORMAT = "kanamemory-ai-scope"
-AI_CHOICE_KINDS = ("vocab_meaning", "vocab_usage", "vocab_zh_ja_contrast",
+AI_CHOICE_KINDS = ("vocab_meaning", "vocab_reading_choice", "vocab_usage", "vocab_zh_ja_contrast",
                    "reading_comprehension", "grammar_meaning", "grammar_cloze")
 MAX_QUESTIONS = 20
 PROPOSAL_FIELDS = frozenset({"target_id", "revision", "kind", "prompt", "choices", "answer", "explanation"})
@@ -149,6 +149,8 @@ def build_learning_scope(learning_store, enabled_kinds, *, target_ids=None, limi
         available = question_kinds(item)
         allowed = [k for k in supported if k in enabled and k in available
                    and KIND_ABILITIES[k] in attempted]
+        if supported_kinds is None and "vocab_reading_choice" in allowed and not unique_reading(item):
+            allowed.remove("vocab_reading_choice")
         instruction = item.get("instruction", {})
         entry = {"id": item["id"], "revision": str(item["revision"]), "family": item["family"],
             "title": str(item.get("title", item["id"]))[:240],
@@ -180,6 +182,41 @@ def build_learning_scope(learning_store, enabled_kinds, *, target_ids=None, limi
     return {"format": SCOPE_FORMAT, "version": 1,
             "targets": ordered if limit is None else ordered[:limit],
             "background": select_background(orientation, backgrounds, limit)}
+
+
+def unique_reading(item):
+    from .word_search import normalize_search
+    reading = normalize_search(str(item.get("reading") or ""))
+    if (not re.fullmatch("[ぁ-ゖ][ぁ-ゖー]*", reading)
+            or not re.search("[一-龯々]", str(item.get("title") or ""))):
+        return False
+    for field in ("accepted_readings", "alternative_readings"):
+        values = item.get(field) or ()
+        if isinstance(values, str):
+            values = [values]
+        if any(not isinstance(text, str) or normalize_search(text) != reading for text in values):
+            return False
+    return True
+
+
+def matches_lesson_reading(question, item):
+    from .word_search import normalize_search
+    return (unique_reading(item) and normalize_search(question["answer"]) == normalize_search(item["reading"])
+            and re.findall("「([^「」]+)」", question["prompt"]) == [item["title"]])
+
+
+def focused_scope(scope, identity, ability, revision):
+    """Keep just the requested direction plus a small, independently known vocabulary."""
+    target = _scope_targets(scope).get(identity)
+    if not target or target["revision"] != revision or ability not in target["abilities"]:
+        raise ValueError("本项尚无已评分的独立作答，或课程已更新。可以先做原题自测。")
+    kinds = [kind for kind in target["allowed_kinds"]
+             if kind in AI_CHOICE_KINDS and KIND_ABILITIES[kind] == ability]
+    if not kinds:
+        raise ValueError("当前能力没有可用的 AI 题型。可以先做原题自测。")
+    background = [row for row in scope["background"] if row["id"] != identity and row["family"] == "word"]
+    return {**scope, "targets": [{**target, "allowed_kinds": kinds, "abilities": [ability]}],
+            "background": background[:12]}
 
 
 def _scope_targets(scope):
@@ -217,6 +254,14 @@ def _proposal(row):
     # No explanation/answer field is used as a visible question stimulus.
     if _normal(result["answer"]) in _normal(result["prompt"]):
         raise ValueError("AI 题干已经显示答案，请重新生成。")
+    if result["kind"] == "vocab_reading_choice":
+        from .word_search import normalize_search
+        from .kana_orthography import kana_sound_key
+        normalized = [normalize_search(c) for c in choices]
+        if (any(not re.fullmatch("[ぁ-ゖ][ぁ-ゖー]*", c) for c in normalized)
+                or len({kana_sound_key(c) for c in normalized}) != len(choices)
+                or normalize_search(result["answer"]) in normalize_search(result["prompt"])):
+            raise ValueError("读音题的选项需要不同的假名，题干不能显示读音。")
     if result["kind"] in {"grammar_cloze", "vocab_usage"}:
         if result["prompt"].count(GAP) != 1:
             raise ValueError("AI 填空题必须保留一个明确的空缺。")
@@ -261,7 +306,8 @@ def _snapshot(proposal, family):
         "target_id": proposal["target_id"], "content_id": proposal["target_id"],
         "revision": proposal["revision"], "content_revision": proposal["revision"], "family": family,
         "kind": kind, "label": KIND_LABELS[kind], "ability": KIND_ABILITIES[kind],
-        "prompt": prompt, "task": "选择最符合本题语境的答案。", "choices": choices, "options": choices,
+        "prompt": prompt, "task": "选出「」内的读音。" if kind == "vocab_reading_choice" else "选择最符合本题语境的答案。",
+        "choices": choices, "options": choices,
         "answer": proposal["answer"], "accepted_answers": [proposal["answer"]],
         "explanation": proposal["explanation"], "feedback": proposal["explanation"],
         "input_mode": "choice", "response": "choice", "strict": True,
@@ -302,6 +348,8 @@ def validate_question_proposals(rows, scope, enabled_kinds, existing_questions=(
         expected_family = "grammar" if proposal["kind"].startswith("grammar_") else "word"
         if target["family"] != expected_family:
             raise ValueError("AI 题型与学习目标不匹配。")
+        if proposal["kind"] == "vocab_reading_choice" and not matches_lesson_reading(proposal, target):
+            raise ValueError("读音或标记词与当前词课不符。")
         snapshot = _snapshot(proposal, target["family"])
         if snapshot["fingerprint"] not in seen:
             result.append(snapshot)

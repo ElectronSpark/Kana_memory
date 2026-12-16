@@ -137,7 +137,9 @@ def build_ai_form_page(
     if model.target_title is not None:
         children.append(u.label(model.target_title, size=21, bold=True, text_role=model.target_text_role))
     if model.mode == "questions":
-        children.append(u.label(f"当前可用 {model.available_targets_count or 0} 项已学内容", size=14, color=u.MUTED))
+        notice = ("点生成后发送本项和最多 12 个熟词。预览后再决定是否加入加练。"
+                  if model.target_title else f"当前可用 {model.available_targets_count or 0} 项已学内容")
+        children.append(u.label(notice, size=14, color=u.MUTED))
         children.append(u.label("生成补充练习；本次作答暂不改变复习间隔。", size=12, color=u.MUTED))
     if model.mode == "analyze":
         source = configure_text_role(

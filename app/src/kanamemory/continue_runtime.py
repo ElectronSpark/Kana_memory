@@ -481,6 +481,13 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
         memo=arrangement.probe_memo, scope_contents=scope,
         lines=arrangement.line_turn(now),
         hold_course_new=None if intake is None else intake.hold_protected_word)
+    if intake is not None and normal == "course" and priority and priority[0] == REVIEW_TIER:
+        check = _first_word_check(app, current, now, read, scope=scope, skipped=skipped)
+        if check is not None:
+            return ("course", check), None
+    if (normal == "course" and priority and priority[0] == REVIEW_TIER and current.get("word_focus")
+            and not learned_only and (scope is None or current["content"]["id"] in scope)):
+        return None, "course"
     if priority is None or priority[0] >= REVIEW_TIER:
         before = _before_share(app, source, now)
         if before is not None:
@@ -673,7 +680,7 @@ def _grouped_course_head(app, current, now, read, *, scope, serve):
 
 def _intake_preference(app, now, read, *, serve, scope, skipped, current, normal_kana, availability):
     """Set up the optional plan only for native main-lane automatic dispatch."""
-    from .adaptive_word_intake import ACTIVE_WINDOW, Intake, OFF, SHORT, setting
+    from .adaptive_word_intake import ACTIVE_WINDOW, Intake, OFF, SHORT, recent_limit, setting
     from .practice_round import current_intake_override, word_intake_history
     from .read_only_lessons import retired_ability
     if getattr(serve, "learned_only", False):
@@ -730,12 +737,33 @@ def _intake_preference(app, now, read, *, serve, scope, skipped, current, normal
             reviews.append((member, priority))
     kana_due = normal_kana and normal_kana["dispatch_priority"][0] == 3
     return Intake(mode, now, scope, active_words, manual_words, history, tuple(reviews),
-                  availability.ready_count if kana_due else 0, difficult_words=difficult_words)
+                  availability.ready_count if kana_due else 0, difficult_words=difficult_words,
+                  pace=lambda: recent_limit(app.store, now))
+
+
+def _first_word_check(app, current, now, read, *, scope, skipped):
+    """One overdue first recall between ordinary reviews, using the full course dispatcher."""
+    from .adaptive_word_intake import first_checks
+    from .practice_round import promoted
+    if not current or current.get("type") != "question" or current.get("result") or current.get("draft"):
+        return None
+    if current.get("input_recovery") or promoted(app.store):
+        return None
+    units = first_checks(app.store, now, scope=scope, skipped=skipped, projection=read)
+    if not units:
+        return None
+    head = app.learning_store.current(app.learning_preferences()["enabled"], now=now,
+        fair_new=True, projection=read, first_checks=units, scope_content_ids=scope, skip_teaching_ids=skipped)
+    if (head and head.get("type") == "question" and not head.get("input_recovery")
+            and not head.get("draft") and not head.get("result") and head["content"]["family"] == "word"):
+        if head.get("dispatch_priority", (None,))[0] == 3:
+            return head
+        return {**head, "service_reason": "first_ability_check", "protected_unassessed_ability": True}
+    return None
 
 
 def _intake_alternative(app, intake, current, now, read, *, scope, allow_wait_override=False):
     """Look for servable work before falling back to the unopened word."""
-    from .adaptive_word_intake import SHORT_WAIT
     if intake is None or not intake.prefers_existing(current):
         return None
     member = current["content"]["id"]
@@ -749,7 +777,7 @@ def _intake_alternative(app, intake, current, now, read, *, scope, allow_wait_ov
     if alternative["type"] == "waiting":
         due = alternative.get("due_at_utc")
         if (not allow_wait_override and scope is None and due
-                and now < datetime.fromisoformat(due) <= now + SHORT_WAIT):
+                and now < datetime.fromisoformat(due) <= now + intake.wait_horizon):
             return {**alternative, "adaptive_intake_wait": True, "intake_difficult_count": intake.difficult_count,
                     "intake_mode": intake.mode, "intake_active_count": intake.active_count,
                     "intake_due_first": intake.due_first}
@@ -805,6 +833,14 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
     if lane == "kana":
         return KanaItem(preserve_audio=True, prepared=token, hold_notice=hold)
     if lane == "course":
+        first_use = (intake is not None and course_priority and course_priority[0] == 4 and course_priority[1] >= 0
+                     and current.get("type") == "question" and current["content"]["family"] == "word"
+                     and current["question"].get("ability") == "use" and not course_started)
+        if (intake is not None and course_priority and (first_use or (
+                course_priority[0] == 3 and not StudyPathRuntimeMixin.study_arrangement(app).dispatcher.active()))):
+            check = _first_word_check(app, current, now, read, scope=scope, skipped=_path.skipped_teaching_ids(app))
+            if check is not None:
+                return CourseItem(selected_current=check, hold_notice=hold)
         alternative = _intake_alternative(app, intake, current, now, read, scope=scope,
                                           allow_wait_override=allow_intake)
         if alternative is not None:

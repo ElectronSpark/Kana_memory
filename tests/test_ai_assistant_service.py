@@ -155,6 +155,84 @@ def test_service_form_draft_preview_and_target_stripping():
     assert svc.related_targets(proposal, {}) == ["w:2"]
 
 
+def test_focused_generation_scope_draft_and_current_evidence(tmp_path):
+    from kanamemory.ai_questions import AI_CHOICE_KINDS, validate_question_proposals
+    from kanamemory.ai_ui_state import focused_form_key, validate_ai_form_value
+    from kanamemory.domain import StudyStore
+    from kanamemory.learning_store import LearningStore
+    from support.ai_question_fixtures import CID, teach, score, proposal
+    with StudyStore(tmp_path / "scope", time_zone="UTC") as store:
+        learning = LearningStore(store)
+        svc = AIAssistantAppService(store, learning)
+        item = teach(learning)
+        revision = str(item["revision"])
+        ctx = dict(mode="questions", target_id=CID, ability="understanding", revision=revision,
+                   key=focused_form_key(CID, "understanding", revision))
+        with pytest.raises(ValueError):
+            svc.focused_question_scope(AI_CHOICE_KINDS, ctx)
+        score(learning)
+        scope = svc.focused_question_scope(AI_CHOICE_KINDS, ctx)
+        assert [target["id"] for target in scope["targets"]] == [CID]
+        assert scope["targets"][0]["allowed_kinds"] == ["grammar_meaning"]
+        assert all(row["family"] == "word" for row in scope["background"])
+        assert validate_question_proposals([proposal(learning)], scope, AI_CHOICE_KINDS)
+        with pytest.raises(ValueError):
+            validate_question_proposals([proposal(learning, kind="grammar_cloze")], scope, AI_CHOICE_KINDS)
+        with pytest.raises(ValueError):
+            svc.focused_question_scope([], ctx)
+        assert svc.persist_form_draft(ctx, {"topic": "买东西", "count": "2"}, debouncer=None,
+                                      on_notice=pytest.fail, busy_status=AI_DRAFT_BUSY_STATUS)
+        assert svc.last_form_target() == ctx
+        bad = store.get_setting(AI_FORM_SETTING, {})
+        bad["last"]["ability"] = "reading"
+        with pytest.raises(ValueError):
+            validate_ai_form_value(bad)
+
+
+def test_focused_reading_questions_use_exact_lesson_answer_and_only_known_background():
+    from kanamemory.ai_questions import (SCOPE_FORMAT, focused_scope, unique_reading,
+                                         validate_ai_question_snapshot, validate_question_proposals)
+    kind = "vocab_reading_choice"
+    target = dict(id="word:letter", family="word", title="手紙", reading="てがみ", revision="1",
+                  abilities=["reading", "understanding"], allowed_kinds=[kind, "vocab_meaning"])
+    assert not unique_reading(dict(target, alternative_readings=["てかみ"]))
+    assert not unique_reading(dict(target, title="てがみ"))
+    other = [dict(target, id=f"word:{i}") for i in range(15)]
+    source = dict(format=SCOPE_FORMAT, version=1, targets=[target, *other], background=[target, *other])
+    scope = focused_scope(source, target["id"], "reading", "1")
+    assert len(scope["background"]) == 12 and target not in scope["background"]
+    assert scope["targets"] == [dict(target, abilities=["reading"], allowed_kinds=[kind])]
+    with pytest.raises(ValueError):
+        focused_scope(source, target["id"], "reading", "2")
+    data = dict(target_id=target["id"], revision="1", kind=kind, prompt="「手紙」を書いた。",
+                choices=["てがみ", "てかみ"], answer="てがみ", explanation="紙在这里读がみ。")
+    [q] = validate_question_proposals([data], scope, [kind])
+    assert not q["scheduled"] and not q["optional_audio_text"] and q["ability"] == "reading"
+    assert validate_ai_question_snapshot(q) == q
+    for change in (dict(target_id=other[0]["id"]), dict(prompt="「紙」を見た。"), dict(answer="てかみ"),
+                   dict(prompt="「手紙」（テガミ）を見た。"), dict(choices=["てがみ", "テガミ"]),
+                   dict(choices=["てがみ", "手紙"]), dict(choices=["てがみ", "じ", "ぢ"])):
+        with pytest.raises(ValueError):
+            validate_question_proposals([dict(data, **change)], scope, [kind])
+
+
+def test_only_completed_focused_drafts_can_be_reclaimed_at_capacity(monkeypatch):
+    from kanamemory.ai_ui_state import focused_form_key
+    monkeypatch.setattr("kanamemory.ai_assistant.service.MAX_FORM_DRAFTS", 2)
+    complete = focused_form_key("a", "reading", "1")
+    pending = focused_form_key("b", "reading", "1")
+    ctx = dict(mode="questions", target_id=None, key="questions:")
+    values = dict(topic="旅行", count="2")
+    store = _FakeStore({AI_FORM_SETTING: {"drafts": {
+        pending: values.copy(),
+        complete: dict(values, request_id="x"*32, request_finished=True, request_fingerprint="f"*64)}}})
+    svc = AIAssistantAppService(store)
+    assert svc.persist_form_draft(ctx, values, debouncer=None, on_notice=pytest.fail,
+                                  busy_status=AI_DRAFT_BUSY_STATUS)
+    assert svc.last_form_target() == ctx
+    assert set(store.get_setting(AI_FORM_SETTING)["drafts"]) == {pending, ctx["key"]}
+
+
 def test_build_generation_request_validation_and_fingerprint():
     store = _FakeStore()
     learning_store = SimpleNamespace(list_items=lambda: [], get_item=lambda _cid: None)

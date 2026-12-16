@@ -285,11 +285,11 @@ class QuestionBinding:
         answer_session(self.app).state.update(deepcopy(updated))
         return True
 
-    def edit_blocks(self, index, *, move=None):
+    def edit_blocks(self, index, *, action=None):
         """Publish both token text and positions together, only on an Edited receipt."""
         if not self.active():
             return EditKept()
-        edited = service(self.app).edit_parts(answer_session(self.app), index, **({"move": move} if move else {}))
+        edited = service(self.app).edit_parts(answer_session(self.app), index, **({"action": action} if action else {}))
         if not self.active():
             return EditKept()
         if isinstance(edited, Edited):

@@ -919,6 +919,32 @@ def _rotate_short_word_prompt(pool, latest, chosen, state):
             or [(i, c) for i, c in others if c["cued_text"]] or pool)
 
 
+def _waiting_word_task(assessed):
+    """Within use, revisiting spelling and producing the word are different tasks.
+
+    Two difficulties on the same kind, separated from the next check by
+    another task. A subsequent clean answer on that kind clears the request.
+    """
+    if len(assessed) < 3:
+        return None
+    last = assessed[-1]["question"].get("kind")
+    misses = Counter()
+    resolved = set()
+    for row in reversed(assessed[-6:]):
+        kind = row["question"].get("kind")
+        if kind not in ("vocab_recall", "vocab_orthography", "vocab_usage") or kind == last or kind in resolved:
+            continue
+        if row.get("assisted") or row.get("audio_used"):
+            resolved.add(kind)
+        elif row.get("outcome") in ("incorrect", "revealed") or row.get("rating") in (1, 2):
+            misses[kind] += 1
+            if misses[kind] >= 2:
+                return kind
+        else:
+            resolved.add(kind)
+    return None
+
+
 def select_practice_plan(item, ability, kinds, state, history, *, templates=None, shared=False, avoid=None):
     """Choose one enabled, background-safe task, or None when none is available.
 
@@ -1136,6 +1162,11 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         from .segment_recall import preferred_segment
         segment = preferred_segment(item, latest, candidates, state["segment_attempt"], templates)
 
+    retry_kind = None
+    if (ability == "use" and item.get("family") == "word" and avoid is None and not coverage
+            and not support_first and latest and latest is observations[-1]):
+        retry_kind = _waiting_word_task(assessed)
+
     exposed = set()
     shared_parts = set()
     other_form = set()
@@ -1154,6 +1185,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 prefer_direct and not direct_tap(candidate), *first, index in repeated,
                 compare_segment and segment is not None and
                 (candidate["kind"], candidate["variant"]) != ("vocab_usage", segment),
+                bool(retry_kind and candidate["kind"] != retry_kind),
                 family_count if coverage else 0,
                 candidate["context"] in recent_contexts,
                 candidate["fingerprint"] == last_cue,
@@ -1282,7 +1314,13 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         def changed_without(**criteria):
             return min(pool, key=lambda pair: key(pair[1], pair[0], **criteria))[0] != index
 
-        if index in waiting:
+        if (ability == "reading" and successes % 3 == 2 and not recalled and avoid is None
+                and latest is observations[-1] and all(r["question"].get("kind") == "vocab_reading_choice"
+                                                      for r in recent_successes[-2:])
+                and chosen["kind"] == "vocab_reading_choice" and not retrieval and not cued):
+            # Grade only the original choice, never an inferred written answer.
+            plan["selection_reason"] = "reading_before_choices"
+        elif index in waiting:
             plan["selection_reason"] = "listening_background_practice"
         elif deferred:
             plan["selection_reason"] = "listening_background_wait"

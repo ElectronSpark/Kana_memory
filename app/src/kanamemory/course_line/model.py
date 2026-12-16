@@ -68,6 +68,7 @@ class Wait:
     intake_mode: str = ""
     active_count: int = 0
     due_first: bool = False
+    initial_recall_wait: bool = False
 
 
 @dataclass(frozen=True)

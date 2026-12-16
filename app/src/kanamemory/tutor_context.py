@@ -57,6 +57,11 @@ def build_learner_context(store, context, *, message_evidence='', message='', no
             row.clear()
             row.update(target_id=question["target_id"], patterns=patterns,
                        recent_outcomes=list(review.outcomes) if review else [])
+            if review and review.pending_id:
+                row["latest_pending_rating"] = True
+            if review and review.history.observations:
+                row["ability"] = review.ability
+                row["recall_history"] = review.history.summary()
     labels = {}
     for row in evidence['targets']:
         if row.get('semantic_patterns'):

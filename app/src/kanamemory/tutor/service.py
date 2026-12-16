@@ -217,6 +217,18 @@ class TutorAppService:
 
     # --- Origin rows, unanswered rows & assistance bookkeeping -------------------------------------------
 
+    def resume_course_origin(self, origin, enabled):
+        """Restore only the same eligible question or unrated result, never a stale snapshot."""
+        target = origin.get("target_id")
+        if not target:
+            return None
+        current = self.learning_store.current(enabled, only_contents=frozenset({target}))
+        question = (current or {}).get("question") or {}
+        if (question.get("id") == origin.get("question_id") and question.get("target_id") == target
+                and (question.get("kind") in enabled or current.get("result"))):
+            return current
+        return None
+
     def origin_row(self, origin: dict, *, tutor_row_lookup, enabled_kinds_getter=None, ai_scope_getter=None):
         source, question_id = origin.get("source"), origin.get("question_id")
         if source == "learning":
@@ -353,6 +365,27 @@ class TutorAppService:
         title = item.get("title") or item.get("instruction", {}).get("title") or "已选项目"
         return review, title
 
+    def generation_availability(self, review, enabled):
+        from ..ai_questions import AI_CHOICE_KINDS, KIND_ABILITIES, build_learning_scope, focused_scope
+        kinds = [k for k in AI_CHOICE_KINDS if KIND_ABILITIES[k] == review.ability]
+        if not kinds or not review.revision:
+            return False, ""
+        if not set(kinds).intersection(enabled):
+            return False, "本项的选择题已停用，仍可做原题自测。"
+        item = self.learning_store.get_item(review.target)
+        if not item or review.target in self.learning_store.availability().unavailable_ids:
+            return False, ""
+        scope = build_learning_scope(self.learning_store, enabled, _items=[item])
+        try:
+            focused_scope(scope, review.target, review.ability, review.revision)
+        except ValueError:
+            if not review.history.observations:
+                return False, "先返回结果，保存一次独立作答，再来换个语境练习。"
+            return False, "暂时不能为这项生成新题，可以先做原题自测。"
+        if self.learning_store.prerequisite_status(review.target)["blocked"]:
+            return False, "完成前置课程后可换个语境练习。"
+        return True, ""
+
     def review_summary(self, question):
         from .. import app_clock, tutor_review
         now = app_clock.utc_now()
@@ -469,6 +502,19 @@ class TutorAppService:
             seen_events: set[str] = set()
             pattern_models: list[TutorProfilePatternModel] = []
             event_models: list[TutorProfileEventModel] = []
+
+            if item:
+                from ..records.model import ABILITY_LABELS
+                from ..tutor_review import current_review
+                for ability in item.get("abilities", []):
+                    review = current_review(self.store, dict(target_id=target["target_id"], ability=ability,
+                                                              revision=item.get("revision")))
+                    if review and review.history.delayed:
+                        pattern_models.append(TutorProfilePatternModel(
+                            title=ABILITY_LABELS.get(ability, "复习") + " · 间隔复测",
+                            subtitle=display.recall_description(review.history),
+                            feedback_fragment={"kind": "recall_history", "target_id": target["target_id"],
+                                               "ability": ability, "summary": review.history.summary()}))
 
             for pattern in [*target.get("semantic_patterns", []), *target["patterns"][:2]]:
                 label = semantic_errors.pattern_label(target["target_id"], pattern) if pattern.get("semantic") else None

@@ -446,6 +446,10 @@ class AITutorStore:
                 or question["kind"] not in question_kinds(item)
                 or learning.prerequisite_status(item["id"], dict(instruction).get('instruction_scope'))["blocked"]):
             return False
+        if question.get("ai_generated") and question["kind"] == "vocab_reading_choice":
+            from .ai_questions import matches_lesson_reading
+            if not matches_lesson_reading(question, item):
+                return False
         prefs = self.store.get_setting("learning_preferences_v1", {})
         from .learning_dependencies import independent_ready_ids
         if "practice" in question and not practice_background_ready(

@@ -111,54 +111,69 @@ def _editable_order(choices, used, fixed):
     return order
 
 
-def movable_blocks(question, used):
-    """Indices in the draft, excluding a fixed prefix still present in an old save."""
-    cue = reorder_cue_index(question)
-    if cue is not None and cue in used:
-        if reorder_undo_notice(question, used):
-            return ()
-        return tuple(range(1, len(used)))
-    return tuple(range(len(used)))
-
-
-def proposed_move(question, draft, source, target):
-    """Move to a final position or return one block to the tray (target=None)."""
-    used = list(draft.get("used", ()))
-    allowed = movable_blocks(question, used)
-    if type(source) is not int or source not in allowed or source == target:
-        return None
-    used = _editable_order(question["choices"], used, reorder_cue_index(question))
-    index = used.pop(source)
-    if target is not None:
-        if type(target) is not int or target not in allowed:
-            return None
-        used.insert(target, index)
-    parts = [question["choices"][i] for i in used]
-    return {**deepcopy(draft), "used": used, "parts": parts, "answer": "".join(parts)}
-
-
-def proposed_blocks(choices, draft, index=None, *, fixed=None):
-    """Return a detached draft, or None for a repeated/empty edit.
-
-    Duplicate text is legal: choices are distinguished by position. Persist the
-    proposal before replacing the active draft; a failed save leaves it retryable.
-    """
+def block_slots(choices, draft, fixed=None):
+    """Return tray indices in visual order. Only interior gaps need extra draft data."""
     used = _editable_order(choices, draft.get("used", []), fixed)
-    if index is None:
+    if fixed is not None and used[:1] == [fixed]:
+        used = used[1:]
+    size = len(choices) - int(fixed is not None)
+    saved = draft.get("block_slots")
+    # Compact positions stay authoritative for old drafts and other editors.
+    if (isinstance(saved, list) and len(saved) == size
+            and all(i is None or type(i) is int for i in saved)
+            and [i for i in saved if i is not None] == used):
+        return list(saved)
+    return used + [None] * (size - len(used))
+
+
+def proposed_blocks(choices, draft, index=None, *, fixed=None, action=None):
+    """Edit by tray identity. Keep the compact grading payload in sentence order."""
+    used = _editable_order(choices, draft.get("used", []), fixed)
+    slots = block_slots(choices, draft, fixed)
+    prefix = [fixed] if fixed is not None and used[:1] == [fixed] else []
+    if action == "reset":
         if not can_undo_block(used, fixed):
             return None
-        used.pop()
+        slots = []
+    elif action == "return":
+        if type(index) is not int or index == fixed or index not in slots:
+            return None
+        slots[slots.index(index)] = None
+    elif action is not None:
+        raise ValueError("Invalid word-block action")
+    elif index is None:
+        if not can_undo_block(used, fixed):
+            return None
+        slots[slots.index(used[-1])] = None
     else:
         if type(index) is not int or not 0 <= index < len(choices):
             raise ValueError("Invalid word-block position")
-        if index == fixed or index in used:
+        if index == fixed or index in used or None not in slots:
             return None
-        used.append(index)
+        slots[slots.index(None)] = index
+    placed = [i for i in slots if i is not None]
+    used = prefix + placed
     parts = [choices[i] for i in used]
-    return {**deepcopy(draft), "used": used, "parts": parts, "answer": "".join(parts)}
+    result = {**deepcopy(draft), "used": used, "parts": parts, "answer": "".join(parts)}
+    if slots[:len(placed)] != placed:
+        result["block_slots"] = slots
+    elif "block_slots" in draft:
+        result["block_slots"] = []  # Explicitly clear old gaps in merge-based stores.
+    return result
 
 
 _REORDER_BLANK = re.compile(r"＿{2,}|_{2,}")
+
+
+def slot_segments(question, slots, fixed):
+    """Interleave answer positions with any punctuation printed between blanks."""
+    pieces = _REORDER_BLANK.split(question["prompt"]) if fixed is not None else []
+    for position in range(len(slots)):
+        if pieces and pieces[position].strip():
+            yield pieces[position].strip(), None
+        yield "", position
+    if pieces and pieces[-1].strip():
+        yield pieces[-1].strip(), None
 
 
 def reorder_labels(choices, labels=None):

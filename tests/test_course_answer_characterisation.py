@@ -3240,7 +3240,7 @@ def test_reviewed_example_reorder_keeps_the_prompt_and_refuses_a_partial_answer(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_android_move_reorders_only_the_chosen_slots_after_durable_save(app, monkeypatch, legacy):
+def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypatch, legacy):
     from support.fake_ui import text_of
 
     monkeypatch.setattr(u, "current_platform", "android")
@@ -3251,37 +3251,50 @@ def test_android_move_reorders_only_the_chosen_slots_after_durable_save(app, mon
                prompt="はい、 ＿＿ ＿＿ ＿＿", task="按自然语序排成一句话。",
                choices=["わかりました。", "はい、", "はい、", "よく"], answer="はい、はい、よくわかりました。", draft=first)
     ask(app, q["kind"])
-    for value in ("わかりました。", "はい、", "よく", "调整顺序", "1 · わかりました。"):
-        course_line.press(app, value)
+    from kanamemory.course_answer_runtime import blocks_context
+
+    def sentence():
+        return [item.text for item in descendants(blocks_context(app)["slot_panel"]) if item.text]
+
     prefix = [1] if legacy else []
-    assert stored_draft(app, q["id"])["used"] == prefix + [0, 2, 3]
-    submit = course_line.control(app, "先完成或取消调整")
-    captions = course_line.captions(app)
-    assert captions.index("撤回末项") < captions.index("先完成或取消调整") < captions.index("取消调整")
+    assert sentence() == ["はい、", "＿＿", "＿＿", "＿＿"]
+    assert not {"调整顺序", "怎么答", "再看讲解", "问 AI", "为什么练这题", "显示答案"} & set(course_line.captions(app))
+    assert "重排 · 第一个词块已给出" not in course_line.texts(app)
+    assert not course_line.control(app, "重置").enabled
+    tray = blocks_context(app)["buttons"]
+    for value in ("はい、", "わかりました。", "よく"):
+        course_line.press(app, value)
+    assert not any(w.enabled or w.text.strip() for w in tray)
+    submit = course_line.control(app, "提交")
+    assert submit.enabled
+    with monkeypatch.context() as patch:
+        patch.setattr(app.learning_store, "save_draft", Mock(side_effect=ValueError("busy")))
+        course_line.press(app, "わかりました。")
+        course_line.press(app, "重置")
+        assert "输入未保存" in text_of(app.body)
+        assert submit.enabled and not tray[0].enabled
+        assert stored_draft(app, q["id"])["used"] == prefix + [2, 0, 3]
+    stale = course_line.press(app, "わかりました。")
+    assert tray[0].enabled and tray[0].text == "わかりました。"
+    assert sentence() == ["はい、", "はい、", "＿＿", "よく"]
     assert not submit.enabled
     submit.on_press(submit)
     assert app.learning_store.get_question(q["id"])["result"] is None
-    course_line.press(app, "取消调整")
-    assert course_line.control(app, "提交").enabled
-    course_line.press(app, "调整顺序")
-    course_line.press(app, "1 · わかりました。")
-    with monkeypatch.context() as patch:
-        patch.setattr(app.learning_store, "save_draft", Mock(side_effect=ValueError("busy")))
-        course_line.press(app, "3 · よく")
-        assert "输入未保存" in text_of(app.body)
-        assert not submit.enabled
-        assert stored_draft(app, q["id"])["used"] == prefix + [0, 2, 3]
-    stale = course_line.press(app, "3 · よく")
-    stale.on_press(stale)
-    assert stored_draft(app, q["id"])["used"] == prefix + [2, 3, 0]
-    assert submit.enabled and submit.text == "提交"
     ask(app, q["kind"])
-    for value in ("调整顺序", "2 · よく", "放回词块区"):
+    assert sentence() == ["はい、", "はい、", "＿＿", "よく"]
+    course_line.press(app, "わかりました。")
+    stale.on_press(stale)
+    assert sentence() == ["はい、", "はい、", "わかりました。", "よく"]
+    course_line.press(app, "重置")
+    assert sentence() == ["はい、", "＿＿", "＿＿", "＿＿"]
+    assert stored_draft(app, q["id"])["used"] == prefix
+    assert all(w.enabled for w in blocks_context(app)["buttons"])
+    for value in ("わかりました。", "よく", "わかりました。", "はい、"):
         course_line.press(app, value)
-    assert stored_draft(app, q["id"])["used"] == prefix + [2, 0]
-    assert not course_line.control(app, "提交（还差 1 块）").enabled
-    for value in ("よく", "调整顺序", "3 · よく", "2 · わかりました。", "提交"):
-        course_line.press(app, value)
+    assert sentence() == ["はい、", "はい、", "よく", "＿＿"]
+    course_line.press(app, "わかりました。")
+    assert stored_draft(app, q["id"])["used"] == prefix + [2, 3, 0]
+    course_line.press(app, "提交")
     result = app.learning_store.get_question(q["id"])["result"]
     assert result["correct"] and not result.get("assisted")
     assert result["answered_text"] == ("はい、" if legacy else "") + "はい、よくわかりました。"
@@ -3312,21 +3325,26 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     options = [button for button in descendants(app.body) if button.text in choices and button.on_press]
     assert [button.text for button in options] == choices
     assert [names[button] for button in options[1:]] == ["第 2 个词块，はい、", "第 3 个词块，はい、"]
-    undo = course_line.control(app, "撤回末项")
-    submit = course_line.control(app, "提交（还差 3 块）")
-    if docked:
-        assert app.body.children[-1]._answer_dock
-        assert [undo, submit] == app.body.children[-1].children[0].children
-        controls, tools = app.body.children[-1].children
-        assert app.body.children[-1]._answer_anchor is controls
-        assert course_line.control(app, "显示答案") in tools.children
-    else:
-        action_group = next(child for child in app.body.children if undo in child.children)
-        assert action_group.children == [undo, submit] and not action_group._answer_dock
+    more, reset, submit = [course_line.control(app, name) for name in ("更多", "重置", "提交")]
+    group = next(child for child in app.body.children if getattr(child, "_answer_dock", None) is not None)
+    assert group._answer_dock is docked
+    assert group.children[0].children == [more, reset, submit]
+    assert not reset.enabled and not submit.enabled
+    before = stored_draft(app, q["id"])
+    for _ in range(2):
+        course_line.press(app, "更多")
+        assert {"再看讲解", "问 AI", "显示答案", "撤回末项"} <= set(course_line.captions(app))
+        course_line.press(app, "收起")
+        assert "显示答案" not in course_line.captions(app)
+    assert stored_draft(app, q["id"]) == before
     options[1].on_press(options[1])
     options[2].on_press(options[2])
     assert stored_draft(app, q["id"])["used"] == [1, 2]
-    assert course_line.control(app, "提交（还差 1 块）") is submit
+    assert not submit.enabled and reset.enabled
+    filled = [w for w in descendants(app.body) if w.text == "はい、" and w.on_press]
+    filled[0].on_press(filled[0])
+    assert options[1].enabled and not options[2].enabled
+    assert stored_draft(app, q["id"])["block_slots"] == [None, 2, None]
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -3372,21 +3390,18 @@ def test_android_swapped_identical_prefix_can_move_and_undo_without_duplicating_
                prompt="はい、 ＿＿ ＿＿", task="按自然语序排成一句话。",
                choices=["わかりました。", "はい、", "はい、"], answer="はい、はい、わかりました。", draft=draft)
     ask(app, q["kind"])
-    course_line.press(app, "调整顺序")
-    course_line.press(app, "2 · はい、")
     with monkeypatch.context() as patch:
         patch.setattr(app.learning_store, "save_draft", Mock(side_effect=ValueError("busy")))
-        course_line.press(app, "1 · わかりました。")
+        course_line.press(app, "わかりました。")
         assert stored_draft(app, q["id"])["used"] == [2, 0, 1]
-    course_line.press(app, "1 · わかりました。")
-    assert stored_draft(app, q["id"])["used"] == [1, 2, 0]
+    course_line.press(app, "わかりました。")
+    assert stored_draft(app, q["id"])["used"] == [1, 2]
     ask(app, q["kind"])
-    course_line.press(app, "撤回末项")
-    assert "はい、 はい、 ＿＿" in course_line.texts(app)
+    course_line.press(app, "更多")
     course_line.press(app, "撤回末项")
     assert stored_draft(app, q["id"])["used"] == [1]
-    assert "はい、 ＿＿ ＿＿" in course_line.texts(app)
     assert not course_line.control(app, "撤回末项").enabled
+    course_line.press(app, "收起")
     for label in ("はい、", "わかりました。", "提交"):
         course_line.press(app, label)
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
@@ -3793,7 +3808,9 @@ def test_asking_the_tutor_marks_the_draft_assisted_and_back_shows_the_question_w
     assert [call.name for call in requests] == ["start_tutor_request"]
     hand_backs = course_line.watch(app, monkeypatch, names=HAND_BACKS)
     course_line.press(app, "返回题目")
-    assert course_line.calls(hand_backs) == [("continue_learning", (), {})]
+    [(action, args, kwargs)] = course_line.calls(hand_backs)
+    assert action == "continue_learning" and args == ()
+    assert kwargs["_selected_current"]["question"]["id"] == q["id"]
     ask(app)
     assert course_line.answer_draft(app) == marked
     course_line.press(app, CHOICES[1])

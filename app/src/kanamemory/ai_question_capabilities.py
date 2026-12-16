@@ -31,7 +31,7 @@ NATIVE = {
     "word_meaning_kana": "word meaning and romaji to kana spelling",
     "word_romaji": "word kana to romaji, one kana unit at a time",
 }
-GENERATIVE = {"vocab_meaning", "vocab_usage", "vocab_zh_ja_contrast",
+GENERATIVE = {"vocab_meaning", "vocab_reading_choice", "vocab_usage", "vocab_zh_ja_contrast",
               "reading_comprehension", "grammar_meaning", "grammar_cloze"}
 
 

@@ -1096,6 +1096,13 @@ class LearningStore:
         family = head['family']
         chosen = [head_content_id]
         size = self.intro_batch_sizes()[family]
+        if family == "word" and fair_new:
+            from .adaptive_word_intake import CAPACITIES, SHORT, recent_limit, setting
+            from .practice_round import current_intake_override
+            local = current_intake_override(self.store)
+            mode = SHORT if local and local[1] else setting(self.store)
+            if mode in CAPACITIES:
+                size = min(size, CAPACITIES[mode], recent_limit(self.store, now) or size)
         pool = set()
         unavailable = self.availability().unavailable_ids
         if head_content_id in unavailable:
@@ -2186,7 +2193,8 @@ class LearningStore:
         """
         return self._with_exposure_tables(_ExposureTimes(), _utc(now))
 
-    def effective_question_due(self, unit, question, now=None, *, exposure_times=None, tables=None):
+    def effective_question_due(self, unit, question, now=None, *, exposure_times=None, tables=None,
+                               opened_at=None):
         """Keep another ability of just-seen content out of independent assessment.
 
         This is a short queue guard, not a new memory observation or an FSRS
@@ -2238,6 +2246,14 @@ class LearningStore:
         scheduled = _ability_due(unit, question)
         floor = question.get("not_before_utc") or unit.get("not_before_utc")
         due = self.scheduled_question_due(unit, question, now, exposure_times=exposure_times, tables=tables)
+        # A recent review can leave its 14-day window while the learner is answering.
+        # Re-evaluate only that cap at dispatch time against the live unit. All other
+        # floors, eligibility checks and the recorded rating still use the actual time.
+        if opened_at and scheduled and due == scheduled and datetime.fromisoformat(due) > now:
+            from .arrangement.sources.recent import serviceable
+            earlier, eligible = serviceable(unit, scheduled, self._first_rated(), opened_at)
+            if eligible:
+                due = earlier
         if due != scheduled:   # an earlier active confirmation replaced the schedule, and its exact floor
             if floor and datetime.fromisoformat(floor) == datetime.fromisoformat(scheduled): floor = None
             scheduled = due
@@ -2678,7 +2694,7 @@ class LearningStore:
                 teaching_content_ids=None, include_unassessed=False, prefer_unassessed=False,
                 projection=None, skip_teaching_ids=None, scope_content_ids=None,
                 only_recent=False, only_contents=None, course_operation=None,
-                avoid_opening_words=False) -> LearningCurrent | None:
+                avoid_opening_words=False, first_checks=()) -> LearningCurrent | None:
         """Read a tagged dispatch state without consuming or rebuilding questions.
 
         Normal mode returns a course head or an explicit blocking/wait state;
@@ -2735,17 +2751,19 @@ class LearningStore:
                 key += (course_operation,)
             if avoid_opening_words:
                 key += ("avoid-opening-words",)
+            if first_checks:
+                key += ("first-checks", tuple(first_checks))
             return projection.result(key, lambda: self._current(enabled_kinds, now, fair_new=fair_new,
                 teaching_only=teaching_only, teaching_content_ids=teaching_content_ids,
                 include_unassessed=include_unassessed, prefer_unassessed=prefer_unassessed,
                 projection=projection, skip_teaching_ids=skip, focus_scope=scope, only_recent=only_recent,
                 serve=serve, only_contents=only, course_operation=course_operation,
-                avoid_opening_words=avoid_opening_words))
+                avoid_opening_words=avoid_opening_words, first_checks=first_checks))
         return self._current(enabled_kinds, now, fair_new=fair_new, teaching_only=teaching_only,
             teaching_content_ids=teaching_content_ids, include_unassessed=include_unassessed,
             prefer_unassessed=prefer_unassessed, skip_teaching_ids=skip, focus_scope=scope,
             only_recent=only_recent, serve=serve, only_contents=only, course_operation=course_operation,
-            avoid_opening_words=avoid_opening_words)
+            avoid_opening_words=avoid_opening_words, first_checks=first_checks)
 
     def _effective_scope(self, scope_content_ids, include_unassessed):
         """The focus scope where it can still act: None without one, or once the course order is frozen."""
@@ -2880,15 +2898,16 @@ class LearningStore:
     def _current(self, enabled_kinds, now, *, fair_new, teaching_only, teaching_content_ids,
                  include_unassessed, prefer_unassessed, projection=None, skip_teaching_ids=frozenset(),
                  focus_scope=None, only_recent=False, serve=None, only_contents=None, course_operation=None,
-                 avoid_opening_words=False):
+                 avoid_opening_words=False, first_checks=()):
         # focus_scope: current()'s effective focus scope (not an instruction scope, which the loop below names "scope").
         # serve: the review filter of the running "继续学习" (design 12 H10), None for none.
         from .answer_input import available, system_japanese_enabled
         from .learning_dependencies import independent_ready_ids, prerequisite_status
         from .review_dispatch import review_priority, reviews_today
         now = _utc(now)
-        review_day, daily_counts = reviews_today(self.store, now, course=True)
+        review_day, daily_counts = reviews_today(self.store, now, course=True, projection=projection)
         waiting, blocked, dependencies = [], [], {}
+        initial_waits = set()
         blocked_material = []
         ready_ids = projection.ready_ids() if projection is not None else independent_ready_ids(self)
         exposure_times = (projection.exposure_times(now) if projection is not None
@@ -2941,6 +2960,15 @@ class LearningStore:
         from .tutor_review import review_offsets
         offsets = None
 
+        def word_focus(row):
+            # After two ratings today the item stays available in ordinary due
+            # order. Do not let a single recurrent error monopolize the queue.
+            if daily_counts.get(row["unit_id"], 0) < 2:
+                pace = firsts.pace(row["unit_id"])
+                if pace in ("weak", "hard", "recovering"):
+                    return pace
+            return None
+
         def service_priority(row):
             nonlocal offsets
             from .practice_round import frozen_priority
@@ -2953,6 +2981,12 @@ class LearningStore:
                 if offsets is None:
                     offsets = review_offsets(self.store, now)
                 bonus = offsets.get((row["content_id"], row["ability"]), 0)
+                pace = word_focus(row)
+                # Only reorder eligible reviews. An older weak direction may
+                # compete with newly learned work, without resetting its age.
+                if pace:
+                    recent = True
+                    bonus += {"weak": 48, "hard": 24, "recovering": 12}[pace] * 3600
                 if bonus:
                     priority = (priority[0], priority[1] - bonus)
             category = unassessed(row) if include_unassessed and priority[0] >= 4 else None
@@ -2970,7 +3004,15 @@ class LearningStore:
         gate_closed = facts.batch_gate(enabled_kinds)
         probe_gate = facts.probe_gate(now)
         firsts.prime(row["unit_id"] for row in pending_rows if row["review_count"])
-        for row in freeze_course_rows(self.store, rows, service_priority):
+        ordered = freeze_course_rows(self.store, rows, service_priority)
+        if first_checks:
+            # Restrict an already collected round. Never pull a question past a gate
+            # or rewrite its frozen priority when the reservation finds no work.
+            ranks = {unit: rank for rank, unit in enumerate(first_checks)}
+            ordered = sorted((row for row in ordered if not _read_only_row(row)
+                              and row["unit_id"] in ranks and row["review_count"] <= 1),
+                             key=lambda row: ranks[row["unit_id"]])
+        for row in ordered:
             if anchor is not None:
                 searched += 1
                 priority = dispatch_priority(row)
@@ -3084,11 +3126,19 @@ class LearningStore:
                 continue
             if content["stage"] == "bridge" and not self.retrieval_ready(content_row, now):
                 waiting.append(content["retrieval_at_utc"])
+                initial_waits.add(content["retrieval_at_utc"])
                 continue
             due = self.effective_question_due(row, q, now, exposure_times=exposure_times)
             if due and datetime.fromisoformat(due) > now and q["result"] is None:
                 waiting.append(due)
                 continue
+            if result["dispatch_priority"][0] == REVIEW_TIER and not q["result"]:
+                pace = word_focus(row)
+                if pace:
+                    result["word_focus"] = pace
+                elif (result.get("recent_review")
+                      and self.serviceable_due(dict(row), q, now, exposure_times=exposure_times)[1]):
+                    result["early_recent"] = True
             if unassessed(row):
                 result.update(protected_unassessed_ability=True, service_reason="first_ability_check",
                               new_dispatch_continue=False)
@@ -3131,7 +3181,10 @@ class LearningStore:
                     "counts": self.counts(enabled_kinds, now, projection=projection),
                     "due_at_utc": min(waiting) if waiting else None}
         if waiting:
-            return {"type": "waiting", "due_at_utc": min(waiting), "counts": self.counts(enabled_kinds, now, projection=projection)}
+            nearest = min(waiting)
+            return {"type": "waiting", "due_at_utc": nearest,
+                    **({"initial_recall_wait": True} if nearest in initial_waits else {}),
+                    "counts": self.counts(enabled_kinds, now, projection=projection)}
         counts = self.counts(enabled_kinds, now, projection=projection)
         if counts.get('diagnostic'):
             owned = self._db.execute("SELECT json_extract(value_json,'$.episode_id') FROM app_setting WHERE key GLOB 'retention_reservation_v1:*' LIMIT 1").fetchone()
@@ -3510,7 +3563,9 @@ class LearningStore:
             raise ValueError("Complete teaching and interleaving before independent assessment")
         snapshot = _load(row["snapshot_json"])
         self.require_answer_input(row["kind"], snapshot)
-        due = self.effective_question_due({**dict(unit), **dict(row)}, snapshot, now)
+        from .practice_round import recent_opened_at
+        opened = None if diagnostic or transferred else recent_opened_at(self.store, question_id, now)
+        due = self.effective_question_due({**dict(unit), **dict(row)}, snapshot, now, opened_at=opened)
         # The early permit lets through an ordinary first answer only: an observation-only replacement or a
         # hand-off that appeared after early_head is refused as not due, as before extra practice.
         if unit["suspended"] or not diagnostic and due and datetime.fromisoformat(due) > now and not (

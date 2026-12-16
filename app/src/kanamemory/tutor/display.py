@@ -46,9 +46,23 @@ def tutor_message_targets(message) -> set[str]:
     }
 
 
+def recall_description(history):
+    if not history.delayed:
+        return "还没有间隔两天以上的复测。" if history.observations >= 2 else ""
+    correct = history.delayed - history.forgotten
+    period = "近半年" if history.observations < 96 else "近半年最近 96 次作答中"
+    text = f"{period}，答对后隔至少两天再测，{history.delayed} 次中答对 {correct} 次。"
+    if history.consecutive_retained >= 2 and history.forgotten:
+        return text + "最近两次隔天复测都答对了。"
+    if history.forgotten >= 2 and not history.consecutive_retained:
+        return text + "下次可以隔几天再试。"
+    return text
+
+
 def review_description(review, label):
     outcomes = review.outcomes
-    count = f"{label} · 近 14 天内，最近 {len(outcomes)} 次独立作答中错了 {outcomes.count('incorrect')} 次。"
+    pending = "（含本次待保存）" if review.pending_id else ""
+    count = f"{label} · 近 14 天内，最近 {len(outcomes)} 次独立作答中错了 {outcomes.count('incorrect')} 次{pending}。"
     if not outcomes:
         return f"{label} · 近 14 天还没有可用的独立作答，暂不建议加强。"
     if review.status == "improving":

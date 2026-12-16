@@ -37,6 +37,14 @@ def validate_ai_preview_value(value):
     return deepcopy(value)
 
 
+def focused_form_key(identity, ability, revision):
+    from hashlib import sha256
+    if not all(_text(v, 256) and v.strip() and "\0" not in v for v in (identity, ability, revision)):
+        raise ValueError("本题加练目标无效。")
+    digest = sha256("\0".join((identity, ability, revision)).encode()).hexdigest()
+    return "questions:focus/" + digest
+
+
 def validate_ai_form_value(value):
     """Draft text may be incomplete or invalid input, but its containers are fixed."""
     if value is None or value == {}:
@@ -44,7 +52,8 @@ def validate_ai_form_value(value):
     if (not isinstance(value, dict) or set(value) != {"last", "drafts"}
             or not isinstance(value["drafts"], dict) or not 1 <= len(value["drafts"]) <= MAX_FORM_DRAFTS
             or not isinstance(value["last"], dict)
-            or set(value["last"]) not in ({"mode", "target_id", "key"}, {"mode", "target_id", "key", "input_id"})):
+            or set(value["last"]) not in ({"mode", "target_id", "key"}, {"mode", "target_id", "key", "input_id"},
+                                          {"mode", "target_id", "key", "ability", "revision"})):
         raise ValueError("AI 输入草稿格式无效。")
     for key, draft in value["drafts"].items():
         if not _text(key, 1033) or ":" not in key:
@@ -52,7 +61,8 @@ def validate_ai_form_value(value):
         mode, target = key.split(":", 1)
         if (mode not in {"questions", "examples", "analyze"}
                 or mode == "examples" and not target.strip()
-                or mode != "examples" and target and not (mode == "analyze" and re.fullmatch(r"share/[a-f0-9]{32}", target))
+                or mode == "questions" and target and not re.fullmatch(r"focus/[a-f0-9]{64}", target)
+                or mode == "analyze" and target and not re.fullmatch(r"share/[a-f0-9]{32}", target)
                 or len(target) > 1024):
             raise ValueError("AI 输入草稿任务无效。")
         allowed = {"count", "topic", *_REQUEST_FIELDS}
@@ -72,6 +82,11 @@ def validate_ai_form_value(value):
                 or type(draft["request_finished"]) is not bool):
             raise ValueError("AI 输入草稿请求记录无效。")
     last = value["last"]
+    if "ability" in last:
+        if (last["mode"] != "questions" or not isinstance(last["key"], str) or last["key"] not in value["drafts"]
+                or last["key"] != focused_form_key(last["target_id"], last["ability"], last["revision"])):
+            raise ValueError("本题加练草稿不一致。")
+        return deepcopy(value)
     input_id = last.get("input_id")
     if input_id is not None and (last["mode"] != "analyze" or not isinstance(input_id, str)
                                  or re.fullmatch(r"[a-f0-9]{32}", input_id) is None):

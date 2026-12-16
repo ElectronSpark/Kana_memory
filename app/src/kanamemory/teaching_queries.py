@@ -118,6 +118,48 @@ class TeachingQueries:
             """, {"start": start.isoformat(), "now": now.isoformat()})
         return (row[0] for row in rows)
 
+    def course_rating_times(self, start: datetime, now: datetime) -> Iterator[str]:
+        """Finalized course answers. No intro taps, guided practice or auxiliary ratings."""
+        rows = self._connection.execute("""
+            SELECT e.occurred_at_utc FROM learning_event e
+            WHERE e.occurred_at_utc BETWEEN ? AND ? AND e.role='primary'
+              AND e.rating IS NOT NULL AND json_type(e.result_json,'$.scheduled')='true'
+              AND e.outcome IN ('correct','incorrect','revealed')
+            """, (start.isoformat(), now.isoformat()))
+        return (row[0] for row in rows)
+
+    def overdue_word_rechecks(self, cutoff: datetime) -> Iterator[sqlite3.Row]:
+        """Words still awaiting their second rating. The dispatcher checks the actual due."""
+        return self._connection.execute("""
+            SELECT u.unit_id, u.content_id FROM learning_unit u
+            JOIN learning_content c ON c.content_id=u.content_id
+            JOIN learning_question q ON q.unit_id=u.unit_id
+            JOIN learning_event e ON e.unit_id=u.unit_id AND e.role='primary'
+            WHERE c.family='word' AND u.ability IN ('reading','understanding')
+              AND u.instruction_ready=1 AND u.suspended=0 AND u.review_count=1
+              AND q.status='pending' AND q.result_json IS NULL
+              AND e.occurred_at_utc<=? AND e.rating IS NOT NULL
+              AND json_type(e.result_json,'$.scheduled')='true'
+            ORDER BY e.occurred_at_utc, e.rowid
+            """, (cutoff.isoformat(),))
+
+    def waiting_word_checks(self, cutoff: datetime, *, extension_cutoff=None) -> Iterator[sqlite3.Row]:
+        """Pending first checks of taught words. Dispatch still owns all readiness gates."""
+        return self._connection.execute("""
+            SELECT u.unit_id, u.content_id, u.ability, c.guided_at_utc
+            FROM learning_unit u JOIN learning_content c ON c.content_id=u.content_id
+            JOIN learning_question q ON q.unit_id=u.unit_id
+            WHERE c.family='word' AND c.stage IN ('bridge','check','done')
+              AND c.guided_at_utc <= ? AND u.instruction_ready=1 AND u.suspended=0
+              AND u.review_count=0 AND q.status='pending' AND q.result_json IS NULL
+              AND (u.ability IN ('reading','understanding') OR
+                   (u.ability IN ('use','listening') AND c.guided_at_utc<=? AND c.stage='done'
+                    AND EXISTS (SELECT 1 FROM learning_unit prev WHERE prev.content_id=u.content_id
+                                AND prev.ability IN ('reading','understanding') AND prev.review_count>0)))
+              AND NOT EXISTS (SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id AND e.role='primary')
+            ORDER BY u.ability IN ('use','listening'), c.guided_at_utc, c.rowid, u.ability='reading'
+            """, (cutoff.isoformat(), extension_cutoff.isoformat() if extension_cutoff else None))
+
     def active_intake_words(self, start: datetime, now: datetime, enabled_kinds: Sequence[str], *,
                             enabled_abilities: Sequence[str], paused_inputs: Sequence[str] = (),
                             retired: Callable[[str, str], bool] | None = None) -> Iterator[str]:
@@ -481,6 +523,32 @@ class TeachingQueries:
                 ORDER BY julianday({finalized}),julianday(occurred_at_utc),rowid) AS n
             FROM learning_event WHERE role='primary' AND unit_id IN (SELECT value FROM json_each(?)))
             WHERE n<=2''', (json.dumps(list(unit_ids)),)))
+
+    def word_review_evidence(self, unit_ids: Sequence[str]) -> Iterator[sqlite3.Row]:
+        """Newest six primary observations per requested word direction, including boundaries.
+
+        The unit index bounds history reads. Keep withdrawn, assisted and older-revision
+        rows so a successful streak cannot silently jump across one of them.
+        """
+        return self._connection.execute("""
+            SELECT u.unit_id, u.content_id, c.revision, u.ability, e.question_id, q.kind,
+                   e.rating, e.outcome, e.assisted, e.occurred_at_utc,
+                   json_extract(e.result_json,'$.finalized_at_utc') AS finalized,
+                   json_type(e.result_json,'$.answer.correct')='true' AS correct,
+                   json_type(e.result_json,'$.answer.presentation.translation_opened')='true' AS translated,
+                   json_type(e.result_json,'$.answer.presentation.audio_used')='true' AS heard,
+                   v.eligible, v.retracted, v.content_revision,
+                   json_type(e.result_json,'$.scheduled')='true' AS scheduled
+            FROM json_each(?) ids JOIN learning_unit u ON u.unit_id=ids.value
+            JOIN learning_content c ON c.content_id=u.content_id
+            JOIN learning_event e ON e.rowid IN (
+                SELECT h.rowid FROM learning_event h WHERE h.unit_id=u.unit_id AND h.role='primary'
+                ORDER BY h.rowid DESC LIMIT 6)
+            JOIN learning_question q ON q.question_id=e.question_id
+            LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
+            WHERE c.family='word'
+            ORDER BY e.rowid DESC
+            """, (json.dumps(list(unit_ids)),))
 
     def course_earliest_answers(self, unit_ids: Sequence[str]) -> Iterator[sqlite3.Row]:
         """The earliest primary answer of each given course unit, by an index seek per unit.

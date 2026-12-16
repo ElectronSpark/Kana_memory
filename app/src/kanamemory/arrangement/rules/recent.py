@@ -33,6 +33,50 @@ REVIEW_TIER = 3   # ordinary due reviews; tiers 0-2 (feedback, a started answer,
 LEARNING_DAY = timedelta(hours=24)  # the day a state is learned: its formal answers then are new content (N3)
 
 
+def word_pace(samples):
+    """Newest first (time, outcome, choice-only reading). Never pool a word's abilities.
+
+    Unknown evidence ends the observation window. A quick run of correct taps
+    is insufficient to graduate from the early checks. Choice readings keep a
+    further opportunity for recall before leaving the early schedule.
+    """
+    if not samples:
+        return None
+    clean = []
+    for at, outcome, choice in samples:
+        if outcome not in ("good", "easy"):
+            break
+        clean.append((at, outcome, choice))
+    if len(clean) >= 2 and clean[0][0] - clean[-1][0] >= timedelta(hours=18):
+        if len(clean) >= 3 or (not all(r[2] for r in clean) and all(r[1] == "easy" for r in clean)):
+            return "secure"
+    if len(clean) < 2:
+        difficulties = [r[1] for r in samples[:4] if r[1] in ("miss", "hard")
+                        and timedelta(0) <= samples[0][0] - r[0] <= timedelta(days=21)]
+        if len(difficulties) >= 2:
+            if clean:
+                return "recovering"
+            return "weak" if "miss" in difficulties else "hard"
+    if clean and clean[0][1] == "easy" and not clean[0][2] and len(clean) == len(samples):
+        return "easy"
+    return None
+
+
+def word_due(due, last, first, now, pace):
+    """Adjust only the extra opportunities, never postpone an actual due or a short step."""
+    ordinary = serviceable_due(due, last, first, now)
+    if not pace or due is None or last is None or now < last:
+        return ordinary
+    if pace == "secure":
+        return due
+    if pace == "easy":
+        return min(due, max(ordinary, last + timedelta(days=3)))
+    # Two recent difficulties earn one extra check. Two clean answers end
+    # that preference. Never pull an early review inside the formal spacing.
+    gap = {"weak": 1, "hard": 3, "recovering": 2}[pace]
+    return min(ordinary, last + timedelta(days=gap))
+
+
 def is_recent(first_rated: datetime | None, at: datetime) -> bool:
     """Whether a state first formally rated at ``first_rated`` is recent at ``at`` (None: never rated)."""
     return first_rated is not None and at - first_rated < RECENT

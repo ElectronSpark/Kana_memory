@@ -922,7 +922,7 @@ class TutorUIMixin:
         from .pitch_practice import answer_label, is_pitch_question
         from .question_presentation import has_public_prompt
         from .records.model import ABILITY_LABELS
-        from .tutor.display import review_description
+        from .tutor.display import recall_description, review_description
         from .tutor_review import ASK
         q = row["question"]
         review, current = _tutor_rt.service(self).review_summary(q)
@@ -937,6 +937,11 @@ class TutorUIMixin:
         elif review.status == "repeat":
             caption = "替换现有重点 · 优先复习 3 天" if current else "确认优先复习 3 天"
         summary = review_description(review, ABILITY_LABELS.get(review.ability, "本题"))
+        if selected and review.pending_id:
+            summary += " 已确认，保存作答后按有效记录调整。"
+        history = recall_description(review.history)
+        if history:
+            summary += "\n" + history
         def change(widget):
             self._change_review_focus(review, cancel=selected)
             self._show_answer_review(row, panel, here)
@@ -946,6 +951,16 @@ class TutorUIMixin:
         answer = answer_label(q) if is_pitch_question(q) else shown_answer(q)
         panel.add(*build_review_panel(summary, prompt=prompt, answer=answer, focus_caption=caption,
                                      on_focus=here(change), on_ask=here(ask)))
+        available, notice = _tutor_rt.service(self).generation_availability(
+            review, self.learning_preferences()["enabled"])
+        if notice:
+            panel.add(u.label(notice, size=13, color=u.MUTED))
+        if available:
+            def generate(widget):
+                if self.save_tutor_chat_input():
+                    self.show_ai_form("questions", target_id=review.target, ability=review.ability,
+                                      revision=review.revision)
+            panel.add(u.button("换个语境练习", here(generate), compact=True))
 
     async def _load_tutor_suggestions(self, origin, row, token, box):
         from .tutor_suggestions import generate_suggestions
@@ -1110,7 +1125,11 @@ class TutorUIMixin:
             return
         origin = self.tutor_store().snapshot().get("chat_context") or {}
         if origin.get("source") == "learning":
-            self.continue_learning()
+            current = _tutor_rt.service(self).resume_course_origin(origin, self.learning_preferences()["enabled"])
+            if current:
+                self.continue_learning(_selected_current=current)
+            else:
+                self.continue_learning()
         elif origin.get("source") == "ai":
             self.continue_ai_practice()
         elif origin.get("source") == "tutor":

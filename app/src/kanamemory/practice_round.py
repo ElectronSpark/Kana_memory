@@ -31,6 +31,7 @@ class AppRunPlan:
     # The moment of this round's last 继续学习 dispatch (memory only): a dispatch after a sitting
     # break re-arranges the round first (design 12 B11).
     last_dispatch_at: object = None
+    recent_presentation: tuple | None = None
     course_operations: "CourseOperationGroup | None" = None
     word_intake: "IntakeHistory | None" = None
     short_intake: bool = False
@@ -115,6 +116,25 @@ def active(store):
     plan = _plan(store)
     return bool(getattr(store, '_practice_run_enabled', False)
                 and isinstance(plan, AppRunPlan) and not plan.finished)
+
+
+def note_course_head(store, current):
+    """One live presentation, scoped to the active run. Never stored in a draft or backup."""
+    if not active(store):
+        return
+    from .app_clock import utc_now
+    question = (current or {}).get("question") or {}
+    store._practice_run_plan.recent_presentation = (
+        (question["id"], utc_now()) if question and current.get("recent_unit")
+        and current.get("type") == "question" and not current.get("result") else None)
+
+
+def recent_opened_at(store, question_id, now):
+    from .arrangement.rules.clock import SITTING_BREAK
+    seen = store._practice_run_plan.recent_presentation if active(store) else None
+    if seen and seen[0] == question_id and 0 <= (now - seen[1]).total_seconds() <= SITTING_BREAK:
+        return seen[1]
+    return None
 
 
 def round_id(store):

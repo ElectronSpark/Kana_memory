@@ -176,6 +176,19 @@ class AIAssistantAppService:
         raw = self._store.get_setting(AI_FORM_SETTING, {})
         return dict(raw) if isinstance(raw, dict) else {}
 
+    def focused_question_scope(self, enabled, context):
+        from ..ai_questions import build_learning_scope, focused_scope
+        from ..ai_ui_state import focused_form_key
+
+        identity, ability, revision = (context[name] for name in ("target_id", "ability", "revision"))
+        if context["key"] != focused_form_key(identity, ability, revision):
+            raise ValueError("本题加练目标已变化，请重新打开。")
+        scope = build_learning_scope(self._learning_store, enabled, target_ids=[identity], limit=24)
+        result = focused_scope(scope, identity, ability, revision)
+        if self._learning_store.prerequisite_status(identity)["blocked"]:
+            raise ValueError("请先完成本项的前置课程。")
+        return result
+
     def last_form_target(self) -> dict[str, Any] | None:
         value = validate_ai_form_value(self._store.get_setting(AI_FORM_SETTING, {})) or {}
         return value.get("last")
@@ -210,8 +223,12 @@ class AIAssistantAppService:
         raw = self.read_form_setting_raw()
         drafts = dict(raw.get("drafts", {}))
         if context["key"] not in drafts and len(drafts) >= MAX_FORM_DRAFTS:
-            on_notice("输入草稿已满，请先处理或舍弃已有分享草稿。")
-            return False
+            completed = next((key for key, draft in drafts.items()
+                              if key.startswith("questions:focus/") and draft.get("request_finished")), None)
+            if completed is None:
+                on_notice("输入草稿已满，请先处理或舍弃已有分享草稿。")
+                return False
+            del drafts[completed]
         if context.get("input_id"):
             from ..material_share import MaterialShareStore
 

@@ -524,8 +524,24 @@ def test_reported_guess_rechecks_a_fresh_reading_choice_without_changing_the_sco
     assert plan([answer, clean])["kind"] == "vocab_reading"
     bank.remove(other)
     assert plan([answer])["kind"] == "vocab_reading"
+    assert plan([clean, clean])["kind"] == "vocab_reading"
     bank.remove(typed)
     assert plan([answer]).get("selection_reason") is None
+    difficult = dict(clean, rating=2)
+    assert plan([difficult, difficult])["selection_reason"] == "reading_before_choices"
+    for broken in (answer, dict(clean, assisted=True), dict(clean, rating=1), dict(clean, retracted=True),
+                   dict(clean, correct=False, outcome="incorrect")):
+        assert plan([difficult, broken]).get("selection_reason") != "reading_before_choices"
+
+
+def test_spelling_difficulties_are_not_erased_by_a_different_word_task():
+    from kanamemory.learning_practice_policy import _waiting_word_task
+    miss = dict(question={"kind": "vocab_orthography"}, outcome="incorrect", rating=1)
+    recall = dict(question={"kind": "vocab_recall"}, outcome="correct", rating=3)
+    assert _waiting_word_task([miss, recall, miss]) is None
+    assert _waiting_word_task([miss, recall, miss, recall]) == "vocab_orthography"
+    for resolved in (dict(miss, outcome="correct", rating=3), dict(miss, assisted=True)):
+        assert _waiting_word_task([miss, miss, resolved, recall]) is None
 
 
 def test_assisted_success_does_not_promote_scaffolding():

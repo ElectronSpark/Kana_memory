@@ -257,11 +257,13 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
             record.lowers.append(lower)
         return record
 
-    records, items = {}, {}
-    for row in missing:
-        item = learning_store.get_item(row[0])
+    records = {}
+    items = {row[0]: learning_store.get_item(row[0]) for row in missing}
+    firsts.prime(unit["unit_id"] for item in items.values() for unit in item["units"]
+                 if unit and unit.get("review_count"))
+    for item in items.values():
         record = bounded(item)
-        records[item['id']], items[item['id']] = (planned(item) if record is None else record), item
+        records[item['id']] = planned(item) if record is None else record
     # The next-review moment stays exact: the lesson of the unit with the earliest lower bound is planned,
     # until the earliest planned due is not later than every lower bound left (one plan as a rule).
     left = sorted((datetime.fromisoformat(lower), cid) for cid, record in records.items() for lower in record.lowers)

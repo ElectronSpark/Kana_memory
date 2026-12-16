@@ -270,7 +270,7 @@ def build_learning_settings_page(
             u.label(picker.heading, bold=True),
             u.selection(items=list(picker.items), value=picker.selected,
                         on_change=lambda w: on_change_word_intake(w.value)),
-            u.label("这里调整同时初学的新词数，不限制每天学几个。到期复习多时会少开新词。只想复习可选「加练已学内容」。",
+            u.label("按过去 7 天里实际学习的题量调整同时初学的新词数。到期复习多时会少开新词，不限制每天学几个。",
                     size=12, color=u.MUTED),
         )
         if short_intake is not None and on_short_intake is not None:

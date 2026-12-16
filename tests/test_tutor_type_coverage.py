@@ -30,7 +30,7 @@ ENABLED = tuple(KIND_ABILITIES)
 REQUEST_ID = "coverage_contract_0123456789"
 
 
-def test_catalogue_covers_every_real_kind_without_authorizing_more_generation():
+def test_catalogue_covers_every_real_kind_and_only_authorizes_checked_choices():
     enabled = ["vocab_reading", "pronunciation_application", "word_romaji", "kana_handwriting"]
     value = capability_catalog(enabled, [{"kind": "vocab_reading"}, {"kind": "word_romaji"}])
     indexed = {row["kind"]: row for row in value}
@@ -39,7 +39,9 @@ def test_catalogue_covers_every_real_kind_without_authorizing_more_generation():
     assert {k for k, row in indexed.items() if row["route"] == "course"} == set(KIND_ABILITIES)
     assert {k for k, row in indexed.items() if row["route"] == "native"} == SKILLS
     assert {k for k, row in indexed.items() if row["generation"]} == set(AI_CHOICE_KINDS)
-    assert len(AI_CHOICE_KINDS) == 6
+    assert set(AI_CHOICE_KINDS) == {"vocab_meaning", "vocab_usage", "vocab_zh_ja_contrast",
+                                    "vocab_reading_choice", "reading_comprehension",
+                                    "grammar_meaning", "grammar_cloze"}
     assert {k for k, row in indexed.items() if row["enabled"]} == set(enabled)
     assert {k for k, row in indexed.items() if row["candidate_available"]} == {"vocab_reading", "word_romaji"}
     assert validate_catalog(value) == value
