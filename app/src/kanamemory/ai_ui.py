@@ -1273,7 +1273,7 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_submit_typed=submit_input,
         )
         _ai_rt.bind_practice_question(self, current=current, answer_input=answer_ctrl, question_status=built.status_label)
-        self.screen("ai_question", "AI 练习", *built.children)
+        self.screen("ai_question", "AI 练习", *built.children, answer_id=qid)
         if answer_ctrl is not None:
             u.focus_answer(answer_ctrl, active_input)
         if current.get("draft", {}).get("presented") is not True:

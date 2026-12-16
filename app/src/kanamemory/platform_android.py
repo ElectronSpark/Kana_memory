@@ -885,6 +885,12 @@ class AndroidPlatform:
             activity, self._swipe_events, target_native, density
         )
 
+    def set_answer_card(self, key):
+        """A layout refresh of the same card must not restart the input guard."""
+        if self._swipe_native is not None and key != getattr(self, "_answer_card_key", None):
+            self._swipe_native.setAnswerCard(key is not None)
+            self._answer_card_key = key
+
     def set_swipe_enabled(self, enabled):
         """Enable horizontal swipe detection only on browse pages that opt in."""
         self._check_open()
@@ -898,6 +904,7 @@ class AndroidPlatform:
         if getattr(self, "_swipe_native", None) is not None:
             self._swipe_native.unregister()
         self._swipe_native = self._swipe_events = None
+        self._answer_card_key = None
 
     def link_kana_label(self, widget, spans, on_open):
         """Link only supplied content ranges on an existing Toga Label, on the UI thread.

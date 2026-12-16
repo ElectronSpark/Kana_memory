@@ -173,6 +173,20 @@ def test_keyboard_bridge_failure_does_not_break_the_other_companions(monkeypatch
     bridge.ensureVisible.assert_called_once_with(native)
 
 
+def test_first_frame_drops_ime_submit_without_dismiss_or_debounce(monkeypatch):
+    control, _, native, manager = _android_field(monkeypatch, value="ka")
+    blocked = [True]
+    monkeypatch.setattr(text_layout, "_answer_card_blocked", lambda: blocked[0])
+    submit = Mock()
+    ui_components.bind_enter_submit(control, submit)
+    assert native.listener.onEditorAction(native, 6, None)
+    submit.assert_not_called()
+    manager.hideSoftInputFromWindow.assert_not_called()
+    blocked[0] = False
+    assert native.listener.onEditorAction(native, 6, None)
+    submit.assert_called_once_with(control)
+
+
 def test_bind_enter_submit_android_ime_actions_dedup_and_dismiss(monkeypatch):
     control, impl, native, manager = _android_field(monkeypatch, value="omoimasu")
     clock = [10.0]

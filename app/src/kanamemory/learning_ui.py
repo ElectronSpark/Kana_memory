@@ -506,7 +506,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         handles = _library_pages.build_learning_library_page(
             model,
             on_open_kana=self.show_kana,
-            on_select_tab=lambda tab_family: self.show_learning_library(family=tab_family),
+            on_select_tab=lambda tab_family: self.show_learning_library(
+                family=tab_family, query=handles.query_control.value or "", category=model.category, library=model.library
+            ),
             on_filter=lambda q, cat, lib: self.show_learning_library(family=family, query=q, category=cat, library=lib),
             on_open_words=self.show_words,
             on_open_examples=self.show_example_library,
@@ -1490,14 +1492,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 *task,
                 *(self._learning_context_support(q, known) if public_prompt else []),
                 demonstration, *spacing, *choices, self._learning_guide_result, *reference, *self._learning_guide_archive(checkpoint),
-                subtitle=progress)
+                subtitle=progress, answer_id=q["id"])
         else:
             self.screen("learning_guide", "跟着做",
                 *([] if shared_intro else [teaching_block(u, item, compact=True, question=q, **card)]), *task,
                 *stimulus,
                 *([] if is_pitch_question(q) or guide_prompt is None else [guide_prompt]),
                 *reference, *spacing, *choices, self._learning_guide_result, *self._learning_guide_archive(checkpoint),
-                subtitle=progress)
+                subtitle=progress, answer_id=q["id"])
         if checkpoint.get("guide_answer") is not None:
             self.render_learning_guide_result(bool(checkpoint.get("guide_correct")),
                                               picked=checkpoint.get("guide_answer"))
@@ -1868,7 +1870,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self.screen("learning_question", "听力练习",
                         u.label("这道题缺少录音，本题不计分。"),
                         u.button("返回" if day0 else "跳过听力", lambda w: course_listening_runtime.skip(binding), primary=True),
-                        status_label)
+                        status_label, answer_id=q["id"])
             return
 
         # Secondary help follows the answering area: hint, card, AI, and
@@ -2202,7 +2204,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .home_runtime import practice_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
         self.screen("learning_question", course_header(self, q, KIND_LABELS.get(q["kind"], "练习")), *children,
-                    subtitle=practice_progress_subtitle(self))
+                    subtitle=practice_progress_subtitle(self), answer_id=q["id"])
         # The learner has seen the question once its page is drawn (never before).
         answering.presented(answer_session(self))
         if can_submit and answer_input is not None:

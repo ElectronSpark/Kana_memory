@@ -42,6 +42,24 @@ def configure_text_role(widget, text_role='ui', font_family=None):
     return widget
 
 
+def configure_list_heading(widget, title, *, color):
+    """Emphasize the leading title of one tappable row without replacing language spans."""
+    if not title or current_platform != "android":
+        return widget
+    from android.graphics import Color, Typeface
+    from android.text import SpannableString, Spanned
+    from android.text.style import ForegroundColorSpan, RelativeSizeSpan, StyleSpan
+    native = widget._impl.native
+    styled = SpannableString(native.getText())
+    end = len(title.encode("utf-16-le")) // 2
+    if end <= styled.length():
+        for span in (RelativeSizeSpan(1.23), StyleSpan(Typeface.BOLD), ForegroundColorSpan(Color.parseColor(color))):
+            styled.setSpan(span, 0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        native.setText(styled)
+        widget.refresh()
+    return widget
+
+
 def configure_study_ranges(widget, ranges, *, font_family='serif'):
     """Style explicit Japanese ranges without replacing text or kana links."""
     text = str(widget.text)

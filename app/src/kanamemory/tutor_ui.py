@@ -215,7 +215,7 @@ class TutorUIMixin:
                 self.continue_tutor()
 
             self.screen("tutor_question", "针对性练习", u.label("这道题缺少录音，本题不计分。"),
-                        u.button("跳过听力", skip_missing, primary=True), status_label)
+                        u.button("跳过听力", skip_missing, primary=True), status_label, answer_id=row_id)
             return
 
         def submit(answer, *, revealed=False):
@@ -407,7 +407,7 @@ class TutorUIMixin:
                     build_unavailable_input_controls(on_skip=skip, on_settings=self.show_learning_settings)
                 )
         children.append(status_label)
-        self.screen("tutor_question", "针对性练习", *children)
+        self.screen("tutor_question", "针对性练习", *children, answer_id=row_id)
         if focus_field is not None and actions[0].enabled:
             u.focus_answer(focus_field, active)
         if draft.get("presented") is not True:

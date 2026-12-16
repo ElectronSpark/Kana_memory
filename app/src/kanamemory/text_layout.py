@@ -291,6 +291,16 @@ def keyboard_effect():
         record_error("platform_keyboard", "request", exc)
 
 
+def _answer_card_blocked():
+    if current_platform != "android":
+        return False
+    with keyboard_effect():
+        from java import jclass
+        activity = jclass("org.beeware.android.MainActivity").singletonThis
+        return bool(jclass("org.example.kanamemory.KanaSwipeHandler").blocksEditorAction(activity.getWindow()))
+    return False
+
+
 def configure_enter_submit(
     control,
     handler,
@@ -311,6 +321,8 @@ def configure_enter_submit(
         if active is not None and not active():
             return None
         if android_check():
+            if _answer_card_blocked():
+                return None
             now = time.monotonic()
             text = str(getattr(control, "value", "") or "")
             if last_confirm[0] is not None and now - last_confirm[0] < 0.25 and last_confirm[1] == text:

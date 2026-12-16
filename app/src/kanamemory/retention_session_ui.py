@@ -647,7 +647,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             )
         children.extend([context["status"], u.button("暂停检查", lambda w: self.diagnostic_back() if active() else None,
                                                     compact=True)])
-        self.screen("diagnostic_question", "检查掌握", *children)
+        self.screen("diagnostic_question", "检查掌握", *children, answer_id=row["id"])
         self._arm_diagnostic_timer(context)
         if q.get("audio_text"):
             # The sound is the prompt (the prompt block hides its text): start it once when shown.

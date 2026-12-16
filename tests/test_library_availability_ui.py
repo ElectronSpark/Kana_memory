@@ -4,8 +4,11 @@ Synthetic courses only; orphans come from disabling the synthetic extension
 library through the registry (support/library_availability_support.py).
 """
 from copy import deepcopy
-from support import learning_view_support as _lvs
 from datetime import timedelta
+
+import pytest
+
+from support import learning_view_support as _lvs
 
 from kanamemory import learning_ui
 from kanamemory.learning_ui import LEARNING_PREFS
@@ -105,6 +108,72 @@ def _library_items(monkeypatch):
     return items
 
 
+@pytest.mark.parametrize("narrow", [False, True])
+def test_library_panels_preserve_query_and_show_only_one_set_of_controls(learning_app, tmp_path, monkeypatch, narrow):
+    from kanamemory import ui_components as u
+    from support.learning_fixtures import click
+
+    app = learning_app
+    monkeypatch.setattr(u, "narrow_controls", lambda: narrow)
+    _library_items(monkeypatch)
+    learner_for(app, tmp_path).ids.add("grammar:core:new")
+    app.show_learning_library()
+    query = _lvs.library_query(app)
+    category = _lvs.library_category(app)
+    owner = _lvs.library_owner(app)
+    assert category not in list(descendants(app.body))
+    assert "例句库" not in text_of(app.body) and "desu" in text_of(app.body)
+    before = app.store.read_revision()
+    query.value = "masu"
+    click(app, "筛选")
+    assert owner in list(descendants(app.body)) and category in list(descendants(app.body))
+    category.on_change(category)
+    assert _lvs.library_query(app) is query
+    click(app, "工具")
+    assert category not in list(descendants(app.body)) and "例句库" in text_of(app.body)
+    click(app, "收起")
+    assert "例句库" not in text_of(app.body) and _lvs.library_query(app) is query
+    assert app.store.read_revision() == before
+    click(app, "筛选")
+    owner.value = "测试扩展库"
+    owner.on_change(owner)
+    assert _lvs.library_query(app).value == "masu"
+    assert "共 1 项" in text_of(app.body) and "desu" not in text_of(app.body)
+    click(app, "重置")
+    assert _lvs.library_query(app).value == "" and _lvs.library_owner(app).value == "全部库"
+    assert "共 3 项" in text_of(app.body)
+    _lvs.library_query(app).value = "没有这一项"
+    click(app, "单词")
+    assert _lvs.library_family(app) == "word" and _lvs.library_query(app).value == "没有这一项"
+    assert "没有匹配" in text_of(app.body) and "学习下一项" not in text_of(app.body)
+    click(app, "工具")
+    click(app, "查找全部词库")
+    app.show_words.assert_called_once()
+
+
+def test_library_paging_filters_and_detail_targets(learning_app, tmp_path, monkeypatch):
+    from support.learning_fixtures import click
+
+    app = learning_app
+    items = [dict(course(f"grammar:core:lesson-{i}"), category="基础") for i in range(25)]
+    learner_for(app, tmp_path).ids.update(item["id"] for item in items)
+    monkeypatch.setattr(learning_ui, "learning_item_views", lambda family=None: deepcopy(items))
+    app.show_learning_library()
+    query = _lvs.library_query(app)
+    query.value = "lesson"
+    query.on_confirm(query)
+    assert "1–12 / 25" in text_of(app.body)
+    click(app, "下一页")
+    assert "13–24 / 25" in text_of(app.body) and _lvs.library_query(app).value == "lesson"
+    click(app, "下一页")
+    assert "25 / 25" in text_of(app.body) and "下一页" not in text_of(app.body)
+    click(app, "上一页")
+    entries = [w for w in descendants(app.body)
+               if getattr(w, "_feedback_fragment", {}).get("kind") == "learning_library_entry"]
+    assert [w._feedback_fragment["target_id"] for w in entries] == [item["id"] for item in items[12:24]]
+    assert entries[0].text.startswith("lesson-12") and entries[0].on_press
+
+
 def test_learning_library_tags_filters_and_separates_unavailable_items(learning_app, tmp_path, monkeypatch):
     app = learning_app
     _library_items(monkeypatch)
@@ -160,6 +229,7 @@ def test_optional_short_readings_do_not_replace_personal_source_or_position(lear
     _library_items(monkeypatch)
     app._view_key = None
     app.show_learning_library()
+    click(app, "工具")
     click(app, "本地阅读与摘录")
     editor, = [node for node in descendants(app.body) if getattr(node, "value", None) == source]
     editor.value = "编辑到一半"
@@ -205,6 +275,7 @@ def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(lear
     app.platform.stop = Mock()
     app.save_ai_form = Mock()
     app.show_learning_library()
+    click(app, "工具")
     assert "先听上次原稿" not in text_of(app.body)
     source = "これは猫。花が咲く。海です。"
     service(app).save_local_source("", source)
@@ -212,11 +283,14 @@ def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(lear
     saved = app.store.get_setting(READER_SETTING)
     app.platform.tts_ready = False
     app.show_learning_library()
+    click(app, "工具")
     assert "先听上次原稿" not in text_of(app.body)
     app.platform.tts_ready = True
     app.show_learning_library()
+    click(app, "工具")
     old = next(n for n in descendants(app.body) if getattr(n, "text", "") == "先听上次原稿")
     app.show_learning_library()
+    click(app, "工具")
     old.on_press(old)
     assert app.page == "learning_library" and "花が咲く" not in text_of(app.body)
     service(app).save_local_source(source, "違う原稿。")
@@ -224,6 +298,7 @@ def test_library_can_listen_from_a_bookmark_without_exposing_the_saved_text(lear
     assert app.page == "learning_library" and "原稿已变化" in app.alert.call_args.args[0]
     service(app).save_local_source("違う原稿。", source)
     app.show_learning_library()
+    click(app, "工具")
     click(app, "先听上次原稿")
     assert app.page == "material_reader" and "第 2 / 3 句" in text_of(app.body)
     assert "花が咲く" not in text_of(app.body) and "返回学习库" in text_of(app.body)

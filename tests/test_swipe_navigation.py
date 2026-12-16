@@ -399,9 +399,13 @@ def test_android_platform_swipe_handler_lifecycle():
             self.activity = activity
             self.proxy = proxy
             self.target = target
+            self.cards = []
             self.density = density
             self.enabled = False
             self.unregistered = False
+
+        def setAnswerCard(self, entering):
+            self.cards.append(entering)
 
         def setSwipeEnabled(self, value):
             self.enabled = bool(value)
@@ -438,6 +442,12 @@ def test_android_platform_swipe_handler_lifecycle():
     assert native.target == "native-slot"
     assert native.density == 3.0
     assert native.enabled is False
+
+    page = SimpleNamespace(platform=service)
+    for key in [None, ("learning_question", "1"), ("learning_question", "1"),
+                ("learning_question", "2"), None, None, ("ai_question", "2"), None]:
+        _swipe_rt.sync(page, answer_card=key)
+    assert native.cards == [True, True, False, True, False]
 
     service.set_swipe_enabled(True)
     assert native.enabled is True
@@ -517,7 +527,23 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
             }""",
         "android/view/ActionMode.java": """package android.view;
             public class ActionMode { public interface Callback {} }""",
-        "android/view/KeyEvent.java": "package android.view; public class KeyEvent {}",
+        "android/view/KeyEvent.java": """package android.view;
+            public class KeyEvent {
+                public static final int KEYCODE_ENTER=66, KEYCODE_NUMPAD_ENTER=160, KEYCODE_SPACE=62,
+                    KEYCODE_DPAD_CENTER=23, KEYCODE_BACK=4;
+                long down; int key;
+                public KeyEvent(long down, int key) { this.down=down; this.key=key; }
+                public long getDownTime() { return down; }
+                public int getKeyCode() { return key; }
+            }""",
+        "android/view/ViewTreeObserver.java": """package android.view;
+            public class ViewTreeObserver {
+                public interface OnDrawListener { void onDraw(); }
+                public OnDrawListener listener;
+                public boolean isAlive() { return true; }
+                public void addOnDrawListener(OnDrawListener l) { listener=l; }
+                public void removeOnDrawListener(OnDrawListener l) { if (listener==l) listener=null; }
+            }""",
         "android/view/KeyboardShortcutGroup.java": "package android.view; public class KeyboardShortcutGroup {}",
         "android/view/Menu.java": "package android.view; public interface Menu {}",
         "android/view/MenuItem.java": "package android.view; public interface MenuItem {}",
@@ -548,6 +574,11 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
         "android/view/View.java": """package android.view;
             public class View {
                 public static final int VISIBLE = 0, GONE = 8;
+                public final ViewTreeObserver tree = new ViewTreeObserver();
+                public Runnable posted;
+                public void invalidate() {}
+                public boolean post(Runnable task) { posted=task; return true; }
+                public ViewTreeObserver getViewTreeObserver() { return tree; }
                 public int visibility = VISIBLE;
                 public int left = 0, top = 0, width = 400, height = 800;
                 public boolean horizScroll = false;
@@ -693,6 +724,41 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
                     }, slot, 1.0f);
                     check(activity.window.getCallback() == handler, "wrapped window callback");
 
+                    // A slow first draw must not consume any of the 100 ms.
+                    handler.setAnswerCard(true);
+                    SystemClock.now = 1400L;
+                    swipe(handler, 150, 180, 155, 190, 1400L, 12L);
+                    check(base.actions.isEmpty(), "before first draw, including EditText");
+                    slot.tree.listener.onDraw();
+                    Runnable stale = slot.posted;
+                    handler.setAnswerCard(true);
+                    stale.run();
+                    check(KanaSwipeHandler.blocksEditorAction(activity.window), "stale callback ignored");
+                    slot.tree.listener.onDraw();
+                    SystemClock.now = 1500L;
+                    slot.posted.run();
+                    check(slot.tree.listener == null, "first draw listener released");
+                    SystemClock.now = 1599L;
+                    check(KanaSwipeHandler.blocksEditorAction(activity.window), "IME held until 100 ms");
+                    check(!handler.dispatchKeyEvent(new KeyEvent(1599, KeyEvent.KEYCODE_BACK)), "back passed");
+                    check(handler.dispatchKeyEvent(new KeyEvent(1599, KeyEvent.KEYCODE_ENTER)), "enter held");
+                    swipe(handler, 300, 40, 210, 41, 1540L, 20L);
+                    check(base.actions.size() == 3, "header remains active");
+                    base.actions.clear();
+                    SystemClock.now = 1600L;
+                    check(!KanaSwipeHandler.blocksEditorAction(activity.window), "IME released at 100 ms");
+                    check(!handler.dispatchKeyEvent(new KeyEvent(1600, KeyEvent.KEYCODE_ENTER)), "enter released");
+                    swipe(handler, 300, 300, 300, 300, 1599L, 80L);
+                    check(base.actions.isEmpty(), "late delivery and release after deadline never click");
+                    swipe(handler, 300, 300, 300, 300, 1600L, 60L);
+                    check(base.actions.size() == 3, "new tap at exactly 100 ms works");
+                    handler.setAnswerCard(true);
+                    slot.tree.listener.onDraw();
+                    handler.setAnswerCard(false);
+                    slot.posted.run();
+                    check(!KanaSwipeHandler.blocksEditorAction(activity.window), "leaving the question cancels");
+                    base.actions.clear();
+
                     // 1. Disabled by default -> passes through without triggering.
                     SystemClock.now = 2000L;
                     swipe(handler, 300, 300, 150, 305, 2000L, 120L);
@@ -754,7 +820,9 @@ def test_native_kana_swipe_handler_debounce_and_gesture_guards(tmp_path):
                     check(swipes.size() == 4, "multi-touch canceled");
 
                     // 11. Lifecycle ON_DESTROY unregisters and restores original Window.Callback.
+                    handler.setAnswerCard(true);
                     handler.onStateChanged(null, Lifecycle.Event.ON_DESTROY);
+                    check(slot.tree.listener == null, "no pending frame after teardown");
                     check(activity.window.getCallback() == base, "original callback restored");
                     check(activity.lifecycle.observers.isEmpty(), "lifecycle observer removed");
                     System.out.println("KanaSwipeHandler native tests passed");

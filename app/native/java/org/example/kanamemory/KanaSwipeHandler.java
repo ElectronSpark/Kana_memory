@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.SearchEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -57,6 +58,13 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
     private final long cooldownMs;
     private boolean removed;
     private boolean swipeEnabled;
+
+    // Touch timestamps and uptimeMillis share the same clock. Never replay a tap
+    // queued during the first frame, even if the main thread was busy until later.
+    private static final long ANSWER_GUARD_MS = 100L;
+    private AnswerFrame pendingFrame;
+    private long answerReadyAt;
+    private boolean discardTouch;
 
     private boolean tracking;
     private boolean horizontalLocked;
@@ -106,6 +114,72 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
 
     public void setTargetView(View view) {
         targetView = view;
+    }
+
+    /** Called on the UI thread after replacing the contents of the answer slot. */
+    public void setAnswerCard(boolean entering) {
+        if (pendingFrame != null) {
+            pendingFrame.detach();
+            pendingFrame = null;
+        }
+        answerReadyAt = 0L;
+        if (entering && !removed && targetView != null) {
+            pendingFrame = new AnswerFrame(targetView.getViewTreeObserver());
+            pendingFrame.observer.addOnDrawListener(pendingFrame);
+            targetView.invalidate();
+        }
+    }
+
+    private final class AnswerFrame implements ViewTreeObserver.OnDrawListener, Runnable {
+        final ViewTreeObserver observer;
+        boolean posted;
+
+        AnswerFrame(ViewTreeObserver observer) {
+            this.observer = observer;
+        }
+
+        void detach() {
+            if (observer.isAlive()) {
+                observer.removeOnDrawListener(this);
+            }
+        }
+
+        @Override public void onDraw() {
+            if (pendingFrame != this || posted) return;
+            // Listener removal is forbidden inside onDraw. Run after this traversal.
+            posted = targetView.post(this);
+        }
+
+        @Override public void run() {
+            if (pendingFrame != this) return;
+            detach();
+            pendingFrame = null;
+            answerReadyAt = SystemClock.uptimeMillis() + ANSWER_GUARD_MS;
+        }
+    }
+
+    private boolean blocksAnswer(long time) {
+        return pendingFrame != null || time < answerReadyAt;
+    }
+
+    // An IME Done action may bypass dispatchKeyEvent entirely.
+    public static boolean blocksEditorAction(Window window) {
+        Window.Callback callback = window.getCallback();
+        return callback instanceof KanaSwipeHandler
+                && ((KanaSwipeHandler) callback).blocksAnswer(SystemClock.uptimeMillis());
+    }
+
+    private boolean discardAnswerTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            discardTouch = blocksAnswer(event.getEventTime())
+                    && isInsideView(targetView, event.getRawX(), event.getRawY());
+        }
+        if (!discardTouch) return false;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            discardTouch = false;
+        }
+        return true;
     }
 
     private void resetGesture() {
@@ -172,6 +246,10 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
         Window.Callback currentBase = base;
         if (currentBase == null) {
             return false;
+        }
+        if (event != null && discardAnswerTouch(event)) {
+            resetGesture();
+            return true;
         }
         Handler currentHandler = handler;
         if (removed || !swipeEnabled || currentHandler == null || event == null) {
@@ -289,6 +367,7 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
             return;
         }
         removed = true;
+        setAnswerCard(false);
         swipeEnabled = false;
         resetGesture();
         if (window != null && base != null && window.getCallback() == this) {
@@ -306,6 +385,13 @@ public final class KanaSwipeHandler implements Window.Callback, LifecycleEventOb
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && blocksAnswer(event.getDownTime())) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_SPACE) {
+                return true;
+            }
+        }
         return base != null && base.dispatchKeyEvent(event);
     }
 

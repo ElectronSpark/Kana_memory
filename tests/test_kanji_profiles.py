@@ -506,6 +506,8 @@ def test_library_words_and_learning_detail_wire_kanji_entries_and_supplement(fak
         on_page_move=lambda _o: None,
         on_open_kanji_catalog=lambda _w=None: called.append("kanji"),
     )
+    tools = next(n for n in _walk(View(*lib_handles.children)) if getattr(n, "text", "") == "工具")
+    tools.on_press(tools)
     btn = next(n for n in _walk(View(*lib_handles.children)) if getattr(n, "text", "") == "汉字详解")
     btn.on_press(btn)
     assert called == ["kanji"]

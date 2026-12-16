@@ -435,7 +435,7 @@ def test_the_presented_mark_is_written_after_the_page_is_drawn_and_only_the_mark
     log = course_line.record_answer_writes(app, monkeypatch)
     course_line.watch(app, monkeypatch, names=(), log=log)
     head = ask(app)
-    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"subtitle": "可答剩 1 题"}),
+    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"answer_id": q["id"], "subtitle": "可答剩 1 题"}),
                                       ("save_draft", (q["id"], {"presented": True}), {})]
     # The line works on its own copy of the draft handed in: the head's draft is left as it was.
     assert course_line.answer_draft(app) is not head["draft"] and head["draft"] == {"answer": "正在"}
@@ -446,12 +446,12 @@ def test_the_presented_mark_is_written_after_the_page_is_drawn_and_only_the_mark
 
 def test_a_question_drawn_again_does_not_write_the_mark_a_second_time(app, monkeypatch):
     """Drawing the same question again from what the store keeps writes nothing."""
-    course(app, "again")
+    q = course(app, "again")
     ask(app)
     log = course_line.record_answer_writes(app, monkeypatch)
     course_line.watch(app, monkeypatch, names=(), log=log)
     ask(app)
-    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"subtitle": "可答剩 1 题"})]
+    assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"answer_id": q["id"], "subtitle": "可答剩 1 题"})]
 
 
 def test_a_drawing_that_fails_writes_no_presented_mark(app, monkeypatch):

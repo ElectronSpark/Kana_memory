@@ -45,10 +45,13 @@ def register(app: Any) -> None:
     sync(app)
 
 
-def sync(app: Any) -> None:
-    """Enable native horizontal swipe only when the currently mounted page has a swipe handler."""
+def sync(app: Any, *, answer_card=None) -> None:
+    """Sync the mounted card and opt in to swipes only on pages with a browse step."""
     enabled = _active_step(app) is not None
     platform = getattr(app, "platform", None)
+    card = getattr(platform, "set_answer_card", None)
+    if callable(card):
+        card(answer_card)
     setter = getattr(platform, "set_swipe_enabled", None)
     if callable(setter):
         setter(enabled)

@@ -149,7 +149,7 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
                 ])
         context["status"] = u.label("", size=12, color=u.MUTED)
         children.append(context["status"])
-        self.screen("retention_question", "检查掌握", *children)
+        self.screen("retention_question", "检查掌握", *children, answer_id=row["id"])
 
     def submit_retention_check(self, context, answer, *, revealed=False):
         if self.page != "retention_question" or _ret_rt.retention_context(self) is not context:

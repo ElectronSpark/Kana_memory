@@ -4226,6 +4226,8 @@ def test_question_bank_and_records_ui_flows_never_mutate_progress(learning_app):
 
         # 1. Enter read-only Question Bank from 学习库.
         app.show_learning_library()
+        tools = _button_by_text(app.body, "工具")
+        tools.on_press(tools)
         bank_btn = _button_by_text(app.body, "学习题库（只读）")
         assert bank_btn is not None
         records_btn = _button_by_text(app.body, "学习记录浏览（只读）")
