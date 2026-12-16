@@ -217,6 +217,9 @@ def test_vault_keeps_each_endpoint_separate_and_import_stays_openai_only(tmp_pat
 
 @pytest.mark.parametrize('protocol,edit,code', [
     ('chat',lambda r:r['choices'][0].update(finish_reason='length'),'incomplete'),
+    ('chat',lambda r:r['choices'][0]['message'].update(content=[{'type':'refusal'}]),'refusal'),
+    ('chat',lambda r:r['choices'][0]['message'].update(content=[{'type':'image'}]),'response_format'),
+    ('ollama',lambda r:r.update(done_reason='length'),'incomplete'),
     ('chat',lambda r:r['choices'][0]['message'].update(refusal='private'),'refusal'),
     ('chat',lambda r:r['choices'][0]['message'].update(tool_calls=[{}]),'incomplete'),
     ('anthropic',lambda r:r.update(stop_reason='max_tokens'),'incomplete'),
@@ -230,6 +233,19 @@ def test_truncation_refusal_or_tool_request_cannot_become_teaching_content(proto
     with pytest.raises(AIServiceError) as exc:
         ConfiguredProvider(config(protocol),FAKE_KEY,transport=lambda *a,**k:raw).generate(request())
     assert exc.value.code==code
+
+
+@pytest.mark.parametrize("protocol", ["chat", "ollama"])
+def test_text_parts_and_local_terminal_message(protocol):
+    raw = response(protocol, {"questions": []})
+    if protocol == "chat":
+        message = raw["choices"][0]["message"]
+        text = message["content"]
+        message["content"] = [{"type": "text", "text": text[:4]}, {"type": "output_text", "text": text[4:]}]
+    else:
+        del raw["done_reason"]
+    provider = ConfiguredProvider(config(protocol), FAKE_KEY, transport=lambda *args, **kwargs: raw)
+    assert provider.generate(request())["questions"] == []
 
 
 def test_discovery_http_uses_no_body_and_never_follows_redirect(monkeypatch):

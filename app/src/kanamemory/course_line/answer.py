@@ -20,7 +20,7 @@ from ..answer_result_ui import answer_text, asked_text, cloze_practice_hint, kno
 from ..learning_questions import correction_partial_refusal, grade_learning_answer, missing_listening_audio
 from ..multi_cloze import is_cloze_question
 from ..pitch_practice import answer_label as pitch_answer_label, editor_draft as pitch_editor_draft, is_pitch_question
-from ..question_support import clean_prompt_preferences, learning_text_role, prompt_support
+from ..question_support import answering_prompt_support, clean_prompt_preferences, learning_text_role
 from ..result_explanations import course_explanation, shown_course_explanation, shown_option_notes_parts
 from .answer_display import (ANSWER_COMPARISON, ANSWER_LABEL, ANSWER_PITCH, ANSWER_SEQUENCE, ASK_AI, DETAIL,
                              FEEDBACK_PAGE, FEEDBACK_TITLE, NEED_ANSWER, NEED_AUDIO, NEED_COMPLETE, NEEDS_TEACHING,
@@ -371,7 +371,7 @@ class CourseAnswering:
         from ..day0_practice import is_day0_question
         question = session.question
         shown, known = session.prompt_known
-        plan = prompt_support(question, self.prompt_preferences(), known if shown is question else None)
+        plan = answering_prompt_support(question, self.prompt_preferences(), known if shown is question else None)
         presentation = {"prompt_furigana_visible": plan["furigana_visible"],
                         "prompt_accent_visible": plan["accent_visible"], "audio_used": session.audio_ok}
         order = session.state.get("options_before_audio")

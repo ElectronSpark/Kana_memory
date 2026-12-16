@@ -45,11 +45,13 @@ def choice_display(choices):
                         for label, value in zip(labels, choices)]}
 
 
-def draft_prompt_plan(question, draft, base_plan):
+def draft_prompt_plan(question, draft, base_plan, *, slot_ranges=None):
     """Replace exact ordered anchors using selections only; never an answer key.
 
     Approved background ruby is retained only on complete unchanged spans.
     Inserted answers are not submitted for new annotation or speech lookup.
+    Optional offsets identify touch targets in the projected text, even if two
+    slots contain identical words. Do not include shared prefixes or suffixes.
     """
     spec = specification(question)
     validate_draft(question, draft)
@@ -87,12 +89,18 @@ def draft_prompt_plan(question, draft, base_plan):
     for slot in spec['slots']:
         unchanged(position, slot['start'])
         if slot['id'] in state['values']:
+            start = length
             add(state['values'][slot['id']], selected=True)
+            end = length
         else:
             display = choice_display(slot['choices'])
             add(display['prefix'])
+            start = length
             add(_display_slot_quote(slot['quote']))
+            end = length
             add(display['suffix'])
+        if slot_ranges is not None:
+            slot_ranges.append((start, end, slot['id']))
         position = slot['end']
     unchanged(position, len(original))
     plan = {**deepcopy(base_plan), 'prompt': ''.join(part['surface'] for part in pieces),

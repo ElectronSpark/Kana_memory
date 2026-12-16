@@ -169,6 +169,21 @@ def fetch_models(config, token="", *, transport=_get):
     raise AIServiceError("models", "模型列表分页过多或无效，可手动填写模型 ID。")
 
 
+def _chat_text(content):
+    """Join ordered text parts from compatible servers without accepting mixed output."""
+    if not isinstance(content, list):
+        return content
+    parts = []
+    for part in content:
+        if isinstance(part, dict) and (part.get("type") == "refusal" or part.get("refusal")):
+            raise AIServiceError("refusal", "模型未回答这次请求。")
+        if (not isinstance(part, dict) or part.get("type") not in {"text", "output_text"}
+                or not isinstance(part.get("text"), str)):
+            raise AIServiceError("response_format", "模型返回了非文本内容，请切换为纯文本输出。")
+        parts.append(part["text"])
+    return "".join(parts)
+
+
 def _envelope(text, usage):
     if not isinstance(text, str) or not text.strip():
         raise AIServiceError("response_format", "模型未返回有效 JSON，可更换模型或输出格式后重试。")
@@ -253,7 +268,7 @@ class ConfiguredProvider(OpenAIProvider):
             details = usage.get("prompt_tokens_details")
             if isinstance(details, dict):
                 mapped["input_tokens_details"] = {"cached_tokens": details.get("cached_tokens")}
-            return _envelope(message.get("content"), mapped)
+            return _envelope(_chat_text(message.get("content")), mapped)
         if protocol == "anthropic":
             if response.get("stop_reason") == "refusal" or (isinstance(response.get("stop_details"), dict) and response["stop_details"].get("type") == "refusal"):
                 raise AIServiceError("refusal", "模型未回答这次请求。")
@@ -270,7 +285,7 @@ class ConfiguredProvider(OpenAIProvider):
             mapped["input_tokens_details"] = {"cached_tokens": usage.get("cache_read_input_tokens")}
             return _envelope("".join(p.get("text", "") for p in parts if p["type"] == "text" and isinstance(p.get("text"), str)), mapped)
         message = response.get("message")
-        if response.get("done") is not True or response.get("done_reason") != "stop":
+        if response.get("done") is not True or response.get("done_reason", "stop") != "stop":
             raise AIServiceError("incomplete", "本地模型回答未完成，可减少数量后重试。")
         if not isinstance(message, dict) or message.get("tool_calls"):
             raise AIServiceError("response_format", "本地模型回答格式不正确。")

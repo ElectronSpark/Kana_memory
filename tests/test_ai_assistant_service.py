@@ -206,7 +206,14 @@ def test_focused_reading_questions_use_exact_lesson_answer_and_only_known_backgr
         focused_scope(source, target["id"], "reading", "2")
     data = dict(target_id=target["id"], revision="1", kind=kind, prompt="「手紙」を書いた。",
                 choices=["てがみ", "てかみ"], answer="てがみ", explanation="紙在这里读がみ。")
-    [q] = validate_question_proposals([data], scope, [kind])
+    with pytest.raises(ValueError, match="熟词"):
+        validate_question_proposals([data], scope, [kind], focused=True)
+    context = dict(scope, background=[dict(other[0], title="書く")])
+    [q] = validate_question_proposals([data], context, [kind], focused=True)
+    for prompt in ("「手紙」を図書館で書いた。", "「手紙」をﾎﾃﾙで書いた。", "「手紙」を図書で見た。"):
+        with pytest.raises(ValueError, match="熟词"):
+            validate_question_proposals([dict(data, prompt=prompt)], context, [kind], focused=True)
+    assert validate_question_proposals([data], scope, [kind]) == [q]
     assert not q["scheduled"] and not q["optional_audio_text"] and q["ability"] == "reading"
     assert validate_ai_question_snapshot(q) == q
     for change in (dict(target_id=other[0]["id"]), dict(prompt="「紙」を見た。"), dict(answer="てかみ"),

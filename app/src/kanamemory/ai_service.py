@@ -124,6 +124,8 @@ def generation_spec(request):
         task = (
             "Task: generate up to count controlled choice questions; return questions=[] if none is reliable. "
             "Use only scope targets and their exact allowed target_id, revision and kind. "
+            "For single-target practice, use only the target title and background titles for kanji and "
+            "katakana words in Japanese prompts and cloze choices. Keep other wording short and basic. "
             "Use familiar scope background and simple surrounding words; a weak target is not familiar "
             "background, and a known word does not imply that its other senses are learned. "
             "Provide 2-4 distinct choices, exactly one correct in the VISIBLE context, and copy answer "

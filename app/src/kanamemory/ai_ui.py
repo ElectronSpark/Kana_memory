@@ -764,8 +764,9 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
                 from .ai_questions import validate_question_proposals
 
                 enabled = self.learning_preferences()["enabled"]
-                validate_question_proposals(response.get("questions"), request["scope"], enabled)
                 context = _ai_rt.form_context(self)
+                focused = "ability" in context
+                validate_question_proposals(response.get("questions"), request["scope"], enabled, focused=focused)
                 scope = (svc.focused_question_scope(enabled, context)
                          if "ability" in context else self._ai_scope())
                 questions = validate_question_proposals(
@@ -773,6 +774,7 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
                     scope,
                     self.learning_preferences()["enabled"],
                     self.ai_practice_store().all_questions(),
+                    focused=focused,
                 )
                 if not questions:
                     raise ValueError("没有通过检查的题目。")

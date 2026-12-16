@@ -38,7 +38,7 @@ def _drop_redundant_glosses(
     )
     if has_reading_only and store is not None:
         prefs = question_support.clean_prompt_preferences(store.get_setting("prompt_display_v1", {}))
-        plan = question_support.prompt_support(question, prefs, known)
+        plan = question_support.answering_prompt_support(question, prefs, known)
         if plan.get("furigana_visible"):
             ruby_ranges = [
                 (seg["start"], seg["end"])

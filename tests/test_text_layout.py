@@ -249,9 +249,11 @@ def test_static_readings_are_applied_only_to_annotated_android_labels(monkeypatc
     text_layout.apply_static_readings(native, "「図書館（としょかん）」")
     java.jclass.assert_called_once_with("org.example.kanamemory.KanaRubySpan")
     span.apply.assert_called_once_with(native)
+    text_layout.apply_static_readings(native, "「職員(しょくいん)」")
+    assert span.apply.call_count == 2
     monkeypatch.setattr(text_layout, "current_platform", "windows")
     text_layout.apply_static_readings(native, "図書館（としょかん）")
-    assert span.apply.call_count == 1
+    assert span.apply.call_count == 2
 
 
 def test_desktop_style_remains_standard_pack(monkeypatch):

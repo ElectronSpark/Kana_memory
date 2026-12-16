@@ -1096,6 +1096,14 @@ def word_bank_readings(question, known_ids, banks):
     return groups
 
 
+def answering_prompt_support(question, preferences=None, known_ids=None):
+    """Use the same native presentation for drawing and recording a block exercise."""
+    if question.get("input_mode") in ("reorder", "multi_cloze"):
+        # Unknown-word support can add readings even with furigana switched off.
+        return prompt_support(question, {"furigana": False, "number": False}, None)
+    return prompt_support(question, preferences, known_ids)
+
+
 def prompt_support(question, preferences=None, known_ids=None):
     """Produce plain public spans plus only independently approved annotations.
 
@@ -1374,11 +1382,8 @@ def _build_prompt_block(app, question, preferences=None, *, size=20, available_w
     """
     from .ui_components import MUTED, label, col
 
-    # During reconstruction the stimulus and every movable tile use the
-    # same unannotated spelling. A supplied post-answer plan stays intact.
-    if plan is None and question.get("input_mode") == "reorder":
-        preferences, known_ids = {"furigana": False, "number": False}, None
-    plan = prompt_support(question, preferences, known_ids) if plan is None else plan
+    if plan is None:
+        plan = answering_prompt_support(question, preferences, known_ids)
     if not plan["furigana_visible"] and not plan["accent_visible"]:
         recall_split = vocab_recall_meaning_context(question, plan["prompt"])
         if recall_split is not None:

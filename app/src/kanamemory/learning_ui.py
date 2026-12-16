@@ -1895,6 +1895,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         used = list(state.get("used", [])) if mode == "reorder" else []
         cue_idx = reorder_cue_index(q) if mode == "reorder" and not is_pitch_question(q) else None
         touch_blocks = mode == "reorder" and u.current_platform == "android" and not is_pitch_question(q)
+        touch_gaps = (mode == "multi_cloze" and u.current_platform == "android"
+                      and public_prompt and not q.get("audio_text") and not is_pitch_question(q))
+        compact_practice = touch_blocks or touch_gaps
 
         def open_translation():
             from .draft_debounce import is_database_locked
@@ -1916,7 +1919,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
         script = state.get("kana_script")
         answer_input = None
-        reorder_dock = None
+        practice_dock = None
         can_submit = True
         if gap_parts is not None or (mode not in ("choice", "reorder", "multi_cloze") and not is_pitch_question(q)):
             from .answer_input import available
@@ -1933,10 +1936,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if (not script and "answer" not in state and gap_view[0] == "补一处 · 片假名"
                     and not answering.system_japanese()):
                 script = "katakana"
-        elif touch_blocks:
+        elif compact_practice:
             from .question_instruction_ui import instruction_layout, instruction_view
             cue, role, hint, folded = instruction_view(shown)
-            if cue in ("重排", "重排 · 第一个词块已给出"):
+            if touch_gaps:
+                if cue == f"选填空 · {len(q['multi_cloze']['slots'])} 处":
+                    cue = ""
+            elif cue in ("重排", "重排 · 第一个词块已给出"):
                 cue = ""
             task = instruction_layout(u, (cue, role, hint, folded), active=current_page, on_hint=open_translation)
         elif is_pitch_question(q):
@@ -2005,15 +2011,57 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 optional_words("回看背景词", "收起背景词")
         answer_start = len(children)
         targets = ()
+
+        def more_button(help_text, *extra):
+            more_rows = [*extra, *word_rows]
+            if help_text:
+                more_rows.insert(0, u.label(help_text, size=13, color=u.MUTED))
+            more_rows.extend([u.row(item) for item in actions] if u.narrow_controls() else [u.row(*actions)])
+            LearningUIMixin._append_practice_reason(self, more_rows, current, q, answering, current_page)
+
+            def toggle_more(widget):
+                if more_panel.children:
+                    more_panel.clear()
+                    widget.text = "更多"
+                else:
+                    more_panel.add(*more_rows)
+                    widget.text = "收起"
+
+            return u.button("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
+                            color=u.MUTED, background_color=u.PAPER, height=52, multiline=True)
+
+        # Keep the action beside the draft (also when the IME is open).
+        # For one-tap answers, leave the options and replay in their original order.
+        fold_tools = u.current_platform == "android" and not compact_practice
+        secondary = None
+        if fold_tools:
+            more_panel = u.col()
+            children.append(more_panel)
+            answer_start = len(children)
+            secondary = more_button(None)
+
         if is_pitch_question(q):
             children.append(self.learning_pitch_controls(q, state))
             targets = (children[-1],)
         elif mode == 'multi_cloze':
             from .multi_cloze_ui import controls as cloze_controls
 
-            children.append(cloze_controls(self, u, q, state, binding.save_cloze, binding.submit,
-                                            current_page, prompt=prompt, known_ids=known))
-            targets = (children[-1],)
+            more = None
+            if touch_gaps:
+                more_panel = u.col()
+                children.append(more_panel)
+                more = more_button("点选词语自动填入下一空。点句中的空位可切换，点已填的词可改填。")
+            bank = cloze_controls(self, u, q, state, binding.save_cloze, binding.submit,
+                                  current_page, prompt=prompt, known_ids=known, more=more)
+            children.append(bank)
+            targets = (bank,)
+            if touch_gaps:
+                action_group = u.answer_dock(bank._multi_cloze_context["actions"])
+                if action_group._answer_dock:
+                    practice_dock = action_group
+                else:
+                    children.append(action_group)
+                    targets = (bank, action_group)
         elif mode == "choice":
             choices = q.get("choices", [])
             if audio_choice:
@@ -2095,26 +2143,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     lambda w: self._edit_learning_parts(None, q, action="reset")),
                     compact=True, flex=1, font_size=13, height=52, multiline=True)
                 self._draw_reorder_slots(context, state)
-                more_rows = [u.label("点词块填入最左空位，点已填词块放回原位。", size=13, color=u.MUTED),
-                             context["undo"], *word_rows]
-                # The action buttons use horizontal flex. Keep that axis even in a single-button row.
-                more_rows.extend([u.row(item) for item in actions] if u.narrow_controls() else [u.row(*actions)])
-                LearningUIMixin._append_practice_reason(self, more_rows, current, q, answering, current_page)
-
-                def toggle_more(widget):
-                    if more_panel.children:
-                        more_panel.clear()
-                        widget.text = "更多"
-                    else:
-                        more_panel.add(*more_rows)
-                        widget.text = "收起"
-
-                more = u.button("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
-                                color=u.MUTED, background_color=u.PAPER, height=52, multiline=True)
+                more = more_button("点词块填入最左空位，点已填词块放回原位。", context["undo"])
                 controls = u.row(more, context["reset"], context["submit"])
                 action_group = u.answer_dock(controls)
                 if action_group._answer_dock:
-                    reorder_dock = action_group
+                    practice_dock = action_group
                 else:
                     children.append(action_group)
                     targets = (action_group,)
@@ -2123,7 +2156,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         else:
             from .answer_input_ui import answer_controls
             submit_text = while_current(lambda w: binding.submit(answer_input.value))
-            submit = u.button("提交", submit_text, primary=True) if can_submit else None
+            submit = u.button("提交", submit_text, primary=True,
+                              **({"flex": 3, "height": 52} if fold_tools else {})) if can_submit else None
+            if submit is not None and secondary is not None:
+                submit = u.row(submit, secondary)
+                secondary = None
             android_course = u.current_platform == "android"
             answer_input, controls = answer_controls(u, q, answer_session(self).answer,
                 while_current(self.save_learning_input), current_page, system_japanese=system_input,
@@ -2145,11 +2182,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         course_answer_runtime.set_status_label(self, status_label)
         if not audio_choice:
             children.append(status_label)
-        if word_rows is not children and not touch_blocks:
-            children.extend(word_rows)
-        # Its own row below Submit and the status line, never beside Submit,
-        # so "show answer" cannot be mistaken for submitting a draft.
-        if not touch_blocks:
+        if secondary is not None:
+            children.append(u.row(secondary))
+        if not compact_practice and not fold_tools:
             children.append(u.row(*actions))
         old = answering.replaced(q)
         if old:
@@ -2158,10 +2193,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             else:
                 # Even a written predecessor or the learner's own draft can spell out today's audio.
                 children.append(u.label("答完后可在结果页查看原题与草稿。", size=13, color=u.MUTED))
-        if not touch_blocks:
+        if not compact_practice and not fold_tools:
             LearningUIMixin._append_practice_reason(self, children, current, q, answering, current_page)
-        if reorder_dock is not None:
-            children.append(reorder_dock)
+        if practice_dock is not None:
+            children.append(practice_dock)
         from .extra_practice_runtime import course_header
         from .home_runtime import practice_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.

@@ -1363,13 +1363,15 @@ def test_optional_gap_review_marks_translation_before_showing_and_keeps_typed_an
                task="用假名补全句子。", choices=[], answer="に")
     monkeypatch.setattr(question_support, "gap_review_words", lambda *_: (("学校", "がっこう", ""),))
     ask(app, q["kind"])
+    assert "回看背景词" not in course_line.captions(app)
+    assert "提交" in course_line.captions(app)
+    course_line.press(app, "更多")
     old = course_line.control(app, "回看背景词")
-    captions = course_line.captions(app)
-    assert captions.index("提交") < captions.index("回看背景词")
     ask(app, q["kind"])
     old.on_press(old)
     assert "学校（がっこう）" not in course_line.texts(app)
     course_line.type_into(course_line.answer_field(app), "ni")
+    course_line.press(app, "更多")
     with monkeypatch.context() as patch:
         patch.setattr(app.learning_store, "save_draft", Mock(side_effect=sqlite3.OperationalError("database is locked")))
         course_line.press(app, "回看背景词")
@@ -3141,6 +3143,54 @@ def test_question_page_ignores_legacy_probe_flag_and_keeps_normal_actions_and_au
 
 # --- e. controls of an earlier drawing ------------------------------------------------------------------
 
+@pytest.mark.parametrize("width,scale,docked", [(320, 1.8, False), (412, 1, True)])
+def test_android_multi_gap_taps_edit_the_sentence_and_keep_actions_together(
+        app, cloze_case, monkeypatch, width, scale, docked):
+    from kanamemory import text_layout
+
+    q = gap_app(app, cloze_case, monkeypatch)
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": u.button(description, handler))
+    monkeypatch.setattr(u, "narrow_controls", lambda: not docked)
+    monkeypatch.setattr(text_layout, "has_dock_space", lambda: docked)
+    monkeypatch.setattr(u, "font_scale", lambda: scale)
+    app.main_window.size = SimpleNamespace(width=width)
+    ask_gap(app, cloze_case)
+
+    def context():
+        return next(w._multi_cloze_context for w in descendants(app.body) if hasattr(w, "_multi_cloze_context"))
+
+    ctx = context()
+    assert not ({"显示答案", "怎么答", "撤销", "填 ①", "问 AI"} & set(course_line.captions(app)))
+    assert [w.text for w in ctx["actions"].children] == ["更多", "重置", "提交"]
+    assert not ctx["submit"].enabled and not ctx["reset"].enabled
+    assert all(slot in list(descendants(ctx["prompt"])) for slot in ctx["slots"].values())
+    assert not ctx["prompt"]._prompt_support["furigana_visible"]
+    course_line.press(app, "更多")
+    assert {"问 AI", "显示答案"} <= set(course_line.captions(app))
+    course_line.press(app, "收起")
+    first = ctx["choices"][0]
+    first.on_press(first)
+    assert ctx["slots"]["slot1"].text == "は"
+    assert ctx["choices"][0].text == "へ"
+    second = ctx["choices"][0]
+    second.on_press(second)
+    assert ctx["submit"].enabled
+    slot = ctx["slots"]["slot1"]
+    slot.on_press(slot)
+    first.on_press(first)
+    assert not ctx["submit"].enabled
+    assert ctx["prompt"]._prompt_support["prompt"] == "私（①）学校へ行きます。"
+    assert cloze_case.learning.get_question(q["id"])["draft"]["cloze_state"]["values"] == {"slot2": "へ"}
+    ask_gap(app, cloze_case)
+    ctx = context()
+    assert ctx["slots"]["slot2"].text == "へ"
+    ctx["reset"].on_press(ctx["reset"])
+    assert not ctx["reset"].enabled and not ctx["submit"].enabled
+    assert cloze_case.learning.get_question(q["id"])["draft"]["cloze_state"]["values"] == {}
+
+
 def test_a_gap_choice_of_an_earlier_drawing_of_the_same_question_does_nothing(app, cloze_case, monkeypatch):
     """The gap page drawn again (from the store): a choice pressed on the earlier drawing writes nothing; the
     same choice on the current drawing writes the gap."""
@@ -3879,6 +3929,12 @@ def test_android_thumb_placement_keeps_each_original_choice_position(app, monkey
     ask(app)
     targets, = [child._answer_targets for child in app.body.children if hasattr(child, "_answer_targets")]
     assert [b.text for b in targets] == choices
+    assert [b for b in app.body.children if b.text in choices] == list(targets)
+    assert "显示答案" not in course_line.captions(app)
+    course_line.press(app, "更多")
+    assert {"再看讲解", "问 AI", "显示答案"} <= set(course_line.captions(app))
+    course_line.press(app, "收起")
+    assert "显示答案" not in course_line.captions(app)
     assert [b for b in app.body.children if b.text in choices] == list(targets)
 
 

@@ -101,6 +101,39 @@ def test_multi_gap_never_marks_only_the_complete_half_of_the_bank(monkeypatch):
     assert _bank_labels(dict(q, tests_reading=True), slots, set(), shorten=True) == plain
 
 
+def test_inline_cloze_failed_saves_preserve_visible_sentence_and_duplicate_slot_identity(monkeypatch):
+    from kanamemory import question_support as support
+    from kanamemory.multi_cloze_ui import prompt_view
+    from support.multi_cloze_support import Node
+
+    q = question()
+    for slot in q["multi_cloze"]["slots"]:
+        slot["choices"].append("東京")
+    widgets = ui()
+    widgets.current_platform, widgets.NEUTRAL = "android", "#ddd"
+    monkeypatch.setattr(support, "render_prompt_plan", lambda *args, **kw: Node())
+    app = SimpleNamespace(main_window=SimpleNamespace(size=SimpleNamespace(width=384)))
+    prompt = prompt_view(app, widgets, q, {}, known_ids=set())
+    ok = [True]
+    bank = controls(app, widgets, q, {}, lambda d: ok[0], lambda a: False, lambda: True,
+                    prompt=prompt, known_ids=set())
+    ctx = bank._multi_cloze_context
+    for _ in range(2):
+        assert ctx["choices"][-1].text == "東京"
+        ctx["choices"][-1].press()
+    assert ctx["submit"].enabled and prompt._prompt_support["prompt"] == "私東京学校東京行きます。"
+    ctx["submit"].press()
+    assert ctx["submit"].enabled and not ctx["locked"]
+    ok[0] = False
+    ctx["slots"]["slot2"].press()
+    ctx["reset"].press()
+    assert ctx["submit"].enabled and ctx["slots"]["slot2"].text == "東京"
+    ok[0] = True
+    ctx["slots"]["slot2"].press()
+    assert prompt._prompt_support["prompt"] == "私東京学校（②）行きます。"
+    assert not ctx["submit"].enabled
+
+
 def test_zero_length_connector_is_an_explicit_choice_with_an_unchanged_value():
     from kanamemory.multi_cloze_ui import _bank_labels
 

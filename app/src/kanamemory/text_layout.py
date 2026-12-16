@@ -146,7 +146,7 @@ def wrap_editor(field):
 
 def apply_static_readings(native, text):
     """Retain the source text for copy, links, accessibility and feedback."""
-    if current_platform == "android" and "（" in str(text):
+    if current_platform == "android" and ("（" in str(text) or "(" in str(text)):
         from java import jclass
         jclass("org.example.kanamemory.KanaRubySpan").apply(native)
 

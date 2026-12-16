@@ -333,7 +333,28 @@ def validate_ai_question_snapshot(question):
     return deepcopy(canonical)
 
 
-def validate_question_proposals(rows, scope, enabled_kinds, existing_questions=()):
+_WRITTEN_RUN = re.compile(r"[㐀-鿿々𠀀-𲎯]+|[ァ-ヺー]{2,}")
+
+
+def _check_written_context(proposal, target, background):
+    """Restrict written vocabulary in focused Japanese stimuli, not Chinese glosses.
+
+    Compare whole runs, so e.g. two known individual characters do not license
+    a new compound. Leave hiragana inflections and reading distractors alone.
+    """
+    def runs(text):
+        return _WRITTEN_RUN.findall(unicodedata.normalize("NFKC", text))
+
+    known = {token for row in (target, *background)
+             for token in runs(row.get("title", ""))}
+    stimuli = [proposal["prompt"]]
+    if proposal["kind"] in {"grammar_cloze", "vocab_usage"}:
+        stimuli.extend(proposal["choices"])
+    if any(token not in known for text in stimuli for token in runs(text)):
+        raise ValueError("加练题含本次熟词范围外的汉字词或片假名词。请换用更短的日文场景重新生成。")
+
+
+def validate_question_proposals(rows, scope, enabled_kinds, existing_questions=(), *, focused=False):
     """All-or-nothing validation; identical existing exercises are omitted."""
     if not isinstance(rows, list) or len(rows) > MAX_QUESTIONS:
         raise ValueError("AI 题目数量超过本次允许范围。")
@@ -350,6 +371,8 @@ def validate_question_proposals(rows, scope, enabled_kinds, existing_questions=(
             raise ValueError("AI 题型与学习目标不匹配。")
         if proposal["kind"] == "vocab_reading_choice" and not matches_lesson_reading(proposal, target):
             raise ValueError("读音或标记词与当前词课不符。")
+        if focused:
+            _check_written_context(proposal, target, scope["background"])
         snapshot = _snapshot(proposal, target["family"])
         if snapshot["fingerprint"] not in seen:
             result.append(snapshot)

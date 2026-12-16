@@ -298,7 +298,10 @@ def test_first_and_spaced_word_checks_alternate_with_due_work(path_app, monkeypa
     assert first_checks(app.store, NOW) == (first,)
     assert not first_checks(app.store, NOW, skipped=(new["id"],))
     assert not first_checks(app.store, NOW, scope={rated["id"]})
-    _early_words(app, 3, first_at=NOW, prefix="rest")
+    _early_words(app, 2, first_at=NOW, prefix="rest")
+    assert first_checks(app.store, NOW) == (first,)
+    assert not first_checks(app.store, NOW, skipped=(new["id"],))
+    _early_words(app, 1, first_at=NOW, prefix="last")
     units = first_checks(app.store, NOW)
     assert units == ((spaced, first) if days == 3 else (first, spaced))
     before = learning.get_unit(rated["id"], "understanding")["due_at_utc"]
