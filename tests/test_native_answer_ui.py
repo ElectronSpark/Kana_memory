@@ -46,18 +46,23 @@ def test_direct_choices_keep_distinct_answers_on_refresh_and_fallback():
                for i, label in enumerate(("乙", "甲", "乙"))]
     panel = choice_panel(widgets(), options, "study")
     source = answer_page(SimpleNamespace(), "learning_question", [panel], answer_id="choice")
+    mounted = []
+    source.defer_choice_layout(lambda: mounted.append(len(panel.children)))
     frame = source()
     grid, = frame.dock
     assert grid["kind"] == "grid" and grid["columns"] == 2
     assert not panel.children and frame.card == "learning_question.choice" and frame.guard_ms == 100
     assert [node["text"] for node in grid["children"]] == ["乙", "甲", "乙"]
+    assert all(node["size"] == 18 for node in grid["children"])
     refreshed = source()
     assert refreshed.dock == frame.dock
     for node in grid["children"]:
         assert node["study"]
         refreshed.actions[node["id"]]()
+    assert not mounted
     source.mount_compat()
     source.mount_compat()
+    assert mounted == [3]
     for button in panel.children:
         button.press()
     assert calls == [0, 1, 2, 0, 1, 2]
@@ -301,6 +306,41 @@ def test_ruby_wraps_only_public_segments_and_preserves_utf16_target_emphasis():
     assert parts[0]["text"] == "𠮷野" and parts[0]["reading"] == "よしの"
     assert parts[0]["highlight"] == [[0, 2]]
     assert parts[1]["text"] == "だ" and parts[1]["breakBefore"]
+
+
+@pytest.mark.parametrize("state,symbol,detail,expected", [
+    ("incorrect", "×", "读音不符", "回答错误 · 读音不符"),
+    ("correct", "✓", "", "回答正确"),
+    ("assisted", "↪", "已显示答案", "已显示答案"),
+    ("ungraded", "…", "未评分", "未评分"),
+])
+def test_projected_result_keeps_state_and_spoken_verdict(state, symbol, detail, expected):
+    signal = mark(Box(), verdict=(state, symbol, detail, expected))
+    page = answer_page(SimpleNamespace(), "ai_feedback", (signal,))()
+    item, = page.body
+    assert item["style"] == "result_" + state
+    assert item["text"] == f"{symbol}  {expected}"
+    assert item["description"] == expected and item["live"] == "polite"
+    assert item["size"] == (19 if state == "incorrect" else 16)
+
+
+def test_annotated_example_is_one_flow_instead_of_centered_columns():
+    def label(text, size):
+        item = Label(text=text)
+        item.style = SimpleNamespace(font_size=size)
+        return item
+
+    base, ruby = label("学校", 20), label("がっこう", 11)
+    base._example_highlights = [{"start": 0, "end": 2, "quote": "学校"}]
+    sentence = mark(Box(), annotation_cells=((base, ruby, False), (label("へ", 20), None, False),
+                                            (label("行く", 20), None, True)))
+    page = answer_page(SimpleNamespace(), "ai_feedback", (sentence,))()
+    flow, = page.body
+    assert flow["kind"] == "flow"
+    first, second, last = flow["children"]
+    assert first["reading"] == "がっこう" and first["readingSize"] == 11
+    assert first["highlight"] == [[0, 2]] and first["size"] == second["size"] == 20
+    assert not second["breakBefore"] and last["breakBefore"]
 
 
 def test_answer_reference_shares_existing_bitmap_outside_serialized_nodes():

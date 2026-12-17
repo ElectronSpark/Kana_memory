@@ -474,7 +474,7 @@ def submit(app, answer, *, revealed):
         return answer_display.BUSY_SUBMIT
     if not revealed:
         note_input_check(app, session.question, returned=False)
-    app.show_learning_feedback(recorded.result)
+    after_commit(app, "learning_question", lambda: app.show_learning_feedback(recorded.result))
     return None
 
 
@@ -929,10 +929,43 @@ def _probe_again_explanation_item(app, session, rating, *, was_probing=False):
     return item if item is not None and teaching_allowed(item, store=app.store) else None
 
 
+def after_commit(app, origin, advance):
+    """Yield before expensive feedback or editor creation, never between grade and save."""
+    import asyncio
+    from . import backup_runtime
+    from .continue_runtime import continue_state
+
+    token = getattr(app, "_page_token", None)
+    if (token is None or getattr(getattr(app, "_native_ui", None), "host", None) is None
+            or getattr(app, "page", None) != origin):
+        return advance()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return advance()
+    store = app.store
+    state = continue_state(app)
+    state.committed_page = token
+
+    def resume():
+        if state.committed_page != token:
+            return
+        state.committed_page = None
+        if (app.store is store and app.page == origin and app._page_token == token
+                and not backup_runtime.is_closing(app) and not backup_runtime.is_busy(app)):
+            advance()
+
+    loop.call_later(0.008, resume)
+
+
 def rate(app, rating, *, pause_retry=False):
     """Finish the question on the result page with ``rating``, queue what its lesson needs next and hand the
     line back; a locked database only says so."""
     from .day0_practice import is_day0_question
+    from .continue_runtime import continue_state
+    state = continue_state(app)
+    if state.committed_page is not None and state.committed_page == getattr(app, "_page_token", None):
+        return
     session = answer_session(app)
     if is_day0_question(session.question):
         if study_path_available(app):

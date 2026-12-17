@@ -2,6 +2,7 @@
 LICENSE
 LICENSE-SCOPE.txt
 app/native/java/org/example/kanamemory/KanaAISecrets.java
+app/native/java/org/example/kanamemory/KanaApplication.java
 app/native/java/org/example/kanamemory/KanaBackHandler.java
 app/native/java/org/example/kanamemory/KanaBackupDocuments.java
 app/native/java/org/example/kanamemory/KanaInkTouchListener.java

@@ -10,6 +10,44 @@ from kanamemory import learning_records
 from support import records_support as _rs
 
 
+def test_native_records_paging_history_pause_and_fallback(monkeypatch):
+    from kanamemory import records_runtime
+    from kanamemory.records.model import (
+        ArchivedAttemptModel, RecordAbilityRowModel, RecordItemModel, RecordsPageModel, RecordsPaginationModel,
+    )
+    clicks = []
+    app = SimpleNamespace(page="learning_records", _native_ui=SimpleNamespace(refresh=lambda: None))
+    host = SimpleNamespace(children=[])
+    host.add = host.children.append
+
+    def load_page(offset):
+        clicks.append(("page", offset))
+        unit = RecordAbilityRowModel("item", "reading", "读音", True, "暂停", "明天", "记住了")
+        item = RecordItemModel("item", "标题", "单词", "提示", (unit,))
+        pager = RecordsPaginationModel("页码", offset > 0, not offset, 0, 12)
+        history = ArchivedAttemptModel("记录", "已答", "今天")
+        return offset, RecordsPageModel("概况", (history,), (item,), None, pager)
+
+    service = SimpleNamespace(load_page=load_page, set_suspended=lambda *args: clicks.append(args))
+    monkeypatch.setattr(records_runtime, "service", lambda owner: service)
+    native = learning_records.native_records(app, host)
+    first = native()
+    assert "records.previous" not in first.actions
+    first.actions["records.history"]()
+    assert "已答" in str(native().body)
+    first.actions["records.next"]()
+    first.actions["records.0.0"]()
+    assert "已答" not in str(native().body) and "records.next" not in native().actions
+    native().actions["records.0.0"]()
+    app.page = "home"
+    native().actions["records.previous"]()
+    assert clicks == [("page", 0), ("page", 12), ("item", "reading", True), ("page", 12)]
+    monkeypatch.setattr(learning_records, "build_learning_records", lambda owner: "panel")
+    native.mount_compat()
+    native.mount_compat()
+    assert host.children == ["panel"] and native() is None
+
+
 class View:
     def __init__(self, *children, text="", on_press=None, **style):
         self.children, self.text, self.on_press = list(children), text, on_press

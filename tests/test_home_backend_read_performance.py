@@ -10,6 +10,48 @@ from support.learning_store_fixtures import START, item, question, ready, stores
 from kanamemory import study_path_catalog
 
 
+def test_android_library_bindings_keep_filters_and_distinct_page_owners():
+    from kanamemory.learning.ui.library_pages import build_learning_library_page
+    model = SimpleNamespace(query="読", category="动词", library="课程", multiple_libraries=True)
+    callbacks = {name: None for name in (
+        "on_open_kana", "on_select_tab", "on_filter", "on_open_words", "on_open_examples", "on_open_ai",
+        "on_open_other_tab", "on_enroll_next", "on_open_detail", "on_page_move")}
+    first = build_learning_library_page(model, native_only=True, **callbacks)
+    second = build_learning_library_page(model, native_only=True, **callbacks)
+    assert not first.children and first.query_control is not second.query_control
+    assert (first.query_control.value, first.category_control.value, first.owner_control.value) == ("読", "动词", "课程")
+    model.multiple_libraries = False
+    assert build_learning_library_page(model, native_only=True, **callbacks).owner_control is None
+
+
+def test_committed_rating_yields_once_without_replaying_after_navigation(monkeypatch):
+    from kanamemory import course_answer_runtime as runtime
+    from kanamemory.continue_runtime import continue_state
+    calls = []
+    monkeypatch.setattr(runtime, "study_path_available", lambda app: True)
+
+    async def run(change):
+        app = SimpleNamespace(_page_token=3, page="learning_feedback", store=object(),
+                              _native_ui=SimpleNamespace(host=object()),
+                              continue_study_path=lambda **kw: calls.append(kw))
+        state = continue_state(app)
+        runtime.after_commit(app, app.page, lambda: app.continue_study_path(_checkpoint_saved=True))
+        assert state.committed_page == 3
+        runtime.rate(app, "good")  # second tap before the next frame
+        if change == "back":
+            app._page_token += 1
+        elif change == "restore":
+            app.store = object()
+        elif change == "close":
+            app._backup_closing = True
+        await asyncio.sleep(.03)
+        assert state.committed_page is None
+
+    for change in ("back", "restore", "close", None):
+        asyncio.run(run(change))
+    assert calls == [{"_checkpoint_saved": True}]
+
+
 def test_shipped_route_is_bound_to_lexicon_review_lesson_order_and_library(tmp_path, monkeypatch):
     from kanamemory import content_pack, learning_conditions, study_path_cache as cache
     import hashlib

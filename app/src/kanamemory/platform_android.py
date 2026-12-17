@@ -1269,6 +1269,10 @@ class AndroidPlatform:
             try:
                 if self._tts is not None:
                     self._tts.shutdown()
+                # Class loading and the service bind both cross JNI. Allow a
+                # UI turn between them, keeping the listener on this loop.
+                await asyncio.sleep(0.008)
+                self._check_open()
                 self._tts_listener = InitListener()
                 self._tts = TTS(self._context, self._tts_listener)
                 status = await asyncio.wait_for(initialized, 15)

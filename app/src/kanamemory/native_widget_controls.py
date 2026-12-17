@@ -1,12 +1,11 @@
 """Bind existing form controls inside Android pages that share a desktop form controller."""
 from functools import partial
-import json
 
 import toga
 from toga.platform import current_platform
 
 from .native_study_pages import StudyPage, caption, form, native_args, node
-from .native_answer_ui import _accessibility, _description, _ranges, _text, image_node, vector_node
+from .native_answer_ui import _accessibility, _description, _ranges, _text, image_node, resolved_readings, vector_node
 from .native_selection import selection_options
 
 
@@ -69,7 +68,7 @@ def widget_part(page, widget, namespace):
                     return None
                 page.actions[action] = follow
                 links.append({"start": start, "end": end, "id": action})
-        resolved = _resolved_readings(widget, value)
+        resolved = resolved_readings(widget, value, current_platform)
         return node("text", key, text=value, style=style, reading=meta.get("reading", ""),
                     highlight=_ranges(value, getattr(widget, "_example_highlights", ())),
                     teachingHighlight=bool(getattr(widget, "_example_emphasis_color", "")),
@@ -120,10 +119,14 @@ def widget_part(page, widget, namespace):
         raise UnsupportedWidget(type(widget).__name__)
     if not isinstance(widget, toga.Box):
         raise UnsupportedWidget(type(widget).__name__)
+    if verdict := meta.get("verdict"):
+        from .native_answer_ui import verdict_node
+        return verdict_node(key, verdict)
     if segments := meta.get("ruby"):
         from .native_answer_ui import ruby_nodes
         highlights = getattr(widget, "_practice_target_spans", ()) or getattr(widget, "_cloze_selected_spans", ())
-        return node("flow", key, children=ruby_nodes(segments, style="body", highlights=highlights))
+        return node("flow", key, children=ruby_nodes(segments, style="body", highlights=highlights,
+                    size=meta.get("ruby_size"), bold=meta.get("ruby_bold")))
     if cells := meta.get("annotation_cells"):
         parts = [_annotation_cell(page, namespace, cell, meta.get("pitch_contour", False)) for cell in cells]
         flow = node("flow", key + ".readings", children=parts)
@@ -165,15 +168,6 @@ def _annotation_cell(page, namespace, cell, pitch):
 def _label_size(widget):
     size = getattr(widget.style, "font_size", 14)
     return float(size) if isinstance(size, (int, float)) else 14.0
-
-
-def _resolved_readings(widget, text):
-    """Project readings already attached by the compatibility Android label."""
-    if current_platform != "android" or ("（" not in text and "(" not in text):
-        return []
-    from java import jclass
-    bridge = jclass("org.example.kanamemory.KanaRubySpan")
-    return json.loads(str(bridge.exportReadings(widget._impl.native, text)))
 
 
 def set_value(widget, value):

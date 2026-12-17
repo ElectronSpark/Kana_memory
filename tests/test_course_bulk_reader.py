@@ -9,6 +9,39 @@ from kanamemory.practice_worker import BackgroundTicket
 from support.learning_store_fixtures import START, item, question, stores
 
 
+def test_opening_hint_is_a_request_only_and_respects_the_selected_entry():
+    from kanamemory.course_candidates import Candidates
+    batch = Candidates()
+    for cid in ("a", "b"):
+        batch.add("q" + cid, {"content_id": cid, "unit_id": "u" + cid}, None)
+    view = batch.subset(batch.rows)
+    batch.prefetch_explicit({"selected_entry_id": "b", "entries": [
+        {"kind": "learning", "entry_id": cid, "content_id": cid} for cid in ("a", "b")]})
+    assert view.requests.get_nowait() == "b" and view.requests.empty()
+    assert tuple(view.rows) == ("qa", "qb") and not view.built
+    assert not any(f.done() for f in batch.lessons.values())
+
+
+def test_empty_warm_result_does_not_forward_a_prepared_argument(stores, monkeypatch):
+    from kanamemory import course_candidates
+    store, _ = stores
+    app = SimpleNamespace(store=store, repo=object(), page="wait", _page_token=1)
+    calls = []
+    async def start(repo, db, options, **kwargs):
+        calls.append(options)
+        app._page_token += 1  # suppress navigation after this read
+    monkeypatch.setattr(course_candidates, "start", start)
+    async def trial():
+        task = asyncio.create_task(asyncio.sleep(0))
+        await task
+        from kanamemory.domain import _utc
+        warm = SimpleNamespace(task=task, day_end=store.study_day_end(_utc(None)))
+        ticket = BackgroundTicket.capture("wait", 1, store)
+        await continue_runtime._finish_queue_wait(app, ticket, None, {}, ("a",), False, warm)
+    asyncio.run(trial())
+    assert calls == [{"allocated": {}, "enabled": ("a",)}]
+
+
 def test_projected_pool_matches_the_reviewed_word_catalogue():
     from kanamemory import learning_content, word_sound_questions
     from kanamemory.learning_questions import _word_pool
@@ -104,7 +137,7 @@ def test_segmented_service_reads_discard_partial_results(stores, monkeypatch, in
     seen = []
 
     def read_parts(current, now):
-        for i in range(4):
+        for i in range(2):
             assert not current.in_transaction
             seen.append(i)
             if i == 0:
@@ -119,9 +152,34 @@ def test_segmented_service_reads_discard_partial_results(stores, monkeypatch, in
     monkeypatch.setattr(dispatch, "service_parts", read_parts)
     result = asyncio.run(continue_runtime._preview_services(app, store, START, ticket, batch))
     if interrupt == "none":
-        assert result == tuple({"part": i} for i in range(4))
+        assert result == tuple({"part": i} for i in range(2))
     else:
         assert result is None and seen == [0]
+
+
+def test_explicit_start_only_loads_extra_abilities_if_share_policy_needs_them(stores, monkeypatch):
+    from kanamemory import first_teaching_dispatch as dispatch, first_teaching_kana
+    store, learning = stores
+    calls = []
+    def parts(*args):
+        calls.append("initial")
+        yield {"start": START, "end": START, "initial_unscored_today": 0}
+        yield {"started": set()}
+    def extra(*args):
+        calls.append("extra")
+        return {"unscored_today": 1}
+    monkeypatch.setattr(dispatch, "service_parts", parts)
+    monkeypatch.setattr(dispatch, "_ability_service", extra)
+    monkeypatch.setattr(first_teaching_kana, "direction_service", extra)
+    with learning.read_operation(now=START) as read:
+        initial = dispatch.initial_services(store, START, read)
+        assert calls == ["initial"]
+        full = dispatch.teaching_services(store, START, read)
+        assert full.service is initial.service and full.kana is initial.kana
+        assert full.stopped and calls == ["initial", "extra", "extra"]
+        store.set_setting("test_initial_revision", True)
+        assert dispatch.initial_services(store, START, read) is not initial
+        assert calls[-1] == "initial"
 
 
 def test_home_kana_preview_rechecks_deadline_devices_and_writes(stores, monkeypatch):

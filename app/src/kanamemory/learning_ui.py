@@ -519,43 +519,62 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             library=library,
         )
         on_listen_saved = saved_listening_action(self, lambda: handles.query_control)
-        handles = _library_pages.build_learning_library_page(
-            model,
-            on_open_kana=self.show_kana,
-            on_select_tab=lambda tab_family: self.show_learning_library(
-                family=tab_family, query=handles.query_control.value or "", category=model.category, library=model.library
-            ),
-            on_filter=lambda q, cat, lib: self.show_learning_library(family=family, query=q, category=cat, library=lib),
-            on_open_words=self.show_words,
-            on_open_examples=self.show_example_library,
-            on_open_reader=getattr(self, "show_local_reading", None),
-            on_listen_saved=on_listen_saved,
-            on_open_ai=self.show_ai_center,
-            on_open_other_tab=lambda other: self.show_learning_library(
-                family=other, query=query, category=model.category, library=model.library
-            ),
-            on_enroll_next=self.enroll_learning,
-            on_open_detail=self.show_learning_detail,
-            on_page_move=lambda new_offset: self.show_learning_library(
-                family=family, offset=new_offset, query=query, category=model.category, library=model.library
-            ),
-            on_open_question_bank=self.show_question_bank,
-            on_open_records_browse=self.show_records_browse,
-            on_open_kanji_catalog=getattr(self, "show_character_catalog", None),
-        )
-        _learning_rt.bind_library_page(
-            self,
-            family=family,
-            query_control=handles.query_control,
-            category_control=handles.category_control,
-            owner_control=handles.owner_control,
-        )
+        def bind(light):
+            built = _library_pages.build_learning_library_page(
+                model,
+                native_only=light,
+                on_open_kana=self.show_kana,
+                on_select_tab=lambda tab_family: self.show_learning_library(
+                    family=tab_family, query=handles.query_control.value or "", category=model.category, library=model.library
+                ),
+                on_filter=lambda q, cat, lib: self.show_learning_library(family=family, query=q, category=cat, library=lib),
+                on_open_words=self.show_words,
+                on_open_examples=self.show_example_library,
+                on_open_reader=getattr(self, "show_local_reading", None),
+                on_listen_saved=on_listen_saved,
+                on_open_ai=self.show_ai_center,
+                on_open_other_tab=lambda other: self.show_learning_library(
+                    family=other, query=query, category=model.category, library=model.library
+                ),
+                on_enroll_next=self.enroll_learning,
+                on_open_detail=self.show_learning_detail,
+                on_page_move=lambda new_offset: self.show_learning_library(
+                    family=family, offset=new_offset, query=query, category=model.category, library=model.library
+                ),
+                on_open_question_bank=self.show_question_bank,
+                on_open_records_browse=self.show_records_browse,
+                on_open_kanji_catalog=getattr(self, "show_character_catalog", None),
+            )
+            _learning_rt.bind_library_page(
+                self,
+                family=family,
+                query_control=built.query_control,
+                category_control=built.category_control,
+                owner_control=built.owner_control,
+            )
+            return built
+
+        lightweight = native and getattr(getattr(self, "_native_ui", None), "host", None) is not None
+        handles = bind(lightweight)
         _learning_rt.set_detail_browse_ids(self, model.matched_ids)
         page = LibraryPage(self, model, saved_listening=on_listen_saved,
                            draft=visit.draft if visit is not None else None,
                            remember=lambda view: _learning_rt.remember_native_library_visit(self, view),
                            restore_scroll=restore_root)
-        self.screen("learning_library", "学习库", *handles.children, **native_args(page.page))
+        if lightweight:
+            host = u.col()
+            def source():
+                return page.page() if not host.children else None
+            def mount():
+                nonlocal handles
+                if not host.children:
+                    handles = bind(False)
+                    handles.query_control.value = page.draft
+                    host.add(*handles.children)
+            source.mount_compat = mount
+            self.screen("learning_library", "学习库", host, native=source)
+        else:
+            self.screen("learning_library", "学习库", *handles.children, **native_args(page.page))
         self.retention_checks().expose_many(list(model.exposed_summary_items), "summary")
 
     @page_view(detail=True)
@@ -990,18 +1009,34 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .build_info import VERSION, BUILD_NUMBER
         from .native_study_pages import native_args, settings_hub
         model = _learning_display.build_settings_hub_model(VERSION, BUILD_NUMBER)
-        children = _settings_pages.build_settings_hub_page(
-            model,
-            on_learning_settings=self.show_learning_settings,
-            on_prompt_settings=self.show_prompt_settings,
-            on_voice_settings=self.show_settings,
-            on_learning_data=self.show_learning_data,
-            on_content_libraries=self.show_content_libraries,
-            on_feedback_manager=self.show_feedback_manager,
-            on_ai_service=self.show_ai_service_settings,
-            on_notices=self.show_notices,
-        )
-        self.screen("settings_hub", "设置", *children, **native_args(lambda: settings_hub(self, model)))
+
+        def children():
+            return _settings_pages.build_settings_hub_page(
+                model,
+                on_learning_settings=self.show_learning_settings,
+                on_prompt_settings=self.show_prompt_settings,
+                on_voice_settings=self.show_settings,
+                on_learning_data=self.show_learning_data,
+                on_content_libraries=self.show_content_libraries,
+                on_feedback_manager=self.show_feedback_manager,
+                on_ai_service=self.show_ai_service_settings,
+                on_notices=self.show_notices,
+            )
+
+        if getattr(getattr(self, "_native_ui", None), "host", None) is not None:
+            host = u.col()
+
+            def source():
+                return settings_hub(self, model) if not host.children else None
+
+            def mount():
+                if not host.children:
+                    host.add(*children())
+
+            source.mount_compat = mount
+            self.screen("settings_hub", "设置", host, native=source)
+        else:
+            self.screen("settings_hub", "设置", *children(), **native_args(lambda: settings_hub(self, model)))
 
     @page_view()
     def show_learning_data(self, widget=None, **kwargs):
@@ -1126,6 +1161,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     @page_view()
     def show_learning_records(self, widget=None, **kwargs):
+        if u.current_platform == "android" and getattr(getattr(self, "_native_ui", None), "host", None) is not None:
+            from .learning_records import native_records
+            host = u.col()
+            return self.screen("learning_records", "课程学习记录", host, native=native_records(self, host))
         from .learning_records import build_learning_records
         children = (build_learning_records(self),)
         self.screen("learning_records", "课程学习记录", *children,
@@ -2296,7 +2335,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if not audio_choice:
             children.append(status_label)
         if secondary is not None:
-            children.append(action_row(secondary))
+            mark(secondary, style="quiet", weight=0)
+            children.append(mark(action_row(secondary), layout_args={"align": "end"}))
         if not compact_practice and not fold_tools:
             children.append(u.row(*question_actions()))
         old = answering.replaced(q)
@@ -2844,7 +2884,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             return answer_diagram(self, q, answer=model.entered)
         if model.answer_kind == ANSWER_PITCH:
             return answer_diagram(self, q, reveal=True)
-        return answer_furigana_block(self, q, size=20, flex=1 if speaker else 0,
+        native = getattr(self, "_native_ui", None) is not None
+        return answer_furigana_block(self, q, size=22 if native else 20, bold=native,
+                                     flex=1 if speaker else 0,
                                      reserved_width=60 if speaker else 0,
                                      text_role=learning_text_role(q, "answer"))
 

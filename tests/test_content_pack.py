@@ -35,6 +35,64 @@ def test_checked_shard_restores_nested_collections_without_recopying(monkeypatch
             pack._decode_payload(bad, pack.shard_digest(bad), len(bad))
 
 
+def test_course_review_index_preserves_full_api_and_invalidates_on_edit(tmp_path):
+    from kanamemory import material_review as review
+    path = tmp_path / review.REVIEW_FILE
+    doc = {"format": "kanamemory-material-review", "version": 1, "items": {"x": {}},
+           "added_references": [{"id": 1}], "added_examples": [{"id": 2}]}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    index = tmp_path / review.COURSE_INDEX
+    index.write_bytes(review.course_index(path.read_bytes()))
+    short = review._review_data(str(path), course=True)
+    assert short == {k: v for k, v in doc.items() if not k.startswith("added_")}
+    assert review._review_data(str(path)) == doc
+    doc["items"] = {}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert review._read_course_index(path) is None
+    review._review_data.cache_clear()
+    assert review._review_data(str(path), course=True) == doc
+
+
+def test_word_pool_bound_to_review_and_catalogue_identity(tmp_path):
+    from kanamemory import word_sound_questions as sounds
+    path = tmp_path / "word_sounds.idx"
+    pool = sounds.word_pool([{"id": "w", "title": "雨", "reading": "あめ"},
+                             {"id": "v", "title": "飴", "reading": "あめ"}])
+    path.write_bytes(sounds.encode_pool(pool, b"first"))
+    loaded = sounds.read_pool(path, b"first")
+    assert loaded == pool and hash(loaded) == hash(pool)
+    assert sounds.read_pool(path, b"changed") is None
+    path.write_bytes(path.read_bytes()[:-1])
+    assert sounds.read_pool(path, b"first") is None
+
+
+def test_offsets_decode_only_requested_lessons_and_fall_back_safely(tmp_path, monkeypatch):
+    from kanamemory import content_pack as pack
+    values = {'単語"甲': {"v": {"kind": ["a", "b"]}}, "二": {"v": {"k": ["x"]}}}
+    raw = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
+    key = "template_retirements"
+    table = {pack.TOP_PREFIX + key: (pack.shard_digest(raw), len(raw))}
+    def source():
+        return ShardedNamespace(tmp_path / "pack", "varied_practice",
+                                {"top": [key], "items_key": "items"}, table, [])
+    monkeypatch.setattr(pack, "_shard_bytes", lambda *args: raw)
+    path = tmp_path / "retirements.idx"
+    assert source().indexed_object(key, path.name) == values
+    path.write_bytes(pack.object_index(values))
+    practice = source()
+    view = practice.indexed_object(key, path.name)
+    assert not view.decoded and view.get("missing") is None
+    assert view["二"] == values["二"] and set(view.decoded) == {"二"}
+    assert dict(view) == values and key not in practice.loaded_keys()
+    for data in [b"bad", pack.object_index({"wrong": {}}), path.read_bytes()[:-1]]:
+        path.write_bytes(data)
+        assert source().indexed_object(key, path.name) == values
+    path.write_bytes(pack.object_index(values))
+    monkeypatch.setattr(pack, "_shard_bytes", lambda *args: raw[:-1])
+    with pytest.raises(ContentPackError):
+        source().indexed_object(key, path.name)
+
+
 def test_queue_worker_retains_only_a_window_of_private_checked_shards(monkeypatch):
     from kanamemory import content_pack as pack
     keys = [str(i) for i in range(40)]

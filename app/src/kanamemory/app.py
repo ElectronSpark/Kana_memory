@@ -373,7 +373,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         def ready():
             return bool(getattr(self.platform, "tts_ready", False)), self.model_state == "ready"
         before = ready()
-        await asyncio.gather(self.check_model(), self.refresh_services())
+        async def check_handwriting():
+            if getattr(self, "_native_ui", None) is not None:
+                # Let Android render between binding the voice service and
+                # loading ML Kit, even when the course worker is already busy.
+                await asyncio.sleep(0.035)
+                if _backup_rt.is_closing(self):
+                    return
+            await self.check_model()
+
+        await asyncio.gather(check_handwriting(), self.refresh_services())
         # on_exit closes the store while these checks may still be running.
         if self.page == "home" and not _backup_rt.is_closing(self) and ready() != before:
             self.refresh_home_actions()
@@ -544,14 +553,23 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             children = tuple(w for w in children if w is not dock)
         column = ui.answer_body if batch and dock is None else ui.col
         inset = (16, 16, 6, 16) if getattr(dock, "_answer_anchor", None) is not None else 16
-        body = column(*children, padding=inset, background_color=PAPER, **({} if scroll else {"flex": 1}))
-        if scroll:
-            container = toga.ScrollContainer(content=body, horizontal=False, style=Pack(flex=1))
+
+        def compat_layout():
+            body = column(*children, padding=inset, background_color=PAPER, **({} if scroll else {"flex": 1}))
+            pane = toga.ScrollContainer(content=body, horizontal=False, style=Pack(flex=1)) if scroll else body
+            self._page_scroll = pane if scroll else None
+            return body, ui.answer_frame(pane, dock) if dock is not None else pane
+
+        if (batch and banner is None and callable(getattr(native, "defer_choice_layout", None))
+                and (name == "learning_feedback" or (name == "learning_question" and
+                     any(getattr(child, "_native_choices", None) for child in children)))):
+            # The native host owns scroll and focus. Keep a distinct root for
+            # Back and attach its legacy scroll tree only on actual fallback.
+            self._page_scroll = None
+            body = container = ui.col(flex=1, background_color=PAPER)
+            native.defer_choice_layout(lambda: container.add(compat_layout()[1]))
         else:
-            container = body
-        self._page_scroll = container if scroll else None
-        if dock is not None:
-            container = ui.answer_frame(container, dock)
+            body, container = compat_layout()
         if batch:
             ui.sync_children(self.content_slot, [container])
         else:
@@ -1471,7 +1489,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         warm_navigation = _defer_course_overview is None
         reuse = warm_navigation and home_drawing_current(self, previous)
         if warm_navigation:
-            _defer_course_overview = not reuse and course_overview_needs_worker(self, scoped=True)
+            from .home_runtime import defer_initial_course_overview
+            # A cached count can still require a complete redraw of the routes
+            # and teaching offers. Yield between these parts on a native return.
+            native = getattr(getattr(self, "_native_ui", None), "host", None) is not None
+            _defer_course_overview = not reuse and (
+                (native and defer_initial_course_overview(self)) or course_overview_needs_worker(self, scoped=True))
         showing = self._study_home = HomeShowing(
             stats_label=ui.label("", size=14, margin_bottom=0),
             action_slot=ui.col(padding=16, margin_bottom=12, background_color=WHITE),
@@ -1516,8 +1539,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if getattr(showing, "loading_course_overview", False):
             return
         if not _synchronous and getattr(self, "page", None) == "home":
-            from .home_runtime import course_overview_needs_worker, schedule_home_course_overview
-            if course_overview_needs_worker(self, scoped=True):
+            from .home_runtime import course_overview_needs_worker, defer_initial_course_overview, schedule_home_course_overview
+            native = getattr(getattr(self, "_native_ui", None), "host", None) is not None
+            if ((native and showing is not None and defer_initial_course_overview(self))
+                    or course_overview_needs_worker(self, scoped=True)):
                 showing.loading_course_overview = True
                 showing.native_model = None
                 showing.stats_label.text = "正在读取学习概况…"

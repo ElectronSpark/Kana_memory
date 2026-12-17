@@ -649,7 +649,7 @@ class StudyStore:
         self._db.execute("PRAGMA foreign_keys=ON")
         enable_wal(self._db)
         try:
-            self.record_upgrade = ensure_current(self._db, self.data_dir)
+            self.record_upgrade = ensure_current(self._db, self.data_dir, index_choices=upgrade_defaults)
         except BaseException:
             self._db.close()
             raise

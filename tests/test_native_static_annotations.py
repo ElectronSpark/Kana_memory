@@ -117,6 +117,14 @@ def test_parenthetical_text_uses_only_resolved_compatibility_readings(monkeypatc
     assert result["resolvedReadings"] == ranges
     bridge.exportReadings.assert_called_once_with(label._impl.native, text)
 
+    from kanamemory.native_answer_ui import answer_page
+    monkeypatch.setattr(toga.platform, "current_platform", "android")
+    for route in ("ai_feedback", "learning_feedback_detail"):
+        projected = answer_page(SimpleNamespace(), route, [label])()
+        assert projected.body[0]["resolvedReadings"] == ranges
+    prompt = answer_page(SimpleNamespace(), "learning_question", [label], answer_id="test")()
+    assert "resolvedReadings" not in prompt.body[0]
+
 
 def test_human_recording_uses_compact_action_without_changing_source_callback(monkeypatch):
     monkeypatch.setattr(app_module, "audio_file_available", lambda _: True)

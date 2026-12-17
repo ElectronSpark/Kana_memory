@@ -380,3 +380,10 @@ def _extend_catalogue():
 
 
 _extend_catalogue()
+
+# An injected catalogue must never reuse projections of the packaged lessons.
+_STARTUP_ITEMS = _ITEMS
+
+
+def uses_startup_catalogue():
+    return _ITEMS is _STARTUP_ITEMS and learning_item_views is OWN_ITEM_VIEWS

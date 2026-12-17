@@ -288,7 +288,8 @@ def test_real_native_answer_round_trip_and_report_cancel(app, native_course_scre
     assert result["correct"] and port.screen["route"] == "learning_feedback"
     ratings = [(node["text"], node["style"]) for node in port.controls()
                if node.get("style") in {"again", "hard", "good", "easy"}]
-    assert ratings == [("再学一次", "again"), ("有些困难", "hard"), ("记住了", "good"), ("很轻松", "easy")]
+    assert ratings == [("很轻松", "easy"), ("记住了", "good"), ("再学一次", "again"), ("有些困难", "hard")]
+    assert any(node.get("style") == "result_correct" for node in port.controls())
     app.continue_learning = Mock()
     assert port.press("记住了")
     assert app.learning_store.get_question(row["id"])["status"] == "completed"

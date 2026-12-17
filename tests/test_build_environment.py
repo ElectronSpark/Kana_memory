@@ -19,6 +19,35 @@ def source(tmp_path):
     return tmp_path
 
 
+def test_apk_detached_databases_are_audited_and_never_permitted_in_demo(monkeypatch):
+    import hashlib
+    from io import BytesIO
+    import json
+    import zipfile
+    monkeypatch.syspath_prepend(str(ROOT / "environment"))
+    from verify_distribution_apk import database_assets
+    name = "teaching_content.sqlite3"
+    key = "kanamemory/resources/" + name
+    digest = hashlib.sha256(b"sample").hexdigest()
+    expected = {key: digest}
+    for mode in ("legacy", "full", "wrong", "extra"):
+        with zipfile.ZipFile(BytesIO(), "w") as archive:
+            if mode == "legacy":
+                assert database_assets(archive, expected, "qa") == {}
+                continue
+            archive.writestr("assets/kanamemory/" + name, b"sample" if mode != "wrong" else b"changed")
+            archive.writestr("assets/kanamemory/index.json", json.dumps({name: digest}))
+            if mode == "extra":
+                archive.writestr("assets/kanamemory/unknown", b"x")
+            with pytest.raises(ValueError):
+                database_assets(archive, expected, "demo")
+            if mode == "full":
+                assert database_assets(archive, expected, "personal") == expected
+            else:
+                with pytest.raises(ValueError):
+                    database_assets(archive, expected, "qa")
+
+
 def test_current_declared_dependencies_are_complete_and_exact():
     value = declarations()
     assert value['host']['python'] == '3.13.16'

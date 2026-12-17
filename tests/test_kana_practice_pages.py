@@ -85,13 +85,13 @@ def test_android_kana_ratings_match_the_course_grid_and_keep_numeric_values(fake
     rated = []
     dock = feedback_pages.feedback_page(model, comparison=View(), on_speak=lambda: None, on_rate=rated.append)[-1]
     assert [[b.text for b in row.children] for row in dock.children] == [
-        ["再学一次", "有些困难"], ["很轻松", "记住了"]]
-    for row, keys in zip(dock.children, [("again", "hard"), ("easy", "good")]):
+        ["很轻松", "记住了"], ["再学一次", "有些困难"]]
+    for row, keys in zip(dock.children, [("easy", "good"), ("again", "hard")]):
         for button, key in zip(row.children, keys):
             style = button.style[1]
             assert style["flex"] == 1 and style["background_color"] == u.RATING_COLORS[key]
             button.on_press(button)
-    assert rated == [1, 2, 4, 3]
+    assert rated == [4, 3, 1, 2]
 
 
 def test_feedback_page_renders_model_callbacks_and_practice_only_override(fake_ui):

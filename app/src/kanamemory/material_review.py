@@ -121,10 +121,49 @@ def review_data():
     return _review_data(str(side_file_path(REVIEW_FILE)))
 
 
-@lru_cache(maxsize=1)
-def _review_data(path):
+_FULL_REVIEW = review_data
+COURSE_INDEX = "course_review.idx"
+
+
+def _course_review():
+    """Only the example catalogue consumes the two lists of added records."""
+    if review_data is not _FULL_REVIEW:
+        return review_data()
+    from .content_pack import side_file_path
+    return _review_data(str(side_file_path(REVIEW_FILE)), course=True)
+
+
+def course_index(raw):
+    document = json.loads(raw)
+    for field in ("added_examples", "added_references"):
+        document.pop(field, None)
+    payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(hashlib.sha256(raw).digest() + payload).digest() + payload
+
+
+def _read_course_index(path):
+    try:
+        index = path.with_name(COURSE_INDEX)
+        if index.stat().st_size > 4 * 1024 * 1024:
+            return None
+        data = index.read_bytes()
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").digest()
+        if hashlib.sha256(digest + data[32:]).digest() == data[:32]:
+            return json.loads(data[32:])
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+@lru_cache(maxsize=2)
+def _review_data(path, course=False):
     # Keyed by the path: an installed library's folder names its version and content hash.
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if course:
+        data = _read_course_index(Path(path))
+        if data is None:
+            return _review_data(path)
+    else:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("format") != "kanamemory-material-review" or data.get("version") != 1:
         raise ValueError("Unsupported bundled material review")
     return data
@@ -175,7 +214,7 @@ def review_index(data=None):
 
     Review data is immutable once loaded; a replaced object gets a new index.
     """
-    data = review_data() if data is None else data
+    data = _course_review() if data is None else data
     entry = _INDEX.get("entry")
     if entry is None or entry[0] is not data:
         entry = (data, _build_index(data))
@@ -196,8 +235,7 @@ def _question_entries(data, question):
 
 def is_reviewed_target(content_id, fingerprint):
     """Whether an item fingerprint is a reviewed target of review_data()."""
-    data = review_data()
-    return fingerprint in review_index(data)["target_fingerprints"].get(content_id, ())
+    return fingerprint in review_index()["target_fingerprints"].get(content_id, ())
 
 
 def has_item_review(content_id):
@@ -206,30 +244,30 @@ def has_item_review(content_id):
     For every other item both return a plain deepcopy, so a caller that only
     reads can skip the copy (and the fingerprint) without changing a result.
     """
-    data = review_data()
+    data = _course_review()
     return (content_id in data.get("items", {})
             or content_id in data.get("lesson_presentations", {}).get("items", {}))
 
 
 def has_reviewed_targets(content_id):
     """Whether any fingerprint of this item can be a reviewed target (is_reviewed_target)."""
-    return content_id in review_index(review_data())["target_fingerprints"]
+    return content_id in review_index()["target_fingerprints"]
 
 
 def reviewed_item(item, *, owned=False):
     """The lesson with its reviewed corrections. owned=True: the caller hands over a value nobody else holds (a
     lesson just decoded from its record), which is updated in place instead of copied first."""
     result = item if owned else deepcopy(item)
-    entry = review_data().get("items", {}).get(item.get("id"))
+    entry = _course_review().get("items", {}).get(item.get("id"))
     # A later exact correction can also recognize a previously shipped
     # reviewed snapshot. Identity alone never authorizes a replacement.
     if entry and item_fingerprint(item) in entry.get("input_sha256s", [entry["before_sha256"]]):
         result.update(deepcopy(entry["replacement_fields"]))
-        result["material_review"] = review_data()["revision"]
+        result["material_review"] = _course_review()["revision"]
     # A distinct extension changes introductions and *future* templates only.
     # Existing question snapshots never pass through this function, and the
     # enrolled revision/units/queues/due times are not written or replaced.
-    presentation = review_data().get("lesson_presentations", {}).get("items", {}).get(item.get("id"))
+    presentation = _course_review().get("lesson_presentations", {}).get("items", {}).get(item.get("id"))
     if (presentation and not result.get("ai_generated")
             and presentation_fingerprint(result) in presentation.get("input_sha256s", [])):
         fields = presentation.get("replacement_fields", {})
@@ -245,7 +283,7 @@ def reviewed_item(item, *, owned=False):
 def example_source_item(item):
     """Use the pinned authored examples, then apply their reviewed replacements."""
     result = deepcopy(item)
-    entry = review_data().get("items", {}).get(item.get("id"))
+    entry = _course_review().get("items", {}).get(item.get("id"))
     if entry and item_fingerprint(item) == entry["after_sha256"]:
         result.update(deepcopy(entry["original_fields"]))
     return result
@@ -254,14 +292,14 @@ def example_source_item(item):
 def example_source_view(item):
     """example_source_item for a caller that only reads: equal to it, but sharing the item's and the
     review's values instead of copying them (read-only: change a copy of it)."""
-    entry = review_data().get("items", {}).get(item.get("id"))
+    entry = _course_review().get("items", {}).get(item.get("id"))
     if entry and item_fingerprint(item) == entry["after_sha256"]:
         return {**item, **entry["original_fields"]}
     return item
 
 
 def reviewed_plan(item_id, plan):
-    entry = review_data().get("plans", {}).get(item_id)
+    entry = _course_review().get("plans", {}).get(item_id)
     return (deepcopy(entry["replacement"]) if entry and fingerprint(plan) == entry["before_sha256"]
             else deepcopy(plan))
 
@@ -290,7 +328,7 @@ def reviewed_question(question):
         # an imported marker without the receipt remains blocked by that gate.
         return result
     if question.get("domain") == "pronunciation":
-        explanations = review_data().get("question_explanations", {})
+        explanations = _course_review().get("question_explanations", {})
         change = explanations.get("items", {}).get(question_explanation_fingerprint(question))
         if change:
             # This extension cannot alter an answer or the learner's input.
@@ -300,7 +338,7 @@ def reviewed_question(question):
                 raise ValueError("Invalid exact question explanation")
             result["feedback"] = change["feedback"]
             result["material_review"] = explanations["revision"]
-    for entry in _question_entries(review_data(), question):
+    for entry in _question_entries(_course_review(), question):
         def matches_field(key, value):
             actual = question.get(key)
             if actual == value:
@@ -333,7 +371,7 @@ def reviewed_question(question):
                 result[key] = deepcopy(change["after"])
         if entry.get("retired_ambiguous_answers"):
             result["retired_ambiguous_answers"] = deepcopy(entry["retired_ambiguous_answers"])
-        result["material_review"] = review_data()["revision"]
+        result["material_review"] = _course_review()["revision"]
     return result
 
 
@@ -343,7 +381,7 @@ def reviewed_pack(pack, *, include_additions=False, known_targets=None, copies=T
     copies=False: the same pack, read-only, whose records are the source pack's and the review data's own
     values instead of copies (a caller that only reads it; shared_tables guards it under the test suite).
     """
-    data = review_data()
+    data = review_data() if include_additions else _course_review()
     own = deepcopy if copies else (lambda value: value)
     # Both record lists are rebuilt below. Copy only their sibling metadata
     # here; copying the full pack first discards a second copy of every record.

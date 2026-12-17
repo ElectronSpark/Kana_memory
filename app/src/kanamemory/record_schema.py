@@ -286,7 +286,22 @@ def _validate_ordinals(db):
         raise ValueError("学习记录引用不完整，未转换。")
 
 
-def ensure_current(db, data_dir=None):
+def ensure_current(db, data_dir=None, *, index_choices=False):
+    """Add the optional read index only on a normal writable app startup."""
+    result = _ensure_current(db, data_dir)
+    if index_choices:
+        from .session_questions import index_choice_history
+        try:
+            index_choice_history(db)
+        except sqlite3.OperationalError as error:
+            # An unavailable optimisation must not prevent opening a valid
+            # profile. The ordered history projection also works without it.
+            from .diagnostic_events import record_error
+            record_error("choice_history", "index", error)
+    return result
+
+
+def _ensure_current(db, data_dir=None):
     """Initialize or upgrade once. Failure leaves the original schema intact."""
     if db.in_transaction:
         raise RuntimeError("Record initialization requires its own transaction")

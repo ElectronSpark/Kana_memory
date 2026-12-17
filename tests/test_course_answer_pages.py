@@ -888,7 +888,7 @@ def test_android_recall_above_ratings_and_tools_below_survive_cover(fake_ui, mon
     original = list(dock.children)
     first, second, tools = original
     assert second is dock._answer_anchor
-    assert [b.text for b in first.children + second.children] == ["再学一次", "有些困难", "很轻松", "记住了"]
+    assert [b.text for b in first.children + second.children] == ["很轻松", "记住了", "再学一次", "有些困难"]
     assert [b.text for b in tools.children] == ["问 AI", "详细", "朗读"]
     assert "朗读" not in text_of(panel)
     recall = panel.children[-1]
@@ -947,7 +947,7 @@ def test_android_action_prompt_requires_an_independent_wrong_answer(fake_ui, mon
 def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_ui, monkeypatch):
     monkeypatch.setattr(component_ui, "current_platform", "android")
     expected = []
-    for kind, text, style in [*RATING_ROWS[:4], RATING_ROWS[5], RATING_ROWS[4]]:
+    for kind, text, style in [RATING_ROWS[3], RATING_ROWS[5], RATING_ROWS[4], *RATING_ROWS[:3]]:
         if kind == "button":
             rating = next(r.action.rating for r in RATINGS if r.caption == text)
             style = dict(style, background_color=component_ui.RATING_COLORS[rating], color="#FFFFFF", font_weight="bold")
@@ -960,7 +960,7 @@ def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_u
         dock = children[-1]
         assert drawn(dock.children) == expected
         ratings = buttons([dock])
-        assert [b.text for b in ratings] == ["再学一次", "有些困难", "很轻松", "记住了"]
+        assert [b.text for b in ratings] == ["很轻松", "记住了", "再学一次", "有些困难"]
         assert {b.text for b in buttons(children[:-1])}.isdisjoint(r.caption for r in RATINGS)
         if "explanation" in extra:
             toggle = next(b for b in buttons(children) if b.text == "展开讲解")
@@ -969,7 +969,7 @@ def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_u
         for button in ratings:
             button.on_press(button)
         assert [(a.rating, b.text) for a, b in pressed] == [
-            ("again", "再学一次"), ("hard", "有些困难"), ("easy", "很轻松"), ("good", "记住了")]
+            ("easy", "很轻松"), ("good", "记住了"), ("again", "再学一次"), ("hard", "有些困难")]
 
 
 def test_android_rating_palette_has_four_distinct_high_contrast_fills(monkeypatch):

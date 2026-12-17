@@ -13,6 +13,11 @@ from ..model import ALL_LIBRARIES, LearningLibraryPageModel
 
 
 @dataclass
+class _LibraryValue:
+    value: str
+
+
+@dataclass
 class LearningLibraryHandles:
     children: tuple[Any, ...]
     query_control: Any
@@ -49,7 +54,15 @@ def build_learning_library_page(
     on_open_kanji_catalog: Callable[[Any], Any] | None = None,
     on_open_reader: Callable[[Any], Any] | None = None,
     on_listen_saved: Callable[[Any], Any] | None = None,
+    native_only: bool = False,
 ) -> LearningLibraryHandles:
+    if native_only:
+        # The Kotlin page owns editing and filters. The library runtime only
+        # needs their values and a unique owner for the listening shortcut.
+        return LearningLibraryHandles(
+            (), _LibraryValue(model.query), _LibraryValue(model.category),
+            _LibraryValue(model.library) if model.multiple_libraries else None,
+        )
     narrow = u.narrow_controls()
 
     def tab_btn(caption: str, tab_family: str) -> Any:

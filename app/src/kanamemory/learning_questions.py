@@ -42,6 +42,25 @@ _CONTEXT_CHOICE = load_namespace("context_choice", {})
 # 11 section 5). Absent in demo builds and in packs built before WP-C1.
 _DEPENDENCIES = load_namespace(QUESTION_DEPENDENCIES, {})
 _SHARDED_PRACTICE = (ShardedNamespace, LayeredNamespace)
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def _bundled_retirements():
+    from .content_pack import bundled_inventory_source
+    if source := bundled_inventory_source():
+        return _PRACTICE.indexed_object("template_retirements", source[0].resolve().with_name("retirements.idx"))
+    return _PRACTICE.get("template_retirements", {})
+
+
+def practice_retirements():
+    # Library overlays, unsharded packs and callers injecting their own
+    # templates retain their ordinary merge and validation behaviour.
+    if isinstance(_PRACTICE, ShardedNamespace):
+        return _bundled_retirements()
+    return _PRACTICE.get("template_retirements", {})
+
+
 # An out-of-vocabulary surface counts as one unknown item. The token holds a
 # NUL so that no content id (and therefore no known set) can ever contain it.
 OOV_TOKEN_PREFIX = "\x00oov:"
@@ -529,7 +548,7 @@ def retired_practice_variants(item, templates):
         if isinstance(rows, (list, tuple)) and rows:
             result.update((kind, n) for n, raw in enumerate(rows) if isinstance(raw, Mapping)
                           and sound_questions.ambiguous_sound_choices(kind, raw, _word_pool()))
-    entries = _PRACTICE.get('template_retirements', {}).get(item.get('id'), {})
+    entries = practice_retirements().get(item.get('id'), {})
     if not entries:
         return _with_retired_twins(result, templates)
     current = entries.get(item_fingerprint(item), {})
@@ -548,7 +567,7 @@ def retired_practice_variants(item, templates):
 def historically_retired_variants(item, templates):
     """Current template positions whose exact source is on an older retirement list."""
     if (item.get("ai_generated") or item.get("personal_revision") or not isinstance(templates, dict)
-            or not _PRACTICE.get("template_retirements", {}).get(item.get("id"))):
+            or not practice_retirements().get(item.get("id"))):
         return frozenset()
     from .material_review import item_fingerprint
     current_fingerprint = item_fingerprint(item)
@@ -1283,7 +1302,16 @@ def _reviewed_context(question):
 @lru_cache(maxsize=1)
 def _word_pool():
     """The bundled catalogue is fixed for a process; options must not rescan it."""
-    from .learning_content import learning_item_views, OWN_ITEM_VIEWS, word_sound_sources
+    from .learning_content import learning_item_views, OWN_ITEM_VIEWS, word_sound_sources, uses_startup_catalogue
+    if uses_startup_catalogue():
+        from .content_pack import bundled_inventory_source, library_layers
+        if not library_layers() and (source := bundled_inventory_source()):
+            path = source[0].with_name("word_sounds.idx")
+            if path.is_file():
+                from .learning_conditions import _index_key
+                pool = sound_questions.read_pool(path, _index_key())
+                if pool is not None:
+                    return pool
     # word_pool stores only strings and frozensets. Do not copy every
     # instruction and lesson diagram to extract a spelling and its readings.
     views = word_sound_sources() if learning_item_views is OWN_ITEM_VIEWS else learning_item_views("word")
@@ -1380,7 +1408,7 @@ def withdrawn_task(question):
 
 def _retired_template_hashes(content_id, kind, *, except_fingerprint=None):
     """Union of retired template SHA-256 hashes for ``content_id`` and ``kind`` (plus derived source kind)."""
-    entries = _PRACTICE.get("template_retirements", {}).get(content_id, {})
+    entries = practice_retirements().get(content_id, {})
     if not isinstance(entries, dict) or not entries:
         return frozenset()
     kinds = (kind, DERIVED_KINDS[kind]) if kind in DERIVED_KINDS else (kind,)
@@ -1776,7 +1804,7 @@ def _plain_sound_base(item, kind):
             or _PRACTICE.get("schema_version", 1) != 1):
         return False
     content_id = item.get("id")
-    retirements = _PRACTICE.get("template_retirements", {})
+    retirements = practice_retirements()
     if not isinstance(retirements, Mapping):
         return False
     versions = retirements.get(content_id, {})

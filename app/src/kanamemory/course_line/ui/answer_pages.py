@@ -14,10 +14,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 import kanamemory.ui_components as u
-from kanamemory.answer_feedback import build_answer_feedback
+from kanamemory.answer_feedback import build_answer_feedback, feedback_state
 from kanamemory.answer_result_ui import entered_answer_row
 from kanamemory.example_highlight import configure_example_text
-from ..answer_display import RECHECK_SAVED, AnswerButton, DetailModel, FeedbackModel
+from ..answer_display import ANSWER_LABEL, RECHECK_SAVED, AnswerButton, DetailModel, FeedbackModel
 from ..answer_model import AnswerAction
 
 OnAction = Callable[[AnswerAction, object], object]
@@ -519,6 +519,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         children.extend((u.label("你的语序也正确", size=14, color=u.MUTED),
                          u.label(model.accepted_order, size=20, text_role=model.answer_role),
                          u.label("另一种语序", size=14, color=u.MUTED)))
+    if phone and model.answer_kind == ANSWER_LABEL and feedback_state(model.result) == "incorrect":
+        children.append(u.label("参考答案", size=14, color=u.MUTED))
     children.append(u.row(answer, speaker) if speaker and not pinned else answer)
     if reply := model.reply_label:
         children.append(u.label(f"看选项前的短答 · {reply}。本题按选择计分。", size=14, color=u.MUTED))
@@ -615,6 +617,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         tools = u.row(_button(model.tutor, on_action, compact=True, flex=1, font_size=13),
                       _button(model.detail, on_action, compact=True, flex=1, font_size=13),
                       *([speaker] if speaker else []), margin_top=10)
+        for action in tools.children:
+            u.mark_native_answer(action, style="quiet")
     else:
         check_reading = (_button(model.reading_recheck, open_check, compact=True, font_size=13, flex=1)
                          if model.reading_recheck else u.col(flex=1))
@@ -636,7 +640,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         actions = children[start:]
         del children[start:]
         if model.ratings is None and model.pause_retry is not None:
-            actions.reverse()  # Keep 保存并继续 on the same last row as 记住了.
+            actions.reverse()  # Keep 保存并继续 below the optional retry action.
         holder = u.answer_dock(*actions, tools=tools)
         if tools is not None:
             u.mark_native_answer(holder, first=tools)

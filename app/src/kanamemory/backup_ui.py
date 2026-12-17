@@ -38,6 +38,26 @@ def _backup_error_message(error) -> str:
     return error_message(error)
 
 
+def _native_export(app, model, handles, job):
+    """Retain the active native surface and only mount the widget layer on fallback."""
+    from .native_ui import Page, node
+
+    def render():
+        cancelling = _rt.state(app).cancel_requested
+        actions = {} if cancelling else {"backup.cancel": lambda: request_cancel(app, expected_job=job)}
+        return Page([
+            node("text", text=model.cancelling_text if cancelling else model.title, style="title"),
+            node("text", text=model.subtitle, style="muted"),
+            node("button", "backup.cancel", text=model.cancel_label, enabled=not cancelling),
+        ], actions=actions, layout="study", exclusive=True)
+
+    def fallback():
+        app.main_window.content = handles.root
+
+    render.mount_compat = fallback
+    return render
+
+
 async def _stage(app, action, title, data=None, options=None):
     from .app import KanaMemory
 
@@ -55,22 +75,33 @@ async def _stage(app, action, title, data=None, options=None):
 
     def cancelled_notice():
         _pages.mark_cancelling(handles, stage_model.cancelling_text)
+        if native is not None and bridge.source is native:
+            bridge.request_refresh()
 
     KanaMemory._cancel_review_wait(app)
-    retained = _rt.begin_stage(app, job, cancelled_notice, handles.root)
+    bridge = getattr(app, "_native_ui", None)
+    native = (_native_export(app, stage_model, handles, job)
+              if action == "export" and getattr(bridge, "host", None) is not None else None)
+    retained = _rt.begin_stage(app, job, cancelled_notice, handles.root, native=native)
+    # Export only reads a committed snapshot. Keep an idle owner until its
+    # replacement is ready: closing the last WAL connection on the UI thread
+    # would synchronously checkpoint every pending frame just before export.
+    # Restore, cleanup and any outstanding transaction retain exclusive close.
+    keep_idle = action == "export" and native is not None and not old.in_transaction
     closed = False
     try:
         # This is a hard UI write barrier, in addition to the visible busy
         # layer and navigation/token guards. No connection crosses a thread.
-        old.close()
-        closed = True
+        if not keep_idle:
+            old.close()
+            closed = True
         return await job.run()
     finally:
         # Release retained widget callbacks even when reopening fails. A stale
         # Cancel control also checks its job identity before touching a new job.
         committed = job.committed is not None
         _rt.record_stage_exit(app, committed=committed)
-        if closed:
+        if closed or keep_idle:
             try:
                 reopened, learning = _rt.reopen_stores(
                     old,
@@ -81,12 +112,16 @@ async def _stage(app, action, title, data=None, options=None):
                     imported=committed,
                 )
             except Exception:
+                if keep_idle:
+                    old.close()
                 failed_view = _pages.build_reopen_failed_view(
                     _display.reopen_failed_model(committed=committed),
                     on_exit=lambda _w: app.exit(),
                 )
                 _rt.fail_reopen(app, failed_view)
                 raise
+            if keep_idle:
+                old.close()
             _rt.install_reopened_stores(app, reopened, learning)
         _rt.finish_stage(app, previous, retained, restored=committed and action == "restore")
         # Keep the exact retained view and unsaved controls on export, inspect,

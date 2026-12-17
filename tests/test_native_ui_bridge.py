@@ -265,7 +265,8 @@ def test_retained_page_reuses_frame_and_rejects_both_expired_tokens(app):
 
 
 @pytest.mark.parametrize("outcome", ["success", "cancel", "failure"])
-def test_backup_worker_suspends_native_page_and_first_back_returns_to_settings(app, monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("native", [True, False])
+def test_backup_worker_suspends_native_page_and_first_back_returns_to_settings(app, monkeypatch, tmp_path, outcome, native):
     from kanamemory import backup_runtime, backup_ui
     from kanamemory.backup_worker import BackupCancelled, BackupJob
     from kanamemory.domain import StudyStore
@@ -300,11 +301,19 @@ def test_backup_worker_suspends_native_page_and_first_back_returns_to_settings(a
     app._page_token += 1
     bridge.show(Page(body=[], key="learning_data"))
     old_token = bridge.display_token
+    if not native:
+        monkeypatch.setattr(backup_ui, "_native_export", lambda *args: None)
     original_run = BackupJob.run
 
     async def run(job):
         assert backup_runtime.is_busy(app)
-        assert app.main_window.content is not app.root and app.host.page is None
+        if native:
+            assert app.main_window.content is app.root
+            assert set(app.host.page["actions"]) == {"backup.cancel", "@back"}
+            assert not app.host.page["tabs"] and not app.host.page["back"]
+            assert not bridge.dispatch(bridge.display_token, "@feedback", "click", "")
+        else:
+            assert app.main_window.content is not app.root and app.host.page is None
         assert not bridge.dispatch(old_token, "@back", "click", "")
         assert not handle_swipe(app, 1)
         if outcome == "cancel":

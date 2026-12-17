@@ -181,8 +181,10 @@ def main():
             resources = Path(__file__).resolve().parents[1] / "app" / "src" / "kanamemory" / "resources"
             for filename in ("content.sqlite3", "teaching_content.sqlite3", "order_translations.sqlite3", "natural_translations.sqlite3", "NOTICE.txt"):
                 member = f"kanamemory/resources/{filename}"
-                data = app.read(member)
-                embedded[filename] = {"member": "assets/chaquopy/app.imy!" + member,
+                path = "assets/kanamemory/" + filename
+                external = path in archive.namelist()
+                data = archive.read(path) if external else app.read(member)
+                embedded[filename] = {"member": path if external else "assets/chaquopy/app.imy!" + member,
                     "bytes": len(data), "sha256": sha256(data).hexdigest(),
                     "matches_workspace_resource": sha256(data).digest() == sha256((resources / filename).read_bytes()).digest()}
                 if filename == "content.sqlite3":

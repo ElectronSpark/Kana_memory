@@ -140,7 +140,7 @@ def furigana_block(app, segments, *, size=20, available_width=None, reserved_wid
             cells.append(col(*children, width=cell["width"]))
         rows.append(row(*cells, align_items="end", margin_bottom=6))
     block = col(*rows, margin_bottom=margin_bottom, **style)
-    mark_native_answer(block, ruby=tuple(segments))
+    mark_native_answer(block, ruby=tuple(segments), ruby_size=size, ruby_bold=bold)
     return block, lines, available_width, scale
 
 

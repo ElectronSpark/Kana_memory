@@ -119,6 +119,28 @@ class _WordPool(tuple):
         return self._hash
 
 
+def encode_pool(pool, key):
+    """The same reviewed identities and readings in catalogue order."""
+    import json
+    raw = json.dumps([[cid, title, reading, sorted(variants), cohort]
+                      for cid, title, reading, variants, cohort in pool],
+                     ensure_ascii=False, separators=(",", ":")).encode()
+    return sha256(b"sound-pool-1" + key + raw).digest() + raw
+
+
+def read_pool(path, key):
+    import json
+    try:
+        if not key or path.stat().st_size > 4 * 1024 * 1024:
+            return None
+        data = path.read_bytes()
+        if sha256(b"sound-pool-1" + key + data[32:]).digest() == data[:32]:
+            return _WordPool((cid, title, reading, frozenset(variants), cohort)
+                             for cid, title, reading, variants, cohort in json.loads(data[32:]))
+    except (OSError, TypeError, ValueError, RecursionError):
+        return None
+
+
 def word_pool(items: Iterable[Mapping]) -> tuple[tuple[str, str, str, frozenset[str], str], ...]:
     """A hashable projection of (id, title, reading, attested readings, cohort)."""
     return _WordPool((item["id"], item["title"], normal_reading(item["reading"]), word_readings(item),

@@ -43,7 +43,7 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
     children = []
     if text or (compact_gap and operation_help and active):
         if target_cue:
-            cue_style = dict(size=20, bold=True, color=ui.INK)
+            cue_style = dict(size=18 if len(text) > 14 else 20, bold=True, color=ui.INK)
         elif prominent:
             cue_style = dict(size=15, bold=True, color=ui.INK)
         else:

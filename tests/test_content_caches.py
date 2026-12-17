@@ -39,6 +39,7 @@ CACHES = {
     "read_only_lessons.py::_MEMO": REGISTERED,  # per connection; dropped with the catalogue it compared against
     "result_readings.py::_TITLES": REGISTERED,
     "learning_questions.py::_word_pool": REGISTERED,
+    "learning_questions.py::_bundled_retirements": REGISTERED,
     "learning_questions.py::_word_option_index": REGISTERED,
     "learning_questions.py::_READING_FORMS": REGISTERED,
     "learning_questions.py::_source_task": REGISTERED,
@@ -74,6 +75,7 @@ CACHES = {
     "content_pack.py::_pack_manifest": "a pack's manifest, by path and stamp; clear_cache",
     "content_pack.py::_side_files": "resolved side-file paths of the frozen registry; clear_cache",
     "content_pack.py::_teaching_sha256": "the bundled teaching database's content_sha256, by path and stamp; clear_cache",
+    "content_pack.py::_android_database": "the two immutable APK resources for this process; clear_cache",
     "content_pack.py::_frozen": "the registry this process started with; clear_cache",
     "content_pack.py::_bundled_directory": "host's bundle path during bundled_resources, restored on exit",
     "content_pack.py::_effective": "the effective catalogue itself; clear_cache",

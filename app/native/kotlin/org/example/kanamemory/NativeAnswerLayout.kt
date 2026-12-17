@@ -26,8 +26,8 @@ internal object NativeAnswerLayout {
         class Params(val breakBefore: Boolean = false) :
             LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-        private data class Cell(val view: View, val gap: Int)
-        private data class Line(val cells: List<Cell>, val height: Int)
+        private data class Cell(val view: View, val gap: Int, val baseline: Int)
+        private data class Line(val cells: List<Cell>, val baseline: Int, val height: Int)
 
         private var lines: List<Line> = emptyList()
         private val touchGap = dp(4)
@@ -36,6 +36,17 @@ internal object NativeAnswerLayout {
         private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
         override fun generateDefaultLayoutParams() = Params()
+
+        // Ruby occupies space above the text, never below the baseline.
+        // Buttons and inline editors have their own padding and descenders.
+        private fun textBaseline(view: View): Int {
+            val baseline = when (view) {
+                is TextView -> view.baseline
+                is TextCell -> view.surfaceBaseline()
+                else -> -1
+            }
+            return if (baseline in 0..view.measuredHeight) baseline else view.measuredHeight
+        }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val available = max(0, MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
@@ -47,7 +58,9 @@ internal object NativeAnswerLayout {
 
             fun finishLine() {
                 if (current.isEmpty()) return
-                rows.add(Line(current.toList(), current.maxOf { it.view.measuredHeight }))
+                val above = current.maxOf { it.baseline }
+                val below = current.maxOf { it.view.measuredHeight - it.baseline }
+                rows.add(Line(current.toList(), above, above + below))
                 current.clear()
                 rowWidth = 0
             }
@@ -76,14 +89,14 @@ internal object NativeAnswerLayout {
                         previous.measuredWidth + gap(previous, child) + child.measuredWidth <= available) {
                         val last = current.removeAt(current.lastIndex)
                         finishLine()
-                        current.add(Cell(last.view, 0))
+                        current.add(last.copy(gap = 0))
                         rowWidth = last.view.measuredWidth
                     } else {
                         finishLine()
                     }
                 }
                 val leading = current.lastOrNull()?.let { gap(it.view, child) } ?: 0
-                current.add(Cell(child, leading))
+                current.add(Cell(child, leading, textBaseline(child)))
                 rowWidth += leading + child.measuredWidth
             }
             finishLine()
@@ -114,14 +127,25 @@ internal object NativeAnswerLayout {
             var y = paddingTop
             for (line in lines) {
                 var x = paddingLeft
-                for ((child, leading) in line.cells) {
+                for ((child, leading, baseline) in line.cells) {
                     x += leading
-                    val base = y + line.height
-                    child.layout(x, base - child.measuredHeight, x + child.measuredWidth, base)
+                    val childTop = y + line.baseline - baseline
+                    child.layout(x, childTop, x + child.measuredWidth, childTop + child.measuredHeight)
                     x += child.measuredWidth
                 }
                 y += line.height + rowGap
             }
+        }
+    }
+
+    class TextCell(context: Context) : android.widget.LinearLayout(context) {
+        init { orientation = VERTICAL }
+
+        fun surfaceBaseline(): Int {
+            val reading = getChildAt(0)
+            val surface = getChildAt(1) as TextView
+            val offset = if (reading.visibility == GONE) 0 else reading.measuredHeight
+            return paddingTop + offset + surface.baseline
         }
     }
 

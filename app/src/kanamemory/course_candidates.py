@@ -83,6 +83,12 @@ class Candidates:
                 self.teaching_hint = self.rows[key][0]
                 break
 
+    def prefetch_explicit(self, intent):
+        """Request one lesson without accepting a question or changing order."""
+        self.hint_teaching((), intent)
+        if self.teaching_hint is not None:
+            self.requests.put(self.teaching_hint)
+
     def question(self, learning, qid):
         if qid not in self.rows:
             return None
@@ -208,6 +214,13 @@ def _produce(content, progress, *, allocated, enabled, publish):
             tables = learning.exposure_tables()
             render = _rank_inputs(learning, enabled, tables, batch)
             publish((batch.subset(batch.rows), allocated.copy()))
+            if batch.lessons:
+                from .explicit_learning_start import active
+                batch.prefetch_explicit(active(progress))
+                # Verify the retirement index while the UI collects the two heads.
+                from .learning_questions import practice_retirements
+                with foreground_course_reads():
+                    practice_retirements()
             if any(cid.startswith("word:") for cid in batch.lessons):
                 # Independent of progress and the actual winner. Prepare the
                 # immutable sound-choice index while the UI ranks both lanes.

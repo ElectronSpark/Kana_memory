@@ -180,7 +180,7 @@ def inline_gap(u, field, gap, role):
                                    text_align="center", margin_bottom=0, wrap=False), body) if ruby else body
             if ruby:
                 mark(body, reading=ruby)
-                mark(widget, children=(body,))
+                mark(widget, children=(body,), inline_surface=body)
         cells.append((text, width, newline))
         widgets.append(widget)
         newline = False

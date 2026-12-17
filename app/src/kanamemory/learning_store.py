@@ -1732,12 +1732,6 @@ class LearningStore:
         candidates = list({item['id']: item for item in [*candidates, *(row for row in saved if row['id'] in extra_targets)]}.values())
         if not candidates:
             return {"added": [], "target_ids": [], "ordered_ids": [], "unresolved": []}
-        if catalogue is None:
-            # Views: the plan copies (deepcopy) only the lessons it would enrol.
-            from .learning_content import learning_item_views
-            from .learning_content import OWN_ITEM_VIEWS
-            catalogue = (learning_item_views(shared=True) if learning_item_views is OWN_ITEM_VIEWS
-                         else learning_item_views())
         from types import SimpleNamespace
         projected = [{**row, 'depends_on': effective_dependencies(self,
             {**row, 'checkpoint': {}}, preserved=False)} if row['id'] in extra_targets else row for row in saved]

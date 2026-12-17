@@ -7,15 +7,44 @@ import sys
 import tempfile
 
 
+def retirement_index(resources):
+    from kanamemory import content_pack
+    practice = content_pack.load_namespace("varied_practice", {})
+    values = practice.get("template_retirements", {})
+    target = resources / "retirements.idx"
+    target.write_bytes(content_pack.object_index(values))
+    fresh = content_pack.load_namespace("varied_practice", {})
+    if isinstance(fresh, content_pack.ShardedNamespace):
+        view = fresh.indexed_object("template_retirements", target.name)
+        if dict(view) != values:
+            raise ValueError("Retired templates differ from authored data")
+
+
 def opening_indexes(resources, items):
     """Derive both products from authored data alone. Never use a previous index."""
     from kanamemory import learning_conditions as conditions, study_path_cache as routes
     from kanamemory.content import ContentRepository
     from kanamemory.study_path_catalog import build_study_path
+    from kanamemory import material_review
+
+    review = resources / material_review.REVIEW_FILE
+    (resources / material_review.COURSE_INDEX).write_bytes(material_review.course_index(review.read_bytes()))
+    expected = {k: v for k, v in material_review.review_data().items()
+                if k not in {"added_examples", "added_references"}}
+    if material_review._read_course_index(review) != expected:
+        raise ValueError("Course review differs from authored changes")
 
     with ContentRepository(resources / "content.sqlite3") as lexicon:
         kana = lexicon.kana_list()
     key = conditions._index_key()
+    from kanamemory import learning_content, word_sound_questions as sound
+    if key is None:
+        raise ValueError("Cannot identify the reviewed content")
+    pool = sound.word_pool(learning_content.word_sound_sources())
+    sounds = resources / "word_sounds.idx"
+    sounds.write_bytes(sound.encode_pool(pool, key))
+    if sound.read_pool(sounds, key) != pool:
+        raise ValueError("Sound pool differs from authored readings")
     route_key = routes.bundled_route_key(key, kana, items)
     if route_key is None:
         raise ValueError("Cannot identify the bundled route")
@@ -53,6 +82,7 @@ def main(resources):
             # Match the reviewed pronunciation lessons shown by the native library.
             # Personal edits still have to pass the exact per-item signature check.
             items = {item["id"]: item for item in learning_content.learning_item_views()}
+            retirement_index(resources)
             opening_indexes(resources, items)
             for source in items.values():
                 item = teaching_overlay(source)

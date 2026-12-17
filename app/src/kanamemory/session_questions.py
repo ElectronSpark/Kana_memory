@@ -29,20 +29,37 @@ def iter_rows(db, session_id, start=0):
         yield json.loads(row[0])
 
 
+def index_choice_history(db):
+    """Index only the two choice directions on the app's writable connection."""
+    db.execute("""CREATE INDEX IF NOT EXISTS session_choice_history ON session_question(
+        session_id,question_index,
+        json_extract(snapshot_json,'$.kind','$.script','$.content_id','$.options'),
+        json_type(snapshot_json,'$.options'))
+        WHERE json_extract(snapshot_json,'$.kind') IN ('kana_choice','romaji_kana')""")
+
+
 def iter_choice_history(db, after_session):
-    """Project historical choice options without decoding full question snapshots."""
-    for rowid, payload, options_type in db.execute("""
-        SELECT s.rowid,
+    """Read the same choice projection from the covering index when available.
+
+    The final sentinel advances past sessions without choices. Keep it in the
+    same read snapshot as the ordered payloads, including on a worker.
+    """
+    indexed = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='session_question' "
+                         "AND name='session_choice_history'").fetchone()
+    hint = "INDEXED BY session_choice_history" if indexed else ""
+    for rowid, _, payload, options_type in db.execute(f"""
+        SELECT s.rowid AS cursor, q.question_index AS ordinal,
             json_extract(q.snapshot_json,'$.kind','$.script','$.content_id','$.options'),
             json_type(q.snapshot_json,'$.options')
         FROM study_session s
-        LEFT JOIN session_question q ON q.session_id=s.session_id
-            AND json_extract(q.snapshot_json,'$.kind') IN ('kana_choice','romaji_kana')
-        WHERE s.rowid>?
-        ORDER BY s.rowid,q.question_index
+        CROSS JOIN session_question q {hint} ON q.session_id=s.session_id
+        WHERE s.rowid>?1 AND json_extract(q.snapshot_json,'$.kind') IN ('kana_choice','romaji_kana')
+        UNION ALL
+        SELECT MAX(rowid), 9223372036854775807, NULL, NULL FROM study_session
+        WHERE rowid>?1 HAVING MAX(rowid) IS NOT NULL
+        ORDER BY cursor, ordinal
     """, (after_session,)):
         if payload is None:
-            # Even a session without choice questions advances the cursor.
             yield rowid, None, ()
         else:
             kind, script, content_id, options = json.loads(payload)

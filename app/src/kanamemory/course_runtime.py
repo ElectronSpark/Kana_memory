@@ -318,7 +318,14 @@ def perform_course(app, step):
                 audio, system = device_inputs(app)
                 shown = review(head, audio_ready=audio, system_japanese=system)
             sample.show(shown, trial, anchor_id=head.get("operation_group_anchor_id"))
-        app.show_learning_question(step.current)
+        # Most next cards can be shown in the rating frame. A text editor
+        # also mounts the keyboard and composition handlers. Yield only then,
+        # after the same course head and question have already been chosen.
+        if (step.current.get("question") or {}).get("input_mode") in ("text", "typing", "free_text"):
+            from .course_answer_runtime import after_commit
+            after_commit(app, "learning_feedback", lambda: app.show_learning_question(step.current))
+        else:
+            app.show_learning_question(step.current)
         if grouping is not None and (anchor := step.current.get("operation_group_anchor_id")):
             resume = grouping.pending if step.current.get("operation_group_resume") else None
             candidate = review(step.current, resume=resume)

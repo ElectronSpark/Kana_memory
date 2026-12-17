@@ -161,7 +161,7 @@ def store_snapshot_params(app: Any) -> tuple[Any, Any, Any, Any]:
     return old, old.data_dir, None if old._device_local else old.zone, old.practice_lane
 
 
-def begin_stage(app: Any, job: Any, cancel_notice_cb: Any, content: Any) -> Any:
+def begin_stage(app: Any, job: Any, cancel_notice_cb: Any, content: Any, *, native=None) -> Any:
     current = state(app)
     bridge = getattr(app, "_native_ui", None)
     retained = bridge.capture() if bridge is not None else None
@@ -171,6 +171,9 @@ def begin_stage(app: Any, job: Any, cancel_notice_cb: Any, content: Any) -> Any:
     current.cancel_requested = False
     current.cancel_notice = cancel_notice_cb
     current.restore_committed = False
+    if native is not None and retained is not None:
+        bridge.show(native)
+        return retained
     if bridge is not None:
         bridge.show(None)
     app.main_window.content = content
@@ -204,6 +207,8 @@ def fail_reopen(app: Any, content: Any) -> None:
     current = state(app)
     current.reopen_failed = True
     current.job = None
+    if (bridge := getattr(app, "_native_ui", None)) is not None:
+        bridge.show(None)
     app.main_window.content = content
 
 
@@ -222,7 +227,8 @@ def finish_stage(app: Any, previous_content: Any, retained: Any, *, restored: bo
         # Rebuild the app root before returning it to the window. The old page
         # and its native actions may still refer to data replaced by the import.
         return
-    app.main_window.content = previous_content
+    if app.main_window.content is not previous_content:
+        app.main_window.content = previous_content
     bridge = getattr(app, "_native_ui", None)
     if not restored and retained is not None and bridge is not None:
         bridge.show(retained.source, retained=retained)

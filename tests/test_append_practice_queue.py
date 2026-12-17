@@ -246,6 +246,13 @@ def test_projected_choice_history_keeps_last_options_and_advances_past_nonchoice
         assert store._choice_history_rowid == db.execute("SELECT MAX(rowid) FROM study_session").fetchone()[0]
         assert store.previous_choice_options(first.kind, first.script)[first.content_id] == updated.options
         assert store.get_session_questions(added)[0].options == updated.options
+        unindexed = list(session_questions.iter_choice_history(db, 0))
+        session_questions.index_choice_history(db)
+        assert list(session_questions.iter_choice_history(db, 0)) == unindexed
+        assert list(session_questions.iter_choice_history(db, store._choice_history_rowid)) == []
+        store.reset_choice_history()
+        assert store.previous_choice_options(first.kind, first.script)[first.content_id] == updated.options
+        assert store._choice_history_rowid == db.execute("SELECT MAX(rowid) FROM study_session").fetchone()[0]
 
 
 def test_empty_or_overlapping_cross_script_addition_keeps_live_queue(tmp_path):

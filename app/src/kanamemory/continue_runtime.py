@@ -61,6 +61,7 @@ class ContinueState:
     kana_task: object = None
     course_task: object = None
     warm: object = None
+    committed_page: object = None
 
 
 def continue_state(app) -> ContinueState:
@@ -264,7 +265,7 @@ async def _opening_dispatch(app, K, service, pending, now, prepared_kana, scope,
     """
     import asyncio
     from .course_candidates import pending as candidates, LessonPending, commit_heads
-    from .first_teaching_dispatch import teaching_services
+    from .first_teaching_dispatch import initial_services
     from .explicit_learning_start import active as explicit_start
     store = app.store
     batch = candidates(store)
@@ -284,7 +285,7 @@ async def _opening_dispatch(app, K, service, pending, now, prepared_kana, scope,
                 if step is not None:
                     return perform(app, step, K=K, read=read)
                 if services is not None:
-                    teaching_services(store, now, read, prepared=services)
+                    initial_services(store, now, read, prepared=services)
                 heads = None
                 if batch is not None:
                     batch.defer_read = True
@@ -488,7 +489,7 @@ async def _finish_queue_wait(app, ticket, plan, allocated, enabled, rearranged, 
                 prepared = None
             if not ticket.page_current(app.page, app._page_token):
                 return
-            if warm.day_end == app.store.study_day_end(_utc(None)):
+            if prepared is not None and warm.day_end == app.store.study_day_end(_utc(None)):
                 options["prepared"] = prepared
         if options.get("prepared") is not None:
             result = await run_in_background(app.repo, app.store, prepare_course_queue, options)

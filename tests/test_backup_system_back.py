@@ -14,6 +14,35 @@ from kanamemory import backup_ui, backup_worker
 from support import backup_support as _bs
 
 
+def test_native_export_retains_page_and_rejects_stale_cancel():
+    from kanamemory import backup_runtime as runtime
+    from kanamemory.backup.display import stage_model
+
+    old = object()
+    prior = SimpleNamespace(source=object())
+    bridge = SimpleNamespace(capture=lambda: prior, show=Mock())
+    owner = SimpleNamespace(_native_ui=bridge, _page_token=2, main_window=SimpleNamespace(content=old))
+    job = Mock()
+    handles = SimpleNamespace(root=object())
+    render = backup_ui._native_export(owner, stage_model("导出"), handles, job)
+    retained = runtime.begin_stage(owner, job, lambda: None, handles.root, native=render)
+    assert retained is prior and owner.main_window.content is old
+    bridge.show.assert_called_once_with(render)
+    first = render()
+    assert first.exclusive and list(first.actions) == ["backup.cancel"]
+    cancel = first.actions["backup.cancel"]
+    cancel()
+    assert not render().actions and runtime.is_busy(owner)
+    cancel()
+    job.cancel.assert_called_once()
+    render.mount_compat()
+    assert owner.main_window.content is handles.root
+    runtime.finish_stage(owner, old, retained)
+    assert owner.main_window.content is old and not runtime.is_busy(owner)
+    bridge.show.assert_called_with(prior.source, retained=prior)
+    assert not cancel()
+
+
 async def entered_worker(event):
     async def wait():
         while not event.is_set():

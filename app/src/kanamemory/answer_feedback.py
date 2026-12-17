@@ -73,8 +73,9 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
     if structure_error:
         signal._feedback_fragment["structure_error"] = SENTENCE_END_ERROR
     if u.current_platform == "android":
-        # TalkBack needs a worded result even though sighted users only see a
-        # symbol. Announce new feedback politely without moving input focus.
+        # Keep the full verdict when the native host replaces the Toga row.
+        # The icon alone would lose both the caption and the colour cue.
+        u.mark_native_answer(signal, verdict=(state, symbol, caption, accessible_name))
         icon._impl.native.setContentDescription(accessible_name)
         icon._impl.native.setAccessibilityLiveRegion(1)
     return signal

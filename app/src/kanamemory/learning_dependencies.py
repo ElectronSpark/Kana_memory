@@ -282,8 +282,11 @@ def build_dependency_plan(target_ids, catalogue, learning_store=None, *, allow_u
 
 Saved teaching snapshots take precedence. Only untouched snapshots that exactly
 match bundled teaching receive its corrected additive prerequisite overlay.
+None requests the bundled catalogue on the first miss. Explicit catalogues
+still undergo full validation even if every target has already been enrolled.
 """
-    catalogue = _catalogue(catalogue)
+    if catalogue is not None:
+        catalogue = _catalogue(catalogue)
     if isinstance(target_ids, str):
         target_ids = [target_ids]
     targets = list(dict.fromkeys(target_ids))
@@ -300,6 +303,7 @@ match bundled teaching receive its corrected additive prerequisite overlay.
     resolved = {}
 
     def resolve_item(cid):
+        nonlocal catalogue
         if cid in resolved:
             return resolved[cid]
         saved = None
@@ -307,12 +311,14 @@ match bundled teaching receive its corrected additive prerequisite overlay.
             saved = learning_store.get_item(cid) if saved_by_id is None else saved_by_id.get(cid)
         if saved is not None:
             item = {**saved, "depends_on": effective_dependencies(learning_store, saved)}
-        elif cid in catalogue:
-            base = catalogue[cid]
-            item = ({**base, "depends_on": effective_dependencies(learning_store, base)}
-                    if learning_store else base)
         else:
-            item = None
+            if catalogue is None:
+                from .learning_content import learning_item_views, OWN_ITEM_VIEWS
+                catalogue = _catalogue(learning_item_views(shared=True) if learning_item_views is OWN_ITEM_VIEWS
+                                       else learning_item_views())
+            base = catalogue.get(cid)
+            item = ({**base, "depends_on": effective_dependencies(learning_store, base)}
+                    if learning_store and base is not None else base)
         resolved[cid] = item
         return item
 

@@ -134,5 +134,9 @@ def answer_furigana_block(app, question, answer=None, *, text_role, size, bold=F
 
 def entered_answer_row(u, text, *, text_role):
     width = (5 * 12 * 96 / 72 + 4) * u.font_scale()
-    return u.row(u.label("我的回答：", size=12, color=u.MUTED, width=width),
-                 u.label(text, size=12, color=u.MUTED, flex=1, text_role=text_role))
+    heading = u.label("我的回答：", size=12, color=u.MUTED, width=width)
+    value = u.label(text, size=12, color=u.MUTED, flex=1, text_role=text_role)
+    if getattr(u, "current_platform", None) == "android":
+        u.mark_native_answer(heading, style="caption", size=14, weight=0)
+        u.mark_native_answer(value, style="body", size=16)
+    return u.row(heading, value)

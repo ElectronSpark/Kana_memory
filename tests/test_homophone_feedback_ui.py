@@ -112,7 +112,8 @@ def test_native_course_signal_announces_only_the_observed_help(setup_app, monkey
     icon = Mock()
     monkeypatch.setattr(u, "current_platform", "android")
     monkeypatch.setattr(u, "label", Mock(side_effect=[icon, Mock()]))
-    monkeypatch.setattr(u, "row", Mock())
-    build_answer_feedback(result, distinguish_reveal=True)
+    monkeypatch.setattr(u, "row", Mock(return_value=Mock(_native_answer={})))
+    signal = build_answer_feedback(result, distinguish_reveal=True)
+    assert signal._native_answer["verdict"][-1] == expected
     icon._impl.native.setContentDescription.assert_called_once_with(expected)
     icon._impl.native.setAccessibilityLiveRegion.assert_called_once_with(1)

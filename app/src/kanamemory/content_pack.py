@@ -456,6 +456,20 @@ def _resources():
     return _bundled_directory or Path(__file__).with_name("resources")
 
 
+@lru_cache(maxsize=2)
+def _android_database(name):
+    from java import jclass
+    result = jclass("org.example.kanamemory.KanaApplication").bundledDatabase(name)
+    return Path(str(result)) if result is not None else None
+
+
+def _database_file(name):
+    embedded = _resources() / name
+    if _bundled_directory is not None or not hasattr(sys, "getandroidapilevel") or embedded.is_file():
+        return embedded
+    return _android_database(name) or embedded
+
+
 def default_library_root():
     """Where the service keeps installed libraries when no override is set.
 
@@ -578,7 +592,7 @@ def bundled_teaching():
     configured = os.environ.get("KANAMEMORY_TEACHING_PACK")
     if configured:
         return Path(configured).parent, Path(configured)
-    return _resources(), _resources() / "teaching_content.sqlite3"
+    return _resources(), _database_file("teaching_content.sqlite3")
 
 
 def bundled_inventory_source():
@@ -906,7 +920,7 @@ def pack_path() -> Path:
     core = _core_layer()
     if core is not None and core.teaching_pack is not None:
         return core.teaching_pack
-    return _resources() / "teaching_content.sqlite3"
+    return _database_file("teaching_content.sqlite3")
 
 
 def lexicon_path() -> Path:
@@ -940,7 +954,7 @@ def side_file_path(name) -> Path:
             if core is not None and member in core.manifest["layers"][layer]:
                 found = core.directory / member
             else:
-                found = bundled / name
+                found = _database_file(name) if name == "sentence_annotations.sqlite3" else bundled / name
         # A folder standing in for the bundled resources (isolated builds, tests) without this file: the
         # build's own copy, which every reader used before side files followed this resolution.
         own = Path(__file__).with_name("resources") / name
@@ -1196,7 +1210,7 @@ def shard_reads():
             connection.close()
 
 
-def _read_shard(path, name, key, sha, size):
+def _shard_bytes(path, name, key):
     try:
         with _shard_connection(path) as connection:
             row = connection.execute("SELECT payload FROM shard WHERE namespace=? AND shard_key=?",
@@ -1205,7 +1219,11 @@ def _read_shard(path, name, key, sha, size):
         raise ContentPackError("Cannot read teaching content pack") from error
     if row is None:
         raise ContentPackError("Teaching content shard is missing")
-    return _decode_payload(row[0], sha, size)
+    return row[0]
+
+
+def _read_shard(path, name, key, sha, size):
+    return _decode_payload(_shard_bytes(path, name, key), sha, size)
 
 
 @contextmanager
@@ -1355,6 +1373,42 @@ class _LazyMapping(Mapping):
         return "<teaching shards %s: %d keys, %d loaded>" % (self._name, len(self._keys), len(self._values))
 
 
+class _IndexedObject(Mapping):
+    """Byte ranges in an unchanged, verified JSON object, private to one reader."""
+
+    def __init__(self, raw, ranges):
+        self.raw, self.ranges, self.decoded = raw, ranges, {}
+
+    def __iter__(self):
+        return iter(self.ranges)
+
+    def __len__(self):
+        return len(self.ranges)
+
+    def __getitem__(self, key):
+        if key not in self.decoded:
+            start, end = self.ranges[key]
+            self.decoded[key] = json.loads(self.raw[start:end], parse_constant=_reject_nonfinite)
+        return self.decoded[key]
+
+
+def object_index(values):
+    """Emit offsets only when the exact source bytes can be reconstructed."""
+    encode = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    body = bytearray(b"{")
+    ranges = {}
+    for key, value in values.items():
+        if ranges:
+            body.extend(b",")
+        body.extend(encode(key) + b":")
+        start = len(body)
+        body.extend(encode(value))
+        ranges[key] = (start, len(body))
+    body.extend(b"}")
+    offsets = encode(ranges)
+    return hashlib.sha256(hashlib.sha256(body).digest() + offsets).digest() + offsets
+
+
 class ShardedNamespace(_LazyMapping):
     """Read-only view of a sharded namespace, equal to the original mapping.
 
@@ -1375,6 +1429,29 @@ class ShardedNamespace(_LazyMapping):
 
     def prefetch_items(self, ids, *, include=None, project=None):
         self._items.prefetch(ids, include=include, project=project)
+
+    def indexed_object(self, key, filename):
+        """Optional bundled offsets. Preserve the normal decoder for every other pack."""
+        shard = TOP_PREFIX + key
+        if shard not in self._table or key in self._values:
+            return self.get(key, {})
+        sha, size = self._table[shard]
+        try:
+            path = Path(filename)
+            if not path.is_absolute():
+                path = Path(self._source).with_name(filename)
+            if path.stat().st_size <= 2 * 1024 * 1024:
+                data = path.read_bytes()
+                offsets = data[32:]
+                if hashlib.sha256(bytes.fromhex(sha) + offsets).digest() == data[:32]:
+                    ranges = json.loads(offsets)
+                    raw = _shard_bytes(self._source, self._name, shard)
+                    if (isinstance(ranges, dict) and isinstance(raw, bytes) and len(raw) == size
+                            and _TAG_BYTES not in raw and shard_digest(raw) == sha):
+                        return _IndexedObject(raw, ranges)
+        except (OSError, TypeError, ValueError, RecursionError):
+            pass
+        return self.get(key, {})
 
     def read_item_once(self, identity):
         """Read a verified item without growing the shared decoded catalogue."""
@@ -1936,6 +2013,7 @@ def clear_cache():
     _catalogue_ids_by_digest.clear()
     _mirror.cache_clear()
     _teaching_sha256.cache_clear()
+    _android_database.cache_clear()
     _layers_for.cache_clear()
     _frozen.clear()
     _side_files.clear()

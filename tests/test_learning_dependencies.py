@@ -17,6 +17,22 @@ from kanamemory.domain import Question
 from support.learning_dependencies_support import lesson, queued
 
 
+def test_repair_opens_bundled_catalogue_only_for_a_missing_dependency(stores, monkeypatch):
+    from kanamemory import learning_content
+    _, learning = stores
+    courses = [lesson("a"), lesson("b", ["a"])]
+    calls = []
+    monkeypatch.setattr(learning_content, "learning_item_views", lambda: calls.append(True) or courses)
+    learning.enroll([courses[1]], now=START)
+    assert build_dependency_plan("b", None, learning) == build_dependency_plan("b", courses, learning)
+    assert calls == [True]
+    learning.enroll([courses[0]], now=START)
+    assert build_dependency_plan("b", None, learning) == build_dependency_plan("b", courses, learning)
+    assert calls == [True]
+    with pytest.raises(ValueError, match="重复"):
+        build_dependency_plan("b", courses * 2, learning)
+
+
 def test_dag_plan_is_stable_and_diamond_dependencies_added_only_once(stores):
     _, learning = stores
     lessons = [lesson("d", ["b", "c"]), lesson("b", ["a"]), lesson("c", ["a"]), lesson("a")]

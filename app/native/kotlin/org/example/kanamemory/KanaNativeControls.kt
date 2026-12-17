@@ -254,7 +254,7 @@ internal class KanaNativeControls(
     }
 
     private fun text(current: LinearLayout?, spec: JSONObject, text: String, style: String): LinearLayout {
-        val container = current ?: column().apply {
+        val container = current ?: NativeAnswerLayout.TextCell(context).apply {
             addView(TextView(context), LinearLayout.LayoutParams(MATCH, WRAP))
             addView(TextView(context).apply { highlightColor = NativePalette.selection },
                 LinearLayout.LayoutParams(MATCH, WRAP))
@@ -306,9 +306,13 @@ internal class KanaNativeControls(
         }
         label.textSize = spec.optDouble("size", defaultSize.toDouble()).coerceIn(11.0, 40.0).toFloat()
         label.textLocale = if (spec.optBoolean("study")) Locale.JAPANESE else context.resources.configuration.locales[0]
-        label.setTypeface(null, if (style in setOf("title", "header", "prompt", "pitch_mark"))
-            Typeface.BOLD else Typeface.NORMAL)
+        val emphasized = spec.optBoolean("bold", style in setOf("title", "header", "prompt", "pitch_mark"))
+        label.setTypeface(null, if (emphasized) Typeface.BOLD else Typeface.NORMAL)
         label.setTextColor(when (style) {
+            "result_incorrect" -> Color.rgb(154, 30, 32)
+            "result_correct" -> NativePalette.good
+            "result_assisted" -> Color.rgb(122, 77, 0)
+            "result_ungraded" -> NativePalette.muted
             "header_caption", "caption", "muted" -> NativePalette.muted
             "pitch_mark" -> NativePalette.header
             else -> NativePalette.ink
@@ -318,6 +322,20 @@ internal class KanaNativeControls(
         label.minimumWidth = if (slot) context.dp(48) else 0
         if (slot != (before?.optString("style") == "slot")) {
             label.background = if (slot) shape(NativePalette.pale, NativePalette.border) else null
+        }
+        if (style != before?.optString("style") &&
+            (style.startsWith("result_") || before?.optString("style")?.startsWith("result_") == true)) {
+            val fill = when (style) {
+                "result_incorrect" -> Color.rgb(255, 226, 223)
+                "result_correct" -> NativePalette.pale
+                "result_assisted" -> Color.rgb(255, 242, 211)
+                "result_ungraded" -> NativePalette.disabledSurface
+                else -> null
+            }
+            val x = if (fill != null) context.dp(14) else 0
+            val y = if (fill == null) 0 else context.dp(if (style == "result_incorrect") 10 else 6)
+            container.background = fill?.let { shape(it, it, 12) }
+            container.setPadding(x, y, x, y)
         }
         return container
     }
@@ -359,7 +377,11 @@ internal class KanaNativeControls(
         val search = kind == "study_search"
         val horizontal = kind == "row" || search
         result.orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        result.gravity = if (horizontal && spec.optString("align") != "top") Gravity.CENTER_VERTICAL else Gravity.TOP
+        result.gravity = when {
+            !horizontal || spec.optString("align") == "top" -> Gravity.TOP
+            spec.optString("align") == "end" -> Gravity.END or Gravity.CENTER_VERTICAL
+            else -> Gravity.CENTER_VERTICAL
+        }
         val isCard = kind == "card"
         val inset = context.dp(spec.optInt("padding", if (isCard) 12 else 0))
         result.setPadding(inset, inset, inset, inset)

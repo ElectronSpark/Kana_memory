@@ -516,30 +516,46 @@ class _Services(NamedTuple):
                 + self.ability['unscored_today'] + self.kana_ability['unscored_today']) >= 2
 
 
+class _InitialServices(NamedTuple):
+    service: dict
+    kana: dict
+
+
 def service_parts(store, now):
-    """The four independent reads end before each yield, including their cursors."""
+    """An explicit start needs only the two introduction histories."""
     service = _teaching_service(store,now)
     yield service
-    from .first_teaching_kana import teaching_state as kana_state, direction_service
+    from .first_teaching_kana import teaching_state as kana_state
     ks = kana_state(store,now,service['start'],service['end'])
     yield ks
-    yield _ability_service(store, now, service)
-    yield direction_service(store,now,service['start'],service['end'],ks['started'])
 
 
-def _services(store, now) -> _Services:
-    return _Services(*service_parts(store, now))
+def initial_services(store, now, projection=None, *, prepared=None):
+    def read():
+        return prepared or _InitialServices(*service_parts(store, now))
+    if not callable(getattr(projection, "kept", None)):
+        return read()
+    return projection.kept(("initial_services", now), read)
+
+
+def _services(store, now, projection=None) -> _Services:
+    # Only the full share/stop rules require additional direction and ability
+    # history. Reuse the initial pair on a fall-through in the same read.
+    from .first_teaching_kana import direction_service
+    service, ks = initial_services(store, now, projection)
+    return _Services(service, ks, _ability_service(store, now, service),
+                     direction_service(store, now, service['start'], service['end'], ks['started']))
 
 
 def teaching_services(store, now, projection=None, *, prepared=None):
     """A read-only snapshot for one moment and one unchanged dispatch revision."""
     if not callable(getattr(projection, "kept", None)):
         return _services(store, now)
-    return projection.kept(("teaching_services", now), lambda: prepared or _services(store, now))
+    return projection.kept(("teaching_services", now), lambda: prepared or _services(store, now, projection))
 
 
 def assembled_services(parts):
-    return _Services(*parts)
+    return _InitialServices(*parts)
 
 
 def _normal_head(store, normal_kana, normal_course):
@@ -571,7 +587,7 @@ def explicit_start_head(store, learning, normal_kana, normal_course, *, enabled_
     priority = _priority(_normal_head(store, normal_kana, normal_course)[1])
     if priority is None or priority[0] < 3:
         return None
-    services = teaching_services(store, now, projection)
+    services = initial_services(store, now, projection)
     return _explicit_head(store, learning, intent, services, enabled_kinds=enabled_kinds,
                           kana_kinds=kana_kinds, now=now, projection=projection)
 

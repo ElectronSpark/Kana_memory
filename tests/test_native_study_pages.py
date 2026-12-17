@@ -425,3 +425,22 @@ def test_native_form_keeps_empty_live_status_with_stable_accessibility_identity(
     assert initial["text"] == "" and completed["text"] == "核验已完成"
     assert initial["live"] == completed["live"] == "polite"
     assert completed["heading"] is True
+
+
+def test_settings_compatibility_widgets_built_once_on_fallback(monkeypatch):
+    from kanamemory import learning_ui
+
+    app = Mock()
+    host = SimpleNamespace(children=[])
+    host.add = lambda *items: host.children.extend(items)
+    create = Mock(return_value=("prefs", "help"))
+    monkeypatch.setattr(learning_ui.u, "col", lambda: host)
+    monkeypatch.setattr(learning_ui._settings_pages, "build_settings_hub_page", create)
+    learning_ui.LearningUIMixin.show_settings_hub.__wrapped__(app)
+    source = app.screen.call_args.kwargs["native"]
+    assert source().actions["settings.progress"] == app.show_learning_data
+    create.assert_not_called()
+    source.mount_compat()
+    source.mount_compat()
+    assert host.children == ["prefs", "help"] and source() is None
+    create.assert_called_once()

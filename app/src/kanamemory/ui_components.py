@@ -209,13 +209,11 @@ def rating_style(rating):
 
 def rating_rows(again, hard, good, easy):
     """Only move already-bound ratings. Question choices never use this grid."""
-    lower = (easy, good) if current_platform == "android" else (good, easy)
-    upper, lower_row = row(again, hard), row(*lower)
     if current_platform == "android":
         for button, rating in ((again, "again"), (hard, "hard"), (good, "good"), (easy, "easy")):
             mark_native_answer(button, style=rating)
-        mark_native_answer(lower_row, children=(good, easy))
-    return [upper, lower_row]
+        return [row(easy, good), row(again, hard)]
+    return [row(again, hard), row(good, easy)]
 
 
 def has_answer_dock():

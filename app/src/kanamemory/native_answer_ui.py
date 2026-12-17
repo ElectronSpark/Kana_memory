@@ -198,6 +198,10 @@ class _AnswerPage:
         self.guard_ms = 100 if card or name in RESULTS else 0
         self._ids = count(1)
         self._identity = object()
+        self._choice_layout = None
+
+    def defer_choice_layout(self, mount):
+        self._choice_layout = mount
 
     def mount_compat(self):
         # Also needed when a later refresh or restoring feedback fails.
@@ -214,6 +218,9 @@ class _AnswerPage:
                 options, role, ui = choices
                 for label, press in options:
                     panel.add(ui.button(label, press, multiline=True, text_role=role))
+        if self._choice_layout is not None:
+            self._choice_layout()
+            self._choice_layout = None
 
     def __call__(self):
         from .native_ui import Page, node
@@ -292,7 +299,8 @@ class _AnswerPage:
                 key = f"{identity}.choice.{index}"
                 self.actions[key] = callback
                 buttons.append(self.node("button", key, text=label, enabled=True, style="secondary",
-                                         selected=False, description="", size=14, study=role == "study",
+                                         selected=False, description="", size=18 if role == "study" else 16,
+                                         study=role == "study",
                                          weight=1, repeatable=False))
             return self.node("grid", identity, columns=2, children=buttons), []
         kind = next((base.__name__ for base in type(widget).__mro__ if base.__name__ in _CONTROLS), None)
@@ -418,21 +426,49 @@ class _AnswerPage:
 
                 self.actions[identity] = follow
                 links.append({"start": start, "end": end, "id": identity})
+        resolved = []
+        if (self.name in RESULTS or self.name == "learning_feedback_detail") and ("（" in text or "(" in text):
+            from toga.platform import current_platform
+            resolved = resolved_readings(widget, text, current_platform)
         return self.node("text", self._id(widget), text=text, style=style, bold=bold,
                          study=getattr(widget, "_text_role", "ui") == "study", highlight=highlight, links=links,
                          weight=meta.get("weight", 1), size=size, description=_description(widget),
+                         **({"resolvedReadings": resolved} if resolved else {}),
                          **({"reading": meta["reading"]} if meta.get("reading") else {}))
 
     def _box(self, widget, meta):
+        if verdict := meta.get("verdict"):
+            return verdict_node(self._id(widget), verdict), []
+        if cells := meta.get("annotation_cells"):
+            # Project the original labels, preserving their links, highlight
+            # offsets and explicit newlines. Let Android wrap to actual width.
+            parts = []
+            for surface, reading, new_line in cells:
+                label = surface if surface is not None else reading
+                item = self._label(label, _text(label), getattr(label, "_native_answer", {}))
+                item.update(breakBefore=new_line)
+                if surface is None:
+                    item.update(style="pitch_mark", center=True)
+                elif reading is not None:
+                    item.update(reading=_text(reading), readingSize=float(reading.style.font_size),
+                                pitchMark=meta.get("pitch_contour", False))
+                parts.append(item)
+            headings = [self._label(h, _text(h), getattr(h, "_native_answer", {}))
+                        for h in meta.get("annotation_headings", ())]
+            flow = self.node("flow", self._id(widget), children=parts)
+            return (self.node("column", children=[*headings, flow]) if headings else flow), []
         if segments := meta.get("ruby"):
             highlights = getattr(widget, "_practice_target_spans", ()) or getattr(widget, "_cloze_selected_spans", ())
-            return self.node("flow", self._id(widget), children=ruby_nodes(segments, highlights=highlights)), []
+            size = meta.get("ruby_size", 26)
+            parts = ruby_nodes(segments, highlights=highlights, size=size, bold=meta.get("ruby_bold", True))
+            return self.node("flow", self._id(widget), children=parts), []
         if sentence := meta.get("sentence"):
             return self._sentence(widget, *sentence), []
         if cells := getattr(widget, "_gap_cells", ()):
             converted = []
             dock = []
             for child, (_, _, line_break) in zip(widget.children, cells):
+                child = getattr(child, "_native_answer", {}).get("inline_surface", child)
                 item, extracted = self._control(child)
                 dock.extend(extracted)
                 if item is not None:
@@ -532,7 +568,31 @@ def _ranges(text, spans):
             for span in spans if text[span["start"]:span["end"]] == span["quote"]]
 
 
-def ruby_nodes(segments, *, style="prompt", highlights=()):
+def resolved_readings(widget, text, platform):
+    """Only carry annotations that the original Android label actually resolved."""
+    if platform != "android" or ("（" not in text and "(" not in text):
+        return []
+    native = getattr(getattr(widget, "_impl", None), "native", None)
+    if native is None:
+        return []
+    import json
+    from java import jclass
+    bridge = jclass("org.example.kanamemory.KanaRubySpan")
+    return json.loads(str(bridge.exportReadings(native, text)))
+
+
+def verdict_node(key, verdict):
+    from .native_ui import node
+
+    state, symbol, caption, description = verdict
+    title = {"incorrect": "回答错误", "correct": "回答正确", "assisted": "已用提示", "ungraded": "未评分"}[state]
+    if state in {"incorrect", "correct"} and caption:
+        caption = f"{title} · {caption}"
+    return node("text", key, text=f"{symbol}  {caption or title}", style="result_" + state,
+                size=19 if state == "incorrect" else 16, bold=True, live="polite", description=description)
+
+
+def ruby_nodes(segments, *, style="prompt", highlights=(), size=None, bold=None):
     from .furigana_ui import _annotation_text, _PLAIN_PROMPT_UNIT
     from .native_ui import node
 
@@ -552,6 +612,10 @@ def ruby_nodes(segments, *, style="prompt", highlights=()):
                         ranges.append([len(surface[:point - offset].encode("utf-16-le")) // 2 for point in (start, stop)])
                 parts.append(node("text", text=surface, reading=reading, style=style,
                                   study=True, highlight=ranges, breakBefore=next_line))
+                if size is not None:
+                    parts[-1].update(size=size, readingSize=max(10, round(size * 0.52, 1)))
+                if bold is not None:
+                    parts[-1]["bold"] = bold
                 next_line = False
             offset = end
     return parts

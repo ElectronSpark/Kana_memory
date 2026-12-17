@@ -611,15 +611,54 @@ try {
             $manifest.Save($manifestFile)
         }
         function Install-QuestionInventory {
-            if (-not $PersonalOverlay) { return }
+            $main = Join-Path (Split-Path $gradleFile -Parent) 'src/main'
+            $assets = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (Join-Path $main 'assets/kanamemory')
+            if (-not $PersonalOverlay) {
+                if (Test-Path -LiteralPath $assets) { throw 'Use a clean demo build directory without full assets.' }
+                return
+            }
             # Work only on the generated full build. Leave the ContentRoot, demo and library untouched.
             $generator = Join-Path $projectRoot 'tools/build_question_inventory.py'
             & $projectPython -I -B -X utf8 $generator $buildResources
             if ($LASTEXITCODE -ne 0) { throw 'Question inventory generation failed.' }
             $stagedResources = Join-Path $appBuild 'build/kanamemory/android/gradle/app/src/main/python/kanamemory/resources'
-            foreach ($index in @('question_inventory.idx', 'route_readiness.idx', 'initial_route.idx', 'reviewed_examples.idx')) {
+            foreach ($index in @('question_inventory.idx', 'route_readiness.idx', 'initial_route.idx',
+                                  'reviewed_examples.idx', 'retirements.idx', 'word_sounds.idx', 'course_review.idx')) {
                 Copy-Item -LiteralPath (Join-Path $buildResources $index) -Destination $stagedResources -Force -ErrorAction Stop
             }
+            # Keep large full-build databases out of Chaquopy's code archive.
+            # A package-only rerun can already have both files at their final locations.
+            New-Item -ItemType Directory -Force -Path $assets -ErrorAction Stop | Out-Null
+            $hashes = [ordered]@{}
+            foreach ($name in @('teaching_content.sqlite3', 'sentence_annotations.sqlite3')) {
+                $from = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (Join-Path $stagedResources $name)
+                $to = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (Join-Path $assets $name)
+                $source = Join-Path $buildResources $name
+                if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+                    if (Test-Path -LiteralPath $to) { throw "Stale Android database asset: $name" }
+                    continue
+                }
+                $digest = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+                $current = if (Test-Path -LiteralPath $from -PathType Leaf) { $from } else { $to }
+                if ((Get-FileHash -LiteralPath $current -Algorithm SHA256 -ErrorAction Stop).Hash -ne $digest) {
+                    throw "Stale generated database: $name. Run build before package."
+                }
+                if ($current -eq $from) {
+                    Move-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
+                }
+                $hashes[$name] = $digest
+            }
+            $manifest = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (Join-Path $assets 'index.json')
+            [IO.File]::WriteAllText($manifest, ($hashes | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+            $manifestFile = Assert-SafeGeneratedPath -AppRoot $appBuild -Path (Join-Path $main 'AndroidManifest.xml')
+            [xml]$document = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8
+            $ns = 'http://schemas.android.com/apk/res/android'
+            $appClass = 'org.example.kanamemory.KanaApplication'
+            if ($document.manifest.application.GetAttribute('name', $ns) -notin @('', $appClass)) {
+                throw 'The Android template already defines a different Application class.'
+            }
+            [void]$document.manifest.application.SetAttribute('name', $ns, $appClass)
+            $document.Save($manifestFile)
         }
         switch ($Stage) {
             'desktop' { & $projectPython -X utf8 -m briefcase dev --no-input }

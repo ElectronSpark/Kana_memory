@@ -56,6 +56,26 @@ def expected_metadata(app_source, identity):
         return {prefix + '/' + p.name: p.read_bytes().replace(b'\r\n', b'\n') for p in destination.iterdir()}
 
 
+def database_assets(archive, expected_resources, profile):
+    """Map separately packaged databases back to their logical resource names."""
+    prefix = 'assets/kanamemory/'
+    names = [n for n in archive.namelist() if n.startswith(prefix) and not n.endswith('/')]
+    if not names:
+        return {}
+    databases = {n for n in ('teaching_content.sqlite3', 'sentence_annotations.sqlite3')
+                 if 'kanamemory/resources/' + n in expected_resources}
+    if (profile == 'demo' or len(set(names)) != len(names)
+            or set(names) != {prefix + n for n in databases | {'index.json'}}):
+        raise ValueError('Unexpected Android database asset inventory')
+    actual = {}
+    for name in databases:
+        with archive.open(prefix + name) as stream:
+            actual[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if json.loads(archive.read(prefix + 'index.json')) != actual:
+        raise ValueError('Android database asset digest mismatch')
+    return {'kanamemory/resources/' + n: digest for n, digest in actual.items()}
+
+
 def verify(apk, app_source, aapt, *, profile, identity_file=None):
     """identity_file (personal profile only): the build identity file of a personal build of a public tree;
     app_source is then that build's copy in the toolchain, which holds the applied identity and the content."""
@@ -84,11 +104,12 @@ def verify(apk, app_source, aapt, *, profile, identity_file=None):
         raise ValueError('The bundled library stamp does not belong to the bundled teaching database')
     metadata = expected_metadata(app_source, identity)
     with zipfile.ZipFile(apk) as outer:
+        detached = database_assets(outer, expected_resources, profile)
         with zipfile.ZipFile(BytesIO(outer.read('assets/chaquopy/app.imy'))) as inner:
             names = [entry.filename for entry in inner.infolist() if not entry.is_dir()]
             if len(names) != len(set(names)):
                 raise ValueError('Duplicate application archive members')
-            if set(names) != expected_modules | set(expected_resources) | set(metadata):
+            if set(names) != expected_modules | (set(expected_resources) - detached.keys()) | set(metadata):
                 raise ValueError('APK application inventory contains extra or missing files')
             if any(inner.read(name).replace(b'\r\n', b'\n') != value for name, value in metadata.items()):
                 raise ValueError('APK build metadata differs from the selected source or build tool')
@@ -100,6 +121,7 @@ def verify(apk, app_source, aapt, *, profile, identity_file=None):
                 raise ValueError('APK Python bytecode is stale or uses a different Python version')
             actual_resources = {name: hashlib.sha256(inner.read(name)).hexdigest()
                                 for name in names if name.startswith('kanamemory/resources/')}
+            actual_resources.update(detached)
             if actual_resources != expected_resources:
                 raise ValueError('APK resources differ from the selected content pack')
     if profile == 'demo':

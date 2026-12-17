@@ -706,7 +706,7 @@ def record_prompt_plans(monkeypatch, *, log=None, plan=None):
     ``plan``: None answers with the real plan; a dict answers the real plan updated with these fields."""
     from kanamemory.course_line import answer as home
     log = [] if log is None else log
-    real = home.prompt_support
+    real = home.answering_prompt_support
 
     def support(question, preferences=None, known_ids=None):
         call = Asked("prompt_plan", (question, preferences, known_ids), {})
@@ -715,7 +715,7 @@ def record_prompt_plans(monkeypatch, *, log=None, plan=None):
         if plan is not None:
             call.result = {**call.result, **plan}
         return call.result
-    monkeypatch.setattr(home, "prompt_support", support)
+    monkeypatch.setattr(home, "answering_prompt_support", support)
     return log
 
 

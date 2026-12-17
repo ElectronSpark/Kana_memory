@@ -300,11 +300,15 @@ async def load_initial_course_overview(app, showing):
         if active():
             showing.preparing_path = True
             await prepare_initial_path(app, active)
-            if (active() and showing.continue_after_path and getattr(app, "_native_ui", None) is not None
+            if (active() and getattr(app, "_native_ui", None) is not None
                     and (service := getattr(app, "_study_path_service_value", None)) is not None):
-                # The scoped filter needs the complete route set. Leave a
-                # frame between building it and the enrollment transaction.
+                # Both the forecast and Continue need the secondary routes.
+                # Prepare them before accepting a tap as a synchronous dispatch.
+                # Keep duplicate taps coalesced until the next UI turn.
                 import asyncio
+                await asyncio.sleep(0.008)
+                if not active():
+                    return
                 service.route_set()
                 await asyncio.sleep(0.008)
             showing.preparing_path = False

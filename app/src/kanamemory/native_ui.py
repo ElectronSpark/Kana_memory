@@ -41,6 +41,7 @@ class Page:
     backdrop: object = None
     backdrop_close: str = ''
     restore_root_scroll: bool = True
+    exclusive: bool = False
 
 
 @dataclass
@@ -136,9 +137,9 @@ class NativeUI:
             self.overlay_close = page.overlay_close if page.overlay else ''
             self.actions['@back'] = self.actions[self.overlay_close] if self.overlay_close else app.go_back
             feedback_editor = app.page == 'report_editor'
-            if not feedback_editor:
+            if not feedback_editor and not page.exclusive:
                 self.actions['@feedback'] = app.begin_page_feedback
-            nav_visible = not feedback_editor and app.navigation in app.root.children
+            nav_visible = not feedback_editor and not page.exclusive and app.navigation in app.root.children
             tabs = []
             if nav_visible:
                 active_tab = 'learning_library' if app.page == 'kana' else app.page
@@ -154,7 +155,7 @@ class NativeUI:
                 'route': app.page, 'token': self.display_token,
                 'title': '页面反馈' if feedback_editor else str(app.title_label.text),
                 'subtitle': str(app.subtitle_label.text) if app.subtitle_label in app.header_title_box.children else '',
-                'back': not feedback_editor and app.header_back_button in app.header_back_slot.children,
+                'back': not feedback_editor and not page.exclusive and app.header_back_button in app.header_back_slot.children,
                 'header_cancel': 'feedback.cancel' if feedback_editor else '',
                 'tabs': tabs, 'body': body, 'dock': page.dock, 'layout': page.layout, 'card': page.card or '',
                 'actions': list(self.actions), 'inputs': list(set(self.inputs) | set(self.edits)),
@@ -220,6 +221,10 @@ class NativeUI:
     def dispatch(self, token, control, event, payload):
         if not self.is_current(token) or self.dispatching:
             return False
+        state = getattr(self.app, "_continue_state", None)
+        if (getattr(state, "committed_page", None) == self.page_token and self.page_token is not None
+                and control != "@back"):
+            return False
         if event == 'click':
             callback = self.actions.get(control)
             args = ()
@@ -249,6 +254,9 @@ class NativeUI:
         finally:
             self.dispatching = False
         if self.is_current(token):
+            # The answer transition owns the next frame.
+            if getattr(getattr(self.app, "_continue_state", None), "committed_page", None) == self.page_token:
+                return True
             if event == 'edit' and self._feedback_display and isinstance(edit.get('text'), str):
                 self._feedback_edits[control] = edit['text']
             self.request_refresh()

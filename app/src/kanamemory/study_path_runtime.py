@@ -515,9 +515,23 @@ class StudyPathRuntimeMixin:
         import asyncio
         token = getattr(self, "_page_token", None)
 
+        def current():
+            return (self.page == "home" and getattr(self, "_page_token", None) == token
+                    and not _backup_rt.is_closing(self) and not _backup_rt.is_busy(self))
+
+        if (getattr(getattr(self, "_native_ui", None), "host", None) is not None
+                and not getattr(getattr(self, "_study_home", None), "loading_course_overview", False)):
+            from .home_runtime import _native_overview
+            await asyncio.sleep(0.008)
+            if not current():
+                return False
+            prepared = await _native_overview(self, current)
+            if prepared is not None and current():
+                self.refresh_study_home(prepared=prepared)
+                return True
+
         def redraw():
-            if (self.page == "home" and getattr(self, "_page_token", None) == token
-                    and not _backup_rt.is_closing(self)):
+            if current():
                 self.refresh_home_actions()
         asyncio.get_running_loop().call_soon(redraw)
         await asyncio.sleep(0)   # the callback runs on the next loop turn, before this step goes on
