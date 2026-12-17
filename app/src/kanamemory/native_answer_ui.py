@@ -341,6 +341,7 @@ class _AnswerPage:
                     submit = f"{identity}.submit"
                     self.actions[submit] = confirm
             selection = getattr(widget, "_native_answer_selection", None)
+            preview = getattr(widget, "_native_answer_preview", None)
             force_text = getattr(widget, "_native_answer_force_text", False)
             if force_text:
                 widget._native_answer_force_text = False
@@ -348,6 +349,7 @@ class _AnswerPage:
                              answer=True, readonly=readonly, multiline=kind == "MultilineTextInput", submit=submit,
                              focus="editor" if not readonly and getattr(widget, "_native_answer_focus", False) else "none",
                              inline=meta.get("inline", False), latin=meta.get("latin", False), forceText=force_text,
+                             **({"romajiSource": preview} if preview is not None else {}),
                              **({"selectionStart": selection[0], "selectionEnd": selection[1]} if selection else {})), []
         if kind == "Label" or isinstance(widget, _CueText):
             if not (text := _text(widget)) and not (meta.get("placeholder") or accessibility.get("live")):

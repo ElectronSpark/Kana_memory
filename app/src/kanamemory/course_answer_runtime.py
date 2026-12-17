@@ -934,6 +934,7 @@ def after_commit(app, origin, advance):
     import asyncio
     from . import backup_runtime
     from .continue_runtime import continue_state
+    from .draft_debounce import call_later_awake
 
     token = getattr(app, "_page_token", None)
     if (token is None or getattr(getattr(app, "_native_ui", None), "host", None) is None
@@ -955,7 +956,14 @@ def after_commit(app, origin, advance):
                 and not backup_runtime.is_closing(app) and not backup_runtime.is_busy(app)):
             advance()
 
-    loop.call_later(0.008, resume)
+    # A native tap can arrive while Toga's cooperative loop is asleep.
+    # No repaint is queued on a committed page, so wake the loop ourselves.
+    try:
+        call_later_awake(loop, 0.008, resume)
+    except RuntimeError:
+        # A failed wake must not strand a saved answer behind the tap guard.
+        # resume is idempotent even if the timer was already registered.
+        resume()
 
 
 def rate(app, rating, *, pause_retry=False):

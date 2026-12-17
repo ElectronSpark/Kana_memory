@@ -420,11 +420,17 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             raw = event["text"][:10000]
             composing = event.get("composing_start", -1) >= 0
             start, end = gap_ui.native_selection(raw, event)
-            # The system IME owns the live composing span. Save the visible
-            # draft and keep the last committed conversion for the next edit.
-            if not composing:
-                composer.update(raw, end, state["script"])
-            value = raw if composing else composer.text
+            # Keep the IME's own spelling intact while showing and saving the
+            # converted kana. Leave Japanese and other candidate lists alone.
+            previous = getattr(field, "_native_answer_preview", None)
+            previewing = composing and state["group"] == "罗马音" and gap_ui.composing_romaji(raw, event)
+            field._native_answer_preview = raw if previewing else None
+            if not composing or previewing:
+                if composer.ime_edit(raw, end, state["script"], previous):
+                    clear_native_editor_composition(field)
+                value = composer.text
+            else:
+                value = raw
             if value != raw:
                 mapped_end = composer.caret
                 # The suffix after end is retained by the composer. A
@@ -451,7 +457,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
                 state["editing"] = False
             original_change(field)
             clear_refusal()
-            if not composing:
+            if not composing or previewing:
                 refresh_preview()
 
         field._native_answer_edit = native_edit
@@ -468,6 +474,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         if active() and field.enabled and (live or native or spec or has_latin(field.value)):
             if live:
                 # Existing kana are fixed. A partially entered syllable uses the new script.
+                if getattr(field, "_native_answer_preview", None) is not None:
+                    clear_native_editor_composition(field)
                 composer.accept(field.value or "", composer.caret)
             state["script"] = "katakana" if state["script"] == "hiragana" else "hiragana"
             field.kana_script = state["script"]
@@ -564,6 +572,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             changed_group = state["group"] != group
             state["group"] = group
             if changed_group:
+                if getattr(field, "_native_answer_preview", None) is not None:
+                    clear_native_editor_composition(field)
                 render()
             if field.readonly:
                 dismiss_keyboard(field)  # It would cover the keys just opened.

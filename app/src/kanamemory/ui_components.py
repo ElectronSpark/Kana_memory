@@ -62,7 +62,7 @@ INCOMPLETE_IME = "请先确认输入法中的文字。"
 
 def defer_composing_submission(field, status):
     """Keep the editor open until the input method commits its composing text."""
-    if not getattr(field, "_native_answer_composing", False):
+    if not getattr(field, "_native_answer_composing", False) or getattr(field, "_native_answer_preview", None) is not None:
         return False
     previous = getattr(status, "text", None)
     if previous != INCOMPLETE_IME:
@@ -94,6 +94,7 @@ def clear_native_editor_composition(widget):
     """Let an explicit clear replace an Android editor's active composing text."""
     if widget is not None and getattr(widget, "_native_answer_composing", False):
         widget._native_answer_composing = False
+        widget._native_answer_preview = None
         widget._native_answer_force_text = True
 
 

@@ -829,6 +829,34 @@ internal class KanaNativeControls(
     ) : EditText(context) {
         private data class PendingEdit(val scope: Int, val payload: String)
 
+        // The keyboard may replace its whole composing word on every key.
+        // Draw the reading without changing its buffer or restarting the IME.
+        private class KanaPreview(val kana: String) : android.text.style.ReplacementSpan(), android.text.NoCopySpan {
+            override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+                if (fm != null) paint.getFontMetricsInt(fm)
+                return kotlin.math.ceil(paint.measureText(kana)).toInt()
+            }
+            override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int,
+                              x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
+                canvas.drawText(kana, x, y.toFloat(), paint)
+            }
+        }
+
+        private var preview: KanaPreview? = null
+
+        private fun showReading(buffer: Editable, raw: String, value: String) {
+            val first = BaseInputConnection.getComposingSpanStart(buffer)
+            val end = BaseInputConnection.getComposingSpanEnd(buffer)
+            if (first < 0 || end <= first || raw == value || raw != buffer.toString()) return
+            val suffix = raw.substring(end)
+            val until = value.length - suffix.length
+            val start = minOf(first, raw.commonPrefixWith(value).length)
+            if (until <= start || !value.endsWith(suffix)) return
+            preview = KanaPreview(value.substring(start, until)).also {
+                buffer.setSpan(it, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+
         private var updating = false
         private var lastEdit: PendingEdit? = null
         private var pendingEdit: PendingEdit? = null
@@ -907,7 +935,10 @@ internal class KanaNativeControls(
                     lastEdit = null
                     connectionGeneration++
                 }
-                if (forceText || reset || before == null || before.nativeString("text") != value) {
+                preview?.let { text?.removeSpan(it) }
+                preview = null
+                if (forceText || reset || before == null || before.nativeString("text") != value ||
+                    before.has("romajiSource")) {
                     val activeText = text
                     if (activeText != null) {
                         if (forceText || reset) BaseInputConnection.removeComposingSpans(activeText)
@@ -923,6 +954,9 @@ internal class KanaNativeControls(
                             ime.restartInput(this)
                         }
                     }
+                }
+                if (inline && answer && editable && spec.has("romajiSource")) {
+                    text?.let { showReading(it, spec.getString("romajiSource"), value) }
                 }
                 if (spec.has("selectionStart") && BaseInputConnection.getComposingSpanStart(text) < 0) {
                     val start = spec.optInt("selectionStart").coerceIn(0, length())

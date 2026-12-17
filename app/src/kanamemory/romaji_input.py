@@ -157,7 +157,7 @@ def convert_romaji(source, *, script="hiragana", convention="keyboard", final=Fa
             "pending": text[index:], "complete": index == len(text)}
 
 
-def _compose_prefix(source, script):
+def _compose_prefix(source, script, *, preview_n=False):
     """Render only Latin runs before the caret. A final n can still start na/nya."""
     if not has_latin(source) or len(source) > 10000:
         return source
@@ -168,6 +168,10 @@ def _compose_prefix(source, script):
             return raw
         result = convert_romaji(raw, script=script, final=match.end() < len(source), _recover=True)
         tail = result["pending"]
+        if preview_n and tail == "n":
+            # The active spelling stays editable, so a following vowel can
+            # still change ん to な, に, etc. without resubmitting the word.
+            return result["text"] + ("ン" if script == "katakana" else "ん")
         # Preserve the spelling and case of an unfinished or invalid suffix.
         if tail and unicodedata.normalize("NFKC", raw[-len(tail):]).lower() == tail:
             tail = raw[-len(tail):]
@@ -206,7 +210,7 @@ class InlineKana:
         """Erase one visible character, or the entire bad spelling ending here."""
         return next((m.start() for m in self.errors() if m.end() == end), max(0, end - 1))
 
-    def update(self, edited, caret, script):
+    def update(self, edited, caret, script, *, preview_n=False):
         caret = max(0, min(caret, len(edited)))
         if edited == self.text:
             if caret != self.caret:
@@ -226,7 +230,23 @@ class InlineKana:
         if len(prefix) + len(suffix) > 10000:
             self.accept(edited, caret)
             return
-        rendered = _compose_prefix(prefix, script)
+        rendered = _compose_prefix(prefix, script, preview_n=preview_n)
         self.source = prefix + suffix
         self.text = rendered + suffix
         self.caret = len(rendered)
+
+    def ime_edit(self, raw, caret, script, previous):
+        """An IME can replace a whole Latin word on each keystroke."""
+        if previous is not None:
+            if (len(previous) == len(raw) + 1 and previous[:caret] == raw[:caret]
+                    and previous[caret + 1:] == raw[caret:] and self.caret
+                    and len(previous) - caret - 1 == len(self.text) - self.caret):
+                # Deleting the i in shi should erase し, never leave sh.
+                start = self.erase_start(self.caret)
+                self.accept(self.text[:start] + self.text[self.caret:], start)
+                return True
+            if raw == previous and len(raw) - caret == len(self.text) - self.caret:
+                return False
+            self.accept("", 0)
+        self.update(raw, caret, script, preview_n=True)
+        return False

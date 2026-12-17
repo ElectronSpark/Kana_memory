@@ -24,6 +24,33 @@ def test_android_library_bindings_keep_filters_and_distinct_page_owners():
     assert build_learning_library_page(model, native_only=True, **callbacks).owner_control is None
 
 
+def test_native_commit_wakes_an_idle_loop_without_another_ui_event(monkeypatch):
+    from kanamemory import course_answer_runtime as runtime
+    from kanamemory.continue_runtime import continue_state
+
+    for origin in ("learning_question", "learning_feedback"):
+        for failed_wake in (False, True):
+            pending, armed, calls = [], [], []
+
+            def wake(callback):
+                if failed_wake:
+                    raise RuntimeError("native wake unavailable")
+                # Android schedules a timer only when a ready callback wakes it.
+                armed.extend(pending)
+
+            loop = SimpleNamespace(call_later=lambda delay, fn: pending.append(fn), call_soon=wake)
+            monkeypatch.setattr(asyncio, "get_running_loop", lambda: loop)
+            app = SimpleNamespace(page=origin, _page_token=5, store=object(), _native_ui=SimpleNamespace(host=object()))
+            runtime.after_commit(app, origin, lambda: calls.append(origin))
+            if not failed_wake:
+                assert not calls and continue_state(app).committed_page == 5
+                assert len(armed) == 1
+                armed.pop()()
+            assert calls == [origin] and continue_state(app).committed_page is None
+            pending[0]()
+            assert calls == [origin]
+
+
 def test_committed_rating_yields_once_without_replaying_after_navigation(monkeypatch):
     from kanamemory import course_answer_runtime as runtime
     from kanamemory.continue_runtime import continue_state

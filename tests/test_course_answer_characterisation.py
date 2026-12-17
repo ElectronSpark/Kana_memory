@@ -362,6 +362,35 @@ def test_native_typed_gap_shares_the_inline_editor_and_compact_help(app, native_
     cleared = visible_field()
     assert (cleared["text"], cleared["selectionStart"], cleared["selectionEnd"]) == ("", 0, 0)
 
+    def composing(raw, first=0):
+        end = len(raw.encode("utf-16-le")) // 2
+        assert port.bridge.dispatch(port.screen["token"], field["id"], "edit", dumps(
+            dict(text=raw, start=end, end=end, composing_start=first, composing_end=end)))
+        return visible_field()
+
+    for length in range(1, 11):
+        raw = "shirimasen"[:length]
+        current = composing(raw)
+        assert current["romajiSource"] == raw
+    assert current["text"] == "しりません"
+    assert composing("shirimasena")["text"] == "しりませな"
+    assert edit("shirimasena", 11, 11)["text"] == "しりませな"
+    assert port.press("清空")
+    assert composing("😀shi", 2)["text"] == "😀し"
+    assert composing("😀sh", 2)["text"] == "😀"
+    assert port.press("清空")
+    assert composing("ku")["text"] == "く"
+    assert port.press("⌫")
+    assert visible_field()["text"] == ""
+    assert "romajiSource" not in composing("くる")
+    assert port.press("提交")
+    assert app.page == "learning_question"
+    assert port.press("清空")
+    assert composing("kuru")["text"] == "くる"
+    assert port.press("提交")
+    assert app.page == "learning_feedback"
+    assert app.learning_store.get_question(q["id"])["result"]["correct"]
+
 
 @pytest.mark.parametrize("surface", ["kana", "practice_deck"])
 @pytest.mark.parametrize("use_done", [False, True])

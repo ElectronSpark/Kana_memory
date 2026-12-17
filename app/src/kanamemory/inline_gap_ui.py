@@ -29,6 +29,17 @@ def native_selection(text, event):
     return tuple(len(encoded[:2 * offset].decode("utf-16-le", errors="ignore")) for offset in (first, last))
 
 
+def composing_romaji(text, event):
+    """Preview only a Latin composing run with its cursor at the end."""
+    from .answer_input import ROMAJI_RUN, has_latin
+    first, last = event.get("composing_start", -1), event.get("composing_end", -1)
+    if not (0 <= first < last <= _units(text) and event.get("start") == event.get("end") == last):
+        return False
+    start, end = native_selection(text, {"start": first, "end": last})
+    run = text[start:end]
+    return bool(ROMAJI_RUN.fullmatch(run) and has_latin(run))
+
+
 def selection(field, text):
     if current_platform != "android" or field.readonly:
         return len(text), len(text)
