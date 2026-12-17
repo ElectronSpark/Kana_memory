@@ -49,13 +49,26 @@ class PassFacts:
         self._grammar_answers = {}
         self._exposures = None
         self._segments = set()
+        self._template_item = self._template_table = None
+
+    def templates(self, item):
+        """Share the current lesson's table between selection and snapshot construction."""
+        if item is not self._template_item:
+            from .learning_questions import practice_templates
+            self._template_table = practice_templates(item)
+            self._template_item = item
+        return self._template_table
 
     def course_exposures(self):
         """Scan only when a listening or cross-word preference can apply, once per pass."""
         if self._exposures is None:
-            from .course_line.sentence_history import course_exposures
-            reader = getattr(self._queries, "course_sentence_sources", None)
-            self._exposures = course_exposures(reader() if callable(reader) else (), segments=self._segments)
+            from .course_line.sentence_history import course_exposures, merge_exposures
+            indexed = getattr(type(self._queries), "course_sentence_index", None)
+            if callable(indexed):
+                self._exposures, self._segments = indexed(self._queries, course_exposures, combine=merge_exposures)
+            else:
+                reader = getattr(self._queries, "course_sentence_sources", None)
+                self._exposures = course_exposures(reader() if callable(reader) else (), segments=self._segments)
         return self._exposures
 
     def exposed_audio(self):
@@ -419,7 +432,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     from .learning_questions import practice_templates
     # One table for the whole lesson: its kinds and every ability's plan read it (they used to rebuild it,
     # and copy the lesson, once each).
-    templates = practice_templates(item)
+    templates = practice_templates(item) if facts is None else facts.templates(item)
     available = question_kinds(item, templates=templates)
     # 四之二: a batch-introduced word offers its written reading only after a
     # formal reading choice. Other items keep every enabled kind.

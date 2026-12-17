@@ -57,7 +57,21 @@ def independent_ready_ids(learning):
 Later lapses or suspension do not revoke a prerequisite and strand advanced
 reviews. This flag is derived from actual events, never from FSRS due dates.
 """
-    return {row[0] for row in learning.queries.independent_prerequisite_rows()}
+    # A single answer can revisit the dependency graph through several scopes.
+    # Only the real store's reader participates. A projection may have different
+    # events; a read in a transaction can see writes which later roll back.
+    queries = learning.queries
+    store = getattr(learning, "store", None)
+    if (store is None or queries is not getattr(store, "queries", None)
+            or not callable(getattr(store, "read_revision", None)) or store.in_transaction):
+        return {row[0] for row in queries.independent_prerequisite_rows()}
+    version = store.read_revision()
+    cached = getattr(store, "_independent_evidence", None)
+    if cached is not None and cached[0] == version:
+        return set(cached[1])
+    ids = {row[0] for row in queries.independent_prerequisite_rows()}
+    store._independent_evidence = version, frozenset(ids)
+    return ids
 
 
 def has_started_answer(draft):

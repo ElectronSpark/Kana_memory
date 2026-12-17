@@ -659,6 +659,28 @@ def test_android_old_grammar_without_an_example_shows_existing_explanation(app, 
     assert app.learning_store.get_item(lesson["id"]) is None
 
 
+def test_cold_android_grammar_waits_for_its_examples_before_enabling_practice(app, monkeypatch):
+    from kanamemory import example_runtime
+
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(example_runtime, "request_prewarm", lambda owner: owner is app)
+    monkeypatch.setattr(app, "annotated_sentence", lambda text, **style: u.label(text))
+    monkeypatch.setattr(app, "natural_translation_label", lambda _text, translation, **style: u.label(translation))
+    lesson = {"id": "grammar:synthetic:cold", "family": "grammar", "title": "新课",
+              "instruction": {"summary": "新课的规则简述。", "example": "本を読みます。", "translation": "读书。"}}
+    app.show_learning_instruction(lesson)
+    advance = course_line.control(app, "开始练习")
+    assert app.page == "learning_intro" and not advance.enabled
+    assert "讲解与例句准备中…" in course_line.texts(app)
+    assert "本を読みます。" not in course_line.texts(app)
+
+    example_runtime.runtime(app).cache_key = ("ready",)
+    app._fill_example_placeholders()
+
+    assert advance.enabled
+    assert {"本を読みます。", "读书。"} <= set(course_line.texts(app))
+
+
 @pytest.mark.parametrize("domain", ["expression", "pronunciation"])
 def test_android_expression_and_pronunciation_keep_their_existing_first_cards(app, monkeypatch, domain):
     monkeypatch.setattr(u, "current_platform", "android")

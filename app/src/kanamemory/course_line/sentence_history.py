@@ -194,12 +194,28 @@ def course_exposures(rows, *, segments=None):
     """Exact course matches, optionally indexing substantial parts separately in the same scan."""
     seen = set()
     keys = set()
+    utterances = set()
     for _, _, text, _ in _sources(rows, "", seen=seen):
+        if not isinstance(text, str) or text in utterances:
+            continue
+        utterances.add(text)
         key, parts = spoken_units(text)
         if key:
             keys.add(key)
             if segments is not None:
                 segments.update(parts)
+    return frozenset(keys), frozenset(seen)
+
+
+def merge_exposures(rows, payloads, *, segments):
+    """Union newly observed sources with distinct committed sentence facts."""
+    keys, seen = course_exposures(rows, segments=segments)
+    keys, seen = set(keys), set(seen)
+    for (payload,) in payloads:
+        texts, templates, parts = json.loads(payload)
+        keys.update(texts)
+        seen.update(map(tuple, templates))
+        segments.update(parts)
     return frozenset(keys), frozenset(seen)
 
 

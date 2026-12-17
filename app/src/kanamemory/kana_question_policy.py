@@ -58,6 +58,23 @@ def question_allowed(question):
                else metadata.get('kana_symbol') or get('answer'))
 
 
+def ordinary_route_kana(question):
+    """A native kana question reserved or scheduled by the ordinary route."""
+    get = question.get if isinstance(question, Mapping) else lambda key, default=None: getattr(question, key, default)
+    metadata = get('metadata') or {}
+    return (get('kind') in _KANA_KINDS
+            and (bool(metadata.get('study_path_entry')) or metadata.get('study_path_due_v1') is True)
+            and not metadata.get('extra_practice_v1') and not metadata.get('word_romaji_drill'))
+
+
+def route_kana_feedback(question, state):
+    """The already-submitted route answer needs a rating, not a new input."""
+    return (ordinary_route_kana(question) and state.get('page') == 'feedback'
+            and state.get('feedback_pending') is True
+            and isinstance(state.get('submitted_at_utc'), str) and bool(state['submitted_at_utc'])
+            and type(state.get('answer_correct')) is bool)
+
+
 def preserved_retired_question(question, state):
     """A legacy nasal draft/result survives retirement of untouched questions."""
     get = question.get if isinstance(question, Mapping) else lambda key, default=None: getattr(question, key, default)

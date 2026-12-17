@@ -102,6 +102,29 @@ async def queued_task(platform, host, text, language):
     return task, host.queued[-1][2]
 
 
+def test_bulk_inventory_preserves_android_voice_identity_and_policy(tts_environment, monkeypatch):
+    import json
+    platform, _ = tts_environment
+    voices = [Voice("ja-z"), Voice("ja-a"), Voice("cloud", network=True, quality=800),
+              Voice("absent", features={"notInstalled"}), Voice("cn", language="zh", country="CN"),
+              Voice("hk", language="yue", country="HK"), Voice("other", language="zh", country="HK")]
+    expected = [describe_voice(v).to_dict() for v in voices]
+    def describe(rows):
+        assert rows is voices
+        return json.dumps([list(fields.values()) for fields in expected])
+    bridge = SimpleNamespace(describeVoices=describe)
+    monkeypatch.setattr(platform, "_jclass", lambda _: bridge)
+    engine = SimpleNamespace(getVoices=lambda: SimpleNamespace(toArray=lambda: voices))
+    native, inventory, ranked = platform._voice_inventory(engine)
+    assert native is voices and inventory == expected
+    assert [pair[1] for pair in ranked["ja"]] == [voices[1], voices[0]]
+    assert ranked["cmn"][0][1] is voices[4]
+    assert [pair[1] for pair in ranked["yue"]] == [voices[5]]
+    bridge.describeVoices = lambda _: "[]"
+    with pytest.raises(PlatformError):
+        platform._voice_inventory(engine)
+
+
 def test_chinese_is_ready_when_japanese_language_is_not_installed(speech_environment):
     platform, host = speech_environment
     host.availability = -1

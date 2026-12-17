@@ -311,6 +311,25 @@ def test_an_earlier_release_record_keeps_the_earlier_spacing(stores):
 
 # ------------------------------------------------------------------ Upgrade recovery for mid-flight open probes
 
+def test_legacy_recovery_observes_only_ratings_in_the_original_scope(learning_app, monkeypatch):
+    app = learning_app
+    learning = app.learning_store
+    learning.enroll([word()], now=app._test_clock[0])
+    _seed_legacy_open_probe(learning, CID, split_siblings=True, now=app._test_clock[0])
+    db = learning._db
+    with db:
+        db.execute("UPDATE learning_unit SET review_count=1 WHERE content_id=? AND ability='understanding'", (CID,))
+    with monkeypatch.context() as patch:
+        def unexpected_write():
+            raise AssertionError("Already rated scope should require no write transaction")
+        patch.setattr(learning, "_transaction", unexpected_write)
+        assert learning.recover_open_probes() == 0
+    with db:
+        db.execute("UPDATE learning_unit SET review_count=(ability<>'understanding') WHERE content_id=?", (CID,))
+    assert learning.recover_open_probes(now=app._test_clock[0]) == 1
+    assert learning.instruction_item(CID, None)["stage"] == "intro"
+
+
 def test_upgrade_recovers_untaught_open_probe_to_intro_and_unblocks_siblings(learning_app):
     """Upgrading from 0.36.75 while a word had an untaught open probe (and separated reading/use scopes):
     - archive_previous_rounds + recover_open_probes reverts the open probe to stage='intro', plain_profile,

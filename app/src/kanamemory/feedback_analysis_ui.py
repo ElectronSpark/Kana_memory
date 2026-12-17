@@ -2,6 +2,7 @@
 import asyncio  # noqa: F401 - kept for test monkeypatch seam
 
 from .native_widget_controls import form_args as native_form_args
+from .native_ui import request_refresh
 from . import feedback_runtime as _rt
 from .feedback import display as _display
 from .feedback.model import FIELD_LABELS, KINDS
@@ -64,8 +65,6 @@ class FeedbackAnalysisUIMixin:
         view["items"] = handles.items
         view["reports"] = handles.reports
         _rt.bind_analysis_view(self, view)
-        self.screen("feedback_analysis", "AI 检查反馈", *handles.children,
-                    **native_form_args("feedback_analysis", handles.children))
         self._render_feedback_fragments(view)
         self._render_feedback_reports(view)
         try:
@@ -76,6 +75,8 @@ class FeedbackAnalysisUIMixin:
             _rt.sync_compensation(self)
         except Exception:
             view["status"].text = "内容修订已保存，反馈回执待同步。"
+        self.screen("feedback_analysis", "AI 检查反馈", *handles.children,
+                    **native_form_args("feedback_analysis", handles.children))
 
     def _feedback_analysis_exposure(self, record, bindings):
         """Opening a report is explicit help, never a new answer or score."""
@@ -221,5 +222,6 @@ class FeedbackAnalysisUIMixin:
                         record_error("feedback_analysis", "refresh", exc)
                         failure = failure or "报告显示未完成，请重新打开已保存报告。"
                     current["status"].text = failure
+                    request_refresh(self)
 
         self.loop.create_task(run())

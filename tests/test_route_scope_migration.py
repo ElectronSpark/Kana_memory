@@ -52,6 +52,19 @@ def writable_state(store, learning):
     }
 
 
+def test_reconcile_remembered_stage_does_not_load_route_tree(tmp_path, monkeypatch):
+    with StudyStore(tmp_path / "learner", time_zone="UTC") as store:
+        LearningStore(store)
+        original = arrangement(store, layout(paused=(PAUSED_WORD,)))
+        original.review_filter.pause(PAUSE)
+        saved = original.preferences.scope_snapshots()
+        assert saved[PAUSE.id]["kind"] == "stage"
+        migrated = arrangement(store, layout(paused=(EXTRA,)))
+        monkeypatch.setattr(type(migrated.catalog), "node_snapshot", lambda *_: pytest.fail("eager route load"))
+        assert migrated.reconcile_scopes()["paused_expanded"] == 0
+        assert migrated.preferences.scope_snapshots() == saved
+
+
 def test_reused_node_backup_restore_retains_focus_pause_and_existing_work(tmp_path):
     previous = layout(("unit:migration", (BASE, MORE)), paused=(PAUSED_WORD,))
     updated = layout(("unit:migration", (BASE, NEW)), paused=(PAUSED_WORD, EXTRA))

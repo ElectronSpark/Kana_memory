@@ -481,7 +481,7 @@ def _combine_small_units(path, scope_key=""):
     return path
 
 
-def _weave_vocabulary(path, plans=None):
+def _weave_vocabulary(path, plans=None, *, owned=False):
     """Place whole vocabulary sections beside authored, related grammar.
 
     Only navigation order and unit context change. Section/component/entry IDs
@@ -505,7 +505,9 @@ def _weave_vocabulary(path, plans=None):
     if not rules:
         return path
 
-    result = deepcopy(path)
+    # Only the newly assembled stage/unit/section containers are edited.
+    # Standalone callers retain an independent input tree.
+    result = path if owned else deepcopy(path)
 
     def family(section, expected):
         return bool(section["entries"]) and all(
@@ -526,6 +528,29 @@ def _weave_vocabulary(path, plans=None):
                 return False
         return True
 
+    sections = flatten_sections(result)
+    positions = {section["id"]: index for index, section in enumerate(sections)}
+    owners = {entry["id"]: section["id"] for section in sections for entry in section["entries"]}
+    unique = len(positions) == len(sections) and len(owners) == sum(len(s["entries"]) for s in sections)
+    affected = {sid: set() for sid in positions}
+    broken = set()
+    if unique:
+        # A move can only change the order of a pair that includes the
+        # moved section. Keep strict section dependencies and entry
+        # dependencies together, allowing the latter inside one section.
+        for section in sections:
+            sid = section["id"]
+            sources = {dependency for dependency in section.get("depends_on", ()) if dependency in positions}
+            sources.update(owners[dependency] for entry in section["entries"]
+                           for dependency in entry.get("depends_on", ())
+                           if dependency in owners and owners[dependency] != sid)
+            for dependency in sources:
+                edge = (dependency, sid)
+                affected[dependency].add(edge)
+                affected[sid].add(edge)
+                if positions[dependency] >= positions[sid]:
+                    broken.add(edge)
+
     for stage in result["stages"]:
         if stage.get("optional"):
             continue
@@ -543,20 +568,28 @@ def _weave_vocabulary(path, plans=None):
             target = next((grammar[cid] for cid in targets if cid in grammar), None) if targets else None
             if target is None or source.get("unresolved_dependencies"):
                 continue
-            all_sections = flatten_sections(result)
-            known = {section["id"] for section in all_sections}
-            if any(dependency not in known for dependency in source.get("depends_on", ())):
+            if any(dependency not in positions for dependency in source.get("depends_on", ())):
+                continue
+            edges = affected[source["id"]]
+            if unique and not broken.issubset(edges):
                 continue
             target_unit, target_section = target
             before_source = list(source_unit["sections"])
             before_target = list(target_unit["sections"])
             source_unit["sections"].remove(source)
             target_unit["sections"].insert(target_unit["sections"].index(target_section), source)
-            if not ordered_safely(flatten_sections(result)):
+            reordered = flatten_sections(result)
+            if unique:
+                after = {section["id"]: index for index, section in enumerate(reordered)}
+                safe = all(after[dependency] < after[sid] for dependency, sid in edges)
+            else:
+                safe = ordered_safely(reordered)
+            if not safe:
                 source_unit["sections"] = before_source
                 if target_unit is not source_unit:
                     target_unit["sections"] = before_target
                 continue
+            broken.clear()
             source.update(unit_id=target_unit["id"], unit_title=target_unit["title"])
             if not source_unit["sections"]:
                 stage["units"].remove(source_unit)
@@ -593,14 +626,14 @@ def study_path_records(kana_rows, learning_items=None, extra_items=()):
     """
     from .domain import _eligible_kana
     from .kana_dependencies import practice_kana_dependencies
-    from .content_library_index import isolated_copy
     from .learning_content import learning_item_views as bundled_items
     from .learning_dependencies import validate_catalog
     from .kana_reading_rules import rule_for_kana, dependencies_for_kana
     kana_rows = list(kana_rows)
     kana_dependencies = practice_kana_dependencies(kana_rows)
-    # isolated_copy: independent lessons; templates of a catalogue view stay shared (never read here).
-    items = isolated_copy(list(bundled_items() if learning_items is None else learning_items))
+    # Routing reads the catalogue and constructs fresh entries below. Only
+    # scalar fields and a new list of prerequisite IDs leave this function.
+    items = list(bundled_items() if learning_items is None else learning_items)
     order = validate_catalog(items)
     catalogue = {item["id"]: item for item in items}
     extras = {}
@@ -631,9 +664,16 @@ def study_path_records(kana_rows, learning_items=None, extra_items=()):
                 entry["route_key"] = key
         records.append((stage, route[1], route[2], route[3], depths[cid], entry))
     for item in sorted(extras.values(), key=lambda i: i["id"]):
+        # Legacy backups can have a lesson identity without its current catalogue title.
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            instruction = item.get("instruction")
+            title = instruction.get("title") if isinstance(instruction, dict) else None
+            if not isinstance(title, str) or not title.strip():
+                title = item["id"]
         records.append((7, "personal:" + item["family"], "自选词义" if item["family"] == "word" else "自选规则",
-                        item["title"], 0, {"id": item["id"], "kind": "learning", "content_id": item["id"],
-                        "title": item["title"], "family": item["family"], "domain": item.get("domain"),
+                        title, 0, {"id": item["id"], "kind": "learning", "content_id": item["id"],
+                        "title": title, "family": item["family"], "domain": item.get("domain"),
                         "depends_on": list(item.get("depends_on", []))}))
     for row in kana_rows:
         for script in ("hiragana", "katakana"):
@@ -672,7 +712,7 @@ def study_path_records(kana_rows, learning_items=None, extra_items=()):
 
 
 def assemble_study_path(records, *, version=None, scope=None, section_identity=None,
-                        unit_identity=None, scope_key="", resolvable=frozenset()):
+                        unit_identity=None, scope_key="", resolvable=frozenset(), _owned_entries=False):
     """Group entry records into ordered stages/units/sections (pure, detached).
 
     Defaults reproduce the core route exactly. A parallel route supplies its
@@ -692,7 +732,7 @@ def assemble_study_path(records, *, version=None, scope=None, section_identity=N
             "optional": stage >= 6, "stage_id": STAGES[stage][0], "stage_title": STAGES[stage][1],
             "unit_id": unit_identity(STAGES[stage][0], unit_key), "unit_title": unit_title,
             "_order": _unit_priority(stage, unit_key, position)})
-        section["entries"].append(entry)
+        section["entries"].append(entry if _owned_entries else deepcopy(entry))
     owner = {entry["id"]: sid for sid, section in sections.items() for entry in section["entries"]}
     for sid, section in sections.items():
         dependencies = {owner[d] for entry in section["entries"] for d in entry["depends_on"] if d in owner and owner[d] != sid}
@@ -735,7 +775,7 @@ def assemble_study_path(records, *, version=None, scope=None, section_identity=N
             unit.pop("_order", None)
             stage_units.append(unit)
         result["stages"].append({"id": stage_id, "title": title, "optional": stage_id in {"stage:reference", "stage:personal"}, "units": stage_units})
-    return _weave_vocabulary(_combine_micro_lessons(result, scope_key))
+    return _weave_vocabulary(_combine_micro_lessons(result, scope_key), owned=True)
 
 
 def _ordered_study_path(records, order):
@@ -753,28 +793,32 @@ def _ordered_study_path(records, order):
     """
     from . import main_route_order as given
     stage_ids = [stage_id for stage_id, _ in STAGES]
+    # These entries came from study_path_records in this same build. Both
+    # assemblers read them, but only one route escapes. renew_rest_ids
+    # rewrites the new section and unit containers, never their entries.
+    def assemble(rows, **kwargs):
+        return assemble_study_path(rows, _owned_entries=True, **kwargs)
+
     if given.is_staged(order):
         stages_layout, trouble = given.staged_layout(
             order, records, words_title=ORDER_WORDS_TITLE, opening_title=ORDER_OPENING_TITLE,
             first_stage=1, optional_stage=_REFERENCE_STAGE, reserved_stage_ids=stage_ids, digest=_digest)
         chosen = {cid for _, _, units in stages_layout for _, sections in units for _, ids in sections for cid in ids}
         if not chosen:
-            return assemble_study_path(records), trouble
+            return assemble(records), trouble
         rest = [record for record in records if record[5]["id"] not in chosen]
         stages = given.beginning_stages(stages_layout, records, digest=_digest)
-        path = given.renew_rest_ids(assemble_study_path(rest, resolvable=frozenset(chosen)),
-                                    assemble_study_path(records), digest=_digest)
+        path = given.renew_rest_ids(assemble(rest, resolvable=frozenset(chosen)), assemble(records), digest=_digest)
         return given.join_beginning_stages(path, stages, STAGES[0][0]), trouble
     layout_of = given.structured_layout if given.is_structured(order) else given.flat_layout
     layout, trouble = layout_of(order, records, words_title=ORDER_WORDS_TITLE, opening_title=ORDER_OPENING_TITLE,
                                 first_stage=1, optional_stage=_REFERENCE_STAGE)
     chosen = {cid for _, sections in layout for _, ids in sections for cid in ids}
     if not chosen:
-        return assemble_study_path(records), trouble
+        return assemble(records), trouble
     rest = [record for record in records if record[5]["id"] not in chosen]
     units = given.beginning_units(layout, records, STAGES[1], digest=_digest)
-    path = given.renew_rest_ids(assemble_study_path(rest, resolvable=frozenset(chosen)),
-                                assemble_study_path(records), digest=_digest)
+    path = given.renew_rest_ids(assemble(rest, resolvable=frozenset(chosen)), assemble(records), digest=_digest)
     return given.join_beginning(path, units, STAGES[1], stage_ids), trouble
 
 
@@ -797,7 +841,8 @@ def build_study_path(kana_rows, learning_items=None, extra_items=(), *, library_
     value = _PATH.get(given.ORDER_KEY) if main_route_order is None else main_route_order
     order = value if (given.is_staged(value) or given.is_structured(value)) else given.order_ids(value)
     usable = given.order_ids(value) and len(STAGES) > 1
-    path, trouble = _ordered_study_path(records, order) if usable else (assemble_study_path(records), False)
+    path, trouble = (_ordered_study_path(records, order) if usable
+                     else (assemble_study_path(records, _owned_entries=True), False))
     reserved = tuple(stage_id for stage_id, _ in STAGES)
     if value is not None and (trouble or given.problem_count(given.order_problems(
             value, records, first_stage=1, optional_stage=_REFERENCE_STAGE,

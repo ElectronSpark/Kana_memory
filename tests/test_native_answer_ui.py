@@ -1,5 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
+from toga import Selection
+from toga.sources import ListSource
+
 from kanamemory import multi_cloze, multi_cloze_ui
 from kanamemory.native_answer_ui import answer_page, ruby_nodes
 from kanamemory.spelling_input_ui import TapPad
@@ -33,6 +37,111 @@ class ImageView:
 
     def __init__(self, bitmap):
         self.image = SimpleNamespace(_impl=SimpleNamespace(native=bitmap), path="example-private-path.png")
+
+
+def test_direct_choices_keep_distinct_answers_on_refresh_and_fallback():
+    from kanamemory.native_answer_ui import choice_panel
+    calls = []
+    options = [(label, lambda widget=None, i=i: calls.append(i))
+               for i, label in enumerate(("乙", "甲", "乙"))]
+    panel = choice_panel(widgets(), options, "study")
+    source = answer_page(SimpleNamespace(), "learning_question", [panel], answer_id="choice")
+    frame = source()
+    grid, = frame.dock
+    assert grid["kind"] == "grid" and grid["columns"] == 2
+    assert not panel.children and frame.card == "learning_question.choice" and frame.guard_ms == 100
+    assert [node["text"] for node in grid["children"]] == ["乙", "甲", "乙"]
+    refreshed = source()
+    assert refreshed.dock == frame.dock
+    for node in grid["children"]:
+        assert node["study"]
+        refreshed.actions[node["id"]]()
+    source.mount_compat()
+    source.mount_compat()
+    for button in panel.children:
+        button.press()
+    assert calls == [0, 1, 2, 0, 1, 2]
+
+
+def test_native_toolbar_updates_caption_and_description_without_compat_buttons():
+    from kanamemory.native_answer_ui import DeferredButton, button_row
+    ui = widgets()
+    descriptions = []
+    def build(*args, **kwargs):
+        result = widgets().button(*args, **kwargs)
+        result._impl = SimpleNamespace(native=SimpleNamespace(setContentDescription=descriptions.append))
+        return result
+    ui.button = build
+    pressed = []
+    def switch(control):
+        control.text = "アイウ" if control.text == "あいう" else "あいう"
+        control.describe("switch " + control.text)
+    script = DeferredButton("あいう", switch, text_role="study")
+    erase = mark(DeferredButton("⌫", lambda w: pressed.append(w.text)), repeatable=True)
+    erase.describe("erase")
+    bar = button_row(ui, script, erase)
+    source = answer_page(SimpleNamespace(), "learning_question", [bar], answer_id="type")
+    first = source()
+    key = action(first, "あいう")
+    first.actions[key]()
+    frame = source()
+    assert action(frame, "アイウ") == key
+    assert bar.children == [] and descriptions == []
+    left, right = frame.body[0]["children"]
+    assert left["study"] and left["description"] == "switch アイウ"
+    assert right["repeatable"] and right["description"] == "erase"
+    frame.actions[action(frame, "⌫")]()
+    source.mount_compat()
+    source.mount_compat()
+    assert len(bar.children) == 2 and descriptions == ["switch アイウ", "erase"]
+    bar.children[0].press()
+    bar.children[1].press()
+    assert descriptions[-1] == "switch あいう" and bar.children[0].text == "あいう"
+    assert pressed == ["⌫", "⌫"]
+
+
+def test_instruction_panel_defers_compat_and_keeps_expanded_help_and_hint():
+    from kanamemory.native_answer_ui import InstructionUI
+    from kanamemory.question_instruction_ui import instruction_layout, SHOW_HINT, HIDE_HINT
+
+    controls = widgets()
+    controls.INK = "#222"
+    ui = InstructionUI(controls)
+    opened, hints = [], []
+    panel = ui.panel(*instruction_layout(
+        ui, ("读音", "study", "提示内容", True), active=lambda: True, operation_help="操作说明",
+        on_instruction=opened.append, on_hint=lambda: hints.append(True) or True))
+    source = answer_page(SimpleNamespace(), "learning_question", [panel], answer_id="choice")
+    frame = source()
+    assert not panel.children and opened == [False]
+    assert any(n.get("study") and n.get("text") == "读音" for n in read(frame.body))
+    frame.actions[action(frame, "怎么答")]()
+    frame.actions[action(frame, SHOW_HINT)]()
+    assert opened == [False, True] and hints == [True]
+    assert {"操作说明", "提示内容", HIDE_HINT} <= {n.get("text") for n in read(source().body)}
+    source.mount_compat()
+    source.mount_compat()
+    assert len(panel.children) == 4
+    assert panel.children[-1].children[0].text == "提示内容"
+    panel.children[0].children[-1].press()
+    assert not panel.children[1].children
+    assert action(source(), "怎么答")
+
+
+def test_native_submit_bar_preserves_pinned_order_and_actions_after_refresh():
+    from kanamemory.native_answer_ui import DeferredButton, button_row
+    pressed = []
+    submit = mark(DeferredButton("提交", lambda w: pressed.append(1), primary=True), advance="submit", weight=4)
+    more = mark(DeferredButton("更多", lambda w: pressed.append(2)), advance="more", style="quiet")
+    panel = button_row(widgets(), submit, more)
+    source = answer_page(SimpleNamespace(), "learning_question", [panel], answer_id="type")
+    frame = source()
+    assert frame.body == [] and len(frame.dock) == 1
+    assert [n["text"] for n in frame.dock[0]["children"]] == ["更多", "提交"]
+    assert frame.dock[0]["children"][1]["weight"] == 4
+    frame.actions[action(frame, "提交")]()
+    source().actions[action(frame, "更多")]()
+    assert pressed == [1, 2]
 
 
 def widgets():
@@ -165,6 +274,27 @@ def test_editor_identity_and_utf16_selection_survive_same_question_redraw():
     assert next_question.card != page.card
 
 
+@pytest.mark.parametrize("new_notice", [None, "数据库正忙，请重试。"])
+def test_native_commit_clears_only_a_current_composition_notice(new_notice):
+    from kanamemory.ui_components import INCOMPLETE_IME, defer_composing_submission
+
+    field, status = TextInput(), Label(text="作答说明")
+    notices = []
+    field.refusal_note = notices.append
+    source = answer_page(SimpleNamespace(page="learning_question"), "learning_question", (field, status))
+    page = source()
+    edit = page.edits[page.body[0]["id"]]
+    edit({"text": "あ", "composing_start": 0})
+    assert defer_composing_submission(field, status)
+    assert defer_composing_submission(field, status)
+    assert status.text == INCOMPLETE_IME
+    if new_notice is not None:
+        status.text = new_notice
+    edit({"text": "あ", "composing_start": -1})
+    assert status.text == (new_notice or "作答说明")
+    assert notices == [INCOMPLETE_IME, INCOMPLETE_IME] + ([""] if new_notice is None else [])
+
+
 def test_ruby_wraps_only_public_segments_and_preserves_utf16_target_emphasis():
     parts = ruby_nodes(({"surface": "𠮷野", "reading": "よしの"}, {"surface": "\nだ。"}),
                        highlights=({"start": 0, "end": 1},))
@@ -219,3 +349,32 @@ def test_choice_bank_respects_flat_legacy_targets_without_exposing_disabled_acti
     page.actions[dock["children"][1]["id"]]()
     assert presses == ["甲"]
     assert legacy_panel.children[1:] == choices
+
+
+@pytest.mark.parametrize("accessor", [None, "label"])
+def test_answer_selection_displays_toga_titles_and_assigns_the_setter_value(accessor):
+    # Use Toga's actual row model, renderer title, getter and setter with a small
+    # implementation that supplies the selected index without creating a window.
+    widget = object.__new__(Selection)
+    widget._accessor = accessor
+    values = ["自选\n附注", "系统"]
+    widget._items = ListSource(accessors=[accessor or "value"], data=values)
+    selected = 1
+
+    def select_item(*, index, item):
+        nonlocal selected
+        assert item is widget.items[index]
+        selected = index
+
+    widget._impl = SimpleNamespace(get_selected_index=lambda: selected, get_enabled=lambda: True,
+                                   select_item=select_item)
+    source = answer_page(SimpleNamespace(page="learning_question"), "learning_question", (widget,))
+    page = source()
+    options = page.body[0]["children"]
+    assert [(option["text"], option["selected"]) for option in options] == [("自选", False), ("系统", True)]
+    page.actions[options[0]["id"]]()
+    if accessor is None:
+        assert widget.value == values[0]
+    else:
+        assert widget.value is widget.items[0]
+    assert [option["selected"] for option in source().body[0]["children"]] == [True, False]

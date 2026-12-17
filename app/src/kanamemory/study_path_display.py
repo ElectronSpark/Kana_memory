@@ -87,7 +87,9 @@ def other_route_rows(service, route_id, *, limit=None):
     if not has_other_routes(service):
         return []
     current = route_key(route_id) or CORE_ROUTE_ID
-    rows = [row for row in service.routes_overview()["routes"]
+    reader = getattr(service, "other_routes_overview", None)
+    routes = reader(current) if callable(reader) else service.routes_overview()["routes"]
+    rows = [row for row in routes
             if row["available"] and row["enabled"] and row["route_id"] != current
             and (row["in_progress_sections"] or row["next_section"])]
     return rows if limit is None else rows[:limit]

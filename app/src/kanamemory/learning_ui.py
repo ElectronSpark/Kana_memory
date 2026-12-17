@@ -112,14 +112,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     def _learning_prompt_block(self, question, preferences=None, *, size=20, known_ids=None):
         return build_prompt_block(self, question, preferences, size=size, known_ids=known_ids)
 
-    def _learning_context_support(self, question, known=None, *, probe=False):
+    def _learning_context_support(self, question, known=None, *, probe=False, prompt_plan=None):
         """Show only locally reviewed background help, never raw hint fields.
 
         known: the page's one course_planning.known_ids read; read here when the caller has none.
         probe: a probe page (J6 R6) shows no gloss of the question's own target (a word gloss or an unmet
         requirement naming the target would carry its meaning).
         """
-        data = _learning_rt.context_support_data(self, question, known=known, probe=probe)
+        data = _learning_rt.context_support_data(self, question, known=known, probe=probe, prompt_plan=prompt_plan)
         children = []
         if data.context_hint:
             children.append(u.label(data.context_hint, size=13, color=u.MUTED))
@@ -768,9 +768,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     **native_form_args("learning_detail", children))
 
     def _learning_question_plans(self, item, facts=None):
+        from .course_line.queue import QueuePass
         return _learning_rt.queue_service(self).question_plans(
             item,
-            enabled_kinds=self.learning_preferences()["enabled"],
+            enabled_kinds=(facts.enabled(self.learning_preferences) if isinstance(facts, QueuePass)
+                           else self.learning_preferences()["enabled"]),
             facts=facts,
         )
 
@@ -1555,6 +1557,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         handed_off = False
         covered = False
         shown_examples = set()
+        lesson_ready = True
+        advance = None
 
         def on_page(callback):
             def run(*args, **kwargs):
@@ -1596,6 +1600,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         grammar_first_view = (u.current_platform == "android" and not compact and not focused
                               and not item.get("ai_generated") and line_of(item.get("family"), item.get("domain")) == GRAMMAR)
         if grammar_first_view:
+            lesson_ready = False
+
             def intro_example_rows(example, *, show_translation=True):
                 text, translation = example["example"], example.get("translation")
                 translation = translation if isinstance(translation, str) else ""
@@ -1608,27 +1614,36 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         *([self.natural_translation_label(text, translation, size=14, color=u.MUTED)] if translation else []),
                         *self.order_translation_rows(text, translation, explicit=example.get("order_translation"))]
 
-            children.append(grammar_introduction(u, item, example_rows=intro_example_rows,
-                reference_targets=lambda eid, text: self.example_store().teaching_reference_targets(eid, text),
-                reviewed_identity=lambda text: self.example_store().reviewed_teaching_identity(text, item["id"]),
-                word_answers=lambda ids: teaching.background_answers(self, ids),
-                speak=speak, active=active,
-                **card))
+            def grammar_card():
+                nonlocal lesson_ready
+                result = grammar_introduction(u, item, example_rows=intro_example_rows,
+                    reference_targets=lambda eid, text: self.example_store().teaching_reference_targets(eid, text),
+                    reviewed_identity=lambda text: self.example_store().reviewed_teaching_identity(text, item["id"]),
+                    word_answers=lambda ids: teaching.background_answers(self, ids),
+                    speak=speak, active=active, **card)
+                lesson_ready = True
+                if advance is not None:
+                    advance.enabled = True
+                return result
+
+            children.append(self._example_content(item, grammar_card, active=active, pending_text="讲解与例句准备中…"))
         elif not focused:
             children.append(teaching_block(u, item, compact=compact, speak=speak, **card))
         if item.get("introduction_id") and item.get("read_only"):
             # J6 R1: a lesson that is only read: no guide, no question; 「知道了」 completes it.
             children.append(u.label(READ_ONLY_LINE, size=14, color=u.MUTED))
-            children.append(u.button(READ_ONLY_DONE, on_page(lambda w: self.finish_read_only_lesson(item)),
-                                     primary=True))
+            advance = u.button(READ_ONLY_DONE, on_page(lambda w: self.finish_read_only_lesson(item)), primary=True)
         else:
-            children.append(u.button("开始练习", on_page(begin), primary=True))
+            advance = u.button("开始练习", on_page(begin), primary=True)
+        advance.enabled = lesson_ready
+        children.append(advance)
         if not grammar_first_view and (not compact or focused):
             children.append(
                 self.example_cards(
                     item,
                     known_ids=self._intro_batch_known_ids(known=card["known_ids"]),
                     authored_only=True,
+                    **({"defer_until": active} if u.current_platform == "android" else {}),
                 )
             )
         if focused:
@@ -1661,9 +1676,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
             children = word_intro_recall(u, item, children, speak=self.speak_text,
                                          active=lambda: active() and not handed_off, on_cover=cover)
-        from .home_runtime import practice_progress_subtitle
+        from .home_runtime import course_progress_subtitle
         title = "快速回顾" if compact else "初次学习"
-        self.screen("learning_intro", title, *children, subtitle=practice_progress_subtitle(self))
+        self.screen("learning_intro", title, *children, subtitle=course_progress_subtitle(self))
 
     def finish_read_only_lesson(self, item):
         """「知道了」 on a lesson that is only read (J6 R1): complete it once, then go on; reading it again
@@ -1922,12 +1937,17 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # Secondary help follows the answering area: hint, card, AI, and
         # "show answer" last, so active recall starts from the task itself.
         shown = q
-        actions = [u.button("再看讲解", while_current(self.learning_hint), compact=True, font_size=12, flex=1)]
         batch_hints, batch_actions = self.intro_batch_question_help(current, active=current_page)
-        actions.extend(batch_actions)
-        actions.append(u.button("问 AI", while_current(lambda w: self.open_tutor_question(
-            source="learning", question_id=q["id"])), compact=True, font_size=12, flex=1))
-        actions.append(u.button("显示答案", while_current(self.reveal_learning_answer), compact=True, font_size=12, flex=1))
+
+        def question_actions():
+            return [
+                u.button("再看讲解", while_current(self.learning_hint), compact=True, font_size=12, flex=1),
+                *batch_actions,
+                u.button("问 AI", while_current(lambda w: self.open_tutor_question(
+                    source="learning", question_id=q["id"])), compact=True, font_size=12, flex=1),
+                u.button("显示答案", while_current(self.reveal_learning_answer), compact=True, font_size=12, flex=1),
+            ]
+
         play_here = while_current(self.play_learning_audio)
 
         prompt_speaker = ([u.speaker_button(play_here, "朗读题干")]
@@ -1970,6 +1990,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         answer_input = None
         practice_dock = None
         can_submit = True
+        native_rows = (u.current_platform == "android" and getattr(self, "_native_ui", None) is not None
+                       and not is_pitch_question(q) and (mode == "choice" or (
+                           gap_parts is not None and mode in ("text", "typing", "free_text"))))
+        cue_ui, cue_panel = u, u.col
+        if native_rows:
+            from .native_answer_ui import InstructionUI
+            cue_ui = InstructionUI(u)
+            cue_panel = cue_ui.panel
         if gap_parts is not None or (mode not in ("choice", "reorder", "multi_cloze") and not is_pitch_question(q)):
             from .answer_input import available
             system_input = answering.system_japanese()
@@ -1978,8 +2006,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             from .question_instruction_ui import instruction_layout, instruction_view, single_gap_help
             gap_view = typed_gap_instruction(q, instruction_view(shown, known))
             gap_help = single_gap_help(gap_parts, gap_view[0]) if can_submit else None
-            task = instruction_layout(u, gap_view, operation_help=gap_help, active=current_page, on_hint=open_translation,
-                                      on_instruction=course_answer_runtime.instruction_tracker(self, q["id"]))
+            task = instruction_layout(cue_ui, gap_view, operation_help=gap_help, active=current_page, on_hint=open_translation,
+                                      on_instruction=course_answer_runtime.instruction_tracker(self, q["id"]), typed_gap=True)
             # Only use the public instruction for a new answer. Older Latin
             # drafts without a saved choice used hiragana by default.
             if (not script and "answer" not in state and gap_view[0] == "补一处 · 片假名"
@@ -2001,15 +2029,16 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             # touching the stored order, revealing the transcript or opening a hint.
             from .question_instruction_ui import instruction_layout, instruction_view
             task = instruction_layout(
-                u, instruction_view(shown, known), active=current_page,
+                cue_ui, instruction_view(shown, known), active=current_page,
                 operation_help="点喇叭可以重听。「显示选项」可提前看，听完后点一项就提交。",
                 on_instruction=course_answer_runtime.instruction_tracker(self, q["id"]))
         else:
-            task = instruction_widgets(u, shown, known, active=current_page, on_hint=open_translation,
+            task = instruction_widgets(cue_ui, shown, known, active=current_page, on_hint=open_translation,
                                        offer_help=can_submit,
                                        on_instruction=course_answer_runtime.instruction_tracker(self, q["id"]))
         children = []
         prompt = None
+        prompt_plan = None
         if q.get("audio_text") and not lower_replay:
             children.append(u.speaker_button(play_here, "播放题目"))
         elif not q.get("audio_text") and public_prompt and not is_pitch_question(q):
@@ -2023,6 +2052,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                                              "target_id": q.get("target_id"), "font_size": 20}
             else:
                 prompt = self._learning_prompt_block(shown, answering.prompt_preferences(), size=20, known_ids=known)
+                prompt_plan = getattr(prompt, "_prompt_support", None)
             if gap_parts is None and not (touch_blocks and cue_idx is not None):
                 children.append(prompt)
         # The submit path records the plan of the prompt this page drew (none: the plain plan as before).
@@ -2030,7 +2060,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # The Japanese utterance or listening stimulus owns the first position.
         # Keep indispensable context and one short response cue above the
         # answer controls; the help row is appended after them (see below).
-        instruction = u.col(*batch_hints, *task, *([u.row(*prompt_speaker)] if prompt_speaker else []))
+        instruction = cue_panel(*batch_hints, *task, *([u.row(*prompt_speaker)] if prompt_speaker else []))
         children.append(instruction)
         # Keep the controls for advancing in place when the word list opens.
         word_rows = [] if u.current_platform == "android" else children
@@ -2055,28 +2085,39 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
         # A raw snapshot gloss can be the target's answer. Only use reviewed context.
         if public_prompt:
-            children.extend(self._learning_context_support(q, known, probe=False))
+            children.extend(self._learning_context_support(q, known, probe=False, prompt_plan=prompt_plan))
             if gap_parts is not None and can_submit:
                 optional_words("回看背景词", "收起背景词")
         answer_start = len(children)
         targets = ()
 
+        make_action, action_row = u.button, u.row
+        if native_rows:
+            from functools import partial
+            from .native_answer_ui import DeferredButton, button_row
+            make_action, action_row = DeferredButton, partial(button_row, u)
+
         def more_button(help_text, *extra):
-            more_rows = [*extra, *word_rows]
-            if help_text:
-                more_rows.insert(0, u.label(help_text, size=13, color=u.MUTED))
-            more_rows.extend([u.row(item) for item in actions] if u.narrow_controls() else [u.row(*actions)])
-            LearningUIMixin._append_practice_reason(self, more_rows, current, q, answering, current_page)
+            extras = (*extra, *word_rows)
+            more_rows = None
 
             def toggle_more(widget):
+                nonlocal more_rows
                 if more_panel.children:
                     more_panel.clear()
                     widget.text = "更多"
                 else:
+                    if more_rows is None:
+                        more_rows = list(extras)
+                        if help_text:
+                            more_rows.insert(0, u.label(help_text, size=13, color=u.MUTED))
+                        actions = question_actions()
+                        more_rows.extend([u.row(item) for item in actions] if u.narrow_controls() else [u.row(*actions)])
+                        LearningUIMixin._append_practice_reason(self, more_rows, current, q, answering, current_page)
                     more_panel.add(*more_rows)
                     widget.text = "收起"
 
-            return u.button("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
+            return make_action("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
                             color=u.MUTED, background_color=u.PAPER, height=52, multiline=True)
 
         # Keep the action beside the draft (also when the IME is open).
@@ -2122,11 +2163,16 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 children.extend(listening)
                 targets = listening[:1]  # The panel publishes all options together.
             else:
-                buttons = [u.button(labels.get(choice, choice), while_current(
-                           lambda w, answer=choice: binding.submit(answer)), multiline=True,
-                           text_role=learning_text_role(q, "choice")) for choice in choices]
-                if (q.get("kind") == "vocab_reading_choice" and not current.get("draft")
-                        and q.get("selection_reason") == "reading_before_choices"):
+                role = learning_text_role(q, "choice")
+                actions = [(labels.get(choice, choice), while_current(
+                            lambda w, answer=choice: binding.submit(answer))) for choice in choices]
+                recall = (q.get("kind") == "vocab_reading_choice" and not current.get("draft")
+                          and q.get("selection_reason") == "reading_before_choices")
+                direct = (not recall and u.current_platform == "android"
+                          and getattr(self, "_native_ui", None) is not None)
+                if not direct:
+                    buttons = [u.button(label, handler, multiline=True, text_role=role) for label, handler in actions]
+                if recall:
                     panel = u.col()
                     options = u.col(*buttons)
 
@@ -2141,6 +2187,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         mark(options, layout="grid", layout_args={"columns": 2})
                         panel._native_answer_dock = True
                     children.append(panel)
+                elif direct:
+                    from .native_answer_ui import choice_panel
+                    children.append(choice_panel(u, actions, role))
                 else:
                     if u.current_platform == "android":
                         bank = object()
@@ -2216,16 +2265,17 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         else:
             from .answer_input_ui import answer_controls
             submit_text = while_current(lambda w: binding.submit(answer_input.value))
-            submit = u.button("提交", submit_text, primary=True,
+            submit = make_action("提交", submit_text, primary=True,
                               **({"flex": 3, "height": 52} if fold_tools else {})) if can_submit else None
             if submit is not None and secondary is not None:
                 mark(submit, advance="submit", weight=4)
                 mark(secondary, advance="more", style="quiet", weight=1)
-                submit = u.row(submit, secondary)
+                submit = action_row(submit, secondary)
                 secondary = None
             android_course = u.current_platform == "android"
             answer_input, controls = answer_controls(u, q, answer_session(self).answer,
                 while_current(self.save_learning_input), current_page, system_japanese=system_input,
+                native_rows=android_course and getattr(self, "_native_ui", None) is not None,
                 saved_script=script, on_script_change=binding.save_script,
                 spelling=(answering.spelling_mode(), state.get("spelling_mode")) if android_course and can_submit else None,
                 gap=(gap_parts, prompt) if gap_parts is not None and prompt is not None else None,
@@ -2246,9 +2296,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if not audio_choice:
             children.append(status_label)
         if secondary is not None:
-            children.append(u.row(secondary))
+            children.append(action_row(secondary))
         if not compact_practice and not fold_tools:
-            children.append(u.row(*actions))
+            children.append(u.row(*question_actions()))
         old = answering.replaced(q)
         if old:
             if public_prompt:
@@ -2261,10 +2311,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if practice_dock is not None:
             children.append(practice_dock)
         from .extra_practice_runtime import course_header
-        from .home_runtime import practice_progress_subtitle
+        from .home_runtime import course_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
         self.screen("learning_question", course_header(self, q, KIND_LABELS.get(q["kind"], "练习")), *children,
-                    subtitle=practice_progress_subtitle(self), answer_id=q["id"])
+                    subtitle=course_progress_subtitle(self), answer_id=q["id"])
         # The learner has seen the question once its page is drawn (never before).
         answering.presented(answer_session(self))
         if can_submit and answer_input is not None:

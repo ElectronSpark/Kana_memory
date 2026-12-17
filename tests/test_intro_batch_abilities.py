@@ -157,6 +157,7 @@ def test_disabled_earlier_kind_does_not_block_a_later_ability(learning_app):
 
 
 def test_earlier_batch_ability_with_no_live_template_cannot_block_later_work(learning_app, monkeypatch):
+    from kanamemory import content_caches
     from kanamemory import learning_questions as questions
 
     app = learning_app
@@ -177,9 +178,11 @@ def test_earlier_batch_ability_with_no_live_template_cannot_block_later_work(lea
     assert gate(app)["passed"] == set()
 
     unavailable.add("vocab_reading_choice")
+    content_caches.clear_all()  # A changed retirement list invalidates shared template facts.
     assert gate(app)["closed_kinds"] == set()
     assert "use" in gate(app)["closed"]  # The written reading still has an eligible template.
     unavailable.add("vocab_reading")
+    content_caches.clear_all()
     assert "use" not in gate(app)["closed"]
     assert gate(app)["passed"] == set()
 

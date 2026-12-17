@@ -173,7 +173,8 @@ def reviewed_question(question):
         item = get_learning_item(question.get("target_id"))
         if item is None or item.get("ai_generated") or str(item["revision"]) != str(question.get("revision")):
             return False
-        canonical = build_learning_question(item, question["kind"], variant=question.get("variant", 0))
+        canonical = build_learning_question(item, question["kind"], variant=question.get("variant", 0),
+                                            _defer_assessment=True)
         from .multi_cloze import validate_snapshot as validate_cloze_snapshot
         validate_cloze_snapshot(question)
         if isinstance(question.get("pitch_practice"), dict) and question["pitch_practice"].get("version") in (2, 3):
@@ -556,9 +557,9 @@ class LearningEvidenceStore:
             snapshot['episode_id'] = source + ':' + episode_id
         # Preserve the actual immutable assessment for later content correction.
         # Oversized tasks retain their existing durable queue provenance instead.
-        frozen_question = json.loads(_json(question))
-        if len(_json(frozen_question).encode('utf-8')) <= 64 * 1024:
-            snapshot['assessment_question'] = frozen_question
+        frozen_question = _json(question)
+        if len(frozen_question.encode('utf-8')) <= 64 * 1024:
+            snapshot['assessment_question'] = json.loads(frozen_question)
             if (source == "course" and role == "exposure" and isinstance(presentation, dict)
                     and presentation.get("audio_used") is True and isinstance(question.get("audio_text"), str)
                     and question["audio_text"].strip() and outcome in {"correct", "incorrect", "unresolved", "revealed"}):

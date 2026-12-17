@@ -1,0 +1,135 @@
+"""Project actual Toga widget trees used by static example and word pages."""
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import toga
+
+from kanamemory import native_widget_controls as projection, ui_components as ui
+from kanamemory import sentence_annotation_ui, text_layout
+from kanamemory import app as app_module
+from kanamemory.native_study_pages import StudyPage
+from kanamemory.pitch_display import build_pitch_block
+
+
+def find(item, kind):
+    if item["kind"] == kind:
+        yield item
+    for child in item.get("children", ()):
+        yield from find(child, kind)
+
+
+def linked_label(widget, spans, callback):
+    def utf16(position):
+        return len(widget.text[:position].encode("utf-16-le")) // 2
+
+    widget._kana_link_state = {
+        "text": widget.text, "callback": callback,
+        "offsets": tuple((utf16(span["start"]), utf16(span["end"]), span["kana_id"]) for span in spans),
+    }
+
+
+def test_example_widget_keeps_measured_word_cells_annotation_links_and_compact_speaker(monkeypatch):
+    text = "𠮷野で新しい機械。\nまた。"
+    parts = [(0, 2, "よしの", 1), (3, 6, "あたらしい", 4), (6, 8, "きかい", 2)]
+    monkeypatch.setattr(sentence_annotation_ui, "_annotation_plan", lambda _: {
+        "text": text,
+        "segments": [dict(start=a, end=b, surface=text[a:b], reading=r, accent_number=n) for a, b, r, n in parts],
+    })
+    monkeypatch.setattr(text_layout, "font_scale", lambda: 1)
+    app = SimpleNamespace(platform=SimpleNamespace(link_kana_label=linked_label))
+    selected, played = [], []
+    sentence = sentence_annotation_ui.build_sentence_block(
+        app, text, available_width=180, size=20,
+        highlight_spans=({"start": 1, "end": 2, "quote": "野"},),
+        links=({"start": 0, "end": 2, "reference_ids": ["word", "place"]},),
+        on_select=selected.append,
+        preferences={"furigana": True, "number": True},
+    )
+    speaker = ui.speaker_button(lambda _: played.append(text))
+    ui.mark_native_answer(speaker, repeatable=True)
+    row = ui.row(ui.col(sentence, flex=1), speaker)
+    assert isinstance(row, toga.Box) and isinstance(speaker, toga.Button)
+
+    page = StudyPage()
+    projected = projection.widget_part(page, row, "example")
+    body, play = projected["children"]
+    assert projected["kind"] == "row" and projected["align"] == "top"
+    assert body["weight"] == 1
+    assert play["compact"] and play["repeatable"] and "weight" not in play
+    cells = next(find(body, "flow"))["children"]
+    assert "".join(cell["text"] for cell in cells) == text.replace("\n", "")
+    assert [(c["text"], c["reading"]) for c in cells if c["reading"]] == [
+        ("𠮷野", "よしの①"), ("新しい", "あたらしい④"), ("機械", "きかい②"),
+    ]
+    assert [c["text"] for c in cells if c["breakBefore"]] == ["また。"]
+    assert cells[0]["highlight"] == [[2, 3]] and cells[0]["teachingHighlight"]
+    fragment = cells[0]["links"][0]
+    assert (fragment["start"], fragment["end"]) == (0, 3)
+    page.actions[fragment["id"]]()
+    page.actions[play["id"]]()
+    assert selected == [["word", "place"]] and played == [text]
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_pitch_mora_grid_projects_as_flow_and_keeps_detail_natural_width(monkeypatch, masked):
+    monkeypatch.setattr(text_layout, "font_scale", lambda: 2)
+    app = SimpleNamespace(main_window=SimpleNamespace(size=SimpleNamespace(width=215)))
+    details = Mock()
+    # Multiple source rows at narrow width and large type; native Flow can
+    # regroup them without discarding the mora and its pitch mark pairing.
+    record = {"reading": "ティッシュ", "pitch_accent": [
+        {"reading": "ティッシュ", "raw": "1", "source_form": "ティッシュ", "source_ids": ["dictionary"]},
+    ]}
+    pitch = build_pitch_block(app, record, masked=masked)
+    assert isinstance(pitch, toga.Box)
+    assert len(pitch.children[0].children) > 2
+    detail = ui.button("词条", lambda _: details(), width=68)
+    row = ui.row(ui.col(pitch, flex=1), detail)
+    page = StudyPage()
+    projected = projection.widget_part(page, row, "word")
+    body, button = projected["children"]
+    assert body["weight"] == 1 and button["compact"] and "weight" not in button
+    assert any(c["text"] == "调号 [1]" for c in find(body, "text"))
+    cells = next(find(body, "flow"))["children"]
+    if masked:
+        assert [c["text"] for c in cells] == ["-", "_", "_"]
+        assert all(c["style"] == "pitch_mark" and not c["reading"] for c in cells)
+    else:
+        assert [(c["text"], c["reading"], c["pitchMark"]) for c in cells] == [
+            ("ティ", "-", True), ("ッ", "_", True), ("シュ", "_", True),
+        ]
+    page.actions[button["id"]]()
+    details.assert_called_once()
+
+
+def test_parenthetical_text_uses_only_resolved_compatibility_readings(monkeypatch):
+    text = "電車（でんしゃ）の切符（きっぷ） · 注（保留）"
+    label = ui.label(text, wrap=False)
+    ranges = [[0, 8, "電車", "でんしゃ"]]
+    bridge = Mock()
+    bridge.exportReadings.return_value = "[[0,8,\"電車\",\"でんしゃ\"]]"
+    monkeypatch.setattr(projection, "current_platform", "android")
+    monkeypatch.setitem(sys.modules, "java", SimpleNamespace(jclass=lambda _: bridge))
+    result = projection.widget_part(StudyPage(), label, "word")
+    assert result["text"] == text
+    assert result["resolvedReadings"] == ranges
+    bridge.exportReadings.assert_called_once_with(label._impl.native, text)
+
+
+def test_human_recording_uses_compact_action_without_changing_source_callback(monkeypatch):
+    monkeypatch.setattr(app_module, "audio_file_available", lambda _: True)
+    app = SimpleNamespace(play_recording=Mock(), open_url=Mock())
+    audio = {"author": "作者", "license": "CC BY 4.0", "source_url": "https://example.com/audio",
+             "text": "電車"}
+    recording, source = app_module.KanaMemory.recording_controls(app, {"recordings": [audio]})
+    page = StudyPage()
+    row, attribution = projection.widget_parts(page, (recording, source), "recording")
+    caption, play = row["children"]
+    assert caption["weight"] == 1 and "真人录音" in caption["text"]
+    assert play["compact"] and "weight" not in play
+    page.actions[play["id"]]()
+    page.actions[attribution["id"]]()
+    app.play_recording.assert_called_once_with(audio)
+    app.open_url.assert_called_once_with(audio["source_url"], title="录音出处", summary="電車")

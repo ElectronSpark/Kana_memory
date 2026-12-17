@@ -2,6 +2,7 @@
 import asyncio
 
 from . import feedback_runtime as _feedback_rt
+from .native_ui import request_refresh
 from .feedback_impact import FeedbackImpactStore, changes_for, calculate
 
 LABELS = {'resource': '内容版本', 'reference': '例句关联', 'anchor': '需重新定位的片段', 'teaching': '教学内容',
@@ -87,7 +88,10 @@ def render_impact(app, u, phase, source, box):
                 record_error('feedback_impact', 'refresh' if saved else 'save', exc)
                 if active(): status.text = ('影响审查已保存，但显示未完成；请重新打开报告。' if saved else
                     '影响审查未完成，原内容和进度保持不变。')
-            finally: view['impact_busy'] = False
+            finally:
+                view['impact_busy'] = False
+                if active():
+                    request_refresh(app)
         app.loop.create_task(run())
 
     box.add(u.button('检查修改影响（本地）', start, compact=True))

@@ -129,6 +129,7 @@ class HomeModel:
     # The first part of the two-line design: 下一节词汇：… / 下一节语法：…, drawn where add_next is.
     line_next: tuple[HomeButton, ...] = ()
     next_lines: tuple[HomeNextLine, ...] = ()
+    note_line: str = ""
     route_title: str = ""
     ready_count: int = 0
     instruction_count: int = 0
@@ -248,6 +249,9 @@ def compose(*, rows: HomeRowsModel, focus: FocusRowModel | None, route: RouteFac
         note_add=(HomeAction(HomeActionKind.ADD_SECTIONS, section_id=note.section_id, route_id=note.route_id or route_id)
                   if note is not None else None),
         paused_line=paused_line, extra_entry=HomeButton(EXTRA_ENTRY, OPEN_EXTRA) if extra_entry else None,
-        line_next=tuple(line.button for line in next_lines), next_lines=next_lines, route_title=route_title,
+        line_next=tuple(line.button for line in next_lines), next_lines=next_lines,
+        note_line=next((line for line, sid, _ in line_sections if note is not None
+                        and sid == note.section_id and (note.route_id or route_id) == route_id), ""),
+        route_title=route_title,
         ready_count=ready, instruction_count=instruction, restrictions=tuple(lines[overview_line_count:]),
         restriction_actions=restrictions, resume_label=resume_label)

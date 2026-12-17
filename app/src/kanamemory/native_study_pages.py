@@ -33,6 +33,14 @@ def entry(*children):
     return node("study_entry", children=list(children))
 
 
+def compact(*children):
+    return node("study_compact", children=list(children))
+
+
+def group(title, *children, trailing=()):
+    return node("study_group", title=title, children=list(children), header=list(trailing))
+
+
 class StudyPage:
     """Register only controls built for this showing."""
 
@@ -52,14 +60,16 @@ class StudyPage:
         self.inputs[identity] = callback
         return node("field", identity, text=value, hint=hint, submit=submit, multiline=multiline, password=password)
 
-    def check(self, identity, label, checked, callback, *, enabled=True):
+    def check(self, identity, label, checked, callback, *, enabled=True, mixed=False):
         if enabled:
             self.actions[identity] = callback
-        return node("checkbox", identity, text=label, checked=checked, enabled=enabled)
+        return node("checkbox", identity, text=label, checked=checked, enabled=enabled,
+                    **({"mixed": True} if mixed else {}))
 
-    def link(self, identity, caption, callback, *, icon, subtitle=""):
+    def link(self, identity, caption, callback, *, icon, subtitle="", tile=False):
         return node("study_navigation", identity, action=self.button(identity, caption, callback),
-                    icon=icon, subtitle=subtitle, description=" · ".join(filter(None, (caption, subtitle))))
+                    icon=icon, subtitle=subtitle, tile=tile,
+                    description=" · ".join(filter(None, (caption, subtitle))))
 
     def page(self, body, *, dock=(), layout="study", overlay=(), overlay_close=None):
         overlay_args = {"overlay": list(overlay), "overlay_close": overlay_close} if overlay else {}
@@ -74,6 +84,12 @@ def home_page(app, showing):
 
     model = showing.native_model
     if model is None:
+        if getattr(showing, "loading_course_overview", False):
+            p = StudyPage()
+            message = "正在准备练习…" if getattr(showing, "continue_after_path", False) else "正在读取学习概况…"
+            return p.page([caption(message),
+                           p.button("home.records", "学习记录", app.show_progress, style="quiet")],
+                          dock=[p.button("home.primary", "继续学习", app.continue_initial_home, style="primary")])
         return None
     p = StudyPage()
 
@@ -81,11 +97,23 @@ def home_page(app, showing):
         return p.button(identity, label, partial(run_action, app, command, open_word_drill=app.open_home_word_drill),
                         **kwargs)
 
-    def add_section(identity, command, label="加入"):
+    def add_section(identity, command, label="加入", *, description=""):
         from .study_path_display import route_kwargs
 
         return p.button(identity, label, partial(app._add_study_sections, (command.section_id,),
-                                                start_learning=False, **route_kwargs(command.route_id)))
+                                                start_learning=False, **route_kwargs(command.route_id)),
+                        description=description)
+
+    def subsection(identity, title, command, *, line="", mark=""):
+        heading = f"{line} · {title}" if line else title
+        items = [entry(
+            p.button(identity + ".preview", heading,
+                     partial(app.show_study_section, command.section_id, command.route_id)),
+            add_section(identity + ".add", command, description=f"加入{line}小节 · {title}"),
+        )]
+        if mark:
+            items.append(caption(mark))
+        return items
 
     mode = "学习方式" if model.rows.invite else ("广度优先" if model.rows.breadth else "深度优先")
     minutes = model.rows.total_minutes
@@ -117,7 +145,7 @@ def home_page(app, showing):
     elif model.next_review_line:
         headline = "这轮已经完成"
     else:
-        headline = model.primary.caption
+        headline = model.hint or "本轮可学"
     if model.next_review_line:
         metrics.append(caption(model.next_review_line, "body"))
     body.insert(0, section(headline, node("study_metrics", children=metrics), hero=True, header=top))
@@ -131,17 +159,20 @@ def home_page(app, showing):
             for kind, label in model.restriction_actions)))
 
     route = model.route
-    route_body = []
+    route_header = [caption(model.route_title, "title")]
     if route.total:
-        route_body.extend([caption(f"第 {route.position} / {route.total} 节", "body"),
-                           node("progress", value=route.completed, max=route.total)])
-    route_body.append(caption(f"已完成初学 {route.completed} 节 · 已加入 {model.added_sections} 节"))
+        route_header.append(caption(f"第 {route.position} / {route.total} 节"))
+    route_header.append(action("home.route", model.route_page.caption, model.route_page.action, style="quiet"))
+    route_body = [node("progress", value=route.completed, max=route.total)] if route.total else []
+    route_stats = [caption(f"初学\u00a0{route.completed}\u00a0节 · 已加入\u00a0{model.added_sections}\u00a0节")]
+    if model.rows.recent_lessons is not None:
+        route_stats.append(caption(f"近\u00a07\u00a0天新学\u00a0{model.rows.recent_lessons}\u00a0课"))
+    route_body.append(node("study_metrics", children=route_stats))
     if model.partial_sections:
         route_body.append(caption(f"部分加入 {model.partial_sections} 节"))
-    if model.rows.recent_lessons is not None:
-        route_body.append(caption(f"近 7 天新学 {model.rows.recent_lessons} 课"))
-    route_body.append(action("home.route", model.route_page.caption, model.route_page.action, style="quiet"))
-    body.append(section(model.route_title, *route_body))
+    route_body.extend(action(f"home.other.{other.action.route_id}", other.caption, other.action, style="quiet")
+                      for other in model.other_routes)
+    body.insert(1, section("", *route_body, header=route_header))
 
     unfinished = []
     if model.word_count:
@@ -181,22 +212,14 @@ def home_page(app, showing):
             next_rows.append(action("home.next.offer", item.caption, item.action))
     if model.rows.note is not None and model.note_add is not None:
         note = model.rows.note
-        next_rows.append(entry(
-            p.button("home.next.note.preview", note.title,
-                     partial(app.show_study_section, note.section_id, note.route_id)),
-            add_section("home.next.note.add", model.note_add)))
+        next_rows.extend(subsection("home.next.note", note.title, model.note_add, line=model.note_line, mark=note.mark))
     for item in model.next_lines:
         command = item.button.action
-        identity = f"home.next.{item.line}"
         if command.kind is HomeActionKind.ADD_SECTIONS:
-            preview = partial(app.show_study_section, command.section_id, command.route_id)
-            next_rows.append(entry(p.button(identity + ".preview", item.title, preview),
-                                   add_section(identity + ".add", command)))
-            if item.mark:
-                next_rows.append(caption(item.mark))
+            next_rows.extend(subsection(f"home.next.{item.line}", item.title, command, line=item.line, mark=item.mark))
     selector = p.button("home.selection", "自选", app.show_study_path_add, style="quiet")
     if next_rows:
-        body.append(section("", *next_rows, header=(caption("下一节", "title"), selector)))
+        body.append(group("下一节", *next_rows, trailing=(selector,)))
     else:
         body.append(p.button("home.selection", "自选要加入的内容", app.show_study_path_add, style="quiet"))
     if not (ready or instruction):
@@ -233,39 +256,39 @@ def practice_hub(app):
 
     p = StudyPage()
     return p.page([
-        section("想加强什么",
+        group("想加强什么",
                 p.link("practice.tutor", "针对性练习 · 问 AI", app.show_tutor_center,
-                       icon="問", subtitle="看看最近反复卡在哪里"),
+                       icon="✧", subtitle="看看最近反复卡在哪里"),
                 p.link("practice.check", "掌握检查", app.show_retention_check_center,
                        icon="✓", subtitle="试做一组或查看上次结果"),
                 p.link("practice.extra", "加练已学内容", extra,
-                       icon="＋", subtitle="也可以只练未到期的题"),
-                p.button("practice.orientation", "学习安排", app.show_study_orientation, style="quiet")),
-        section("专项练习",
-                node("grid", columns=2, children=[
-                    p.button("practice.kana", "假名专项", app.show_practice_setup),
-                    p.button("practice.spelling", "单词拼写", app.show_word_drill_setup),
-                    p.button("practice.course", "课程学习", app.continue_learning),
-                    p.button("practice.ai", "AI 练习与语料", app.show_ai_center)]),
-                p.link("practice.romaji", "罗马音转假名", app.show_romaji_input_tool, icon="あ")),
+                       icon="↺", subtitle="也可以只练未到期的题"),
+                trailing=(p.button("practice.orientation", "学习安排", app.show_study_orientation, style="quiet"),)),
+        compact(caption("专项练习", "title")),
+        node("grid", columns=2, children=[
+            p.link("practice.kana", "假名专项", app.show_practice_setup, icon="あ", tile=True),
+            p.link("practice.spelling", "单词拼写", app.show_word_drill_setup, icon="✎", tile=True),
+            p.link("practice.course", "课程学习", app.continue_learning, icon="▤", tile=True),
+            p.link("practice.ai", "AI 练习与语料", app.show_ai_center, icon="▱", tile=True)]),
+        group("", p.link("practice.romaji", "罗马音转假名", app.show_romaji_input_tool, icon="あ")),
     ])
 
 
 def settings_hub(app, model):
     p = StudyPage()
     return p.page([
-        section("学习偏好",
+        group("学习偏好",
                 p.link("settings.learning", "学习安排与题型", app.show_learning_settings,
                        icon="学", subtitle="学习步骤 · 单词拼写默认输入方式"),
                 p.link("settings.display", "显示", app.show_prompt_settings, icon="あ", subtitle="注音与音高"),
                 p.link("settings.voice", "语音与手写", app.show_settings, icon="声")),
-        section("数据与服务",
+        group("数据与服务",
                 p.link("settings.progress", "学习数据", app.show_learning_data,
                        icon="录", subtitle="记录管理、备份与恢复"),
                 p.link("settings.library", "内容库", app.show_content_libraries,
                        icon="库", subtitle="导入、启用与版本管理"),
                 p.link("settings.ai", "AI 服务", app.show_ai_service_settings, icon="AI")),
-        section("帮助与反馈",
+        group("帮助与反馈",
                 p.link("settings.feedback", "反馈记录", app.show_feedback_manager, icon="⋯"),
                 p.link("settings.sources", "关于与资料", app.show_notices, icon="i",
                        subtitle=f"{model.version} · {model.build_number}")),
@@ -339,12 +362,11 @@ class LibraryPage:
                           ("records", "学习记录浏览", app.show_records_browse),
                           ("romaji", "罗马音转假名", app.show_romaji_input_tool)]),
         ]
-        return [
-            section(title, node("grid", columns=2, children=[
-                p.button("library.tools." + identity, label, callback)
-                for identity, label, callback in actions if callback is not None]))
-            for title, actions in specs
-        ]
+        icons = {"words": "▤", "characters": "字", "examples": "文", "ai": "✧",
+                 "reader": "▱", "listen": "♪", "shares": "⋯", "bank": "✓", "records": "◷", "romaji": "あ"}
+        return [group(title, *(p.link(f"library.tools.{identity}", label, callback, icon=icons[identity])
+                               for identity, label, callback in actions if callback is not None))
+                for title, actions in specs]
 
     def page(self):
         from .learning.model import ALL_LIBRARIES
@@ -359,35 +381,38 @@ class LibraryPage:
                     for family, title in (("word", "单词"), ("grammar", "语法"), ("pronunciation", "读音规则")))
         filters = [value for value, default in ((m.category, "全部主题"), (m.library, ALL_LIBRARIES))
                    if value != default]
-        body = [node("grid", columns=4, children=tabs)]
         tools_button = p.button("library.tools", "收起工具" if self.panel == "tools" else "工具",
                                 partial(self.toggle, "tools"), selected=self.panel == "tools", style="quiet")
-        search = p.button("library.search", "搜索", self.apply)
+        search = p.button("library.search", "搜索", self.apply, style="quiet")
         filtered = bool(filters or m.query.strip())
-        buttons = [p.button("library.filters", f"筛选 {len(filters)}" if filters else "筛选",
-                            partial(self.toggle, "filters"), selected=self.panel == "filters", style="quiet"),
-                   tools_button]
+        filter_button = p.button("library.filters", f"筛选 {len(filters)}" if filters else "筛选",
+                                 partial(self.toggle, "filters"), selected=self.panel == "filters", style="quiet")
+        body = [
+            node("study_tabs", children=tabs),
+            node("study_search", key="library.query.row", children=[
+                {"weight": 1, "gap": 0, **p.field("library.query", self.draft, self.save_query,
+                                                  hint="日文、读音、罗马音或中文", submit="library.search")},
+                {"gap": 0, **search}]),
+            compact(caption(next((tab["text"] for tab in tabs if tab["selected"]), "学习库"), "title"),
+                    filter_button, tools_button),
+        ]
         if filtered:
-            buttons.append(p.button("library.reset", "重置",
-                                    partial(self.apply, draft="", category="全部主题", library=ALL_LIBRARIES),
-                                    style="quiet"))
-        body.extend([row(p.field("library.query", self.draft, self.save_query,
-                                hint="日文、读音、罗马音或中文", submit="library.search"), search),
-                     row(*buttons)])
+            reset = p.button("library.reset", "重置",
+                             partial(self.apply, draft="", category="全部主题", library=ALL_LIBRARIES), style="quiet")
+            body.append(compact(caption(" · ".join(filters) if filters else m.query), reset))
         if self.panel == "filters":
             body.append(self._filters(p))
-        elif filters:
-            body.append(caption(" · ".join(filters)))
         body.append(caption(m.count_line))
         if m.next_item is not None:
-            body.append(section("按当前筛选顺序",
-                                p.button("library.learn.next", "学习下一项",
-                                         lambda: app.enroll_learning(deepcopy(m.next_item)), style="primary")))
+            body.append(group("", p.link("library.learn.next", "学习下一项",
+                                         lambda: app.enroll_learning(deepcopy(m.next_item)),
+                                         icon="▷", subtitle="按当前筛选顺序")))
         if not m.entries and not m.unavailable_rows:
             body.append(caption("没有匹配的课程，试试其他关键词或重置筛选。" if filtered
                                 else "这个分类暂无可用课程。"))
         for other in m.other_tab_counts:
             body.append(p.button(f"library.more.{other.family}", other.label, partial(self.apply, family=other.family)))
+        results = []
         for item in m.entries:
             def open_detail(record=item.item):
                 return app.show_learning_detail(deepcopy(record))
@@ -403,8 +428,10 @@ class LibraryPage:
                     and getattr(getattr(app, "platform", None), "tts_ready", False)):
                 controls.append(p.button(key + ".audio", "试听", partial(app.speak_text, item.reading),
                                          style="quiet", description=f"试听 {title}"))
-            body.append(node("study_library_item", key, children=controls, reading=reading, meaning=item.meaning,
-                             status=status, study=bool(item.study_title_length)))
+            results.append(node("study_library_item", key, children=controls, reading=reading, meaning=item.meaning,
+                                status=status, study=bool(item.study_title_length)))
+        if results:
+            body.append(group("", *results))
         pager = []
         if m.has_previous:
             pager.append(p.button("library.previous", "上一页", partial(self.apply, offset=m.previous_offset,
@@ -418,7 +445,7 @@ class LibraryPage:
         overlay = []
         if self.panel == "tools":
             close = p.button("library.tools.close", "收起", partial(self.toggle, "tools"), style="quiet")
-            overlay = [row(caption("学习库工具", "title"), close), *self._tools(p)]
+            overlay = [compact(caption("学习库工具", "title"), close), *self._tools(p)]
         rendered = p.page(body, overlay=overlay, overlay_close="library.tools.close")
         rendered.restore_root_scroll = self.restore_scroll
         return rendered
@@ -436,7 +463,7 @@ def kana_library(controls, on_tab=None):
         tabs = [p.button("kana.tab.current", "假名", lambda: None, selected=True, enabled=False)]
         tabs.extend(p.button(f"kana.tab.{family}", title, partial(on_tab, family=family))
                     for family, title in (("word", "单词"), ("grammar", "语法"), ("pronunciation", "读音规则")))
-        body.insert(0, node("grid", columns=4, children=tabs))
+        body.insert(0, node("study_tabs", children=tabs))
     return p.page(body)
 
 
@@ -478,14 +505,18 @@ def retention_center(model, cb):
 
 
 class ProgressPage:
-    def __init__(self, app, model, groups):
+    def __init__(self, app, model, groups, *, load_groups=None):
         self.app = app
         self.model = model
         self.groups = groups
+        self.load_groups = load_groups
         self.selected = "overview"
         self.explain = False
 
     def select(self, tab):
+        if tab != "overview" and self.load_groups is not None:
+            self.load_groups()
+            self.load_groups = None
         self.selected = tab
         refresh(self.app)
 

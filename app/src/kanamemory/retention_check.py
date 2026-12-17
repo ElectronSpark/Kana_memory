@@ -58,14 +58,25 @@ def exposure_times(store, now=None):
     from .learning_store import RETRIEVAL_DELAY_SECONDS
     stamp = now or app_clock.utc_now()
     result = {}
+    # The exact bytes own the parsed dates. Recheck the clock on every read,
+    # including after an undo, import or a move back across the cutoff.
+    previous = getattr(store, "_retention_deadlines", {})
+    current = {}
     for row in store._db.execute('SELECT value_json FROM app_setting WHERE key GLOB ?', (EXPOSURE_PREFIX + '*',)):
-        value = validate_exposure(json.loads(row[0]))
-        for ability, record in value['abilities'].items():
-            until = _date(record['at']) + timedelta(seconds=RETRIEVAL_DELAY_SECONDS)
+        key = (row[0], RETRIEVAL_DELAY_SECONDS)
+        deadlines = previous.get(key)
+        if deadlines is None:
+            value = validate_exposure(json.loads(row[0]))
+            deadlines = tuple(((value['target_id'], ability), _date(record['at']) + timedelta(seconds=RETRIEVAL_DELAY_SECONDS))
+                              for ability, record in value['abilities'].items())
+        if len(current) < 2048:
+            current[key] = deadlines
+        for key, until in deadlines:
             if until > stamp:
-                key = (value['target_id'], ability)
                 if key not in result or until > _date(result[key]):
                     result[key] = until.isoformat()
+    if hasattr(store, "__dict__"):
+        store._retention_deadlines = current
     from .material_admission import project_exposure_times
     return project_exposure_times(store._db, result)
 

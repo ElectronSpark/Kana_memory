@@ -29,6 +29,26 @@ def iter_rows(db, session_id, start=0):
         yield json.loads(row[0])
 
 
+def iter_choice_history(db, after_session):
+    """Project historical choice options without decoding full question snapshots."""
+    for rowid, payload, options_type in db.execute("""
+        SELECT s.rowid,
+            json_extract(q.snapshot_json,'$.kind','$.script','$.content_id','$.options'),
+            json_type(q.snapshot_json,'$.options')
+        FROM study_session s
+        LEFT JOIN session_question q ON q.session_id=s.session_id
+            AND json_extract(q.snapshot_json,'$.kind') IN ('kana_choice','romaji_kana')
+        WHERE s.rowid>?
+        ORDER BY s.rowid,q.question_index
+    """, (after_session,)):
+        if payload is None:
+            # Even a session without choice questions advances the cursor.
+            yield rowid, None, ()
+        else:
+            kind, script, content_id, options = json.loads(payload)
+            yield rowid, (kind, script, content_id), tuple(options) if options_type is not None else ()
+
+
 def load(db, session_id):
     if db.execute("SELECT 1 FROM study_session WHERE session_id=?", (session_id,)).fetchone() is None:
         raise ValueError("Unknown session_id")

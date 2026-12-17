@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 
 from . import feedback_runtime as _feedback_rt
+from .native_ui import request_refresh
 from .feedback_review import FeedbackReviewStore, proposals, generate
 
 
@@ -109,6 +110,7 @@ def render_review(app, u, parent, box):
                         record_error('feedback_review', 'refresh', exc)
                         failure = failure or '报告显示未完成，请重新打开已保存报告。'
                     if failure: current_view['status'].text = failure
+                    request_refresh(app)
         app.loop.create_task(run())
 
     if saved and saved['status'] == 'completed':

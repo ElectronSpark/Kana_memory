@@ -390,6 +390,13 @@ def _bundled_catalogue(items, *, validate):
     The index can read the raw builder output. ExampleStore always validates
     it before adopting it, including after another thread built the pack.
     """
+    if not validate:
+        # A cold reviewed-index reader does not retain this pack. There is no
+        # catalogue to match until a validated cache or its builder exists.
+        with _MEMO_LOCK:
+            cold = not _MEMO and not _MEMO_BUILDING
+        if cold:
+            return _build_authored_catalogue(items)
     key = _catalogue_key(items)
     while True:
         with _MEMO_LOCK:
@@ -402,9 +409,7 @@ def _bundled_catalogue(items, *, validate):
                 break
         pending.wait()
     try:
-        from . import example_catalogue
-        build = example_catalogue.bundled_example_pack
-        raw = build(items, copies=False) if build is example_catalogue.BUNDLED_EXAMPLE_PACK else build(items)
+        raw = _build_authored_catalogue(items)
         if not validate:
             # From the reviewed index alone, avoid retaining another large
             # catalogue when this session's targets differ from these items.
@@ -421,6 +426,12 @@ def _bundled_catalogue(items, *, validate):
                 if _MEMO_BUILDING.get(key) is pending:
                     del _MEMO_BUILDING[key]
             pending.set()
+
+
+def _build_authored_catalogue(items):
+    from . import example_catalogue
+    build = example_catalogue.bundled_example_pack
+    return build(items, copies=False) if build is example_catalogue.BUNDLED_EXAMPLE_PACK else build(items)
 
 
 def clear_catalogue_cache():

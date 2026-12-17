@@ -299,6 +299,50 @@ class PreparedKana:
                 and store.read_revision() == self.revision and self._plan(store) == self.plan)
 
 
+def _initial_path_in_worker(content, progress):
+    """Prepare the same read-only route handover used when replacing a service."""
+    from types import SimpleNamespace
+    from .learning_store import LearningStore
+    from .material_qualification import bind_resources
+    bind_resources(progress, repo=content)
+    reader = SimpleNamespace(store=progress, repo=content, learning_store=LearningStore.reader(progress))
+    seed = StudyPathRuntimeMixin.study_path_service(reader)
+    # No database, live registry, or catalogue callbacks cross threads.
+    # Only a marker for whether the previous tree included library routes
+    # is needed by the handover. The UI constructor binds its own resources.
+    seed.repo = seed.store = seed.learning = None
+    seed._route_catalogue = seed._route_registry = None
+    if seed.library_of is not None:
+        seed.library_of = True
+    return seed
+
+
+async def prepare_initial_path(app, active):
+    """Warm the route before the first home filter resolves its node scopes."""
+    from .learning_store import LearningStore
+    from .practice_worker import run_in_background
+    if (not getattr(app, "_background_assembly", False) or getattr(app, "_native_ui", None) is None
+            or getattr(app, "_study_path_service_value", None) is not None
+            or getattr(app.store, "content_catalogue", None) is not None or app.store.in_transaction
+            or getattr(app.learning_store.availability, "__func__", None) is not LearningStore.availability):
+        return
+    store, repo, revision = app.store, app.repo, app.store.read_revision()
+    try:
+        seed = await run_in_background(repo, store, _initial_path_in_worker, {})
+    except Exception as exc:
+        from .diagnostic_events import record_error
+        record_error("initial_route", "read", exc)
+        return
+    if (active() and app.store is store and app.repo is repo and not store.in_transaction
+            and store.read_revision() == revision and getattr(app, "_study_path_service_value", None) is None):
+        seed.repo = repo
+        app._initial_path_seed = seed
+        try:
+            app.study_path_service()
+        finally:
+            app._initial_path_seed = None
+
+
 def course_current_in_worker(content, progress, *, snapshot, enabled_kinds, now, fair_new=True):
     """Worker half of a sealed-round continue: course candidate filtering and order.
 
@@ -350,15 +394,16 @@ class StudyPathRuntimeMixin:
     def study_path_service(self):
         # Learner IDs, not the number of rows, detect restored/custom courses.
         store = self.store
-        ids = store.queries.course_ids()
         # A registry change (library disabled/enabled) rebuilds the route too,
         # as does a route enable/disable or personal route change.
         from .study_routes import ROUTES_SETTING
         from .route_mix.service import main_route_mix
         from .learning_questions import stored_enabled_kinds
+        from .learning_store import LearningStore
         from .learning_ui import LEARNING_PREFS
-        view = self.learning_store.availability()
         previous = getattr(self, "_study_path_service_value", None)
+        if previous is None:
+            previous = getattr(self, "_initial_path_seed", None)
         # Design 11 section 16 (M10): the main route mix of this data directory, kept by the service it
         # replaces; a newly saved plan raises its generation, so the next call builds the mixed tree. Its M5
         # floor follows the kinds the learner has switched on, read here (plain data for route_mix) only
@@ -366,13 +411,23 @@ class StudyPathRuntimeMixin:
         # (the stored plan stays in use until then).
         mix = main_route_mix(previous, getattr(store, "data_dir", None),
                              lambda: stored_enabled_kinds(store.get_setting(LEARNING_PREFS, {})))
+        generation = getattr(mix, "generation", 0)
+        availability = self.learning_store.availability
+        default_availability = (getattr(availability, "__func__", None) is LearningStore.availability
+                                and getattr(store, "content_catalogue", None) is None)
+        revision = (store, store.read_revision(), generation) if default_availability and not store.in_transaction else None
+        if previous is not None and revision is not None and getattr(self, "_study_path_read_revision", None) == revision:
+            return previous
+        ids = store.queries.course_ids()
+        view = availability()
         key = (id(self.store), ids, view.unavailable_ids, registry_service_key(getattr(view, "registry", None)),
-               routes_service_key(self.store.get_setting(ROUTES_SETTING, None)), getattr(mix, "generation", 0))
+               routes_service_key(self.store.get_setting(ROUTES_SETTING, None)), generation)
         if getattr(self, "_study_path_service_key", None) != key:
             # The replaced service hands over its core route tree when the catalogue it was built from is unchanged.
             self._study_path_service_value = StudyPathService(
-                self.repo, self.store, self.learning_store, previous=previous, route_mix=mix)
+                self.repo, self.store, self.learning_store, previous=previous, route_mix=mix, availability=view)
             self._study_path_service_key = key
+        self._study_path_read_revision = revision
         return self._study_path_service_value
 
     def _warm_up_allowed(self) -> bool:
@@ -502,7 +557,7 @@ class StudyPathRuntimeMixin:
         """
         return StudyPathRuntimeMixin.study_arrangement(self).scope_contents()
 
-    def refresh_study_home(self):
+    def refresh_study_home(self, *, reuse=None, prepared=None):
         """Redraw the home page in place: show_home, Back, the startup check, 取消重点, the timer (design 13 S3).
 
         The home service reads and computes everything first (home_runtime
@@ -516,24 +571,47 @@ class StudyPathRuntimeMixin:
         """
         from .app import KanaMemory
         from .home.ui.home_page import draw_home
-        from .home_runtime import home_inputs, home_service, record_drawing, run_action
-        home = home_service(self, queue_kinds=lambda pending: KanaMemory._queue_kinds(self, pending),
-                            word_count=lambda pending: KanaMemory._word_drill_remaining(self, pending))
-        inputs = home_inputs(self, native_overview=getattr(self, "_native_ui", None) is not None)
-        model = home.overview(inputs)
+        from .home_runtime import home_drawing_current, home_drawing_key, home_inputs, home_service, record_drawing, run_action
         showing = self._study_home
+        if prepared is not None:
+            home, inputs, drawing, model = prepared
+            current = False
+        else:
+            home = home_service(self, queue_kinds=lambda pending: KanaMemory._queue_kinds(self, pending),
+                                word_count=lambda pending: KanaMemory._word_drill_remaining(self, pending))
+            inputs = home_inputs(self, native_overview=getattr(self, "_native_ui", None) is not None)
+            current = inputs.native_overview and home_drawing_current(self, reuse)
+            drawing = home_drawing_key(self) if inputs.native_overview and not current else None
+            model = reuse.native_model if current else home.overview(inputs)
 
         def on_action(action, widget=None):
             return run_action(self, action, widget, open_word_drill=lambda: KanaMemory.open_home_word_drill(self))
-        draw_home(model, action_slot=showing.action_slot, secondary_slot=showing.secondary_slot,
-                  stats_label=showing.stats_label, on_action=on_action)
-        record_drawing(self, showing, model.next_change_at)
-        showing.lines = getattr(home, "drawn_lines", None)
+        def draw_widgets():
+            draw_home(model, action_slot=showing.action_slot, secondary_slot=showing.secondary_slot,
+                      stats_label=showing.stats_label, on_action=on_action)
+        # The native shell consumes the model directly. Keep only the newest
+        # fallback builder, including when returning from a feedback overlay.
+        if inputs.native_overview and getattr(getattr(self, "_native_ui", None), "host", None) is not None:
+            showing.draw_compat = draw_widgets
+        else:
+            draw_widgets()
+        if current:
+            showing.next_change_at, showing.day_ends_at, showing.lines = reuse.next_change_at, reuse.day_ends_at, reuse.lines
+            showing.drawing_key, showing.drawn_at = reuse.drawing_key, reuse.drawn_at
+        else:
+            next_change = min((when for when in (model.next_change_at, getattr(home, "course_forecast_expires", None))
+                               if when is not None), default=None)
+            record_drawing(self, showing, next_change)
+            showing.lines = getattr(home, "drawn_lines", None)
         if inputs.native_overview:
             from . import native_ui, retention_runtime
             showing.native_checks = retention_runtime.service(self).home_check_shortcuts()
             showing.native_model = model
-            if self.page == "home":
+            if drawing is not None:
+                current_key, _ = home_drawing_key(self)
+                showing.drawing_key = drawing[0] if drawing[0] == current_key else None
+                showing.drawn_at = drawing[1]
+            if getattr(self, "page", None) == "home":
                 native_ui.request_refresh(self)
         StudyPathRuntimeMixin.home_line_readiness(self, showing.lines)
         KanaMemory._arm_home_review_refresh(self)

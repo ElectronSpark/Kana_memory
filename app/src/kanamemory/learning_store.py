@@ -8,13 +8,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import hashlib
 import json
 import sqlite3
+from typing import NamedTuple
 from uuid import uuid4
 
 from fsrs import Card, Rating
 from .learning_dispatch_types import LearningCurrent
+from .content_caches import content_cache
 
 from .domain import ALGORITHM_VERSION, _utc
 from . import ability_teaching as _teaching
@@ -47,6 +50,45 @@ UNRESOLVED_RETRY_SECONDS = 4 * 3600
 # midnight after a second consecutive unresolved (<= 25 h with DST).
 RETRY_COOLDOWN_MAX_SECONDS = 36 * 3600
 MAX_JSON_BYTES = 2 * 1024 * 1024
+_QUESTION_INSERT_SQL = "INSERT INTO learning_question VALUES (?,?,?,?,?,?,?,?,?,?)"
+
+
+class _QueueBatch(NamedTuple):
+    units: dict
+    lessons: dict
+    checked_ids: set
+    existing_ids: set
+    retired_ids: set
+
+
+@content_cache
+@lru_cache(maxsize=1)
+def _input_cache_generation():
+    return object()
+
+
+def _pending_input_available(store, snapshot, question, system_input):
+    """A pending snapshot's keyboard support depends on its bytes, keyboard and overlay.
+
+    Hold only hashes and booleans on this connection, never an answer or a draft.
+    Restoring the same id with different text cannot reuse an old result.
+    """
+    from .answer_input import available, japanese_text
+    if not japanese_text(question):
+        return True
+    generation = _input_cache_generation()
+    entry = getattr(store, "_pending_input_checks", None)
+    if entry is None or entry[0] is not generation:
+        entry = store._pending_input_checks = (generation, {})
+    checks = entry[1]
+    key = (hashlib.sha256(snapshot.encode("utf-8")).digest(), system_input is True)
+    if key not in checks:
+        if len(checks) >= 1024:
+            checks.clear()
+        checks[key] = available(question, system_japanese=system_input)
+    return checks[key]
+
+
 FAMILIARITY_LEVELS = {"new", "some", "familiar"}
 # initial_familiarity.evidence: an earlier self-rating, or a probe (2026-11-21).
 PROFILE_EVIDENCE = frozenset({"self_report", PROBE_EVIDENCE})
@@ -89,7 +131,7 @@ class _LearningRead:
     def _usable(self):
         """Current revision is unchanged; otherwise reset and renew the moment."""
         self.check_active()
-        if self.learning.store.in_transaction:
+        if self.learning.store.in_transaction and not getattr(self.learning.store, "_course_snapshot", False):
             return False
         if self._depth:
             return True
@@ -127,7 +169,8 @@ class _LearningRead:
                             lambda: self.learning.content_exposure_times(now))
 
     def ability_states(self):
-        return self._shared(("ability_states",), self.learning.store.teaching_queries.ability_states)
+        return self._shared(("ability_states",), lambda:
+                            self.learning.store.teaching_queries.dispatch_states(self.learning))
 
     def content_rows(self):
         return self._shared(("content_rows",), self.learning._dispatch_content_rows)
@@ -318,13 +361,14 @@ class _DispatchFacts:
         """serviceable_ability_due of a pending dispatch row at ``now`` (its question id and the moment are the
         key: the row, and the moment's exposure tables, are this operation's)."""
         def read():
-            return self._learning.serviceable_ability_due(row, _load(row["snapshot_json"]), now,
+            return self._learning.serviceable_ability_due(row, {}, now,
                                                           exposure_times=exposure_times)
         return self._memo(("serviceable_due", row["question_id"], now.isoformat()), read)
 
     def pending(self, enabled_kinds):
         rows = self._memo(("pending", None if enabled_kinds is None else frozenset(enabled_kinds)),
-                          lambda: list(self._learning.dispatch_pending(enabled_kinds, projection=self._projection)))
+                          lambda: list(self._learning.dispatch_pending(
+                              enabled_kinds, projection=self._projection, _ordering=True)))
         return list(rows)
 
     def batch_gate(self, enabled_kinds):
@@ -414,16 +458,17 @@ def _latest_due(*values):
     return max(dates).isoformat() if dates else None
 
 
-def pending_review_state(learning, unit, content, *, enabled, non_typing, available, blocked, now):
+def pending_review_state(learning, unit, content, *, enabled, non_typing, available, blocked, now, tables=None):
     """One retained question's eligibility for the ordinary course, for both records views."""
     from .answer_input import needs_text
     from .learning_dependencies import has_started_answer
     pending, reserved = learning.store.queries.pending_course_entry(unit["unit_id"])
-    question = learning.get_question(pending) if pending else None
+    question = learning.get_question(pending, _assessed=False) if pending else None
     kind_enabled = bool(question and question["kind"] in enabled)
     awaiting = bool(question and question["result"] is not None)
     paused_text = bool(non_typing and question and not awaiting and needs_text(question))
-    effective = (_latest_due(learning.serviceable_ability_due(unit, question, now), question["not_before_utc"])
+    effective = (_latest_due(learning.serviceable_ability_due(unit, question, now, tables=tables),
+                             question["not_before_utc"])
                  if question else None)
     bridging = content["stage"] == "bridge" and not learning.retrieval_ready(content, now)
     if bridging:
@@ -538,6 +583,9 @@ def ensure_schema(db):
         if version is not None and version[0] != str(SCHEMA_VERSION):
             raise ValueError("Unsupported learning schema version")
         db.execute("INSERT OR IGNORE INTO learning_meta VALUES ('schema_version',?)", (str(SCHEMA_VERSION),))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_evidence'").fetchone():
+            from .dispatch_state import install
+            install(db)
 
 
 def tables_present(db):
@@ -725,15 +773,17 @@ class LearningStore:
         from .learning_dependencies import independent_ready_ids
         return availability_view(self.store, ready_ids=lambda: independent_ready_ids(self))
 
-    def require_available(self, content_ids, items=None):
+    def require_available(self, content_ids, items=None, *, view=None):
         """Write gate (08 section 8.1): refuse unavailable content before any row changes.
 
-        Re-reads availability (live inside the caller's transaction). ``items``
-        maps content id -> snapshot for content without progress yet.
+        ``items`` maps content id to a snapshot without saved progress. A caller
+        may reuse a view read within the same transaction across writes that do
+        not affect content availability.
         """
         if isinstance(content_ids, str):
             content_ids = (content_ids,)
-        view = self.availability()
+        if view is None:
+            view = self.availability()
         for content_id in content_ids:
             item = (items or {}).get(content_id) or {}
             reason = view.refusal(content_id, {"dictionary_only": item.get("dictionary_only") is True})
@@ -1416,6 +1466,11 @@ class LearningStore:
             if not marked[cid]:
                 return False
             if cid not in gates:
+                # Already attempted units can never be closed by batch order.
+                # Use the exact same evidence predicate as batch_ability_gate,
+                # including assisted, unrated and non-primary events.
+                if self.queries.unit_started(row["unit_id"]):
+                    return False
                 gates[cid] = self.batch_ability_gate(cid, enabled_kinds)
             return gates[cid] is not None and row['ability'] in gates[cid]['closed']
         return closed
@@ -1520,16 +1575,35 @@ class LearningStore:
         """Convert any legacy open probe scopes to normal introduction or consolidation."""
         from .learning_probe import recover_open_probes_in_transaction
         db = self._db
+        revision = None if db.in_transaction else self.store.read_revision()
+        if revision is not None and revision == getattr(self, "_probes_clear_at", None):
+            return 0
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_content'").fetchone():
             return 0
+        # Many completed lessons retain an active diagnostic marker. Recovery
+        # ignores an original scope with even one rated unit. Only inspect the
+        # small set with a fresh unit; additions have their own checkpoint and
+        # must never disqualify the original (or be hidden by its ratings).
         has_open = db.execute(
-            "SELECT 1 FROM learning_content WHERE checkpoint_json LIKE '%\"diagnostic_state\"%' "
-            "AND checkpoint_json LIKE '%\"active\"%' LIMIT 1"
-        ).fetchone() or db.execute(
             "SELECT 1 FROM app_setting WHERE key GLOB 'ability_teaching_v1:*' "
             "AND value_json LIKE '%\"diagnostic_state\"%' AND value_json LIKE '%\"active\"%' LIMIT 1"
         ).fetchone()
         if not has_open:
+            for cid, in db.execute("""
+                SELECT c.content_id FROM learning_content c
+                WHERE c.checkpoint_json LIKE '%"diagnostic_state"%' AND c.checkpoint_json LIKE '%"active"%'
+                AND EXISTS (SELECT 1 FROM learning_unit u WHERE u.content_id=c.content_id
+                            AND u.review_count=0 AND u.scheduler_state_json IS NULL)"""):
+                scope = set(_teaching.original_abilities(db, cid))
+                if not scope:
+                    continue
+                rated = db.execute("""SELECT ability FROM learning_unit WHERE content_id=?
+                    AND (review_count>0 OR scheduler_state_json IS NOT NULL)""", (cid,))
+                if not any(ability in scope for ability, in rated):
+                    has_open = True
+                    break
+        if not has_open:
+            self._probes_clear_at = revision
             return 0
         now = _utc(now)
         with db:
@@ -1582,6 +1656,22 @@ class LearningStore:
         """Probe-first is retired: result pages always show full feedback."""
         return False
 
+    def _membership_revision(self, db):
+        """Watch authored lessons, not grades or checkpoints, on this connection only."""
+        schema = db.execute("PRAGMA schema_version").fetchone()[0]
+        if db.in_transaction and getattr(self, "_membership_schema", None) != schema:
+            return None
+        if getattr(self, "_membership_schema", None) != schema:
+            db.execute("CREATE TEMP TABLE IF NOT EXISTS lesson_changes (id INTEGER PRIMARY KEY, epoch INTEGER)")
+            for event, action in (("insert", "INSERT"), ("delete", "DELETE"),
+                                  ("update", "UPDATE OF content_id, content_json")):
+                db.execute(f"""CREATE TEMP TRIGGER IF NOT EXISTS lesson_change_{event}
+                    AFTER {action} ON main.learning_content BEGIN
+                    INSERT INTO lesson_changes VALUES (1,1)
+                    ON CONFLICT(id) DO UPDATE SET epoch=epoch+1; END""")
+            self._membership_schema = schema
+        return schema, db.execute("SELECT COALESCE(MAX(epoch),0) FROM temp.lesson_changes").fetchone()[0]
+
     def ensure_prerequisites(self, catalogue=None, now=None):
         """Append missing prerequisites of already enrolled, untouched lessons.
 
@@ -1593,18 +1683,36 @@ class LearningStore:
         from .learning_dependencies import (
             build_dependency_plan, effective_dependencies, preserves_existing_route)
         bundled = catalogue is None
+        token = self.store.read_revision() if bundled and not self.store.in_transaction else None
+        if token is not None and token == getattr(self, "_prerequisites_closed_at", None):
+            return {"added": [], "target_ids": [], "ordered_ids": [], "unresolved": []}
         def membership_key():
             from .personal_content_versions import GENERATION
-            return (self.store.get_setting(GENERATION, 0), self._db.execute("PRAGMA data_version").fetchone()[0], tuple(
-                (row[0], row[1]) for row in self._db.execute(
-                    "SELECT content_id,content_json FROM learning_content ORDER BY content_id")))
+            try:
+                membership = self._membership_revision(self._db)
+                if membership is None:
+                    return None
+            except sqlite3.OperationalError:
+                # Query-only connections cannot install a TEMP observer.
+                membership = tuple((row[0], row[1]) for row in self._db.execute(
+                    "SELECT content_id,content_json FROM learning_content ORDER BY content_id"))
+            return self.store.get_setting(GENERATION, 0), self.store.read_revision()[1], membership
         # A closed dependency set stays closed across answer/checkpoint writes.
         # Compare authored snapshots as well as IDs: an import/edit with the
         # same row count must invalidate the proof. Exempt but incomplete sets
         # are never cached, so clearing a real draft can reveal missing bases.
-        if bundled and getattr(self, "_closed_prerequisite_membership", None) == membership_key():
+        closed_key = getattr(self, "_closed_prerequisite_membership", None)
+        if bundled and closed_key is not None and closed_key == membership_key():
+            self._prerequisites_closed_at = token
             return {"added": [], "target_ids": [], "ordered_ids": [], "unresolved": []}
-        saved = self.list_items()
+        # Prerequisite checks need the enrolled ability names (including
+        # legacy listening upgrades), never scheduler states or attempt counts.
+        # Preserve _with_units' handling of retired abilities and read-only items.
+        names = {}
+        for row in self.queries.enrolled_ability_names():
+            names.setdefault(row["content_id"], []).append({"ability": row["ability"]})
+        saved = [self._with_units(item, item, names.get(item["content_id"], []))
+                 for item in self.list_items(include_units=False)]
         unavailable = self.availability().unavailable_ids
         candidates = [item for item in saved
                       if item["id"] not in unavailable  # 08 section 7.3: no prerequisite overlay
@@ -1627,12 +1735,18 @@ class LearningStore:
         if catalogue is None:
             # Views: the plan copies (deepcopy) only the lessons it would enrol.
             from .learning_content import learning_item_views
-            catalogue = learning_item_views()
+            from .learning_content import OWN_ITEM_VIEWS
+            catalogue = (learning_item_views(shared=True) if learning_item_views is OWN_ITEM_VIEWS
+                         else learning_item_views())
         from types import SimpleNamespace
         projected = [{**row, 'depends_on': effective_dependencies(self,
             {**row, 'checkpoint': {}}, preserved=False)} if row['id'] in extra_targets else row for row in saved]
+        # Dependency resolution and teaching status only consult the lesson,
+        # checkpoint and enrolled abilities. Reuse this action's read rather
+        # than joining all reviews and hydrating every unit a second time.
+        by_id = {item["content_id"]: item for item in saved}
         view = SimpleNamespace(_db=self._db, store=self.store, queries=self.queries,
-                               list_items=lambda: projected, get_item=self.get_item)
+                               list_items=lambda: projected, get_item=by_id.get)
         plan = build_dependency_plan([item["id"] for item in candidates], catalogue, view,
                                      allow_unresolved=True)
         view = self.availability()
@@ -1644,8 +1758,8 @@ class LearningStore:
             else:
                 unresolved.append({"id": item["id"], "reason": "unavailable", "path": [item["id"]]})
         plan = {**plan, "items": enrollable, "unresolved": unresolved}
-        added = self.enroll(plan["items"], now=now)
-        if bundled:
+        added = self.enroll(plan["items"], now=now) if plan["items"] else []
+        if bundled and not self.store.in_transaction:
             originals = {item["id"]: item for item in saved}
             originals.update({item["id"]: item for item in plan["items"] if item["id"] in added})
             # Ignore route waivers when proving closure: these may be removed
@@ -1818,22 +1932,18 @@ class LearningStore:
         if row is None:
             return None
         result = self._unit(row)
-        result["attempt_count"] = self._db.execute("SELECT COUNT(*) FROM learning_event WHERE unit_id=?", (row["unit_id"],)).fetchone()[0]
+        result["attempt_count"] = self._db.execute("""SELECT COALESCE(
+            (SELECT attempts FROM dispatch_unit WHERE unit_id=?1),
+            (SELECT COUNT(*) FROM learning_event WHERE unit_id=?1))""", (row["unit_id"],)).fetchone()[0]
         return result
 
     def list_items(self, *, include_units=True):
-        # Listing every enrolled lesson is on the continuation path. Count
-        # attempts once, rather than scanning an ever-growing event history
-        # separately for every ability of every lesson. No persistent cache:
-        # imports, pauses and writes are visible on the next call.
         units = {}
         if include_units:
-            attempts = {row[0]: row[1] for row in self._db.execute(
-                "SELECT unit_id,COUNT(*) FROM learning_event GROUP BY unit_id")}
-            for row in self._db.execute("SELECT * FROM learning_unit ORDER BY rowid"):
-                unit = self._unit(row)
-                unit["attempt_count"] = attempts.get(row["unit_id"], 0)
-                units.setdefault(row["content_id"], []).append(unit)
+            for row in self._db.execute("""SELECT u.*, COALESCE(d.attempts,
+                    (SELECT COUNT(*) FROM learning_event e WHERE e.unit_id=u.unit_id)) AS attempt_count
+                    FROM learning_unit u LEFT JOIN dispatch_unit d USING(unit_id) ORDER BY u.rowid"""):
+                units.setdefault(row["content_id"], []).append(self._unit(row))
         rows = self._db.execute("SELECT * FROM learning_content ORDER BY rowid")
         return ([self._item(row, units.get(row["content_id"], [])) for row in rows]
                 if include_units else [self._lesson_view(row) for row in rows])
@@ -1892,6 +2002,9 @@ class LearningStore:
                 found.append(row["question_id"])
         return found
 
+    def large_queue_gap(self):
+        return self.queries.large_queue_gap()
+
     def items_needing_questions(self):
         """Read only lessons with a missing ability snapshot, in enrollment order.
 
@@ -1901,14 +2014,25 @@ class LearningStore:
         Do not filter by kind, suspension, prerequisite, stage or due time here:
         those decisions still belong to the unchanged planner and dispatcher.
         """
-        rows = self._db.execute("""SELECT c.content_id FROM learning_content c
+        db = self._db
+        rows = db.execute("""SELECT c.* FROM learning_content c
             WHERE EXISTS (SELECT 1 FROM learning_unit u WHERE u.content_id=c.content_id
                 AND NOT EXISTS (SELECT 1 FROM learning_question q
                     WHERE q.unit_id=u.unit_id AND q.status='pending'))
             ORDER BY c.rowid""").fetchall()
         # No new question snapshot for unavailable content (08 section 7.3).
         unavailable = self.availability().unavailable_ids
-        items = [self.get_item(row[0]) for row in rows if row[0] not in unavailable]
+        rows = [row for row in rows if row["content_id"] not in unavailable]
+        units = {}
+        for start in range(0, len(rows), 400):
+            keys = [row["content_id"] for row in rows[start:start + 400]]
+            marks = ",".join("?" for _ in keys)
+            for row in db.execute(f"""
+                    SELECT u.*, COALESCE(d.attempts,
+                        (SELECT COUNT(*) FROM learning_event e WHERE e.unit_id=u.unit_id)) AS attempt_count
+                    FROM learning_unit u LEFT JOIN dispatch_unit d USING(unit_id) WHERE u.content_id IN ({marks}) ORDER BY u.rowid""", keys):
+                units.setdefault(row["content_id"], []).append(self._unit(row))
+        items = [self._item(row, units[row["content_id"]]) for row in rows]
         # J6 R4: a lesson whose only unqueued units are of abilities it no longer lists needs nothing.
         return [item for item in items if item["enrolled_abilities"]]
 
@@ -2035,20 +2159,104 @@ class LearningStore:
             LIMIT ?)""", (since, limit - course)).fetchone()[0]
         return course + kana
 
-    def append_questions(self, questions, now=None, *, exposure_tables=None):
+    def append_questions(self, questions, now=None, *, exposure_tables=None, _prepared=None):
         """``exposure_tables``: exposure_tables() of the queue pass this append belongs to."""
         with self._db:
             self._transaction()
+            if _prepared is not None:
+                rows, expected_revision = _prepared
+                if expected_revision is not None and self.store.read_revision() != expected_revision:
+                    return None
+                return self._append_questions_in_transaction(None, _rows=rows)
             return self._append_questions_in_transaction(questions, now=now, exposure_tables=exposure_tables)
 
-    def _append_questions_in_transaction(self, questions, now=None, *, exposure_tables=None):
+    def _append_questions_in_transaction(self, questions, now=None, *, exposure_tables=None, _rows=None):
+        """One active snapshot per ability; additions cannot replace a draft."""
         if not self._db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
-        """One active snapshot per ability; additions cannot replace a draft."""
+        if _rows is not None:
+            self._db.executemany(_QUESTION_INSERT_SQL, _rows)
+            return [row[0] for row in _rows]
+        added = []
+        for row in self._question_rows(questions, now=now, exposure_tables=exposure_tables):
+            self._db.execute(_QUESTION_INSERT_SQL, row)
+            added.append(row[0])
+        return added
+
+    def prepare_question_rows(self, questions, *, exposure_tables, now=None):
+        """Validate and encode queue inserts on a reader without writing progress."""
+        batch = self._read_queue_batch(questions) if (
+            isinstance(questions, list) and len(questions) > 10 and all(isinstance(q, dict) for q in questions)
+        ) else None
+        if batch is not None and getattr(exposure_tables, "first_rated", None) is not None:
+            exposure_tables.first_rated.prime(unit["unit_id"] for unit in batch.units.values()
+                                              if unit["review_count"] and unit["queue_pending"] is None)
+        return list(self._question_rows(questions, now=now, exposure_tables=exposure_tables, batch=batch))
+
+    def course_row_builder(self, proposals, candidates, tables):
+        """Use the same unit, receipt, revision and cooldown inputs throughout a worker snapshot."""
+        batch = self._read_queue_batch(proposals)
+        now = _utc(None)
+        list(self._question_rows(proposals, now=now, batch=batch, candidates=candidates))
+        def render(questions):
+            return self._question_rows(questions, now=now, exposure_tables=tables, batch=batch)
+        return render
+
+    def _read_queue_batch(self, questions):
+        from .learning_replacement import question_key
+        from .practice_archive import _course_key
+
+        cids = {cid for q in questions if isinstance(cid := q.get("target_id", q.get("content_id")), str)}
+        receipt_keys = {}
+        for q in questions:
+            qid = q.get("id", q.get("question_id"))
+            if not isinstance(qid, str) or not qid.strip() or len(qid) > 1024 or qid in receipt_keys:
+                continue
+            try:
+                receipt_keys[qid] = (_course_key(qid), question_key(qid))
+            except UnicodeEncodeError:
+                # Match the single-question path's validation order.
+                continue
+        settings = set(self.queries.existing_setting_keys(key for keys in receipt_keys.values() for key in keys))
+        return _QueueBatch(
+            {(row["content_id"], row["ability"]): row for row in self.queries.queue_units(cids)},
+            {row["content_id"]: row for row in self.queries.queue_lessons(cids)},
+            set(receipt_keys), set(self.queries.queue_existing_question_ids(receipt_keys)),
+            {qid for qid, keys in receipt_keys.items() if settings.intersection(keys)},
+        )
+
+    def retime_prepared_rows(self, rows, now=None):
+        """Refresh every time-sensitive value on unchanged, pre-validated proposals."""
+        now = _utc(now)
+        tables = self.exposure_tables(now=now)
+        created = now.isoformat()
+        prepared = []
+        units = ({unit["unit_id"]: unit for unit in self.queries.queue_units(
+            (row[1] for row in rows), by_unit_id=True)} if isinstance(rows, list) and len(rows) > 10 else None)
+        if units is not None:
+            tables.first_rated.prime(unit["unit_id"] for unit in units.values() if unit["review_count"])
+        for row in rows:
+            unit = self.queries.unit_by_id(row[1]) if units is None else units.get(row[1])
+            # _question_rows serialized these proposals with _dump. Normal
+            # fresh questions have no draft, result, or explicit time floor.
+            # These are the only snapshot inputs to effective_question_due.
+            raw = row[3]
+            snapshot = _load(raw) if any(key in raw for key in ('"draft"', '"result"', '"not_before_utc"')) else {}
+            due = self.question_not_before(unit, snapshot, now=now, tables=tables)
+            prepared.append((*row[:7], created, due, row[9]))
+        return prepared
+
+    def append_prepared_rows(self, rows, *, expected_revision=None):
+        """Write prepared rows atomically, or return None if the writer's revision changed."""
+        return self.append_questions(None, _prepared=(rows, expected_revision))
+
+    def _question_rows(self, questions, *, now=None, exposure_tables=None, batch=None, candidates=None):
         if isinstance(questions, dict):
             questions = [questions]
-        now = _utc(now)
-        added = []
+        created = _utc(now).isoformat()
+        available = None
+        units, ids = set(), set()
+        last_content_id = None
         for original in questions:
             q = dict(original)
             if (q.get("ai_generated") is True or q.get("tutor_practice") is True
@@ -2057,23 +2265,46 @@ class LearningStore:
             cid = _identifier(q.get("target_id", q.get("content_id")))
             ability = _ability(q.get("ability", q.get("dimension")))
             kind = _identifier(q.get("kind"))
-            self.require_available(cid)
-            unit = self._db.execute("SELECT * FROM learning_unit WHERE content_id=? AND ability=?", (cid, ability)).fetchone()
+            # Inserting pending snapshots cannot change catalogue availability.
+            if available is None:
+                available = self.availability()
+            self.require_available(cid, view=available)
+            unit = self.queries.enrolled_unit(cid, ability) if batch is None else batch.units.get((cid, ability))
             if unit is None:
                 raise ValueError("Question must target an explicitly enrolled ability")
-            from .retention_session import reservation
-            if reservation(self.store, unit["unit_id"]) is not None:
+            unit_id = unit["unit_id"]
+            if unit_id in units:
                 continue
-            if self._db.execute("SELECT 1 FROM learning_question WHERE unit_id=? AND status='pending'", (unit["unit_id"],)).fetchone():
+            if batch is None:
+                from .retention_session import reservation
+                reserved = reservation(self.store, unit_id)
+                pending = self.queries.first_pending_question_id(unit_id) if reserved is None else None
+            else:
+                from .retention_session import validate_reservation
+                reserved = _load(unit["queue_reservation"])
+                if reserved is not None:
+                    validate_reservation(reserved)
+                pending = unit["queue_pending"]
+            if reserved is not None or pending is not None:
                 continue
             qid = _identifier(q.get("id", q.get("question_id", uuid4().hex)))
             from .practice_round import next_question_id
             from .learning_replacement import question_receipt
             # An id exchanged away (its row completed with a replacement receipt) is retired like an
             # archived one: the unit of a replacement that an app start archived gets a question again.
-            qid = next_question_id(self.store, qid,
-                                   retired=lambda value: question_receipt(self.store, value) is not None)
-            if self._db.execute("SELECT 1 FROM learning_question WHERE question_id=?", (qid,)).fetchone():
+            if batch is None or qid not in batch.checked_ids or qid in batch.retired_ids:
+                qid = next_question_id(self.store, qid,
+                                       retired=lambda value: question_receipt(self.store, value) is not None)
+            if qid in ids:
+                continue
+            exists = (qid in batch.existing_ids if batch is not None and qid in batch.checked_ids
+                      else self.queries.course_question_exists(qid))
+            if exists:
+                continue
+            if candidates is not None:
+                candidates.add(qid, unit, q)
+                units.add(unit_id)
+                ids.add(qid)
                 continue
             if not isinstance(q.get("prompt"), str) or not isinstance(q.get("answer"), str):
                 raise ValueError("Invalid question text")
@@ -2087,25 +2318,30 @@ class LearningStore:
             if 'content_dependencies' in q:
                 from .question_dependencies import validate as validate_field_dependencies
                 validate_field_dependencies(q['content_dependencies'])
-            content = self._db.execute("SELECT * FROM learning_content WHERE content_id=?", (cid,)).fetchone()
+            if cid != last_content_id:
+                content = self.queries.queue_lesson(cid) if batch is None else batch.lessons.get(cid)
+                lesson = _load(content["content_json"])
+                last_content_id = cid
             if "revision" in q and str(q["revision"]) != content["revision"]:
                 raise ValueError("Question revision differs from the saved learning content")
             from .assessment_contract import for_question as assessment_contract
             from .assessment_policy import assessment_decision
             q["assessment_contract"] = assessment_contract(q)
-            q["assessment"] = assessment_decision(_load(content["content_json"]), q, store=self.store)
-            self._db.execute("INSERT INTO learning_question VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (qid, unit["unit_id"], kind, _dump(q), "pending", "{}", None, now.isoformat(),
-                 self.question_not_before(unit, q) if exposure_tables is None else
-                 self.question_not_before(unit, q, tables=exposure_tables), content["exposure_group"]))
-            added.append(qid)
-        return added
+            q["assessment"] = assessment_decision(lesson, q, store=self.store)
+            due = self.question_not_before(unit, q) if exposure_tables is None else self.question_not_before(
+                unit, q, tables=exposure_tables)
+            units.add(unit_id)
+            ids.add(qid)
+            yield (qid, unit_id, kind, _dump(q), "pending", "{}", None, created, due, content["exposure_group"])
 
     def question_not_before(self, unit, question, *, now=None, exposure_times=None, tables=None):
         """Read the same effective due/cooldown for a preview or an append."""
-        latest = self._db.execute("""SELECT result_json,occurred_at_utc FROM learning_event
-            WHERE unit_id=? ORDER BY rowid DESC LIMIT 1""", (unit["unit_id"],)).fetchone()
-        result = _load(latest["result_json"]) if latest else {}
+        if "queue_latest_result" in unit.keys():
+            result = _load(unit["queue_latest_result"]) or {}
+        else:
+            latest = self._db.execute("""SELECT result_json FROM learning_event
+                WHERE unit_id=? ORDER BY rowid DESC LIMIT 1""", (unit["unit_id"],)).fetchone()
+            result = _load(latest["result_json"]) if latest else {}
         cooldown = result.get("retry_not_before_utc")
         if result.get("scheduled") and result.get("finalized_at_utc"):
             # A delayed rating retains the original observation time in FSRS,
@@ -2158,7 +2394,10 @@ class LearningStore:
         result.retention = retention_exposure_times(self.store, now)
         from .retention_schedule import active_due
         result.confirmation = active_due(self.store, now)
-        result.additional_teaching = _teaching.exposure_times(self._db, now)
+        read = getattr(self.store, "_learning_read", None)
+        shared = isinstance(read, _LearningRead) and read.active and read.learning is self and read._usable()
+        result.additional_teaching = _teaching.exposure_times(self._db, now,
+            states=read.ability_states() if shared else None, cache=self)
         from .arrangement.sources.recent import RecentFirsts
         result.first_rated = RecentFirsts(self.store)
         return result
@@ -2213,8 +2452,12 @@ class LearningStore:
             if exposure_times is not None:
                 exposure = exposure_times.get(cid)
             else:
-                row = self._db.execute("SELECT checkpoint_json FROM learning_content WHERE content_id=?", (cid,)).fetchone()
-                value = _load(row[0]).get("feedback_exposed_at_utc") if row else None
+                if "queue_checkpoint" in unit:
+                    checkpoint = _load(unit["queue_checkpoint"])
+                else:
+                    row = self._db.execute("SELECT checkpoint_json FROM learning_content WHERE content_id=?", (cid,)).fetchone()
+                    checkpoint = _load(row[0]) if row else {}
+                value = checkpoint.get("feedback_exposed_at_utc")
                 if value:
                     exposure = (_utc(datetime.fromisoformat(value))
                                 + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)).isoformat()
@@ -2329,6 +2572,11 @@ class LearningStore:
         same view without the two assessment fields, which no due, wait or blocking rule reads.
         """
         row = self._db.execute("SELECT * FROM learning_question WHERE question_id=?", (question_id,)).fetchone()
+        if row is None:
+            from .course_candidates import pending
+            batch = pending(self.store)
+            if batch is not None:
+                row = batch.question(self, question_id)
         if row is None:
             return None
         result = _load(row["snapshot_json"])
@@ -2517,14 +2765,15 @@ class LearningStore:
         if saved["status"] != "pending" or saved.get("result"):
             raise ValueError("题目已结束。")
 
-    def save_draft(self, question_id, state, *, reply_tier=None, reply_shown=False, translation_opened=False):
+    def save_draft(self, question_id, state, *, reply_tier=None, reply_shown=False, translation_opened=False,
+                   return_question=True):
         with self._db:
             self._transaction()
             return self._save_draft_in_transaction(question_id, state, reply_tier=reply_tier, reply_shown=reply_shown,
-                                                    translation_opened=translation_opened)
+                                                    translation_opened=translation_opened, return_question=return_question)
 
     def _save_draft_in_transaction(self, question_id, state, *, diagnostic_context=None, reply_tier=None,
-                                   reply_shown=False, translation_opened=False):
+                                   reply_shown=False, translation_opened=False, return_question=True):
         if not self._db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
         if not isinstance(state, dict):
@@ -2585,10 +2834,10 @@ class LearningStore:
             from .multi_cloze import validate_draft as validate_cloze_draft
             validate_cloze_draft(_load(row['snapshot_json']), old)
             self._db.execute("UPDATE learning_question SET draft_json=? WHERE question_id=?", (_dump(old), question_id))
-        return self.get_question(question_id)
+        return self.get_question(question_id) if return_question else None
 
-    def _pending(self, enabled_kinds=None, *, projection=None, counts=None):
-        """Internal compatibility alias; external readers use the public API."""
+    def _pending(self, enabled_kinds=None, *, projection=None, counts=None, _ordering=False):
+        """Full dispatch reader. Ignore the ordering shortcut to retain the reference projection."""
         yield from self.iter_pending_questions(enabled_kinds, projection=projection, for_dispatch=True, _counts=counts)
 
     def iter_pending_questions(self, enabled_kinds=None, *, projection=None, for_dispatch=False, _counts=None):
@@ -2645,9 +2894,11 @@ class LearningStore:
         finally:
             rows.close()
 
-    def dispatch_pending(self, enabled_kinds=None, *, projection=None, _fresh=False):
+    def dispatch_pending(self, enabled_kinds=None, *, projection=None, _fresh=False, _ordering=False, _ids=None):
         """Read small sort fields; hydrate only the selected question later.
 
+        The private ordering pass only uses the unit schedule (_ability_due).
+        Other callers and keyboard filtering still receive response fields.
         Preserve absent-vs-explicit-null input_mode, since the former falls
         back to response. Queue snapshots, drafts and result bytes are never
         changed by this projection; _pending stays the full-row reader.
@@ -2657,17 +2908,25 @@ class LearningStore:
         """
         if projection is not None and not _fresh and SHARED_DISPATCH_FACTS:
             from .shared_tables import share
-            key = ("dispatch_pending", None if enabled_kinds is None else frozenset(enabled_kinds))
+            key = ("dispatch_pending", _ordering, None if enabled_kinds is None else frozenset(enabled_kinds))
             yield from projection.kept(key, lambda: share(list(
-                self.dispatch_pending(enabled_kinds, projection=projection, _fresh=True))))
+                self.dispatch_pending(enabled_kinds, projection=projection, _fresh=True, _ordering=_ordering))))
             return
         from .answer_input import needs_text
         kinds = set(enabled_kinds) if enabled_kinds is not None else None
+        if kinds == set():
+            return
         non_typing = self.non_typing_only()
         unavailable = self.availability(projection=projection).unavailable_ids
-        for row in self._db.execute("""SELECT q.question_id,q.unit_id,q.kind,q.status,
+        kinds_filter = "" if kinds is None else " AND q.kind IN (SELECT value FROM json_each(?))"
+        arguments = [] if kinds is None else [_dump(list(kinds))]
+        if _ids is not None:
+            kinds_filter += " AND q.question_id IN (SELECT value FROM json_each(?))"
+            arguments.append(_dump(_ids))
+        for row in self._db.execute(f"""SELECT q.question_id,q.unit_id,q.kind,q.status,
                 q.draft_json,q.result_json,q.created_at_utc,q.not_before_utc,q.exposure_group,
-                CASE WHEN json_type(q.snapshot_json,'$.practice') IS NOT NULL THEN
+                CASE WHEN {int(_ordering and not non_typing)} THEN '{{}}'
+                    WHEN json_type(q.snapshot_json,'$.practice') IS NOT NULL THEN
                     json_set(CASE WHEN json_type(q.snapshot_json,'$.input_mode') IS NULL
                     THEN json_object('response',json_extract(q.snapshot_json,'$.response'))
                     ELSE json_object('input_mode',json_extract(q.snapshot_json,'$.input_mode')) END,
@@ -2680,15 +2939,31 @@ class LearningStore:
                 u.content_id,u.ability,u.suspended,u.instruction_ready,u.due_at_utc,u.probe_due_at_utc,
                 u.review_count,u.scheduler_state_json
                 FROM learning_question q JOIN learning_unit u ON u.unit_id=q.unit_id
-                WHERE q.status='pending' AND NOT EXISTS (SELECT 1 FROM app_setting a
-                    WHERE a.key='retention_reservation_v1:' || q.unit_id) ORDER BY q.rowid"""):
-            if row['suspended'] or kinds is not None and row['kind'] not in kinds or row['content_id'] in unavailable:
+                WHERE q.status='pending' AND NOT u.suspended AND NOT EXISTS (SELECT 1 FROM app_setting a
+                    WHERE a.key='retention_reservation_v1:' || q.unit_id){kinds_filter} ORDER BY q.rowid""",
+                arguments):
+            if row['content_id'] in unavailable:
                 continue
             if retired_ability(row['content_id'], row['ability']):
                 continue   # J6 R4
             if non_typing and row["result_json"] is None and needs_text(_load(row["snapshot_json"])):
                 continue
             yield row
+        if _ordering:
+            from .course_candidates import pending
+            batch = pending(self.store)
+            if batch is not None:
+                yield from batch.dispatch_rows(self, kinds, unavailable, non_typing, _ids)
+
+    def _frozen_rows(self, ids, enabled, projection):
+        """Read a prefix first. If gates reject it, continue through the entire frozen order."""
+        for group in (ids[:16], ids[16:64], ids[64:]):
+            if not group:
+                continue
+            key = ("frozen_rows", tuple(group), None if enabled is None else frozenset(enabled))
+            rows = projection.kept(key, lambda: {r["question_id"]: r for r in self.dispatch_pending(
+                enabled, projection=projection, _fresh=True, _ordering=True, _ids=group)})
+            yield from (rows[key] for key in group if key in rows)
 
     def current(self, enabled_kinds=None, now=None, *, fair_new=False, teaching_only=False,
                 teaching_content_ids=None, include_unassessed=False, prefer_unassessed=False,
@@ -2919,9 +3194,13 @@ class LearningStore:
         order = CourseOrder(fair_new=fair_new, prefer_unassessed=prefer_unassessed, focus_scope=focus_scope)
 
         ability_states = projection.ability_states() if projection is not None else _teaching.state_map(self._db)
-        pending_rows = facts.pending(enabled_kinds)
+        from .practice_round import frozen_course_ids
+        frozen = frozen_course_ids(self.store)
+        stream = (len(frozen) > 32 and projection is not None and not first_checks
+                  and not any(key.startswith(READ_ONLY_QUESTION) for key in frozen))
+        pending_rows = [] if stream else facts.pending(enabled_kinds)
         # J6 R1: unread read-only lessons join as stand-in rows at their route place (never recent work).
-        rows = self._with_read_only_heads(pending_rows, projection)
+        rows = [] if stream else self._with_read_only_heads(pending_rows, projection)
         content_rows = (projection.content_rows() if projection is not None
                         else self._dispatch_content_rows(r["content_id"] for r in rows))
         def content_row_for(row):
@@ -3000,8 +3279,25 @@ class LearningStore:
         searched = 0
         gate_closed = facts.batch_gate(enabled_kinds)
         probe_gate = facts.probe_gate(now)
-        firsts.prime(row["unit_id"] for row in pending_rows if row["review_count"])
-        ordered = freeze_course_rows(self.store, rows, service_priority)
+        # Sorting a new round consults candidate ages in bulk. Once its order
+        # is frozen, only rows actually examined need a first-rating lookup.
+        if not frozen:
+            firsts.prime(row["unit_id"] for row in pending_rows if row["review_count"])
+        from .course_candidates import pending
+        batch = pending(self.store)
+        teaching_stages = {"intro", "guide", "bridge", "check"} if teaching_content_ids is not None else {"intro", "guide"}
+        if stream and batch and teaching_only and not include_unassessed and course_operation is None:
+            # Filter only the read for this teaching probe. The full frozen
+            # order stays intact. Per-ability stages need the regular checks.
+            def possible(key):
+                if key not in batch.rows:
+                    return True
+                cid = batch.rows[key][0]
+                return (cid in ability_states or cid not in content_rows
+                        or content_rows[cid]["stage"] in teaching_stages)
+            frozen = tuple(key for key in frozen if possible(key))
+        ordered = (self._frozen_rows(frozen, enabled_kinds, projection) if stream
+                   else freeze_course_rows(self.store, rows, service_priority))
         if first_checks:
             # Restrict an already collected round. Never pull a question past a gate
             # or rewrite its frozen priority when the reservation finds no work.
@@ -3009,7 +3305,12 @@ class LearningStore:
             ordered = sorted((row for row in ordered if not _read_only_row(row)
                               and row["unit_id"] in ranks and row["review_count"] <= 1),
                              key=lambda row: ranks[row["unit_id"]])
+        if batch and batch.defer_read and not frozen and not teaching_only:
+            from .explicit_learning_start import active as explicit_start
+            batch.hint_teaching(ordered, explicit_start(self.store))
         for row in ordered:
+            if batch and anchor is not None and not batch.contains(row):
+                continue
             if anchor is not None:
                 searched += 1
                 priority = dispatch_priority(row)
@@ -3022,7 +3323,8 @@ class LearningStore:
                 continue
             if only_contents is not None and row["content_id"] not in only_contents:
                 continue   # design 12 LS5-LS7: the line share reads one line's lessons only
-            if serve is not None and not serve.serves(row["content_id"], dispatch_priority(row)[0], row["ability"]):
+            if (serve is not None and not serve.allows(row["content_id"])
+                    and not serve.serves(row["content_id"], dispatch_priority(row)[0], row["ability"])):
                 continue   # design 12 H8, H9: left out by the learner's filter from tier 3 on (section 22: not
                            # work started by hand before its first formal rating)
             content_row = content_row_for(row)
@@ -3059,15 +3361,16 @@ class LearningStore:
             held = probe_gate(row, content_row)
             if held is not None:
                 # Probe first (2026-11-21): an earlier probe is open, teaching comes first, or the spacing waits.
-                if held != "hold" and not teaching_only:
+                if held != "hold" and not teaching_only and (not batch or batch.contains(row)):
                     waiting.append(held)
                 continue
-            teaching_stages = {"intro", "guide", "bridge", "check"} if teaching_content_ids is not None else {"intro", "guide"}
             if teaching_only and (content_row["stage"] not in teaching_stages and not unassessed(row)
                     or row["result_json"] is not None
                     or (teaching_content_ids is not None and row["content_id"] not in teaching_content_ids)):
                 continue
             if include_unassessed and ("additional" if unassessed(row) else "introduction") in service_heads:
+                continue
+            if batch and not batch.contains(row):
                 continue
             scope = dict(content_row).get('instruction_scope')
             # Read once per operation and shared (_DispatchFacts); a head leaves as its own value (facts.own).
@@ -3254,11 +3557,14 @@ class LearningStore:
         availability = self.availability(projection=projection)
         library_unavailable = availability.unavailable_ids
         read_only = self.read_only_state()
+        from .course_candidates import pending
+        batch = pending(self.store)
+        projected = batch.inventory(self) if batch else {}
         # J6 R3: a lesson that is only read has no question by design; it is new content, not "unavailable".
         unfinished_without_pending = [row[0] for row in self._db.execute("""SELECT c.content_id FROM learning_content c
                     WHERE c.stage<>'done' AND NOT EXISTS (SELECT 1 FROM learning_question q JOIN learning_unit u
                     ON u.unit_id=q.unit_id WHERE u.content_id=c.content_id AND q.status='pending')""")
-                    if row[0] not in read_only]
+                    if row[0] not in read_only and row[0] not in projected]
         counts = {"ready": 0, "waiting": 0, "instruction": 0, "pending": 0, "disabled": 0,
                   "blocked": 0, "blocked_content": 0, "blocked_material": 0, "blocked_input": 0,
                   "content": self._db.execute("SELECT COUNT(*) FROM learning_content").fetchone()[0], "next_due_at_utc": None,
@@ -3276,6 +3582,8 @@ class LearningStore:
                 reserved += 1
             elif content_id in library_unavailable:
                 hidden += 1
+        if batch:
+            batch.include_counts(self, projected, visible, counts, enabled_kinds, library_unavailable)
         counts["pending"] -= retired
         if reserved: counts['diagnostic'] = reserved
         counts["library_unavailable"] = len(library_unavailable)
@@ -3292,7 +3600,7 @@ class LearningStore:
         firsts = getattr(exposure_times, "first_rated", None)
         if firsts is not None:
             firsts.prime(row["unit_id"] for row in visible.values())
-        from .answer_input import available, system_japanese_enabled
+        from .answer_input import system_japanese_enabled
         system_input = system_japanese_enabled(self.store)
         # The gates and prerequisite statuses current() of the same read operation reads (_DispatchFacts).
         facts = _DispatchFacts.of(self, projection, ready_ids)
@@ -3307,7 +3615,10 @@ class LearningStore:
         if serve is not None:
             from .review_dispatch import reviews_today
             review_day, daily_counts = reviews_today(self.store, now, course=True)
+        check = getattr(self.store, "_build_cancel_check", None)
         for row in visible.values():
+            if check is not None:
+                check()
             if gate_closed(row):
                 # Not yet open (四之二): neither ready, waiting nor disabled.
                 continue
@@ -3359,7 +3670,8 @@ class LearningStore:
             if content["stage"] in {"intro", "guide"}:
                 teaching.add((content["content_id"], scope))
                 continue
-            if row['result_json'] is None and not available(question(), system_japanese=system_input):
+            if row['result_json'] is None and not _pending_input_available(
+                    self.store, row["snapshot_json"], question(), system_input):
                 counts['blocked_input'] += 1
                 continue
             due = self.effective_question_due(row, question(), now, exposure_times=exposure_times)
@@ -3664,17 +3976,18 @@ class LearningStore:
 
     def _finalize_in_transaction(self, question_id, rating=None, now=None, *, fair_new=False, diagnostic_context=None,
                                  pause_retry=False):
-        if not self._db.in_transaction:
+        db = self._db
+        if not db.in_transaction:
             raise RuntimeError("Caller must own the learning transaction")
         now = _utc(now)
         if rating is not None and (type(rating) is not int or rating not in (1, 2, 3, 4)):
             raise ValueError("Invalid rating")
         from .learning_replacement import assert_answerable
         assert_answerable(self.store, question_id)
-        existing = self._db.execute("SELECT result_json FROM learning_event WHERE question_id=?", (question_id,)).fetchone()
+        existing = db.execute("SELECT result_json FROM learning_event WHERE question_id=?", (question_id,)).fetchone()
         if existing:
             return _load(existing[0])
-        row = self._db.execute("SELECT * FROM learning_question WHERE question_id=?", (question_id,)).fetchone()
+        row = db.execute("SELECT * FROM learning_question WHERE question_id=?", (question_id,)).fetchone()
         if row is None:
             raise KeyError(question_id)
         if row["result_json"] is None:
@@ -3683,14 +3996,15 @@ class LearningStore:
         diagnostic = authorize_course(self, question_id, diagnostic_context)
         from .learning_replacement import observation_only, original_opportunity
         transferred_handoff = handoff(self.store, question_id)
-        transferred = bool(transferred_handoff) or observation_only(self.store, question_id)
+        snapshot = _load(row["snapshot_json"])
+        replacement = bool(snapshot.get("replacement_of"))
+        transferred = bool(transferred_handoff) or (replacement and observation_only(self.store, question_id))
         answer = _load(row["result_json"])
         from .assessment_contract import validate_result
-        validate_result(_load(row["snapshot_json"]), answer)
-        unit = self._db.execute("SELECT * FROM learning_unit WHERE unit_id=?", (row["unit_id"],)).fetchone()
+        validate_result(snapshot, answer)
+        unit = db.execute("SELECT * FROM learning_unit WHERE unit_id=?", (row["unit_id"],)).fetchone()
         self.require_available(unit["content_id"])  # 08 section 7.3: no grading while unavailable
-        content = self._db.execute("SELECT content_json FROM learning_content WHERE content_id=?", (unit["content_id"],)).fetchone()
-        snapshot = _load(row["snapshot_json"])
+        content = db.execute("SELECT content_json FROM learning_content WHERE content_id=?", (unit["content_id"],)).fetchone()
         from .assessment_policy import settlement_decision
         formal_check = bool(diagnostic and diagnostic[0]['purpose'] == 'check_and_adjust' and diagnostic[1]['purpose'] == 'check_and_adjust'
             and not answer['assisted'] and formal_ready(self, diagnostic[1], now, settling=True))
@@ -3708,8 +4022,8 @@ class LearningStore:
         if decision["settlement_channel"] != "formal" and event_outcome in {"correct", "incorrect", "revealed"}:
             event_outcome = "unresolved"
         from .assessment_opportunity import identity, existing as existing_opportunity
-        opportunity_id = identity("course", original_opportunity(self.store, question_id))
-        if existing_opportunity(self._db, opportunity_id, unit["content_id"], unit["ability"]) is not None:
+        opportunity_id = identity("course", original_opportunity(self.store, question_id) if replacement else question_id)
+        if existing_opportunity(db, opportunity_id, unit["content_id"], unit["ability"]) is not None:
             if event_outcome in {"correct", "incorrect", "revealed"}:
                 event_outcome = "unresolved"
             decision = {**decision, "settlement_channel": "observation", "reason": "opportunity_consumed"}
@@ -3740,24 +4054,25 @@ class LearningStore:
             updated, review = self.store.scheduler.review_card(card, Rating(rating), review_datetime=submitted_at,
                 review_duration=answer["duration_ms"])
             after, log = updated.to_dict(), review.to_dict()
-            q = _load(row["snapshot_json"])
-            free = _independent_retrieval(q)
-            self._db.execute("""UPDATE learning_unit SET scheduler_state_json=?,due_at_utc=?,review_count=review_count+1,
+            free = _independent_retrieval(snapshot)
+            db.execute("""UPDATE learning_unit SET scheduler_state_json=?,due_at_utc=?,review_count=review_count+1,
                 probe_due_at_utc=NULL,last_unassisted_success_at_utc=CASE WHEN ? THEN ? ELSE last_unassisted_success_at_utc END
                 WHERE unit_id=?""", (_dump(after), updated.due.isoformat(),
                 int(free and rating > 1 and not answer["assisted"]), submitted_at.isoformat(), unit["unit_id"]))
             scope_row = self.ability_instruction_row(unit["content_id"], unit["ability"])
-            _teaching.update(self._db, scope_row, stage="done")
+            if scope_row["stage"] != "done":
+                _teaching.update(db, scope_row, stage="done")
         result = {"question_id": question_id, "unit_id": unit["unit_id"], "target_id": unit["content_id"],
             "ability": unit["ability"], "scheduled": scheduled, "rating": rating,
             "due_at_utc": after["due"] if after else None,
             "review_count": unit["review_count"] + int(scheduled), "answer": answer,
             "finalized_at_utc": now.isoformat(), "assessment": decision}
         # One read: the prior attempt count and the unit's latest event (F5-B retry rule).
-        prior = self._db.execute("""SELECT COUNT(*),
+        prior = db.execute("""SELECT COALESCE(
+            (SELECT attempts FROM dispatch_unit WHERE unit_id=?1),
+            (SELECT COUNT(*) FROM learning_event WHERE unit_id=?1)),
             (SELECT role FROM learning_event WHERE unit_id=?1 ORDER BY rowid DESC LIMIT 1) AS role,
-            (SELECT outcome FROM learning_event WHERE unit_id=?1 ORDER BY rowid DESC LIMIT 1) AS outcome
-            FROM learning_event WHERE unit_id=?1""", (unit["unit_id"],)).fetchone()
+            (SELECT outcome FROM learning_event WHERE unit_id=?1 ORDER BY rowid DESC LIMIT 1) AS outcome""", (unit["unit_id"],)).fetchone()
         result["attempt_count"] = prior[0] + 1
         if pause_retry:
             # The queue reads this even after a restart between rating and enqueueing.
@@ -3772,7 +4087,7 @@ class LearningStore:
         if event_outcome == "unresolved" and answer.get("unresolved_reason"):
             result["unresolved_reason"] = answer["unresolved_reason"]
         event_id = uuid4().hex
-        self._db.execute("INSERT INTO learning_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO learning_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (event_id, question_id, unit["unit_id"], (submitted_at if scheduled else now).isoformat(), rating,
              "primary" if scheduled else "unresolved", event_outcome, int(answer["assisted"]),
              _dump(before) if before is not None else None, _dump(after) if after is not None else None,
@@ -3782,7 +4097,6 @@ class LearningStore:
             after_formal_event(self.store, unit['unit_id'], event_id, submitted_at,
                                episode_id=diagnostic[0]['id'] if formal_check else None)
         from .learning_evidence import LearningEvidenceStore, reviewed_question
-        snapshot = _load(row["snapshot_json"])
         from .retention_sources import trusted_question
         evidence = LearningEvidenceStore(self.store)
         evidence.record_attempt("course:" + event_id, snapshot, answer,
@@ -3790,16 +4104,19 @@ class LearningStore:
             trusted=scheduled and (trusted_question(self.store, snapshot) if diagnostic or source_guard else reviewed_question(snapshot)), opportunity_id=opportunity_id,
             part_ids=tuple(p["part_id"] for p in answer.get("observations", [])) or ("answer",),
             episode_id=diagnostic[0]['id'] if diagnostic else transferred_handoff['episode_id'] if transferred_handoff else '')
-        self._db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (question_id,))
+        db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (question_id,))
         if snapshot.get("kind") in ("vocab_reading", "vocab_reading_choice", "vocab_recall"):
             from .learning_evidence import recheck_event_id
             evidence.clear_recheck_draft(recheck_event_id(question_id))
         if answer["outcome"] != "cancelled":
             if diagnostic or transferred: expose_in_transaction(self.store, snapshot, now)
             else: self._mark_feedback_exposed(unit["content_id"], now)
+        from .dispatch_state import refresh_sentence, refresh_unit
+        refresh_unit(db, unit["unit_id"], result["attempt_count"])
+        refresh_sentence(db, question_id)
         if fair_new and scheduled and not unit["review_count"]:
             from .new_dispatch import completed
-            completed(self._db, "course")
+            completed(db, "course")
         return result
 
     def history(self, content_id=None):
@@ -3834,37 +4151,8 @@ class LearningStore:
         if type(limit) is not int or not 1 <= limit <= HISTORY_LIMIT:
             raise ValueError("Practice history limit must be between 1 and 24")
         unit_id = _unit_id(_identifier(content_id), _ability(ability))
-        rows = self._db.execute("""SELECT e.*,q.snapshot_json,v.retracted AS evidence_retracted,
-            json_type(q.draft_json,'$.transfer_disputed')='true' AS disputed FROM (
-            SELECT rowid AS sequence_number,* FROM learning_event
-            WHERE unit_id=? ORDER BY rowid DESC LIMIT ?
-            ) e JOIN learning_question q ON q.question_id=e.question_id
-            LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
-            ORDER BY e.sequence_number""", (unit_id, limit)).fetchall()
-        result = []
-        # Everything learning_practice_policy._fingerprint reads: a heard task is told apart
-        # by its audio text, a generated sound task by its options.
-        fields = ("target_id", "revision", "ability", "kind", "variant", "input_mode",
-                  "prompt", "task", "answer", "practice", "audio_text", "choices", "guided", "requires_audio",
-                  "prompt_visible", "audio_only", "has_hidden_transcript", "strict", "ai_generated", "day0_practice")
-        for row in rows:
-            snapshot, event = _load(row["snapshot_json"]), _load(row["result_json"])
-            answer = event.get("answer") or {}
-            presentation = answer.get("presentation")
-            result.append({"event_id": row["event_id"], "question_id": row["question_id"],
-                "occurred_at_utc": row["occurred_at_utc"], "role": row["role"],
-                "outcome": row["outcome"], "correct": answer.get("correct"),
-                "assisted": bool(row["assisted"]), "rating": row["rating"],
-                "scheduled": bool(event.get("scheduled")),
-                **({"retracted": True} if row["evidence_retracted"] else {}),
-                **({"translation_opened": True} if isinstance(presentation, dict)
-                   and presentation.get("translation_opened") is True else {}),
-                **({"audio_used": True} if isinstance(presentation, dict)
-                   and presentation.get("audio_used") is True else {}),
-                **({"transfer_disputed": True} if row["disputed"]
-                   and snapshot.get("selection_reason") == "grammar_transfer" else {}),
-                "question": {**{key: snapshot[key] for key in fields if key in snapshot},
-                             **({"personal_rubric": True} if snapshot.get("personal_rubric") else {})}})
+        from .dispatch_state import recent
+        result = recent(self._db, unit_id, limit)
         if ability == "reading":
             choices = {(r["question_id"], content_id, r["question"].get("revision")): r for r in result
                        if r["question"].get("kind") == "vocab_reading_choice" and r["correct"] is True

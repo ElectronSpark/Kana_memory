@@ -162,6 +162,7 @@ PAGE_BINDINGS = {
     "example_exchange": ["_example_page"],
     "learning_library": ["_learning_library_page"],
     "home": ("_study_home",),
+    "progress": ("_progress_loading",),
     "kana": ["_kana_page"],
     "words": ["_words_page"],
     "settings": ["_settings_page"],
@@ -193,6 +194,17 @@ def freeze_startup_heap():
     _HEAP_FROZEN = True
     import gc
     gc.freeze()
+    if current_platform == "android":
+        # The large lesson graph is live for the session. Avoid repeated
+        # old-generation scans during a burst of card construction, while
+        # keeping automatic cyclic collection enabled in all generations.
+        young, middle, old = gc.get_threshold()
+        if young:
+            gc.set_threshold(max(young, 6400), max(middle, 16), max(old, 64))
+        # SQLite releases the GIL per statement. Keep the cost of taking it
+        # back from a CPU-bound catalogue builder low during a page change.
+        import sys
+        sys.setswitchinterval(min(sys.getswitchinterval(), 0.0001))
     return True
 
 
@@ -248,11 +260,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             record_error("content_library", "sync", error)
         from .practice_archive import archive_previous_rounds
         from .practice_round import enable
-        archive_previous_rounds(self.store)
+        archive_previous_rounds(self.store, keep_route_kana=True, checkpoint_dispatch=True)
         enable(self.store)
         # Only the real app assembles the kana queue on a worker connection;
         # fixtures and tools keep the inline path (_plan_kana_queue_in_background).
         self._background_assembly = True
+        if current_platform == "android":
+            from .learning_conditions import configure_index_cache
+            configure_index_cache(getattr(self.paths, "cache", None))
         from .retention_schedule import visit as retention_visit
         retention_visit(self.store)
         self._practice_preferences = _setup_rt.load_initial_preferences(self)
@@ -312,7 +327,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if current_platform == "android":
             from .native_ui import install
             install(self)
-        self.show_home()
+        from .home_runtime import defer_initial_course_overview
+        self.show_home(_defer_course_overview=defer_initial_course_overview(self))
         self.main_window.show()
         self.platform.fit_content_above_keyboard()
         self.platform.register_back_handler(self.go_back)
@@ -326,6 +342,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.watch_library_file_requests()
 
     async def on_running(self):
+        showing = getattr(self, "_study_home", None)
+        if getattr(showing, "loading_course_overview", False):
+            from .home_runtime import schedule_home_course_overview
+            task = schedule_home_course_overview(self, showing)
+            _, (result,) = await asyncio.gather(
+                KanaMemory._startup_services(self),
+                asyncio.gather(task, return_exceptions=True),
+            )
+            if isinstance(result, Exception):
+                raise result
+            preview = getattr(getattr(self, "_continue_state", None), "warm", None)
+            if self.page == "home" and preview is not None:
+                # Do not make the first course queue compete with a second
+                # CPU-heavy warm-up. Navigation can discard this preview.
+                await asyncio.wait({preview.task})
+            if self.page == "home" and not _backup_rt.is_closing(self):
+                await KanaMemory._warm_content(self)
+            return
         await asyncio.gather(KanaMemory._startup_services(self), KanaMemory._warm_content(self))
 
     async def _startup_services(self):
@@ -352,11 +386,19 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         await KanaMemory.prepare_line_readiness(self)
         if _backup_rt.is_closing(self):
             return
-        await KanaMemory.prewarm_examples(self)
+        # Large Android rounds already build the course forecast, planned
+        # questions and route mix. Leave the supplementary example catalogue
+        # to its existing page-owned loader to avoid retaining both at once.
+        defer_examples = (getattr(self, "_native_ui", None) is not None
+                          and getattr(self, "_background_assembly", False)
+                          and getattr(getattr(self, "_continue_state", None), "warm", None) is not None)
+        if not defer_examples:
+            await KanaMemory.prewarm_examples(self)
         if _backup_rt.is_closing(self):
             return
-        from .learning_conditions import _reviewed_index
-        await asyncio.to_thread(_reviewed_index)
+        from .learning_conditions import warm_reviewed_index
+        if not defer_examples:
+            await asyncio.to_thread(warm_reviewed_index)
         # Last: the main route's words-and-grammar plan (design 11 section 16, M10).
         await KanaMemory.prepare_main_route_mix(self)
 
@@ -373,6 +415,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             self.alert(KanaMemory._unsaved_notice(self, exiting=True))
             return False
         _backup_rt.set_closing(self, True)
+        from .home_runtime import cancel_home_course_overview, cancel_progress_forecast, stop_course_overview_worker
+        cancel_home_course_overview(self)
+        cancel_progress_forecast(self)
+        from .continue_runtime import drop_queue_preview
+        drop_queue_preview(self)
+        stop_course_overview_worker(self)
         KanaMemory.clear_ai_secret_input(self)
         KanaMemory._discard_content_library_inspection(self)
         KanaMemory.cancel_ai_generation(self, shutdown=True)
@@ -425,6 +473,19 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if getattr(self, "page", None) == "content_library_precheck" and name != "content_library_precheck":
             KanaMemory._discard_content_library_inspection(self)
         if name != getattr(self, "page", None):
+            from .next_step.display import KANA_ASSEMBLY_PAGE
+            if name == "learning_data":
+                from .home_runtime import stop_course_overview_worker
+                stop_course_overview_worker(self)
+            if name not in ("home", KANA_ASSEMBLY_PAGE):
+                from .continue_runtime import drop_queue_preview
+                drop_queue_preview(self)
+            if getattr(self, "page", None) == "home":
+                from .home_runtime import cancel_home_course_overview
+                cancel_home_course_overview(self)
+            if getattr(self, "page", None) == "progress":
+                from .home_runtime import cancel_progress_forecast
+                cancel_progress_forecast(self)
             KanaMemory.cancel_ai_generation(self, navigation=True)
             if getattr(self, "page", None) == "tutor_loading" and _tutor_rt.busy(self):
                 KanaMemory.cancel_tutor_request(self, navigate=False)
@@ -626,6 +687,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         native_ui = getattr(self, "_native_ui", None)
         if native_ui is not None and native_ui.dismiss_overlay():
             return True
+        if getattr(self, "page", None) == "progress":
+            from .home_runtime import cancel_progress_forecast
+            cancel_progress_forecast(self)
         unsaved = KanaMemory.flush_drafts(self) is False
         if not unsaved:
             return KanaMemory._go_back_navigate(self)
@@ -718,6 +782,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             LearningUIMixin._course_draft_notice(self, busy=bool(draft and draft.pending_count))
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return True
+        if self.page == "ai_center":
+            from .page_restore import rebuild_return
+            rebuild_return(self, previous, self.show_ai_center)
+            return True
         if self.page in DIAGNOSTIC_RUNNING:
             _ret_rt.restore_running_page(self)
             return True
@@ -751,8 +819,14 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if self.page == "home":
             _setup_rt.set_practice_lane(self, "main")
             self.refresh_model_ui()
-            self.refresh_home_actions()
+            from .home_runtime import home_drawing_current
+            if home_drawing_current(self, getattr(self, "_study_home", None)):
+                KanaMemory._arm_home_review_refresh(self)
+            else:
+                self.refresh_home_actions()
             self.refresh_shared_material_notice()
+        elif self.page == "progress" and getattr(self, "_progress_loading", False):
+            self.show_progress()
         elif self.page == "ai_service":
             self.show_ai_service_settings()
         elif self.page == "ai_form":
@@ -1369,7 +1443,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return ui.col(ui.row(*children), margin_bottom=4)
 
     @page_view(replace=True)
-    def show_home(self, widget=None, **kwargs):
+    def show_home(self, widget=None, *, _defer_course_overview=None, **kwargs):
         if (getattr(self, "page", None) in FOCUSED_PAGES and
                 not getattr(self, "_returning_home", False)):
             KanaMemory.request_practice_exit(self)
@@ -1392,14 +1466,25 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .extra_practice_runtime import end_extra_practice
         end_extra_practice(self)
         # One showing of the page (design 13 S3): its four widgets; the study-path home fills them in.
-        from .home_runtime import HomeShowing
+        from .home_runtime import HomeShowing, course_overview_needs_worker, home_drawing_current, schedule_home_course_overview
         previous = getattr(self, "_study_home", None)
+        warm_navigation = _defer_course_overview is None
+        reuse = warm_navigation and home_drawing_current(self, previous)
+        if warm_navigation:
+            _defer_course_overview = not reuse and course_overview_needs_worker(self, scoped=True)
         showing = self._study_home = HomeShowing(
             stats_label=ui.label("", size=14, margin_bottom=0),
             action_slot=ui.col(padding=16, margin_bottom=12, background_color=WHITE),
-            secondary_slot=ui.col(margin_bottom=8), material_slot=ui.col(margin_bottom=8))
+            secondary_slot=ui.col(margin_bottom=8), material_slot=ui.col(margin_bottom=8),
+            loading_course_overview=_defer_course_overview)
         try:
-            self.refresh_home_actions()
+            if _defer_course_overview:
+                showing.action_slot.add(ui.button("继续学习", self.continue_initial_home))
+                showing.stats_label.text = "正在读取学习概况…"
+            elif reuse:
+                self.refresh_study_home(reuse=previous)
+            else:
+                self.refresh_home_actions()
         except BaseException:
             # A read failed before anything was shown (design 13 S3, F1): the app keeps the showing it
             # had, its widgets and its next change moment, and the error goes on.
@@ -1410,6 +1495,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             raise
         self.refresh_shared_material_notice()
         from .native_study_pages import home_page, native_args
+        def source():
+            return home_page(self, showing)
+        source.mount_compat = showing.mount_compat
         self.screen("home", "今日学习",
             showing.action_slot, showing.secondary_slot, showing.material_slot,
             self.entry_card(ui.label("学习概况", size=14, color=MUTED, bold=True),
@@ -1417,12 +1505,45 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             ui.button("针对性练习 · 问 AI", self.show_tutor_center, multiline=True),
             ui.button("继续掌握检查" if _ret_rt.has_active_diagnostic(self) else "检查掌握情况", self.show_retention_check_center, multiline=True),
             ui.button("学习记录", self.show_progress, multiline=True),
-            **native_args(lambda: home_page(self, showing)),
+            **native_args(source),
         )
+        if warm_navigation and _defer_course_overview and self.page == "home":
+            schedule_home_course_overview(self, showing)
         KanaMemory._arm_home_review_refresh(self)
 
-    def refresh_home_actions(self):
+    def refresh_home_actions(self, *, _synchronous=False):
+        showing = getattr(self, "_study_home", None)
+        if getattr(showing, "loading_course_overview", False):
+            return
+        if not _synchronous and getattr(self, "page", None) == "home":
+            from .home_runtime import course_overview_needs_worker, schedule_home_course_overview
+            if course_overview_needs_worker(self, scoped=True):
+                showing.loading_course_overview = True
+                showing.native_model = None
+                showing.stats_label.text = "正在读取学习概况…"
+                schedule_home_course_overview(self, showing)
+                native_ui = getattr(self, "_native_ui", None)
+                if native_ui is not None:
+                    native_ui.request_refresh()
+                return
         self.refresh_study_home()
+
+    def continue_initial_home(self, widget=None):
+        from .home_runtime import cancel_home_course_overview, stop_course_overview_worker
+
+        showing = getattr(self, "_study_home", None)
+        if getattr(showing, "preparing_path", False):
+            if not showing.continue_after_path:
+                showing.continue_after_path = True
+                self._native_ui.request_refresh()
+            return
+        cancel_home_course_overview(self)
+        stop_course_overview_worker(self)
+        presenter = self.study_arrangement().presenter
+        if presenter.orientation_due():
+            presenter.showed_orientation()
+            return self.show_study_orientation(then=lambda: self.continue_study_path(widget))
+        return self.continue_study_path(widget)
 
     def open_home_word_drill(self, widget=None, **kwargs):
         _setup_rt.open_home_word_drill(
@@ -2340,25 +2461,53 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                     **native_form_args("notices", children))
 
     @page_view()
-    def show_progress(self, widget=None, **kwargs):
+    def show_progress(self, widget=None, *, _forecast_prepared=False, **kwargs):
         """学习记录 (design 02): 时间与进度 and the course records button (with a course store), then the
         kana figures, then the recent kana reviews; texts from home_counts."""
-        from .native_study_pages import ProgressPage, native_args
+        from .home_runtime import (cancel_home_course_overview, course_overview_needs_worker,
+                                   defer_progress_forecast, progress_forecast_mounted)
+        from .native_study_pages import ProgressPage, StudyPage, caption, native_args
+        cancel_home_course_overview(self)
+        if not _forecast_prepared and course_overview_needs_worker(self, scoped=False):
+            def native():
+                page = StudyPage()
+                return page.page([caption("正在读取学习记录…"),
+                                  page.button("records.browse", "浏览记录", self.show_records_browse),
+                                  page.button("records.cards", "管理记忆卡片", self.show_cards)])
+
+            defer_progress_forecast(self, lambda: self.screen(
+                "progress", home_counts.RECORDS_TITLE, self.note("正在读取学习记录…"), **native_args(native),
+            ))
+            return
+        progress_forecast_mounted(self)
         progress_model = (StudyPathRuntimeMixin.read_progress_model(self)
                           if getattr(self, "learning_store", None) is not None else None)
-        rows = list(StudyPathRuntimeMixin.progress_rows(self, progress_model)) if progress_model is not None else []
         groups = {}
         from .extra_practice_runtime import practice_page_guard
         mounted = None
-        children = _views_rt.build_progress_page(
-            self,
-            current=lambda: mounted is not None and mounted(),
-            progress_rows=rows,
-            event_row_builder=lambda title, meta: self.mixed_label(ContentText(title), meta, size=14),
-            native_parts=groups,
-        )
+        deferred = getattr(self, "_native_ui", None) is not None
+
+        def build_children():
+            rows = list(StudyPathRuntimeMixin.progress_rows(self, progress_model)) if progress_model is not None else []
+            return _views_rt.build_progress_page(
+                self, current=lambda: mounted is not None and mounted(), progress_rows=rows,
+                event_row_builder=lambda title, meta: self.mixed_label(ContentText(title), meta, size=14),
+                native_parts=groups,
+            )
+
+        if deferred:
+            container = ui.col()
+
+            def load_groups():
+                if not groups:
+                    container.add(*build_children())
+
+            children = (container,)
+        else:
+            children = build_children()
+            load_groups = None
         body = self.screen("progress", home_counts.RECORDS_TITLE, *children,
-                           **native_args(ProgressPage(self, progress_model, groups).page))
+                           **native_args(ProgressPage(self, progress_model, groups, load_groups=load_groups).page))
         mounted = practice_page_guard(self, "progress", body)
 
     def _activate_practice_lane(self, lane):
@@ -2818,21 +2967,24 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             if current_platform == "android":
                 romaji_field._impl.native.setInputType(1 | 0x80000)
             romaji_field.on_change = self.change_romaji_answer
-            ui.bind_enter_submit(
-                romaji_field,
-                lambda w, question=question, **kw: self.check_answer(_kana_rt.kana_session(self).romaji_answer),
-                active=lambda question=question: _kana_rt.kana_session(self).question is question,
-            )
+            ui.announce_changes(notice)
+
+            def active():
+                return (self.page == "question" and _kana_rt.kana_session(self).question is question
+                        and _kana_rt.romaji_input(self) is romaji_field)
+
+            def submit_romaji(widget=None):
+                if active() and not ui.defer_composing_submission(romaji_field, notice):
+                    self.check_answer(_kana_rt.kana_session(self).romaji_answer)
+
+            ui.bind_enter_submit(romaji_field, submit_romaji, active=active)
             from .home_runtime import practice_progress_subtitle
-            submit = ui.button("提交答案", lambda w, question=question, **kw: self.check_answer(
-                _kana_rt.kana_session(self).romaji_answer) if _kana_rt.kana_session(self).question is question else None,
-                primary=True)
+            submit = ui.button("提交答案", submit_romaji, primary=True)
             self.screen("question", title, notice,
                         self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study"),
                         answer_hint(self), *ui.answer_space(submit), romaji_field, submit, answer_id=question,
                         subtitle=practice_progress_subtitle(self, main_lane_only=True))
-            ui.focus_answer(romaji_field, lambda: self.page == "question"
-                            and _kana_rt.kana_session(self).question is question)
+            ui.focus_answer(romaji_field, active)
             return
         reverse = question.kind == "romaji_kana"
         prompt = ui.label(question.metadata["romaji"], size=44, color=GREEN, bold=True, wrap=False) if reverse else self.content_label(question.metadata["kana_symbol"], size=52, color=GREEN, bold=True, wrap=False, text_role="study")

@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from threading import Event
 from typing import Any
 
 from .home.model import HomeAction, HomeActionKind, HomeInputs
@@ -43,9 +44,302 @@ class HomeShowing:
     day_ends_at: datetime | None = None
     lines: Any = None
     native_model: Any = None
+    draw_compat: Any = None
     native_checks: tuple = ()
     shared_count: int = 0
     show_all_pending: bool = False
+    loading_course_overview: bool = False
+    preparing_path: bool = False
+    continue_after_path: bool = False
+    cancel_course_overview: Event | None = None
+    drawing_key: tuple | None = None
+    drawn_at: datetime | None = None
+
+    def mount_compat(self):
+        if self.draw_compat is not None:
+            self.draw_compat()
+            self.draw_compat = None
+
+
+@dataclass(frozen=True)
+class _CourseOverviewJob:
+    key: tuple
+    primary: Any
+    stop: Event
+    task: Any
+    drawn: Event
+
+
+def home_drawing_key(app):
+    from copy import deepcopy
+    from .practice_round import course_order_token
+
+    key, args = app_course_overview_request(app, scoped=True)
+    if key is None:
+        return None, args["now"]
+    inputs = home_inputs(app, native_overview=getattr(app, "_native_ui", None) is not None)
+    path = getattr(app, "_study_path_service_value", None)
+    generation = getattr(getattr(path, "route_mix", None), "generation", 0)
+    return (key, course_order_token(app.store), deepcopy(inputs), generation), args["now"]
+
+
+def home_drawing_current(app, showing):
+    if showing is None or getattr(showing, "native_model", None) is None:
+        return False
+    key, now = home_drawing_key(app)
+    deadline = home_refresh_due(showing)
+    started = getattr(showing, "drawn_at", None)
+    return (key is not None and key == getattr(showing, "drawing_key", None)
+            and started is not None and deadline is not None and started <= now < deadline)
+
+
+def app_course_overview_request(app, *, scoped):
+    from .domain import _utc
+    from .home.previews import course_overview_key
+    from .study_path_runtime import StudyPathRuntimeMixin
+
+    now = _utc(None)
+    enabled = tuple(app.learning_preferences()["enabled"])
+    serve = StudyPathRuntimeMixin.study_arrangement(app).review_filter.current(now) if scoped else None
+    return course_overview_key(app.store, enabled, serve), dict(enabled=enabled, serve=serve, now=now)
+
+
+def course_overview_needs_worker(app, *, scoped):
+    import asyncio
+    from .home.previews import cached_course_overview
+
+    if not isinstance(getattr(app, "loop", None), asyncio.AbstractEventLoop) or not app.store.queries.course_count():
+        return False
+    key, args = app_course_overview_request(app, scoped=scoped)
+    return key is not None and cached_course_overview(app.store, key, args["now"]) is None
+
+
+def defer_initial_course_overview(app):
+    import asyncio
+
+    return isinstance(app.loop, asyncio.AbstractEventLoop) and app.store.queries.course_count() > 0
+
+
+def schedule_home_course_overview(app, showing):
+    from .draft_debounce import create_task_awake
+
+    app._initial_course_overview_task = create_task_awake(app.loop, load_initial_course_overview(app, showing))
+    return app._initial_course_overview_task
+
+
+def cancel_home_course_overview(app):
+    showing = getattr(app, "_study_home", None)
+    if showing is not None:
+        showing.loading_course_overview = False
+        showing.continue_after_path = False
+        cancelled = getattr(showing, "cancel_course_overview", None)
+        if cancelled is not None:
+            cancelled.set()
+    task = getattr(app, "_initial_course_overview_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+def cancel_progress_forecast(app):
+    cancelled = getattr(app, "_progress_forecast_cancel", None)
+    if cancelled is not None:
+        cancelled.set()
+    task = getattr(app, "_progress_forecast_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+def defer_progress_forecast(app, mount):
+    """Mount the wait view and complete it only while its page is current."""
+    from . import backup_runtime as backup
+    from .draft_debounce import create_task_awake
+
+    app._progress_loading = True
+    if mount() is None:
+        return
+    store, token = app.store, app._page_token
+    cancelled = Event()
+
+    def active():
+        return (not cancelled.is_set() and app.store is store and app.page == "progress"
+                and app._page_token == token and not backup.is_closing(app) and not backup.is_busy(app))
+
+    async def complete():
+        await load_course_overview(app, scoped=False, active=active, cancelled=cancelled)
+        if active():
+            app.show_progress(_forecast_prepared=True)
+
+    app._progress_forecast_cancel = cancelled
+    app._progress_forecast_task = create_task_awake(app.loop, complete())
+
+
+def progress_forecast_mounted(app):
+    app._progress_loading = False
+
+
+async def load_course_overview(app, *, scoped, active, cancelled, drawing=None):
+    import asyncio
+    from . import backup_runtime as backup
+    from .diagnostic_events import record_error
+    from .domain import _utc
+    from .home.previews import cached_course_overview, course_overview_in_worker, course_overview_key, keep_course_overview
+    from .practice_worker import run_in_background
+
+    async def calculate(store, key, args, stop, primary, drawn):
+        loop = asyncio.get_running_loop()
+
+        def publish(scope, forecast):
+            requested = key[0], key[1], scope
+            if (not stop.is_set() and app.store is store and not backup.is_closing(app)
+                    and requested == course_overview_key(store, key[1], scope)
+                    and forecast.current(_utc(None))):
+                keep_course_overview(store, requested, forecast)
+            if scope == key[2] and not primary.done():
+                primary.set_result(True)
+
+        options = {**args, "cancelled": stop}
+        if key[2] is not None and cached_course_overview(store, (key[0], key[1], None), args["now"]) is None:
+            def handoff(scope, value):
+                loop.call_soon_threadsafe(publish, scope, value)
+                return drawn if scope is not None else None
+            options["prefetch_unrestricted"] = handoff
+        try:
+            forecast = await run_in_background(app.repo, store, course_overview_in_worker, options)
+            if not primary.done():
+                publish(key[2], forecast)
+            return True
+        except Exception as error:
+            if not stop.is_set():
+                record_error("home_course_overview", "read", error)
+            return False
+        finally:
+            if not primary.done():
+                primary.set_result(False)
+
+    # A navigation cancels the page's wait, so it cannot publish a screen
+    # after Back. The shared calculation can still fill the committed cache.
+    while active() and not cancelled.is_set():
+        key, args = app_course_overview_request(app, scoped=scoped)
+        if key is None or cached_course_overview(app.store, key, args["now"]) is not None:
+            return
+        job = getattr(app, "_course_overview_job", None)
+        if job is None or job.task.done():
+            stop = Event()
+            primary = asyncio.get_running_loop().create_future()
+            drawn = Event()
+            job = app._course_overview_job = _CourseOverviewJob(
+                key, primary, stop, asyncio.create_task(calculate(app.store, key, args, stop, primary, drawn)), drawn,
+            )
+        waiting = job.primary if key == job.key and not job.primary.done() else job.task
+        try:
+            if not await asyncio.shield(waiting):
+                return
+        finally:
+            if waiting is job.primary:
+                if drawing is not None:
+                    # The native home yields between stages. A call_soon
+                    # here would make the second scan race its first frame.
+                    drawing.append(job.drawn)
+                else:
+                    asyncio.get_running_loop().call_soon(job.drawn.set)
+
+
+def stop_course_overview_worker(app):
+    job = getattr(app, "_course_overview_job", None)
+    if job is not None and not job.task.done():
+        job.stop.set()
+        job.drawn.set()
+        if not job.primary.done():
+            job.primary.set_result(False)
+        job.task.cancel()
+
+
+async def _native_overview(app, active):
+    """Let Android process taps while the ready forecast is turned into the home model."""
+    import asyncio
+    from .home.previews import cached_course_overview
+    store = app.store
+    drawing = home_drawing_key(app)
+    key, start = drawing
+    if key is None or cached_course_overview(store, key[0], start) is None:
+        return None
+    ends = store.study_day_end(start)
+    inputs = home_inputs(app, native_overview=True)
+    service = home_service(app, queue_kinds=app._queue_kinds, word_count=app._word_drill_remaining)
+    for model in service.overview_steps(inputs):
+        if model is None:
+            await asyncio.sleep(0.008)
+        if not active() or app.store is not store:
+            return None
+        fresh, now = home_drawing_key(app)
+        if (fresh != key or not start <= now < ends
+                or cached_course_overview(store, key[0], now) is None):
+            return None
+        if model is not None:
+            if model.next_change_at is not None and model.next_change_at <= now:
+                return None
+            return service, inputs, drawing, model
+    return None
+
+
+async def load_initial_course_overview(app, showing):
+    """Warm the showing's course forecast on a separate read connection."""
+    from . import backup_runtime as backup
+    from .continue_runtime import warm_course_queue
+    from .study_path_runtime import prepare_initial_path
+
+    store = app.store
+    cancelled = showing.cancel_course_overview = Event()
+    drawing = []
+
+    def active():
+        return (not cancelled.is_set() and app.page == "home" and getattr(app, "_study_home", None) is showing
+                and app.store is store and not backup.is_closing(app) and not backup.is_busy(app))
+
+    try:
+        if active():
+            showing.preparing_path = True
+            await prepare_initial_path(app, active)
+            if (active() and showing.continue_after_path and getattr(app, "_native_ui", None) is not None
+                    and (service := getattr(app, "_study_path_service_value", None)) is not None):
+                # The scoped filter needs the complete route set. Leave a
+                # frame between building it and the enrollment transaction.
+                import asyncio
+                service.route_set()
+                await asyncio.sleep(0.008)
+            showing.preparing_path = False
+            if active() and showing.continue_after_path:
+                showing.continue_after_path = False
+                app.continue_initial_home()
+                return
+            if getattr(app, "_background_assembly", False):
+                # Give a queued tap one turn before launching the optional
+                # full-course forecast on another database connection.
+                import asyncio
+                await asyncio.sleep(0.12)
+                if not active():
+                    return
+        await load_course_overview(app, scoped=True, active=active, cancelled=cancelled, drawing=drawing)
+        prepared = None
+        if (active() and getattr(app, "_background_assembly", False)
+                and getattr(getattr(app, "_native_ui", None), "host", None) is not None):
+            prepared = await _native_overview(app, active)
+    finally:
+        for event in drawing:
+            if active():
+                import asyncio
+                asyncio.get_running_loop().call_soon(event.set)
+            else:
+                event.set()
+        showing.preparing_path = showing.continue_after_path = False
+        showing.loading_course_overview = False
+        showing.cancel_course_overview = None
+    if active():
+        if prepared is not None:
+            app.refresh_study_home(prepared=prepared)
+        else:
+            app.refresh_home_actions(_synchronous=True)
+        warm_course_queue(app)
 
 
 # The home page refreshes itself (design 02, 今日学习): while it is shown, one check per minute compares the
@@ -156,7 +450,117 @@ def feedback_progress_subtitle(app, question):
     subtitle = getattr(app, "subtitle_label", None)
     if (getattr(app, "page", None) == "learning_question" and not is_day0_question(question)
             and getattr(subtitle, "_explicit", False) is True and subtitle.text):
+        if subtitle.text == "正在统计本轮进度…":
+            return course_progress_subtitle(app)
         return subtitle.text
+    return practice_progress_subtitle(app)
+
+
+def _practice_header_worker(content, progress, *, plan, enabled, serve, inputs, input_checks=None):
+    """Read the same counts as the home service using the frozen main round."""
+    from .admission.costs import AdmissionCosts
+    from .arrangement.services.review_filter import serving
+    from .kana_practice.session import KanaPracticeSession
+    from .practice_preferences import enabled_preference_kinds
+    from .learning_store import LearningStore
+    from .material_qualification import bind_resources
+
+    bind_resources(progress, repo=content)
+    plan.install(progress)
+    if input_checks is not None:
+        progress._pending_input_checks = input_checks
+    costs = AdmissionCosts(progress)
+    session = KanaPracticeSession(progress, content)
+    kinds = tuple(enabled_preference_kinds(inputs.practice_preferences))
+    service = HomeOverviewService(
+        progress, LearningStore.reader(progress), repository=lambda: content,
+        paths=_missing("paths"), presenter=_missing("presenter"), costs=lambda: costs,
+        course_kinds=lambda: enabled, queue_kinds=lambda pending: session.queue_kinds(pending, regular_kinds=kinds),
+        word_count=_missing("word_count"))
+    from .content_pack import course_shard_reads
+    with course_shard_reads(), serving(progress, serve):
+        counts = service.practice_counts(inputs)
+        return counts, getattr(progress, "_pending_input_checks", None)
+
+
+async def _load_practice_header(app, token, store, serve):
+    """The task starts after screen() has installed the page and saved its presentation."""
+    from .home_counts import practice_progress_text
+    from .practice_round import RoundSnapshot
+    from .practice_worker import run_in_background
+
+    def current():
+        return (app._page_token == token and app.store is store
+                and app.page in ("learning_question", "learning_intro", "learning_feedback"))
+
+    import asyncio
+    from .example_runtime import prewarm_running
+    # Start the first header immediately. During a rapid sequence of
+    # answers wait for a reading pause before opening another full reader.
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    last = getattr(app, "_last_practice_header", None)
+    app._last_practice_header = now
+    if last is not None and 0 <= now - last < 3:
+        await asyncio.sleep(2)
+    # Never compete with the initial catalogue load for hundreds of SQLite
+    # calls. A fast answer normally replaces this page before the load ends.
+    from .course_candidates import pending
+    while current() and (prewarm_running(app) or
+                         (pending(store) is not None and not pending(store).task.done())):
+        await asyncio.sleep(0.1)
+    if not current():
+        return
+    caption = ""
+    try:
+        for _ in range(2):
+            plan = RoundSnapshot.capture(store)
+            if plan is None:
+                break
+            options = dict(plan=plan, enabled=tuple(app.learning_preferences()["enabled"]),
+                         serve=serve, inputs=home_inputs(app))
+            checks = getattr(store, "_pending_input_checks", None)
+            if checks:
+                options["input_checks"] = checks[0], checks[1].copy()
+            value, checks = await run_in_background(app.repo, store, _practice_header_worker, options)
+            if not current():
+                return
+            if plan.current(store):
+                if checks:
+                    store._pending_input_checks = checks
+                caption = practice_progress_text(value)
+                break
+    except Exception:
+        # The final question may require a route-specific unqueued preview.
+        if not current():
+            return
+        caption = practice_progress_subtitle(app)
+    if current():
+        from .native_ui import refresh
+        app.subtitle_label.text = caption or ""
+        refresh(app)
+
+
+def course_progress_subtitle(app):
+    """Do not hold the next Android card behind the full queue recount."""
+    if (getattr(app, "_native_ui", None) is not None and getattr(app, "_background_assembly", False)
+            and getattr(app.store, "practice_lane", "main") == "main"):
+        import asyncio
+        from .practice_round import sealed
+        from .material_qualification import bound_resources
+        from .arrangement.services.review_filter import serving_filter
+        if sealed(app.store) and bound_resources(app.store)[1] is None and not app.store.in_transaction:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                previous = getattr(app, "_practice_header_task", None)
+                if previous is not None and not previous.done():
+                    previous.cancel()
+                app._practice_header_task = loop.create_task(_load_practice_header(
+                    app, app._page_token + 1, app.store, serving_filter(app.store)))
+                return "正在统计本轮进度…"
     return practice_progress_subtitle(app)
 
 

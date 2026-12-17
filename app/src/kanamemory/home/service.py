@@ -32,7 +32,8 @@ from ..study_lines import LINE_TITLES, SUGGEST_MARK, RouteLines, SectionNames, r
 from ..study_path_display import active_route, other_route_rows, route_kwargs, route_title
 from .display import HomeModel, OtherRoute, compose
 from .model import HomeInputs
-from .previews import UNREAD, course_preview, kana_preview
+from .previews import (UNREAD, cached_course_overview, course_overview_forecast, course_overview_key,
+                       course_preview, kana_preview, keep_course_overview)
 
 
 def suggestion_mark(suggestion) -> str:
@@ -60,15 +61,41 @@ class HomeOverviewService:
         will serve is in the main numbers); what it leaves out is counted apart (the focus row's 范围外到期 and
         the 暂不复习 line), and with 只做范围内 acting and nothing inside left the primary button says so.
         """
-        arrangement = self._arrangement() if self._arrangement is not None else None
-        if arrangement is None:
-            return self._overview(inputs, None, None)
+        from contextlib import nullcontext
         from ..domain import _utc
-        serve = arrangement.review_filter.current(_utc(None))
-        with arrangement.serving(serve):
-            return self._overview(inputs, arrangement, serve)
+        arrangement = self._arrangement() if self._arrangement is not None else None
+        serve = arrangement.review_filter.current(_utc(None)) if arrangement is not None else None
+        with (arrangement.serving(serve) if arrangement is not None else nullcontext()):
+            parts = self._overview(inputs, arrangement, serve)
+            while True:
+                try:
+                    next(parts)
+                except StopIteration as done:
+                    return done.value
 
-    def _overview(self, inputs: HomeInputs, arrangement, serve) -> HomeModel:
+    def overview_steps(self, inputs: HomeInputs):
+        """Yield between complete reads and publish only the final model.
+
+        A consumer that yields to the event loop must validate the store,
+        route, time and preferences again before using the result. No
+        arrangement scope, transaction or projection spans an outer yield.
+        """
+        from contextlib import nullcontext
+        from ..domain import _utc
+        arrangement = self._arrangement() if self._arrangement is not None else None
+        serve = arrangement.review_filter.current(_utc(None)) if arrangement is not None else None
+        parts = self._overview(inputs, arrangement, serve)
+        while True:
+            with (arrangement.serving(serve) if arrangement is not None else nullcontext()):
+                try:
+                    next(parts)
+                except StopIteration as done:
+                    model = done.value
+                    break
+            yield None
+        yield model
+
+    def _overview(self, inputs: HomeInputs, arrangement, serve):
         store, learning = self._store, self._learning
         service = self._paths()
         # Design 10 section 8.3: the current route's next section and counts;
@@ -76,8 +103,10 @@ class HomeOverviewService:
         current = active_route(service)
         route = route_kwargs(current)
         path = service.overview(**route)
+        yield
         others = other_route_rows(service, current)
         short = route_title(service, current)
+        yield
         pending = store.load_session_progress(lane="main", lazy_questions=True)
         kana_kinds = self._queue_kinds(pending) if pending else None
         availability = summarize_queue_availability(store, pending, allowed_kinds=kana_kinds)
@@ -88,7 +117,7 @@ class HomeOverviewService:
             enabled = self._course_kinds()
             count_options = {"backlog": True} if inputs.native_overview else {}
             counts = learning.counts(enabled, projection=read, **count_options)
-            courses, teaching = self._course_preview(projection=read)
+            courses, teaching = self._overview_course_preview(read, enabled)
             # The same AvailabilityView that filtered the counts above.
             view = learning.availability(projection=read)
             orphans = len(view.orphaned_ids)
@@ -102,7 +131,9 @@ class HomeOverviewService:
                                          apart=apart)
         for name in ("blocked", "blocked_content", "blocked_material"):
             counts[name] += courses[name]
+        yield
         unqueued = self.unqueued_reviews(inputs, pending)
+        yield
         # Review 2026-11-08 sections 4b/4c/6: one rule for "可答"/"待到期"/"可开始初学".
         summary = home_counts(kana_ready=availability.ready_count, course_ready=counts["ready"],
             unqueued_course_ready=courses["ready"], unqueued_kana_ready=unqueued["ready"],
@@ -359,9 +390,9 @@ class HomeOverviewService:
         """Use the same gates and effective due dates for both the count and the longest wait."""
         with self._learning.read_operation() as read:
             now = read.moment()
-            queued = self._learning.counts(self._course_kinds(), projection=read, backlog=True)
-            planned, _ = course_preview(self._store, self._learning, course_kinds=self._course_kinds,
-                                        costs=self._costs, projection=read, round_limited=False, backlog=True)
+            enabled = self._course_kinds()
+            queued = self._learning.counts(enabled, projection=read, backlog=True)
+            planned, _ = self._overview_course_preview(read, enabled, round_limited=False, backlog=True)
         times = queued["review_times"] + planned["review_times"]
         first = queued["ready"] + planned["ready"] - len(times) - queued["feedback"]
         earliest = min((datetime.fromisoformat(t) for t in times if t), default=None)
@@ -453,3 +484,18 @@ class HomeOverviewService:
     def _course_preview(self, *, projection=None, round_limited=True):
         return course_preview(self._store, self._learning, course_kinds=self._course_kinds, costs=self._costs,
                               projection=projection, round_limited=round_limited)
+
+    def _overview_course_preview(self, read, enabled, *, round_limited=True, backlog=False):
+        from ..arrangement.services.review_filter import serving_filter
+        from ..practice_round import planned_round_running
+
+        store = self._store
+        serve = serving_filter(store)
+        key = course_overview_key(store, enabled, serve)
+        forecast = cached_course_overview(store, key, read.moment())
+        if forecast is None:
+            forecast = course_overview_forecast(store, self._learning, enabled=enabled, costs=self._costs, read=read)
+            if key is not None and key == course_overview_key(store, enabled, serve):
+                keep_course_overview(store, key, forecast)
+        self.course_forecast_expires = forecast.expires
+        return forecast.for_round(round_limited and planned_round_running(store), backlog)

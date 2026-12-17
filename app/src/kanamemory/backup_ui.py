@@ -57,7 +57,7 @@ async def _stage(app, action, title, data=None, options=None):
         _pages.mark_cancelling(handles, stage_model.cancelling_text)
 
     KanaMemory._cancel_review_wait(app)
-    _rt.begin_stage(app, job, cancelled_notice, handles.root)
+    retained = _rt.begin_stage(app, job, cancelled_notice, handles.root)
     closed = False
     try:
         # This is a hard UI write barrier, in addition to the visible busy
@@ -88,7 +88,7 @@ async def _stage(app, action, title, data=None, options=None):
                 _rt.fail_reopen(app, failed_view)
                 raise
             _rt.install_reopened_stores(app, reopened, learning)
-        _rt.finish_stage(app, previous)
+        _rt.finish_stage(app, previous, retained, restored=committed and action == "restore")
         # Keep the exact retained view and unsaved controls on export, inspect,
         # cancellation and failure. Only a committed import clears old views.
         if getattr(app, "page", None) == "home":
@@ -161,10 +161,11 @@ async def restore(app):
         )
         if not confirmed:
             return
+        previous = app.main_window.content
         result = await _stage(app, "restore", "正在恢复学习记录…", data)
         if not result.committed:
             raise RuntimeError("学习记录未替换。")
-        _rt.refresh_restored_app(app)
+        _rt.refresh_restored_app(app, previous)
         app.alert("学习记录已恢复。未完成的练习可从首页继续。")
     except BackupCancelled:
         app.alert("已取消恢复，原学习记录和当前输入已保留。")

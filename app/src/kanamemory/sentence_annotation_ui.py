@@ -243,10 +243,12 @@ def build_sentence_block(app, text, *, highlight_spans=(), links=(), on_select=N
     else:
         lines = _cell_lines(text, plan["segments"], available_width, size, scale, plan.get("word_boundaries", ()))
         rows = []
+        native_cells = []
         for line in lines:
             cells = []
             for cell in line:
                 children = []
+                annotation = None
                 if cell["annotation"]:
                     annotation = u.label(cell["annotation"], size=cell["annotation_size"], color=u.MUTED,
                         text_role="study", text_align="center", width=cell["width"], margin_bottom=0, wrap=False)
@@ -255,8 +257,12 @@ def build_sentence_block(app, text, *, highlight_spans=(), links=(), on_select=N
                 children.append(body(cell["surface"], cell["start"], cell["end"], width=cell["width"],
                     text_align="center" if cell["annotation"] else "left", margin_bottom=0))
                 cells.append(u.col(*children, width=cell["width"]))
+                if cell["surface"]:
+                    native_cells.append((children[-1], annotation,
+                                         cell["start"] > 0 and text[cell["start"] - 1] == "\n"))
             rows.append(u.row(*cells, align_items="end", margin_bottom=6))
         result = u.col(*rows, margin_bottom=8)
+        u.mark_native_answer(result, annotation_cells=tuple(native_cells))
     result._sentence_original_text = text
     result._sentence_annotation_plan = plan
     result._example_highlights = highlights

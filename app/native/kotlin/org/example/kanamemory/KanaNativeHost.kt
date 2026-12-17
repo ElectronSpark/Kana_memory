@@ -2,6 +2,7 @@ package org.example.kanamemory
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -10,6 +11,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Space
@@ -26,7 +28,7 @@ import org.json.JSONObject
 /** A foreground scene inside the Activity already used by Python and its device services. */
 class KanaNativeHost(
     private val activity: AppCompatActivity,
-    private val legacyRoot: View,
+    private val legacyContent: ViewGroup,
     events: Events,
 ) : AutoCloseable {
     interface Events {
@@ -44,9 +46,7 @@ class KanaNativeHost(
     private val container = activity.findViewById<FrameLayout>(android.R.id.content)
     private var active: Scene? = null
     private var events: Events? = events
-    private var legacyVisibility = legacyRoot.visibility
-    private var legacyAccessibility = legacyRoot.importantForAccessibility
-    private var legacyFocusability = (legacyRoot as? ViewGroup)?.descendantFocusability
+    private var legacyState: LegacyState? = null
     private var ownsSecureFlag = false
     private val rootScroll = NativeRootScroll()
     private val lifecycle = LifecycleEventObserver { _, event ->
@@ -54,8 +54,16 @@ class KanaNativeHost(
     }
 
     init {
+        require(legacyContent.parent === container) { "Toga content must belong to the Activity content frame" }
         activity.lifecycle.addObserver(lifecycle)
     }
+
+    private data class LegacyState(
+        val visibility: Int,
+        val accessibility: Int,
+        val focusability: Int,
+        val focused: View?,
+    )
 
     fun render(payload: String) {
         show(JSONObject(payload), null, null, "")
@@ -102,20 +110,19 @@ class KanaNativeHost(
     private fun mount(scene: Scene, page: JSONObject, retained: Retained?, backdrop: Scene?, close: String) {
         scene.token = page.getString("token")
         scene.update(page)
-        if (active == null) {
-            legacyVisibility = legacyRoot.visibility
-            legacyAccessibility = legacyRoot.importantForAccessibility
-            legacyFocusability = (legacyRoot as? ViewGroup)?.descendantFocusability
+        if (legacyState == null) {
+            legacyState = LegacyState(legacyContent.visibility, legacyContent.importantForAccessibility,
+                legacyContent.descendantFocusability, legacyContent.findFocus())
+            legacyContent.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            legacyContent.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            legacyContent.findFocus()?.clearFocus()
+            legacyContent.visibility = View.INVISIBLE
         }
         detach()
         active = scene
         scene.bindBackdrop(backdrop, close)
         updateSecureFlag(scene.secure)
         scene.armPressGuard(if (retained == null) page.optInt("guard_ms") else 0)
-        legacyRoot.findFocus()?.clearFocus()
-        legacyRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        (legacyRoot as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        legacyRoot.visibility = View.INVISIBLE
         container.addView(scene.root, FrameLayout.LayoutParams(MATCH, MATCH))
         if (retained == null) {
             val position = rootScroll.position(scene.route, page.optBoolean("restore_root_scroll", true))
@@ -158,14 +165,14 @@ class KanaNativeHost(
     }
 
     fun compat() {
-        if (active != null) {
-            detach()
-            updateSecureFlag(false)
-            legacyRoot.visibility = legacyVisibility
-            legacyRoot.importantForAccessibility = legacyAccessibility
-            val retainedFocusability = legacyFocusability
-            if (retainedFocusability != null) (legacyRoot as? ViewGroup)?.descendantFocusability = retainedFocusability
-        }
+        detach()
+        updateSecureFlag(false)
+        val state = legacyState ?: return
+        legacyState = null
+        legacyContent.descendantFocusability = state.focusability
+        legacyContent.importantForAccessibility = state.accessibility
+        legacyContent.visibility = state.visibility
+        state.focused?.takeIf { it.isAttachedToWindow && it.isShown }?.requestFocus()
     }
 
     override fun close() {
@@ -180,7 +187,12 @@ class KanaNativeHost(
         ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
     internal inner class Scene(page: JSONObject) {
+        private var interactionEpoch = 0
         var token: String = page.getString("token")
+            set(value) {
+                if (field != value) interactionEpoch++
+                field = value
+            }
         val route: String = page.getString("route")
         val card: String = page.nativeString("card")
         val root = object : FrameLayout(activity) {
@@ -201,9 +213,16 @@ class KanaNativeHost(
             isFocusableInTouchMode = true
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        private val chrome = LinearLayout(activity).apply {
+        private val chrome = object : LinearLayout(activity) {
+            override fun onTouchEvent(event: MotionEvent): Boolean =
+                super.onTouchEvent(event) || showingBackdrop
+        }.apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(NativePalette.paper)
+        }
+        private val backdropImage = ImageView(activity).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.FIT_XY
         }
         private val backdropShade = View(activity).apply {
             visibility = View.GONE
@@ -273,9 +292,12 @@ class KanaNativeHost(
             acceptClick(id, repeatable)
         }, sendEdit = { id, data ->
             if (active === this && id in inputs) events?.onEvent(token, id, "edit", data)
-        }, loadImage = { id -> events?.onImage(token, id) }, pressEpoch = { if (allowPress()) pressGuard.epoch else -1 })
+        }, loadImage = { id -> events?.onImage(token, id) },
+            pressEpoch = { if (allowPress()) interactionEpoch else -1 },
+            editEpoch = { if (active === this) interactionEpoch else -1 })
 
         init {
+            root.addView(backdropImage, FrameLayout.LayoutParams(MATCH, MATCH))
             root.addView(backdropShade, FrameLayout.LayoutParams(MATCH, MATCH))
             root.addView(chrome, FrameLayout.LayoutParams(MATCH, MATCH))
             chrome.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -289,18 +311,19 @@ class KanaNativeHost(
             shade.setOnClickListener { acceptClick(shadeClose, false) }
             backdropShade.setOnClickListener { acceptClick(backdropClose, false) }
             shade.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            root.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-                if (bottom - top != oldBottom - oldTop) resizeDock()
+            root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (bottom - top != oldBottom - oldTop || right - left != oldRight - oldLeft) resizeDock()
             }
             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-                // The Activity applies system-bar and IME insets to our parents.
-                // Observe keyboard visibility only to remove the thumb space.
+                // MainActivity applies bar and cutout margins to the shared
+                // content frame. The existing window owns keyboard resizing.
                 resizeDock(insets.isVisible(WindowInsetsCompat.Type.ime()))
                 insets
             }
         }
 
         fun armPressGuard(milliseconds: Int) {
+            interactionEpoch++
             val epoch = pressGuard.start(milliseconds)
             if (milliseconds > 0) {
                 OneShotPreDrawListener.add(root) {
@@ -316,8 +339,9 @@ class KanaNativeHost(
             if (!allowPress() || id !in actions) return
             val now = SystemClock.uptimeMillis()
             if (!pressGuard.acceptsClick(id, repeatable, now)) return
+            val startingEpoch = interactionEpoch
             flushEditor()
-            if (active !== this) return
+            if (active !== this || startingEpoch != interactionEpoch || id !in actions) return
             events?.onEvent(token, id, "click", "")
         }
 
@@ -348,15 +372,13 @@ class KanaNativeHost(
         }
 
         fun releaseBackdrop() {
-            val view = backdrop?.root
-            if (view != null && view.parent === root) {
-                root.removeView(view)
-                view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                view.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-                view.isFocusableInTouchMode = true
-            }
             backdrop = null
             backdropClose = ""
+            clearBackdropPreview()
+        }
+
+        private fun clearBackdropPreview() {
+            backdropImage.setImageDrawable(null)
             showingBackdrop = false
             backdropShade.visibility = View.GONE
             chrome.layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
@@ -364,18 +386,29 @@ class KanaNativeHost(
 
         private fun sizeBackdrop(height: Int) {
             val previous = backdrop ?: return
+            val view = previous.root
+            val width = if (root.width > 0) root.width else container.width
+            if (view.width != width) {
+                if (showingBackdrop) clearBackdropPreview()
+                return
+            }
             // Keep an editor already in use while the IME is visible. The same
             // panel expands rather than moving and reconnecting its fields.
             if (!showingBackdrop && (height < activity.dp(620) || activity.resources.configuration.fontScale > 1.35f)) return
-            val view = previous.root
-            if (view.parent == null) {
-                view.clearFocus()
-                view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                view.isFocusable = false
-                root.addView(view, 0, FrameLayout.LayoutParams(MATCH, MATCH))
+            if (!showingBackdrop) {
+                if (view.parent != null || view.width <= 0 || view.height <= 0) return
+                // Keep the retained scene detached. The preview exposes no
+                // controls or focus targets and cannot receive input.
+                val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(image))
+                } catch (_: IllegalArgumentException) {
+                    // Hardware-only images cannot be drawn into a software bitmap.
+                    image.recycle()
+                    return
+                }
+                backdropImage.setImageBitmap(image)
             }
-            if (view.parent !== root) return
             showingBackdrop = true
             backdropShade.visibility = View.VISIBLE
             val measured = (height * 0.58f).toInt().coerceAtLeast(activity.dp(350)).coerceAtMost(height)
@@ -435,7 +468,12 @@ class KanaNativeHost(
                 items.put(buttonNode("@back", "‹", "header").put("description", "返回"))
             }
             items.put(heading)
-            items.put(buttonNode("@feedback", "反馈", "header").put("description", "反馈当前页面"))
+            val cancel = page.nativeString("header_cancel")
+            if (cancel.isNotEmpty() && cancel in actions) {
+                items.put(buttonNode(cancel, "取消", "header"))
+            } else if ("@feedback" in actions) {
+                items.put(buttonNode("@feedback", "反馈", "header").put("description", "反馈当前页面"))
+            }
             controls.sync(header, items, horizontal = true)
         }
 

@@ -3,6 +3,7 @@
 Only registered callbacks are reachable from Kotlin. Page sources may use the
 same presentation models and handlers as the corresponding desktop screen.
 """
+from asyncio import isfuture
 from dataclasses import dataclass, field
 from inspect import isawaitable
 import json
@@ -65,9 +66,30 @@ class NativeUI:
         self.pending_refresh = None
         self.dispatching = False
         self.overlay_close = ''
+        self._feedback_display = None
+        self._feedback_edits = {}
 
     def is_current(self, token):
         return bool(token and token == self.display_token and self.app._page_token == self.page_token)
+
+    def feedback_frame(self):
+        """Read the mounted frame without rerunning a page builder or retaining its widgets."""
+        if self._feedback_display and self.is_current(self.display_token):
+            frame = json.loads(self._feedback_display)
+            if frame['token'] == self.display_token and frame['route'] == self.app.page:
+                # The click opening Feedback flushes the focused editor before
+                # the queued render. Include those edits in this copy only.
+                if self._feedback_edits:
+                    pending = frame['body'] + frame['dock'] + frame['overlay']
+                    while pending:
+                        part = pending.pop()
+                        if (part.get('kind') == 'field' and part.get('id') in self._feedback_edits
+                                and not part.get('password') and not part.get('sensitive')):
+                            part['text'] = self._feedback_edits[part['id']]
+                        pending.extend(part.get('children', ()))
+                        pending.extend(part.get('header', ()))
+                return frame
+        return None
 
     def _cancel_refresh(self):
         if self.pending_refresh is not None:
@@ -76,6 +98,8 @@ class NativeUI:
 
     def show(self, source, retained=None):
         self._cancel_refresh()
+        self._feedback_display = None
+        self._feedback_edits.clear()
         self.source = source
         self.page_token = self.app._page_token
         self.display_token = ''
@@ -111,8 +135,10 @@ class NativeUI:
                 raise ValueError('Native overlay requires a registered close action')
             self.overlay_close = page.overlay_close if page.overlay else ''
             self.actions['@back'] = self.actions[self.overlay_close] if self.overlay_close else app.go_back
-            self.actions['@feedback'] = app.begin_page_feedback
-            nav_visible = app.navigation in app.root.children
+            feedback_editor = app.page == 'report_editor'
+            if not feedback_editor:
+                self.actions['@feedback'] = app.begin_page_feedback
+            nav_visible = not feedback_editor and app.navigation in app.root.children
             tabs = []
             if nav_visible:
                 active_tab = 'learning_library' if app.page == 'kana' else app.page
@@ -125,9 +151,11 @@ class NativeUI:
             body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
                     *page.body] if warning else page.body
             display = json.dumps({
-                'route': app.page, 'token': self.display_token, 'title': str(app.title_label.text),
+                'route': app.page, 'token': self.display_token,
+                'title': '页面反馈' if feedback_editor else str(app.title_label.text),
                 'subtitle': str(app.subtitle_label.text) if app.subtitle_label in app.header_title_box.children else '',
-                'back': app.header_back_button in app.header_back_slot.children,
+                'back': not feedback_editor and app.header_back_button in app.header_back_slot.children,
+                'header_cancel': 'feedback.cancel' if feedback_editor else '',
                 'tabs': tabs, 'body': body, 'dock': page.dock, 'layout': page.layout, 'card': page.card or '',
                 'actions': list(self.actions), 'inputs': list(set(self.inputs) | set(self.edits)),
                 'guard_ms': max(0, min(int(page.guard_ms), 250)),
@@ -141,12 +169,21 @@ class NativeUI:
                 self.host.render(display)
             else:
                 self.host.restore(display, retained.frame)
+            from .feedback_context import PRIVATE_READER_PAGES
+            private = page.layout == 'secure' or app.page == 'ai_service' or app.page in PRIVATE_READER_PAGES
+            self._feedback_display = None if private else display
+            self._feedback_edits.clear()
             sync_swipe_target(app)
         except Exception as error:
             record_error('platform_native_ui', 'refresh', error)
             self._compat()
 
     def _compat(self):
+        mount = getattr(self.source, "mount_compat", None)
+        if callable(mount):
+            mount()
+        self._feedback_display = None
+        self._feedback_edits.clear()
         self.display_token = ''
         self.overlay_close = ''
         self.actions.clear()
@@ -196,16 +233,36 @@ class NativeUI:
             return False
         if callback is None:
             return False
+        from .course_candidates import pending
+        batch = pending(getattr(self.app, "store", None))
+        if batch is not None:
+            batch.yield_to_input()
         self.dispatching = True
         try:
             result = callback(*args)
-            if isawaitable(result):
+            if isfuture(result):
+                # Toga has already scheduled this handler. A second app task
+                # waiting on it would block the handler's own backup check.
+                result.add_done_callback(lambda done: self._future_done(done, token))
+            elif isawaitable(result):
                 self.app.loop.create_task(self._run(result, token))
         finally:
             self.dispatching = False
         if self.is_current(token):
+            if event == 'edit' and self._feedback_display and isinstance(edit.get('text'), str):
+                self._feedback_edits[control] = edit['text']
             self.request_refresh()
         return True
+
+    def _future_done(self, result, token):
+        if result.cancelled():
+            return
+        try:
+            result.result()
+        except Exception as error:
+            record_error('platform_native_ui', 'callback', error)
+        if self.is_current(token):
+            self.request_refresh()
 
     async def _run(self, result, token):
         if not self.is_current(token):
@@ -225,6 +282,8 @@ class NativeUI:
 
     def invalidate(self):
         self._cancel_refresh()
+        self._feedback_display = None
+        self._feedback_edits.clear()
         self.source = None
         self.display_token = ''
         self.overlay_close = ''
@@ -267,7 +326,10 @@ def install(app):
                 return None
 
         activity = jclass('org.beeware.android.MainActivity').singletonThis
-        host = host_class(activity, app.root._impl.native, Events())
+        # Toga reapplies each widget's visibility during layout. The window
+        # wrapper owns all legacy widgets and stays stable on content changes.
+        legacy_content = app.main_window._impl.container.native_content
+        host = host_class(activity, legacy_content, Events())
         app._native_ui = NativeUI(app, host)
     except Exception as error:
         record_error('platform_native_ui', 'refresh', error)

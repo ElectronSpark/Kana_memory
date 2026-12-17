@@ -110,7 +110,7 @@ def build_pitch_block(app, record, *, reading=None, contour=True, number=True,
         return None
     # Import at call time so the app's established native/fake widget factories
     # are shared, without a module-level circular import.
-    from .ui_components import label, col, row, GREEN, MUTED
+    from .ui_components import label, col, row, GREEN, MUTED, mark_native_answer
     from .text_layout import font_scale
 
     variants = pitch_display_variants(record, reading=reading)
@@ -151,6 +151,8 @@ def build_pitch_block(app, record, *, reading=None, contour=True, number=True,
         elif _contour_caption(variant):
             children.append(label(_contour_caption(variant), size=12, color=MUTED, margin_bottom=2))
         offset = 0
+        flow_cells = []
+        headings = tuple(children)
         for line in _mora_lines(variant["morae"], available, size, scale, masked=masked):
             cells = []
             for visible, width, cell_size in line:
@@ -158,13 +160,17 @@ def build_pitch_block(app, record, *, reading=None, contour=True, number=True,
                 offset += 1
                 cell_children = [label(mark, size=cell_size, color=GREEN, bold=True, wrap=False,
                     text_align="center", width=width, margin_bottom=0, font_family="monospace")]
+                pitch_mark = cell_children[0]
                 if not masked:
                     kana_label = app.content_label if link_kana else label
                     cell_children.append(kana_label(visible, size=cell_size, text_align="center",
                                                     width=width, margin_bottom=0, text_role="study"))
                 cells.append(col(*cell_children, width=width, align_items="center"))
+                flow_cells.append((None if masked else cell_children[1], pitch_mark, False))
             children.append(row(*cells, margin_bottom=4, align_items="start"))
-        blocks.append(col(*children, margin_bottom=4 if compact else 8))
+        block = col(*children, margin_bottom=4 if compact else 8)
+        blocks.append(mark_native_answer(block, annotation_cells=tuple(flow_cells),
+                                         annotation_headings=headings, pitch_contour=True))
     result = col(*blocks, margin_bottom=4)
     result._pitch_has_contour = True
     return result

@@ -39,20 +39,47 @@ def ability_unit_id(content_id, script, ability):
     return "kana-ability:" + hashlib.sha256(json.dumps([content_id, script, ability]).encode()).hexdigest()[:32]
 
 
-def _pending(store, content_id, script):
+def _pending_keys(store):
     from .session_questions import iter_rows
     for row in store._db.execute("SELECT session_id,question_index FROM session_checkpoint"):
         for question in iter_rows(store._db, row["session_id"], row["question_index"]):
-            if question["script"] == script and (question["content_id"] == content_id
-                    or content_id in question.get("metadata", {}).get("context_kana_ids", [])):
+            script = question["script"]
+            yield question["content_id"], script
+            for cid in question.get("metadata", {}).get("context_kana_ids", ()):
+                yield cid, script
+
+
+def _pending(store, content_id, script):
+    return (content_id, script) in _pending_keys(store)
+
+
+def _pending_lookup(store):
+    """Scan each unfinished suffix at most once inside a single bridge pass.
+
+    Neither registration nor activation moves a checkpoint or edits a question.
+    Discard the projection before leaving that transaction, including rollback.
+    """
+    seen = set()
+    remaining = _pending_keys(store)
+
+    def lookup(content_id, script):
+        key = content_id, script
+        if key in seen:
+            return True
+        for pair in remaining:
+            seen.add(pair)
+            if pair == key:
                 return True
-    return False
+        return False
+    return lookup
 
 
-def _reason(store, unit):
+def _reason(store, unit, pending=None):
     if unit["ability"] == "legacy_combined":
         return "combined_evidence_needs_diagnosis"
-    if _pending(store, unit["content_id"], unit["script"]):
+    if pending is None:
+        pending = _pending_lookup(store)
+    if pending(unit["content_id"], unit["script"]):
         return "unfinished_queue"
     if store.get_setting(CONTENT_CONTROLS_SETTING, {}).get(unit["content_id"], {}).get("suspended"):
         return "paused_content"
@@ -87,6 +114,7 @@ def register_legacy_map(store):
                 continue
             uid = ability_unit_id(row["content_id"], row["script"], ability)
             groups.setdefault(uid, []).append(dict(row))
+        pending = _pending_lookup(store)
         for uid, cards in groups.items():
             first = cards[0]
             unit = saved["units"].get(uid) or {
@@ -101,7 +129,7 @@ def register_legacy_map(store):
             unit["legacy_card_ids"] = [card["card_id"] for card in cards]
             unit["legacy_skills"] = [card["skill"] for card in cards]
             if unit["status"] == "deferred":
-                unit["deferred_reason"] = _reason(store, unit) or "await_independent_review"
+                unit["deferred_reason"] = _reason(store, unit, pending) or "await_independent_review"
             saved["units"][uid] = unit
         _write(store, saved)
     return saved
@@ -188,10 +216,10 @@ def bridge_after_review(store, event_id):
         return _prepare_review(store, event_id, require_registered=True)
 
 
-def _activate_ready(store, unit):
+def _activate_ready(store, unit, pending=None):
     if unit["status"] == "active":
         return
-    if unit["status"] != "ready" or _reason(store, unit):
+    if unit["status"] != "ready" or _reason(store, unit, pending):
         raise ValueError("Ability bridge is not ready")
     cards = _members(store, unit)
     if ([c["card_id"] for c in cards] != unit["legacy_card_ids"]
@@ -253,6 +281,7 @@ def maintain_bridges(store, *, reviewed_event_id=None):
         _prepare_review(store, reviewed_event_id, require_registered=False)
     saved = _load(store)
     changed = False
+    pending = _pending_lookup(store)
     for unit in saved["units"].values():
         if unit["status"] not in {"deferred", "ready"} or not unit.get("candidate_event_id"):
             continue
@@ -261,9 +290,9 @@ def maintain_bridges(store, *, reviewed_event_id=None):
             unit.pop("candidate_event_id", None)
             unit.pop("candidate_fingerprint", None)
             changed = True
-        elif not _reason(store, unit):
+        elif not _reason(store, unit, pending):
             unit["status"] = "ready"
-            _activate_ready(store, unit)
+            _activate_ready(store, unit, pending)
             changed = True
     if changed:
         _write(store, saved)

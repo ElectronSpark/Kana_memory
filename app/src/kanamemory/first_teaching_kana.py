@@ -40,7 +40,7 @@ def teaching_state(store, now, start, end):
     # primary review event. A genuine Again ends the block just as a Good does.
     started=set(introduced)-set(first)
     attempts=set()
-    for row in store.teaching_queries.kana_attempts_by_kind(kinds):
+    for row in store.teaching_queries.kana_attempts_by_kind(kinds) if started else ():
         slot=row['content_id'],row['script']
         if slot in started:
             at=datetime.fromisoformat(row['occurred_at_utc'])

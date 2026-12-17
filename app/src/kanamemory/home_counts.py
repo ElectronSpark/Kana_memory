@@ -99,8 +99,8 @@ def show_next_review(ready: int, waiting: int, moment: datetime | None) -> bool:
 
 
 def practice_header(remaining: int, index: int, total: int) -> str:
-    """Practice page title: what this session can still offer now, and the position."""
-    return f"本轮剩 {remaining} 题 · 第 {min(index + 1, total)} / {total} 题"
+    """Practice title: current position and answerable questions in this round."""
+    return f"第{min(index + 1, total)}/{total}题 · 剩{remaining}题"
 
 
 def practice_progress_text(summary: HomeCounts) -> str:

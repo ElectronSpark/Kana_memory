@@ -52,13 +52,18 @@ def test_texts():
     moment = datetime(2026, 11, 8, 17, 25)
     assert show_next_review(0, 3, moment) and not show_next_review(1, 3, moment)
     assert not show_next_review(0, 0, moment) and not show_next_review(0, 3, None)
-    assert practice_header(24, 0, 30) == "本轮剩 24 题 · 第 1 / 30 题"
     # The records page's kana part: kana numbers only, each line naming what it counts.
     assert kana_record_lines({"total_items": 12, "due_items": 35, "new_items_today": 2, "today_reviews": 6}) == (
         "已学 12 项 · 到期 35 字\n今日新增 2 项 · 作答 6 次")
     assert kana_record_lines({}) == "已学 0 项 · 到期 0 字\n今日新增 0 项 · 作答 0 次"
     assert ROUTE_STATUS["library_unavailable"] == LIBRARY_DISABLED_TEXT
     assert ROUTE_STATUS["refused"] == ROUTE_REFUSED_TEXT == "路线被拒（前缀不符）"
+
+
+def test_practice_header_keeps_position_and_remaining_count_compact():
+    assert practice_header(10, 0, 10) == "第1/10题 · 剩10题"
+    assert practice_header(24, 0, 30) == "第1/30题 · 剩24题"
+    assert practice_header(0, 10, 10) == "第10/10题 · 剩0题"
 
 
 def test_backlog_hint_follows_fifty_or_three_times_the_daily_new_count():
@@ -140,13 +145,16 @@ def test_records_page_names_kana_characters_and_course_questions(path_app):
 
 def test_records_split_first_check_feedback_and_due_reviews(path_app):
     from kanamemory.home_runtime import home_service
+    from support.learning_practice_policy_support import raw
     from support.learning_store_fixtures import item, question, ready
 
     app = path_app
     app.show_cards = app.show_learning_records = Mock()
     learning = app.learning_store
     start = app._test_clock[0]
-    lesson = item(abilities=["understanding"])
+    lesson = item(abilities=["understanding"], question_templates={
+        "grammar_meaning": [raw("window"), raw("door")],
+    })
     learning.enroll(lesson, now=start)
     when = ready(learning, when=start)
     app._test_clock[0] = when

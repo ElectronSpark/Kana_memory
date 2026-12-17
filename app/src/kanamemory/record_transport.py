@@ -58,10 +58,36 @@ def names():
     return (*TABLES, *LEARNING_TABLES, *_teaching_tables())
 
 
-def _zip_info(filename):
+class _ArchiveTooLarge(ValueError):
+    """Only the compressed outer limit can benefit from stronger compression."""
+
+
+def _zip_info(filename, level=6):
     info = zipfile.ZipInfo(filename, date_time=_ZIP_DATE)
     info.compress_type = zipfile.ZIP_DEFLATED
+    if hasattr(info, 'compress_level'):
+        info.compress_level = level
     return info
+
+
+def _small_flat_row(row):
+    """Limit the one-shot encoder to flat rows of bounded input size."""
+    if type(row) is not dict:
+        return False
+    budget = BLOCK // 6 - 24 * len(row)
+    for key, value in row.items():
+        if type(key) is not str:
+            return False
+        budget -= len(key)
+        if type(value) is str:
+            budget -= len(value)
+        elif type(value) is int:
+            budget -= value.bit_length()
+        elif type(value) not in (float, bool, type(None)):
+            return False
+        if budget < 0:
+            return False
+    return True
 
 
 def encode_zip_tables(
@@ -75,6 +101,7 @@ def encode_zip_tables(
     extra_files=None,
     manifest_extra=None,
     cancel_check=None,
+    table_level=6,
 ):
     """Stream table iterables into a bounded multi-JSON ZIP archive.
 
@@ -106,35 +133,58 @@ def encode_zip_tables(
             digest = hashlib.sha256()
             file_bytes = 0
             row_count = 0
-            with archive.open(_zip_info(member_name), 'w') as stream:
+            with archive.open(_zip_info(member_name, table_level), 'w') as stream:
+                buffered = bytearray()
+
+                def flush():
+                    if not buffered:
+                        return
+                    check()
+                    digest.update(buffered)
+                    stream.write(buffered)
+                    buffered.clear()
+
                 def write_chunk(raw):
                     nonlocal file_bytes
                     account(len(raw))
                     file_bytes += len(raw)
-                    digest.update(raw)
-                    stream.write(raw)
+                    if len(buffered) + len(raw) > BLOCK:
+                        flush()
+                    if len(raw) >= BLOCK:
+                        check()
+                        digest.update(raw)
+                        stream.write(raw)
+                    else:
+                        buffered.extend(raw)
 
                 for index, values in enumerate(row_iter):
                     if index % 256 == 0:
                         check()
                         if output.tell() > outer_limit:
-                            raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+                            raise _ArchiveTooLarge('压缩学习备份超过文件大小限制（64 MiB）。')
                     if row_count >= TABLE_ROW_LIMIT:
                         raise ValueError('备份表大小或结构超出限制。')
                     write_chunk(b'[\n' if row_count == 0 else b',\n')
                     row_obj = values if isinstance(values, Mapping) else dict(zip(cols, values))
-                    row_bytes = 0
-                    for part in encoder.iterencode(row_obj):
-                        for start in range(0, len(part), BLOCK // 4):
-                            chunk = part[start:start + BLOCK // 4].encode('utf-8')
-                            row_bytes += len(chunk)
-                            if row_bytes > ROW_LIMIT:
-                                raise ValueError('备份单行超过安全解码上限。')
-                            write_chunk(chunk)
+                    if _small_flat_row(row_obj):
+                        raw = encoder.encode(row_obj).encode('utf-8')
+                        if len(raw) > ROW_LIMIT:
+                            raise ValueError('备份单行超过安全解码上限。')
+                        write_chunk(raw)
+                    else:
+                        row_bytes = 0
+                        for part in encoder.iterencode(row_obj):
+                            for start in range(0, len(part), BLOCK // 4):
+                                chunk = part[start:start + BLOCK // 4].encode('utf-8')
+                                row_bytes += len(chunk)
+                                if row_bytes > ROW_LIMIT:
+                                    raise ValueError('备份单行超过安全解码上限。')
+                                write_chunk(chunk)
                     row_count += 1
                 write_chunk(b'[]\n' if row_count == 0 else b'\n]\n')
+                flush()
             if output.tell() > outer_limit:
-                raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+                raise _ArchiveTooLarge('压缩学习备份超过文件大小限制（64 MiB）。')
             manifests.append({
                 'name': name,
                 'file': member_name,
@@ -164,12 +214,12 @@ def encode_zip_tables(
         archive.writestr(_zip_info('manifest.json'), manifest_bytes)
     result = output.getvalue()
     if len(result) > outer_limit:
-        raise ValueError('压缩学习备份超过文件大小限制（64 MiB）。')
+        raise _ArchiveTooLarge('压缩学习备份超过文件大小限制（64 MiB）。')
     return result
 
 
 def encode(store, *, outer_limit, cancel_check=None, legacy_stream=False):
-    """Caller holds a read/replacement transaction; read each DB row once."""
+    """Stream one snapshot, retrying at the original level only near the ZIP limit."""
     from .domain import ALGORITHM_VERSION, utc_now
     from .progress_backup import _empty_teaching_tables
     check = cancel_check or (lambda: None)
@@ -204,30 +254,28 @@ def encode(store, *, outer_limit, cancel_check=None, legacy_stream=False):
         manifests.append({'name': name, 'columns': columns, 'rows': count})
 
     created_at = utc_now().isoformat()
-    specs = (
-        (name, columns,
-         store._db.execute('SELECT * FROM ' + name + ' ORDER BY rowid')
-         if fallback is None else ([row[column] for column in columns] for row in fallback))
-        for name, columns, fallback in readers
-    )
-    if not legacy_stream:
-        return encode_zip_tables(
-            specs,
-            format_name=FORMAT,
-            version=VERSION,
-            algorithm_version=ALGORITHM_VERSION,
-            created_at_utc=created_at,
-            outer_limit=outer_limit,
-            cancel_check=check,
+    levels = (3, 6) if not legacy_stream and hasattr(zipfile.ZipInfo, 'compress_level') else (6,)
+    for level in levels:
+        specs = (
+            (name, columns,
+             store._db.execute('SELECT * FROM ' + name + ' ORDER BY rowid')
+             if fallback is None else ([row[column] for column in columns] for row in fallback))
+            for name, columns, fallback in readers
         )
-    return _encode_legacy_stream(
-        specs,
-        manifests=manifests,
-        algorithm_version=ALGORITHM_VERSION,
-        created_at_utc=created_at,
-        outer_limit=outer_limit,
-        cancel_check=check,
-    )
+        if legacy_stream:
+            return _encode_legacy_stream(
+                specs, manifests=manifests, algorithm_version=ALGORITHM_VERSION,
+                created_at_utc=created_at, outer_limit=outer_limit, cancel_check=check,
+            )
+        try:
+            return encode_zip_tables(
+                specs, format_name=FORMAT, version=VERSION, algorithm_version=ALGORITHM_VERSION,
+                created_at_utc=created_at, outer_limit=outer_limit, cancel_check=check, table_level=level,
+            )
+        except _ArchiveTooLarge:
+            if level == 6:
+                raise
+            check()
 
 
 def _encode_legacy_stream(specs, *, manifests, algorithm_version, created_at_utc, outer_limit, cancel_check):

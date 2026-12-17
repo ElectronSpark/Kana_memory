@@ -2,6 +2,7 @@
 import asyncio
 
 from . import feedback_runtime as _feedback_rt
+from .native_ui import request_refresh
 from .feedback_sources import FeedbackSourceStore, SCOPE
 from .public_excerpt_fetch import fetch, HOSTS
 from .material_workflow import digest
@@ -102,7 +103,10 @@ def render_sources(app, u, parent, box):
                         record_error('feedback_sources', 'record_failure', failure)
                     if active(): status.text = '读取已中断，请重新打开检查请求记录；不会自动重试。'
                     raise
-                finally: view['source_busy'] = False
+                finally:
+                    view['source_busy'] = False
+                    if active():
+                        request_refresh(app)
             app.loop.create_task(run())
 
         def add(widget=None):

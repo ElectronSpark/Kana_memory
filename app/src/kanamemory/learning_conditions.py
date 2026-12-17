@@ -4,9 +4,11 @@ Only immutable examples and span-pinned references from the content review
 pack participate. The cache stores IDs, revisions and exact text, not learner
 history. Unknown/custom/model material remains unclassified.
 """
+from collections.abc import Mapping
 from functools import wraps
 from hashlib import sha256
 import json
+from pathlib import Path
 from threading import RLock
 
 from .content_caches import content_cache
@@ -44,6 +46,7 @@ def _single_flight(function):
             state["generation"] += 1
 
     cached.cache_clear = cache_clear
+    cached.peek = lambda: state.get("value")
     return cached
 
 
@@ -63,13 +66,110 @@ def _reviewed_targets(items, *, copies=True):
             and is_reviewed_target(item["id"], item_fingerprint(source(item)))}
 
 
+_index_path = None
+BUNDLED_INDEX = "reviewed_examples.idx"
+
+
+def configure_index_cache(directory):
+    """Android's private, disposable cache. Contains only reviewed pack data."""
+    global _index_path
+    _index_path = Path(directory) / "reviewed-examples-v1.cache" if directory else None
+
+
+def _index_key():
+    from .content_pack import side_file_path
+    from .material_review import REVIEW_FILE
+    from .route_mix.sources import content_identity
+    try:
+        identity = content_identity()
+        if not identity or identity["fallback"]:
+            return None
+        review = sha256(Path(side_file_path(REVIEW_FILE)).read_bytes()).hexdigest()
+        return json.dumps([1, identity, review], sort_keys=True, separators=(",", ":")).encode()
+    except (OSError, ValueError):
+        return None
+
+
+def _read_index(path, key):
+    try:
+        data = path.read_bytes()
+        if len(data) < 32 or sha256(key + data[32:]).digest() != data[:32]:
+            return None
+        return {text: (entry[0], tuple(map(tuple, entry[1])), entry[2]) if entry else None
+                for text, entry in json.loads(data[32:]).items()}
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+        return None
+
+
+def _save_index(path, key, index):
+    # Only called on background warm-up. Keep proof hashing off the UI thread.
+    from tempfile import NamedTemporaryFile
+    payload = json.dumps(dict(index), ensure_ascii=False, separators=(",", ":")).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(sha256(key + payload).digest())
+            stream.write(payload)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def warm_reviewed_index(*, cached_only=False):
+    if cached_only and _index_path is None:
+        return
+    index = _reviewed_index.peek() if cached_only else _reviewed_index()
+    if (_index_path is not None and isinstance(index, _ReviewedIndex)
+            and index.key is not None and not index.saved):
+        try:
+            _save_index(_index_path, index.key, index)
+            index.saved = True
+        except OSError:
+            pass
+
+
 @content_cache
 @_single_flight
 def _reviewed_index():
-    return _build_reviewed_index(copies=False)
+    key = _index_key() if _index_path is not None else None
+    if key is not None:
+        from .content_pack import bundled_inventory_source, library_layers
+        if not library_layers() and (source := bundled_inventory_source()):
+            bundled = _read_index(source[0].with_name(BUNDLED_INDEX), key)
+            if bundled is not None:
+                return bundled
+        saved = _read_index(_index_path, key)
+        if saved is not None:
+            return saved
+    result = _build_reviewed_index(copies=False, defer_proofs=True)
+    result.key = key
+    return result
 
 
-def _build_reviewed_index(*, copies):
+class _ReviewedIndex(Mapping):
+    """Hash the reviewed proof only for sentences actually used by a question."""
+
+    def __init__(self, sources):
+        self._sources = sources
+        self._values = {}
+        self.saved = False
+
+    def __len__(self):
+        return len(self._sources)
+
+    def __iter__(self):
+        return iter(self._sources)
+
+    def __getitem__(self, text):
+        if text not in self._values:
+            source = self._sources[text]
+            self._values[text] = _condition(*source) if source else None
+        return self._values[text]
+
+
+def _build_reviewed_index(*, copies, defer_proofs=False):
     """The reviewed-example index. It only reads the pack, so it is built from read-only views of the
     lessons, the examples and the review data (copies=False); copies=True builds it from the pack's
     independent copies, the reference the equivalence test compares with. Equal key by key."""
@@ -106,20 +206,24 @@ def _build_reviewed_index(*, copies):
                or not 0 <= s["start"] < s["end"] <= len(text) or text[s["start"]:s["end"]] != s.get("quote") for s in spans):
             continue
         by_example.setdefault(example["id"], set()).add(ref["target_id"])
-        # A proof is needed only for an example of two or more targets: without copies it is computed then.
-        proofs.setdefault(example["id"], []).append(_proof(ref) if copies else ref)
+        proofs.setdefault(example["id"], []).append(ref)
     index = {}
     for eid, ids in by_example.items():
         if len(ids) > 1:
             text = examples[eid]["text"]
             # A text collision with different reviewed identities is skipped.
             refs = tuple(sorted((cid, known[cid]) for cid in ids))
-            digests = proofs[eid] if copies else [_proof(ref) for ref in proofs[eid]]
-            context_revision = sha256(json.dumps([eid, examples[eid]["revision"], refs,
-                sorted(digests)], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-            value = (eid, refs, context_revision)
-            index[text] = value if text not in index or index[text] == value else None
-    return index
+            # There is one record per example ID. Distinct IDs sharing text
+            # necessarily produce different conditions regardless of proofs.
+            index[text] = (eid, examples[eid]["revision"], refs, tuple(proofs[eid])) if text not in index else None
+    indexed = _ReviewedIndex(index)
+    return indexed if defer_proofs else dict(indexed)
+
+
+def _condition(eid, revision, refs, proofs):
+    context_revision = sha256(json.dumps([eid, revision, refs, sorted(_proof(ref) for ref in proofs)],
+        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return eid, refs, context_revision
 
 
 def _proof(ref):

@@ -570,13 +570,30 @@ def reading_choice_template_count(item: Mapping, pool) -> int:
     return len(_reading_groups(list(range(min(len(seen), needed))))) if seen else 0
 
 
+def _reading_prefix(item, pool, needed):
+    """The first distinct options, in the same order as the full ranked reading bank."""
+    usable = _usable_reading(item)
+    options = _invented_readings(item, usable)[:needed]
+    if len(options) < needed:
+        seen = set(options)
+        for _, reading, _ in _sound_rows(item, pool):
+            if reading not in seen:
+                seen.add(reading)
+                if usable(reading):
+                    options.append(reading)
+                    if len(options) == needed:
+                        break
+    return options
+
+
 def reading_choice_templates(item: Mapping, pool) -> list[dict]:
     """See the word, then pick its reading from sound-alike kana (bank variants, bank_pool)."""
-    options, _ = _reading_options(item, bank_pool(item, pool))
-    if not options or not item.get("meaning"):
+    if not item.get("meaning"):
         return []
+    needed = READING_VARIANTS * (OPTION_COUNT - 1)
+    options = _reading_prefix(item, bank_pool(item, pool), needed)
     return [_reading_template(item, [options[index] for index in group])
-            for group in _reading_groups(list(range(len(options))))]
+            for group in _reading_groups(list(range(len(options))))] if options else []
 
 
 # ---- Kana-spelling variants of the heard-word task
@@ -694,23 +711,28 @@ def known_audio_word_variants(item: Mapping, pool, known_ids) -> list[tuple[int,
     None when fewer than three known candidates exist: the caller keeps the
     bank variants, which draw on the whole pool.
     """
-    candidates = _audio_candidates(item, pool)
-    if not candidates or not item.get("meaning"):
+    if not item.get("meaning"):
         return None
+    pool = pool if isinstance(pool, tuple) else tuple(pool)
     known = frozenset(known_ids)
     size = OPTION_COUNT - 1
     # Keep the full ranking for rebuilding old snapshots. Filter positions only at selection time.
-    sounds = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool))
+    sounds = _spelling_sounds(pool)
     heard = _sound_key(normal_reading(item["reading"]))
-    usable = [index for index, (title, ids) in enumerate(candidates)
-              if ids & known and index < _POSITION_RADIX and heard not in sounds.get(title, ())]
+    positions = {}
+    matching = set()
+    for title, _, identity in _sound_rows(item, pool):
+        index = positions.setdefault(title, len(positions))
+        if identity in known and index < _POSITION_RADIX and heard not in sounds.get(title, ()):
+            matching.add(index)
+    usable = sorted(matching)
     if len(usable) < size:
         return None
     groups = [usable[:size]]
     second = usable[size:2 * size] if len(usable) >= 2 * size else usable[-size:]
     if AUDIO_VARIANTS > 1 and second != groups[0]:
         groups.append(second)
-    titles = [title for title, _ in candidates]
+    titles = list(positions)
     return _numbered(groups, audio_word_templates(item, pool),
                      lambda group: _audio_template(item, [titles[index] for index in group]))
 
@@ -721,16 +743,32 @@ def known_reading_choice_variants(item: Mapping, pool, known_ids) -> list[tuple[
     Invented near-misses always qualify; None when fewer than three options
     remain (the caller keeps the bank variants).
     """
-    options, owners = _reading_options(item, pool)
-    if not options or not item.get("meaning"):
+    if not item.get("meaning"):
         return None
+    pool = pool if isinstance(pool, tuple) else tuple(pool)
     known = frozenset(known_ids)
-    attested = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool)).get(item["title"], ())
-    usable = [index for index, value in enumerate(options)
-              if (value not in owners or owners[value] & known) and index < _POSITION_RADIX
-              and _sound_key(value) not in attested]
+    attested = _spelling_sounds(pool).get(item["title"], ())
+    valid = _usable_reading(item)
+    invented = _invented_readings(item, valid)
+    positions = {value: index for index, value in enumerate(invented)}
+    matching = {index for value, index in positions.items()
+                if index < _POSITION_RADIX and _sound_key(value) not in attested}
+    rejected = set()
+    for _, value, identity in _sound_rows(item, pool):
+        index = positions.get(value)
+        if index is None:
+            if value in rejected:
+                continue
+            if not valid(value):
+                rejected.add(value)
+                continue
+            index = positions[value] = len(positions)
+        if identity in known and index < _POSITION_RADIX and _sound_key(value) not in attested:
+            matching.add(index)
+    usable = sorted(matching)
     if len(usable) < OPTION_COUNT - 1:
         return None
+    options = list(positions)
     return _numbered(_reading_groups(usable), reading_choice_templates(item, pool),
                      lambda group: _reading_template(item, [options[index] for index in group]))
 
@@ -749,10 +787,10 @@ def known_variant_template(kind: str, item: Mapping, pool, variant: int) -> dict
     if len(set(group)) != len(group):
         raise ValueError("Invalid known-word sound variant")
     if kind == AUDIO_WORD:
-        values = [title for title, _ in _audio_candidates(item, pool)]
+        values = list(dict.fromkeys(title for title, _, _ in _sound_rows(item, pool)))
         build = _audio_template
     elif kind == READING_CHOICE:
-        values = _reading_options(item, pool)[0]
+        values = _reading_prefix(item, pool, max(group) + 1)
         build = _reading_template
     else:
         raise ValueError("Not a sound kind")

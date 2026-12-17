@@ -523,7 +523,8 @@ def test_history_is_bounded_indexed_detached_and_does_not_load_other_abilities(s
     store._db.set_trace_callback(None)
     assert len(rows) == 24
     assert [row['question_id'] for row in rows] == ['q' + str(n) for n in range(3, 27)]
-    assert len(queries) == 1 and 'LIMIT 24' in queries[0] and 'unit_id=' in queries[0]
+    assert len(queries) == 1 and 'FROM dispatch_unit WHERE unit_id=' in queries[0]
+    assert 'learning_event' not in queries[0] and 'learning_question' not in queries[0]
     assert learning.practice_history(CID, 'understanding') == []
     rows[-1]['question']['practice']['context_id'] = 'mutated'
     assert learning.practice_history(CID, 'application', 1)[0]['question']['practice']['context_id'] != 'mutated'

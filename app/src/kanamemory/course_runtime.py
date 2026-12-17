@@ -105,7 +105,10 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
     grouped = bool(selected and selected.get("operation_group_anchor_id"))
     day0_selected = bool(selected and selected.get("day0_practice"))
     if selected and selected.get('question') and not day0_selected:
-        fresh = app.learning_store.get_question(selected['question']['id'])
+        # Only the trial paths publish the freshly read question payload. An
+        # ordinary protected head just needs liveness and input capability.
+        fresh = app.learning_store.get_question(selected['question']['id'],
+            _assessed=bool(grouped or selected.get("intake_step")))
         if not fresh or fresh.get('status') == 'superseded':
             selected = None
         elif fresh.get("result") is None and needs_text(fresh) and app.learning_store.non_typing_only():

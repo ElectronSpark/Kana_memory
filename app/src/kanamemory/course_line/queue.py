@@ -22,6 +22,25 @@ class ReplacementCandidate:
     item: dict[str, Any]
 
 
+class QueuePass(course_planning.PassFacts):
+    """Inputs held fixed while planning and collecting one synchronous queue."""
+
+    def __init__(self, queries):
+        super().__init__(queries)
+        self.questions = []
+        self._enabled = self._system_input = None
+
+    def enabled(self, load):
+        if self._enabled is None:
+            self._enabled = tuple(load()["enabled"])
+        return self._enabled
+
+    def system_input(self, store):
+        if self._system_input is None:
+            self._system_input = answer_input.system_japanese_enabled(store)
+        return self._system_input
+
+
 class CourseQueueService:
     """Owns course queueing, withdrawn-task exchanges, and blocked-material replacements."""
 
@@ -36,12 +55,15 @@ class CourseQueueService:
         enabled_kinds: Sequence[str],
         facts: Any = None,
     ) -> Any:
+        units = item.get("units") if isinstance(facts, QueuePass) else None
         return course_planning.iter_question_plans(
             item,
             enabled_kinds=enabled_kinds,
             queries=self._store.queries,
             learning_store=self._learning_store,
-            system_japanese_input=answer_input.system_japanese_enabled(self._store),
+            system_japanese_input=(facts.system_input(self._store) if isinstance(facts, QueuePass)
+                                   else answer_input.system_japanese_enabled(self._store)),
+            unit_states={unit["ability"]: unit for unit in units} if units is not None else None,
             facts=facts,
         )
 
@@ -68,11 +90,17 @@ class CourseQueueService:
                 q = plan
             else:
                 if templates is None:
-                    templates = learning_questions.practice_templates(item)
-                q = builder(item, plan["kind"], variant=plan["variant"], templates=templates)
+                    templates = (learning_questions.practice_templates(item) if facts is None else facts.templates(item))
+                # The append assigns the final ID and writes its assessment
+                # contract. The intermediate factory ID would make a different contract.
+                options = {"_defer_assessment": True} if (
+                    isinstance(facts, QueuePass) and builder is learning_questions.build_learning_question) else {}
+                q = builder(item, plan["kind"], variant=plan["variant"], templates=templates, **options)
                 q["id"] = plan["id"]
                 course_planning.carry_selection_reason(plan, q)
-            if exposure_tables is None:
+            if isinstance(facts, QueuePass):
+                facts.questions.append(q)
+            elif exposure_tables is None:
                 self._learning_store.append_questions([q])
             else:
                 self._learning_store.append_questions([q], exposure_tables=exposure_tables)
@@ -120,11 +148,29 @@ class CourseQueueService:
         if hasattr(learning, "recover_open_probes"):
             learning.recover_open_probes()
         replace_withdrawn_fn()
+        if practice_round.sealed(self._store):
+            return
+        questions, tables = self.collect_missing_questions(queue_item_fn)
+        if questions:
+            learning.append_questions(questions, exposure_tables=tables)
+
+    def prepare_missing_questions(self, *, queue_item_fn):
+        """Plan snapshots on a reader, leaving reconciliation and commit to the caller."""
+        if practice_round.sealed(self._store):
+            return []
+        questions, tables = self.collect_missing_questions(queue_item_fn)
+        return self._learning_store.prepare_question_rows(questions, exposure_tables=tables)
+
+    def collect_missing_questions(self, queue_item_fn):
+        learning = self._learning_store
         tables = facts = None
         for item in learning.items_needing_questions():
-            if tables is None:
-                tables, facts = learning.exposure_tables(), course_planning.PassFacts(learning.queries)
+            if facts is None:
+                tables, facts = learning.exposure_tables(), QueuePass(learning.queries)
             queue_item_fn(item, tables, facts=facts)
+        # The planner sees earlier choices within the lesson via _LessonSentences.
+        # Fresh snapshots in other lessons have no exposure or draft to contribute.
+        return (facts.questions if facts is not None else []), tables
 
     def prepare_replacement(
         self,

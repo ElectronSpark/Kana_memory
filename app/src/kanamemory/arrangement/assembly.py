@@ -265,6 +265,12 @@ class StoreArrangement:
                     kept_excluded.append(scope)
                     continue
                 route_id, old = remembered(scope)
+                # A remembered stage always stays paused as a stage, even if
+                # the route changed. A live tree cannot affect this decision.
+                if old is not None and old["kind"] == "stage":
+                    snapshots[scope.id] = old
+                    kept_excluded.append(scope)
+                    continue
                 live = self.catalog.node_snapshot(scope)
                 snapshot = old if old is not None else live
                 if snapshot is not None:

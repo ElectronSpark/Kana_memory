@@ -66,6 +66,17 @@ def settings(store, prefix):
         'SELECT key,value_json FROM app_setting WHERE key GLOB ?', (prefix + '*',))}
 
 
+@pytest.mark.parametrize("as_reference", [True, False])
+def test_archival_matches_a_hex_question_id_as_a_complete_json_string(stores, as_reference):
+    store, learning = stores
+    qid = "0123456789abcdef" * 2
+    when = course(learning, qid=qid)
+    value = qid if as_reference else f'文字列の中の "{qid}"'
+    store.set_setting("test_reference", {"value": value})
+    assert archive_previous_rounds(store, now=when)["course"] == int(as_reference)
+    assert (archived_question(store, qid) is not None) == as_reference
+
+
 def test_atomic_idempotent_archive_retains_unrated_native_and_course(stores):
     store, learning = stores
     state = {'page': 'feedback', 'feedback_pending': True, 'answered_text': 'a',
@@ -106,6 +117,45 @@ def test_atomic_idempotent_archive_retains_unrated_native_and_course(stores):
     assert archive_previous_rounds(store, now=when + timedelta(days=1)) == {
         'native': 0, 'course': 0, 'skipped_course': 0, 'skipped_owners': {}}
     assert settings(store, 'practice_archive_v1:') == saved
+
+
+def test_startup_keeps_route_feedback_when_disabling_old_input_kind_but_import_archives(stores):
+    from kanamemory.practice_availability import summarize_queue_availability
+
+    store, _ = stores
+    q = Question('kana-3042', 'kana_romaji', 'hiragana', 'あ', 'a',
+                 metadata={'study_path_entry': 'kana:kana-3042:hiragana'})
+    sid = store.start_session([q], now=START)
+    store.save_session_progress(sid, 0, state={'page': 'question', 'romaji_answer': ''})
+    assert archive_previous_rounds(store, now=START, keep_route_kana=True)['native'] == 0
+    assert store.reconcile_session_kinds(sid, {'kana_choice'}, now=START)['completed']
+    assert store.load_session_progress(lane='main') is None
+
+    sid = store.start_session([q], now=START)
+    state = {'page': 'feedback', 'feedback_pending': True, 'answered_text': 'a',
+             'answer_correct': True, 'submitted_at_utc': START.isoformat(), 'answer_duration_ms': 99}
+    store.save_session_progress(sid, 0, state=state)
+    native(store, word=True, state={'word_answer': 'み'})
+    assert archive_previous_rounds(store, now=START, keep_route_kana=True)['native'] == 1
+    assert store.load_session_progress(lane='word_romaji') is None
+    assert store.reconcile_session_kinds(sid, {'kana_choice'}, now=START)['state'] == state
+    assert summarize_queue_availability(store, allowed_kinds={'kana_choice'}, now=START).ready_count == 1
+    assert archive_previous_rounds(store, now=START)['native'] == 1
+    assert archived_session(store, sid)['evidence']['state'] == state
+    assert store.load_session_progress(lane='main') is None
+
+
+def test_startup_archives_independent_kana_and_routes_with_unfrozen_feedback(stores):
+    store, _ = stores
+    independent = native(store, state={'page': 'question'})
+    assert archive_previous_rounds(store, now=START, keep_route_kana=True)['native'] == 1
+    assert archived_session(store, independent) is not None
+    q = Question('kana-3042', 'kana_choice', 'hiragana', 'あ', 'a', options=['a', 'i'],
+                 metadata={'study_path_due_v1': True})
+    sid = store.start_session([q], now=START)
+    store.save_session_progress(sid, 0, state={'page': 'feedback', 'feedback_pending': True})
+    assert archive_previous_rounds(store, now=START, keep_route_kana=True)['native'] == 1
+    assert archived_session(store, sid)['evidence']['rating'] is None
 
 
 def test_rated_native_and_course_history_and_srs_do_not_change(stores):

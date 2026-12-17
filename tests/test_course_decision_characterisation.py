@@ -795,6 +795,23 @@ def test_p9_an_exchanged_head_is_followed_by_the_new_head(app, monkeypatch):
     assert course_line.course_head(app) is fresh
 
 
+def test_repeated_exchanges_recheck_next_head_and_stop_at_missing_replacement(app, monkeypatch):
+    first, second, last = (withdrawn_head() for _ in range(3))
+    for number, head in enumerate((first, second, last)):
+        head["question"] = {**head["question"], "id": f"withdrawn-{number}"}
+    reads = course_line.replace_course_heads(app, monkeypatch, first, second, last)
+    exchanges = course_line.record_withdrawn_exchange(app, monkeypatch,
+        answer=lambda question_id: int(question_id != "withdrawn-2"))
+    log = course_line.watch(app, monkeypatch, names=course_line.DECISION_CALLS)
+
+    app.continue_learning()
+
+    assert [call.args for call in exchanges if call.args] == [
+        ("withdrawn-0",), ("withdrawn-1",), ("withdrawn-2",)]
+    assert [call.name for call in reads] == ["current", "current", "current"]
+    assert course_line.calls(log) == [("show_learning_question", (last,), {})]
+
+
 def test_p8_the_head_is_asked_with_the_kinds_the_fairness_switch_and_the_skipped_teaching(app, monkeypatch):
     """P8: current(enabled, fair_new=<new-work fairness on the main lane>), plus skip_teaching_ids=<frozenset>
     only when teaching was passed over in this run; a direct entry passes no read context."""

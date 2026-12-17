@@ -699,6 +699,14 @@ class StudyStore:
               BEGIN UPDATE completed_answer_revision SET revision=revision+1; END;
             CREATE TEMP TRIGGER completed_word_delete AFTER DELETE ON main.word_spelling_attempt
               BEGIN UPDATE completed_answer_revision SET revision=revision+1; END;
+            CREATE TEMP TABLE dispatch_card_revision (revision INTEGER NOT NULL);
+            INSERT INTO dispatch_card_revision VALUES (0);
+            CREATE TEMP TRIGGER dispatch_card_insert AFTER INSERT ON main.study_card
+              BEGIN UPDATE dispatch_card_revision SET revision=revision+1; END;
+            CREATE TEMP TRIGGER dispatch_card_update AFTER UPDATE ON main.study_card
+              BEGIN UPDATE dispatch_card_revision SET revision=revision+1; END;
+            CREATE TEMP TRIGGER dispatch_card_delete AFTER DELETE ON main.study_card
+              BEGIN UPDATE dispatch_card_revision SET revision=revision+1; END;
         """)
         self._snapshot_cache = None
         from .session_snapshot_cache import SnapshotReader, install_journal
@@ -711,11 +719,41 @@ class StudyStore:
     def close(self):
         self._db.close()
 
+    def _idle_course_wal(self):
+        db = self._db
+        return db if not db.in_transaction and db.execute("PRAGMA journal_mode").fetchone()[0] == "wal" else None
+
+    def checkpoint_course_queue(self):
+        """Copy already committed WAL frames on a disposable worker connection.
+
+        PASSIVE never waits for a reader or writer to finish. Leave SQLite's
+        automatic checkpoint and durability settings unchanged. Any remaining
+        frames, including those pinned by another reader, are still readable.
+        """
+        db = self._idle_course_wal()
+        if db is None:
+            return None
+        return tuple(db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+
+    def begin_course_snapshot(self):
+        """Pin one disposable reader until its worker closes it. WAL leaves the writer free."""
+        db = self._idle_course_wal()
+        if db is None:
+            return False
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        self._course_snapshot = True
+        from .study_queries import StudyQueries
+        self._study_queries = StudyQueries(db, revision=self.read_revision, pinned=True)
+        return True
+
     @property
     def queries(self):
-        """Read projections over this store's connection, without cached data."""
-        from .study_queries import StudyQueries
-        return StudyQueries(self._db)
+        """Read projections owned by this store's connection."""
+        if not hasattr(self, "_study_queries"):
+            from .study_queries import StudyQueries
+            self._study_queries = StudyQueries(self._db, revision=self.read_revision)
+        return self._study_queries
 
     @property
     def teaching_queries(self):
@@ -1147,30 +1185,36 @@ class StudyStore:
         # index avoids scanning a growing history whenever a queue is read.
         for offset in range(0, len(ordered), 900):
             batch = ordered[offset:offset + 900]
-            placeholders = ",".join("?" for _ in batch)
-            rows = self._db.execute(f"""SELECT c.content_id,c.script,e.review_log_json
-                FROM study_card c JOIN review_event e ON e.rowid=(
-                    SELECT MAX(previous.rowid) FROM review_event previous
-                    WHERE previous.card_id=c.card_id
-                    AND instr(previous.review_log_json, '"finalized_at_utc"')>0)
-                WHERE c.content_id IN ({placeholders})
-                AND c.skill NOT IN ('word_kana','word_meaning_kana','word_romaji')""", batch)
-            for row in rows:
-                finalized = json.loads(row["review_log_json"]).get("finalized_at_utc")
-                if finalized is None:
-                    continue
-                until = _utc(datetime.fromisoformat(finalized)) + timedelta(seconds=60)
+            for cid, script, until in self._feedback_deadlines(batch):
                 if until > now:
-                    for identity in groups.get((row["content_id"], row["script"]), []):
+                    for identity in groups.get((cid, script), []):
                         result[identity] = max(result.get(identity, until), until)
-            # A practice-only answer (design 12 E5) shows the answer without a review event:
-            # its exposure row starts the same wait for the kana's directions.
+            # Practice-only exposures are independent of review revisions.
             for row in self.queries.practice_exposures(batch, (now - timedelta(seconds=60)).isoformat()):
                 until = _utc(datetime.fromisoformat(row["occurred_at_utc"])) + timedelta(seconds=60)
                 if until > now:
                     for identity in groups.get((row["target_id"], row["ability"].split(":", 1)[0]), []):
                         result[identity] = max(result.get(identity, until), until)
         return result
+
+    def _feedback_deadlines(self, batch):
+        """Reuse review dates only. The caller still checks the actual time on each pass."""
+        token = (_adaptive_evidence_monitor(self) if not self.in_transaction
+                 and getattr(self, "_adaptive_monitor_ready", False) else None)
+        key = token, tuple(batch)
+        previous = getattr(self, "_feedback_dates", None)
+        if token is not None and previous and previous[0] == key:
+            return previous[1]
+        rows = self.queries.finalized_kana_reviews(batch)
+        deadlines = []
+        for row in rows:
+            finalized = json.loads(row["review_log_json"]).get("finalized_at_utc")
+            if finalized is not None:
+                until = _utc(datetime.fromisoformat(finalized)) + timedelta(seconds=60)
+                deadlines.append((row["content_id"], row["script"], until))
+        if token is not None and token == _adaptive_evidence_monitor(self):
+            self._feedback_dates = key, tuple(deadlines)
+        return deadlines
 
     def record_practice_exposure(self, event_id: str, content_id: str, skill: str, script: str,
                                  question, result: dict, *, now: datetime | None = None) -> None:
@@ -1265,9 +1309,10 @@ class StudyStore:
                 else:
                     active.append((old, item))
             def retained(old, item):
-                from .kana_question_policy import preserved_retired_question
+                from .kana_question_policy import preserved_retired_question, route_kana_feedback
                 permitted = policy.allowed(old) or (old == index and preserved_retired_question(item, pending["state"]))
-                return item["kind"] in allowed and permitted and not (item["kind"] in WORD_SKILLS
+                rating_only = old == index and route_kana_feedback(item, pending["state"])
+                return (item["kind"] in allowed or rating_only) and permitted and not (item["kind"] in WORD_SKILLS
                     and item.get("metadata", {}).get("not_before_utc"))
             skipped = [(old, item) for old, item in active if not retained(old, item)]
             surviving = [(old, item) for old, item in active if retained(old, item)]
@@ -1550,40 +1595,46 @@ class StudyStore:
         pending = self._activate_word_draft(pending, lazy_questions=lazy_questions, dry_run=dry_run)
         questions, index = pending["questions"], pending["question_index"]
         state = pending["state"]
-        from .review_dispatch import kana_resume_priority, review_priority, reviews_today
-        from .kana_learning_intro import intro_wait_times
-        intro_due = intro_wait_times(self, questions[index:])
-        feedback_due = self.feedback_wait_times(
-            ((q.content_id, q.kind, q.script) for q in questions[index:]), now)
-        unavailable = self._unavailable_content_ids(now)
-        from .kana_routing import active_units
-        shared_routing = bool(active_units(self))
-        paused_rows = (self.scheduling_cards(aliases=True) if shared_routing else self._db.execute(
-            "SELECT content_id,skill,script,suspended FROM study_card WHERE suspended=1"))
-        paused_directions = {(row["content_id"], row["skill"], row["script"])
-                             for row in paused_rows if row["suspended"]}
-        def is_paused(question):
-            from .session_content import retired
-            if retired(question): return False
-            from .kana_question_policy import preserved_retired_question
-            preserved_retired = question is questions[index] and preserved_retired_question(question, state)
-            if not question_allowed(question) and not preserved_retired:
-                return True
-            if question.kind in WORD_SKILLS:
-                return bool(question.metadata.get("not_before_utc"))
-            return question.content_id in unavailable or (question.content_id, question.kind, question.script) in paused_directions
-        def kind_paused(question):
-            from .kana_context_words import context_active
-            from .session_content import retired
-            return (bool(question.metadata.get(WORD_KIND_PAUSE, {}).get("disabled"))
-                    or retired(question) or not context_active(question, self)) and not is_paused(question)
         if index >= len(questions):
             if not dry_run and not teaching_only:
                 self.clear_session_progress()
             return None
-        protected_head = kana_resume_priority(state) is not None and not is_paused(questions[index]) and not kind_paused(questions[index])
+        head = questions[index]
+        from .review_dispatch import kana_resume_priority, review_priority, reviews_today
+        from .kana_learning_intro import intro_wait_times
+        unavailable = self._unavailable_content_ids(now)
+        from .kana_routing import dispatch_cards
+        routed_cards = dispatch_cards(self)
+        paused_rows = (routed_cards if routed_cards is not None else self._db.execute(
+            "SELECT content_id,skill,script,suspended FROM study_card WHERE suspended=1"))
+        paused_directions = {(row["content_id"], row["skill"], row["script"])
+                             for row in paused_rows if row["suspended"]}
+        from .kana_context_words import context_active
+        from .kana_question_policy import preserved_retired_question
+        from .session_content import retired
+
+        def disposition(question):
+            if retired(question):
+                return "parked"
+            if not question_allowed(question) and not (question is head and preserved_retired_question(question, state)):
+                return "skipped"
+            if question.kind in WORD_SKILLS:
+                paused = bool(question.metadata.get("not_before_utc"))
+            else:
+                paused = (question.content_id in unavailable
+                          or (question.content_id, question.kind, question.script) in paused_directions)
+            if paused:
+                return "skipped"
+            if question.metadata.get(WORD_KIND_PAUSE, {}).get("disabled") or not context_active(question, self):
+                return "parked"
+            return "usable"
+
+        protected_head = kana_resume_priority(state) is not None and disposition(head) == "usable"
         if protected_head and not collecting(self):
             return None if teaching_only else {**pending, "waiting_until_utc": None}
+        suffix = questions[index:]
+        intro_due = intro_wait_times(self, suffix)
+        feedback_due = self.feedback_wait_times(((q.content_id, q.kind, q.script) for q in suffix), now)
         from .kana_dependency_runtime import (
             kana_dependency_graph, kana_dependency_state, kana_prerequisite_status)
         graph = kana_dependency_graph(graph=dependency_graph)
@@ -1597,25 +1648,30 @@ class StudyStore:
                 dependency_statuses[key] = kana_prerequisite_status(question, graph, dependency_state)
             return dependency_statuses[key]
         spaced = any(q.metadata.get("practice_config", {}).get("schedule_mode") == "spaced"
-                     for q in questions[index:])
-        due_rows = ((self.scheduling_cards(aliases=True) if shared_routing else self._db.execute(
-                    "SELECT * FROM study_card WHERE review_count>0 AND suspended=0 AND due_at_utc<=?", (now.isoformat(),))) if spaced else ())
+                     for q in suffix)
+        cutoff = now.isoformat()
+        due_rows = ((routed_cards if routed_cards is not None else self._db.execute(
+                    "SELECT * FROM study_card WHERE review_count>0 AND suspended=0 AND due_at_utc<=?", (cutoff,))) if spaced else ())
+        dispositions = {"parked": [], "usable": [], "skipped": []}
+        for old, question in enumerate(suffix, start=index):
+            dispositions[disposition(question)].append((old, question))
+        parked, usable, skipped = (dispositions[name] for name in ("parked", "usable", "skipped"))
         due_cards = ({(row["content_id"], row["skill"], row["script"]): row
                       for row in due_rows
-                      if row["review_count"] > 0 and not row["suspended"] and row["due_at_utc"] <= now.isoformat()} if spaced else {})
+                      if row["review_count"] > 0 and not row["suspended"] and row["due_at_utc"] <= cutoff} if spaced else {})
         review_day, daily_counts = reviews_today(self, now) if due_cards else (None, {})
         learned_scripts = ({tuple(row) for row in self._db.execute(
-            "SELECT DISTINCT content_id,script FROM study_card WHERE review_count>0")} if spaced else set())
+            "SELECT DISTINCT content_id,script FROM study_card WHERE review_count>0")} if spaced and not fair_new else set())
         if (scope_contents is None and serve is None and not round_active(self) and not teaching_only and not fair_new
                 and not state
                 and not unavailable and not paused_directions
-                and all(question_allowed(q) for q in questions[index:])
+                and all(question_allowed(q) for q in suffix)
                 and not due_cards
-                and not any(question.metadata.get("not_before_utc") for question in questions[index:])
-                and not any(kind_paused(question) for question in questions[index:])
+                and not any(question.metadata.get("not_before_utc") for question in suffix)
+                and not parked and not skipped
                 and not any(due > now for due in intro_due.values())
                 and not feedback_due
-                and not any(dependency_status(q)["blocked"] for q in questions[index:])
+                and not any(dependency_status(q)["blocked"] for q in suffix)
                 and all(left.content_id != right.content_id
                         for left, right in zip(questions[max(0, index - 1):], questions[max(1, index):]))):
             # The original interleaved queue is already ready and correctly
@@ -1623,10 +1679,6 @@ class StudyStore:
             return {**pending, "waiting_until_utc": None}
         # Once a suspended visible item is skipped, its transient text/ink must
         # not be attached to a different question at this same queue position.
-        indexed = list(enumerate(questions[index:], start=index))
-        parked = [(old, question) for old, question in indexed if kind_paused(question)]
-        usable = [(old, question) for old, question in indexed if not is_paused(question) and not kind_paused(question)]
-        skipped = [(old, question) for old, question in indexed if is_paused(question)]
         def available_at(question):
             value = question.metadata.get("not_before_utc")
             due = datetime.fromisoformat(value) if value else now
@@ -1640,9 +1692,15 @@ class StudyStore:
         admitted = [(old, question) for old, question in usable if not dependency_status(question)["blocked"]]
         blocked_prerequisites = tuple(dict.fromkeys(dependency
             for _, question in blocked for dependency in dependency_status(question)["missing"]))
-        ready = [(old, question) for old, question in admitted if available_at(question) <= now]
-        future = sorted(((old, question) for old, question in admitted if available_at(question) > now),
-                        key=lambda item: available_at(item[1]))
+        ready, delayed = [], []
+        for item in admitted:
+            due = available_at(item[1])
+            if due <= now:
+                ready.append(item)
+            else:
+                delayed.append((due, item))
+        delayed.sort(key=lambda entry: entry[0])
+        future = [item for _, item in delayed]
         # A minute-long relearning step must not wait behind a large remaining
         # batch. Keep one heap head per content, so a sibling can be spaced away
         # without assigning invented weights to different retrieval directions.
@@ -1734,11 +1792,17 @@ class StudyStore:
         if serve is not None and spaced:
             # Design 12 H8, H9: from tier 3 on, only what the learner's filter allows; tiers 0-2 wherever they are.
             from .arrangement.rules.focus import kana_member as _member
-            def kept(item):
-                return serve.serves(_member(item[1].content_id, item[1].script), priority(item)[0])
-            held = [item for item in [*ready, *future] if not kept(item)]
-            ready = [item for item in ready if kept(item)]
-            future = [item for item in future if kept(item)]
+            def partition(items):
+                kept = []
+                for item in items:
+                    member = _member(item[1].content_id, item[1].script)
+                    if serve.allows(member) or serve.serves(member, priority(item)[0]):
+                        kept.append(item)
+                    else:
+                        held.append(item)
+                return kept
+            ready = partition(ready)
+            future = partition(future)
             # Held back by a prerequisite as well: never served before the filter allows it, so it waits behind.
             held += [item for item in blocked if not serve.allows(_member(item[1].content_id, item[1].script))]
             blocked = [item for item in blocked if serve.allows(_member(item[1].content_id, item[1].script))]
@@ -1783,7 +1847,10 @@ class StudyStore:
         ordered = [*skipped, *ready, *future, *blocked, *parked, *held]
         remap = {old: index + offset for offset, (old, _) in enumerate(ordered)}
         retired_markers = {old for old, question in skipped if WORD_KIND_PAUSE in question.metadata}
-        if lazy_questions:
+        changed = bool(retired_markers) or any(old != index + offset for offset, (old, _) in enumerate(ordered))
+        if not changed:
+            revised = questions
+        elif lazy_questions:
             # Keep the exact snapshot loaded at this dispatch's start, just
             # like the eager list, if another connection writes meanwhile.
             original = questions._items
@@ -1798,7 +1865,6 @@ class StudyStore:
             revised = [*questions[:index], *(replace(question, metadata={
                 key: value for key, value in question.metadata.items() if key != WORD_KIND_PAUSE})
                 if old in retired_markers else question for old, question in ordered)]
-        changed = bool(retired_markers) or any(old != index + offset for offset, (old, _) in enumerate(ordered))
         new_index = index + len(skipped)
         assisted = [remap.get(old, old) for old in pending["assisted_indices"]]
         if new_index >= len(revised):
@@ -1821,7 +1887,11 @@ class StudyStore:
         new_state = ({"page": "session_wait"} if settings_blocked else
                      {"page": "dependency_wait"} if dependency_blocked
                      else {"page": "session_wait"} if wait_until else {})
-        if not dry_run:
+        # A course-only turn that held the entire kana lane did not advance,
+        # remap, edit or expose it. Keep its checkpoint and update time intact.
+        untouched = (serve_held and not changed and new_index == index and not pending["state"]
+                     and not new_state and sealed(self))
+        if not dry_run and not untouched:
             with self._db:
                 if changed:
                     self._db.execute("BEGIN")
@@ -1845,6 +1915,12 @@ class StudyStore:
             waits = [available_at(question) for _, question in future]
             result.update(serve_held=serve_held, serve_counts=(len(ready), len(future),
                                                                 min(waits).isoformat() if waits else None))
+        elif (serve is None and spaced and not parked and not teaching_only
+              and lazy_questions and fair_new and round_active(self)):
+            # Already reconciled main-round suffix, without parked/frozen-out
+            # rows. Reuse the exact same ready/wait split in cross-lane dispatch.
+            result["serve_counts"] = (len(ready), len(future),
+                                      min(available_at(q) for _, q in future).isoformat() if future else None)
         return self._activate_word_draft(result, lazy_questions=lazy_questions, dry_run=dry_run)
 
     def clear_session_progress(self, lane=None):
@@ -1866,14 +1942,10 @@ class StudyStore:
         version = self._db.execute("PRAGMA data_version").fetchone()[0]
         if version != self._choice_history_version:
             self.reset_choice_history()
-        for row in self._db.execute(
-                "SELECT rowid,session_id FROM study_session WHERE rowid>? ORDER BY rowid",
-                (self._choice_history_rowid,)):
-            for item in session_questions.iter_rows(self._db, row["session_id"]):
-                if item["kind"] in {"kana_choice", "romaji_kana"}:
-                    key = (item["kind"], item["script"], item["content_id"])
-                    self._choice_history[key] = tuple(item.get("options", ()))
-            self._choice_history_rowid = row["rowid"]
+        for rowid, key, options in session_questions.iter_choice_history(self._db, self._choice_history_rowid):
+            if key is not None:
+                self._choice_history[key] = options
+            self._choice_history_rowid = rowid
         return {content_id: list(options) for (skill, alphabet, content_id), options in self._choice_history.items()
                 if skill == kind and alphabet == script}
 
@@ -3636,17 +3708,17 @@ def _adaptive_evidence_monitor(store):
 
 
 def _adaptive_event_rows(db, script, cursors=None):
-    where_review = 'WHERE e.rowid>?' if cursors is not None else ''
-    where_word = 'WHERE rowid>?' if cursors is not None else ''
-    params = (*cursors, script) if cursors is not None else (script,)
-    return list(db.execute(f"""WITH evidence_sources AS (
+    where_review = 'AND e.rowid>?' if cursors is not None else ''
+    where_word = 'AND rowid>?' if cursors is not None else ''
+    params = (script, cursors[0], script, cursors[1]) if cursors is not None else (script, script)
+    return list(db.execute(f"""
         SELECT c.content_id,COALESCE(json_extract(e.review_log_json,'$.ability_route.skill'),c.skill) AS skill,c.script,e.occurred_at_utc,e.rating,e.assisted,e.outcome,
             e.answered_text,e.review_log_json,NULL AS evidence_json,e.rowid AS ordinal,0 AS source_order
-        FROM review_event e JOIN study_card c ON c.card_id=e.card_id {where_review} UNION ALL
+        FROM review_event e JOIN study_card c ON c.card_id=e.card_id WHERE c.script=? {where_review}
+        UNION ALL
         SELECT content_id,skill,script,occurred_at_utc,NULL,assisted,
             CASE WHEN correct=1 THEN 'correct' ELSE 'incorrect' END,answered_text,NULL,
-            evidence_json,rowid,1 FROM word_spelling_attempt {where_word})
-        SELECT * FROM evidence_sources WHERE script=?
+            evidence_json,rowid,1 FROM word_spelling_attempt WHERE script=? {where_word}
         ORDER BY occurred_at_utc,source_order,ordinal""", params))
 
 
@@ -3658,16 +3730,22 @@ def _adaptive_event_key(event):
 def _advance_adaptive_evidence(evidence, event):
     """Validate persisted payloads, then pass a normalized event to the pure fold."""
     from .adaptive_evidence import AdaptiveEvent, advance
-    log = _review_log_data(event)
-    primary = 'skip'
+    log, units = None, ()
     if event['skill'] not in WORD_SKILLS:
         if event['assisted'] or event['rating'] == 1 or event['outcome'] == 'incorrect':
             primary = 'reset'
-        elif event['outcome'] in {'correct', 'answered', 'self_rated'} and not log.get('spelling_correction'):
+        elif event['outcome'] in {'correct', 'answered', 'self_rated'} and not _review_log_data(event).get('spelling_correction'):
             primary = 'credit'
-    units = tuple((unit['content_id'], unit['result']) for unit in _review_spelling_units(event, log))
-    if primary == 'skip' and not units:
+        else:
+            return
+    elif event['assisted']:
         return
+    else:
+        log = _review_log_data(event)
+        units = tuple((unit['content_id'], unit['result']) for unit in _review_spelling_units(event, log))
+        if not units:
+            return
+        primary = 'skip'
     advance(evidence, AdaptiveEvent(event['content_id'], datetime.fromisoformat(event['occurred_at_utc']),
         primary, units, _review_spelling_weight(event, log) if units else 1.0))
 
@@ -3685,6 +3763,7 @@ def _adaptive_stages(store: StudyStore, script: str, now: datetime) -> dict[str,
     except sqlite3.OperationalError:
         # E.g. a query_only inspection cannot create TEMP metadata.
         return _adaptive_stages_uncached(store, script, now)
+    db = store._db
     caches = getattr(store, '_adaptive_evidence_cache', {})
     cached = caches.get(script)
     from . import adaptive_evidence
@@ -3698,7 +3777,7 @@ def _adaptive_stages(store: StudyStore, script: str, now: datetime) -> dict[str,
     if reuse:
         evidence = dict(cached['evidence'])
         cursors = cached['cursors']
-        added = _adaptive_event_rows(store._db, script, cursors) if token[2] != cached['token'][2] else []
+        added = _adaptive_event_rows(db, script, cursors) if token[2] != cached['token'][2] else []
         # A backfilled primary event at an auxiliary event's timestamp also
         # sorts before it. Do not merely compare dates or append row numbers.
         if added and cached['last'] is not None and _adaptive_event_key(added[0]) < cached['last']:
@@ -3707,7 +3786,11 @@ def _adaptive_stages(store: StudyStore, script: str, now: datetime) -> dict[str,
             pending = list(heapq.merge(cached['future'], added, key=_adaptive_event_key))
             last = cached['last']
     if not reuse:
-        evidence, pending, last = {}, _adaptive_event_rows(store._db, script), None
+        from .adaptive_checkpoint import load
+        evidence, last, prefix = load(db, script, token[3], cutoff) or ({}, None, None)
+        pending = _adaptive_event_rows(db, script, prefix)
+        if pending and last and _adaptive_event_key(pending[0]) < last:
+            evidence, pending, last = {}, _adaptive_event_rows(db, script), None
     future = []
     for event in pending:
         if event['occurred_at_utc'] > cutoff:
@@ -3716,7 +3799,7 @@ def _adaptive_stages(store: StudyStore, script: str, now: datetime) -> dict[str,
             _advance_adaptive_evidence(evidence, event)
             last = _adaptive_event_key(event)
     if not reuse or token[2] != cached['token'][2]:
-        cursors = tuple(store._db.execute('SELECT '
+        cursors = tuple(db.execute('SELECT '
             'COALESCE((SELECT MAX(rowid) FROM review_event),0),'
             'COALESCE((SELECT MAX(rowid) FROM word_spelling_attempt),0)').fetchone())
     # An external writer during any of the bounded reads invalidates the

@@ -9,6 +9,7 @@ import android.widget.TextView;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONArray;
 
 /** Render a base and its supplied reading as one wrapping unit, keeping the
  * original characters and offsets for accessibility, selection and links. */
@@ -99,6 +100,42 @@ public final class KanaRubySpan extends ReplacementSpan {
                          start, match.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (text != null) view.setText(text);
+    }
+
+    /** Carry already-resolved label annotations across the native page projection. */
+    public static String exportReadings(TextView view, String expectedText) {
+        JSONArray result = new JSONArray();
+        CharSequence displayed = view.getText();
+        if (!(displayed instanceof Spanned) || !expectedText.contentEquals(displayed)) {
+            return result.toString();
+        }
+        Spanned source = (Spanned) displayed;
+        for (KanaRubySpan span : source.getSpans(0, source.length(), KanaRubySpan.class)) {
+            JSONArray range = new JSONArray();
+            range.put(source.getSpanStart(span));
+            range.put(source.getSpanEnd(span));
+            range.put(span.base);
+            range.put(span.ruby);
+            result.put(range);
+        }
+        return result.toString();
+    }
+
+    public static CharSequence restoreReadings(CharSequence source, JSONArray readings) {
+        SpannableString text = new SpannableString(source);
+        for (int i = 0; i < readings.length(); i++) {
+            JSONArray range = readings.optJSONArray(i);
+            if (range == null) continue;
+            int start = range.optInt(0, -1);
+            int end = range.optInt(1, -1);
+            String base = range.optString(2);
+            String ruby = range.optString(3);
+            if (start < 0 || start >= end || end > text.length() || base.isEmpty() || ruby.isEmpty()
+                    || base.length() >= end - start
+                    || !base.contentEquals(text.subSequence(start, start + base.length()))) continue;
+            text.setSpan(new KanaRubySpan(base, ruby, start), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return text;
     }
 
     private Paint small(Paint original) {

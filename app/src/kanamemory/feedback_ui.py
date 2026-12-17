@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 
+from .native_ui import request_refresh
 from .native_widget_controls import form_args as native_form_args
 from . import feedback_runtime as _rt
 from .feedback import display as _display
@@ -43,7 +44,7 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
         return _pages.build_context_panel(_display.preview_json_text(context), has_screenshot=bool(has_screenshot))
 
     def render_feedback_editor(self, context, screenshot=None):
-        from .native_study_pages import StudyPage, caption, native_args, node, row, section
+        from .native_study_pages import StudyPage, caption, native_args, node, section
         from .native_widget_controls import set_value
         from .native_ui import request_refresh
         from functools import partial
@@ -79,10 +80,10 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
 
         def native():
             p = StudyPage()
+            p.actions["feedback.cancel"] = self.request_report_back
             body = [
-                row(p.button("feedback.capture", "收起捕获信息" if expanded else "查看捕获信息",
-                             toggle_context, style="quiet"),
-                    p.button("feedback.cancel", "取消", self.request_report_back, style="quiet")),
+                p.button("feedback.capture", "收起捕获信息" if expanded else "查看捕获信息",
+                         toggle_context, style="quiet"),
             ]
             if expanded:
                 body.append(section(model.page_title, caption(model.preview_json, "body")))
@@ -527,6 +528,7 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
                     actions.clear()
                 if status is not None:
                     status.text = f"已准备 {prepared.record_count} 条，等待保存。"
+                request_refresh(self)
                 if not prepared.record_count:
                     self.alert("没有可导出的反馈。")
                     return
@@ -603,12 +605,14 @@ class FeedbackUIMixin(FeedbackAnalysisUIMixin):
             finally:
                 _rt.set_export_pending(self, False)
                 export_state["stage"] = "idle"
-                if current_page() and status is not None and status.text.startswith("正在准备"):
-                    status.text = "准备已结束。"
-                if current_page() and actions is not None:
-                    for control in list(actions.children):
-                        if getattr(control, "text", "") == "取消准备":
-                            actions.remove(control)
+                if current_page():
+                    if status is not None and status.text.startswith("正在准备"):
+                        status.text = "准备已结束。"
+                    if actions is not None:
+                        for control in list(actions.children):
+                            if getattr(control, "text", "") == "取消准备":
+                                actions.remove(control)
+                    request_refresh(self)
 
         self.loop.create_task(export())
 

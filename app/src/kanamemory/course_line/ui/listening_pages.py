@@ -35,7 +35,7 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
         u.announce_changes(note)
 
         def open_choices(_widget, *, save=False, confirmed=False):
-            if not actions.accepting_reply():
+            if not actions.accepting_reply() or (save and u.defer_composing_submission(field, note)):
                 return
             def before_choices():
                 if not confirmed:

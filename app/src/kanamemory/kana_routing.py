@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from functools import lru_cache
 
 from .kana_ability_bridge import BRIDGE_SETTING, SKILL_TO_ABILITY, ability_unit_id
 
@@ -287,22 +288,24 @@ def resolve_review(store, content_id, skill, script, question=None):
     return unit
 
 
+_projected_unit_id = lru_cache(maxsize=4096)(ability_unit_id)
+
+
 def project_cards(store, rows=None, *, aliases=False, units=None, include_probes=True):
     """Fresh live states, once per ability, optionally expanded by question kind.
 
     Projection is in memory and does not create fictitious alias cards/events.
     All input rows must be complete; filtering happens AFTER this projection.
     """
-    rows = list(store._db.execute("SELECT * FROM study_card")) if rows is None else list(rows)
+    rows = [dict(row) for row in (store._db.execute("SELECT * FROM study_card") if rows is None else rows)]
     units = active_units(store) if units is None else units
     if not units:
-        return [dict(row) for row in rows]
+        return rows
     result, seen = [], set()
-    by_id = {row["card_id"]: dict(row) for row in rows}
-    for raw in rows:
-        row = dict(raw)
+    by_id = {row["card_id"]: row for row in rows}
+    for row in rows:
         ability = SKILL_TO_ABILITY.get(row["skill"])
-        unit = units.get(ability_unit_id(row["content_id"], row["script"], ability)) if ability else None
+        unit = units.get(_projected_unit_id(row["content_id"], row["script"], ability)) if ability else None
         if unit is None:
             result.append(row)
             continue
@@ -315,19 +318,42 @@ def project_cards(store, rows=None, *, aliases=False, units=None, include_probes
             carrier = store._db.execute("SELECT * FROM study_card WHERE card_id=?", (unit["carrier_card_id"],)).fetchone()
         if carrier is None:
             raise ValueError("Kana ability carrier is missing")
-        carrier = dict(carrier)
         kinds = [kind for kind, target in SKILL_TO_ABILITY.items() if target == ability]
         projected = [projected_card(unit, carrier, kind, include_probes=include_probes) for kind in kinds]
+        history_ids = unit["legacy_card_ids"]
+        review_count = sum(by_id[cid]["review_count"] for cid in history_ids if cid in by_id)
         for current in projected:
-            current["history_card_ids"] = list(unit["legacy_card_ids"])
-            current["history_review_count"] = sum(by_id[cid]["review_count"]
-                for cid in unit["legacy_card_ids"] if cid in by_id)
+            current["history_card_ids"] = list(history_ids)
+            current["history_review_count"] = review_count
         if aliases:
             result.extend(projected)
         else:
             result.append(min(projected, key=lambda c: (datetime.fromisoformat(c["due_at_utc"]),
                                                         c["skill"] != unit["carrier_skill"])))
     return result
+
+
+def dispatch_cards(store):
+    """Reuse the committed kana projection across unrelated course ratings.
+
+    Keep this private to session dispatch. Its consumer only reads the cards,
+    filtering suspension, current time and review priority anew every time.
+    Public scheduling_cards() still returns a fresh, mutable graph.
+    """
+    version = store.queries.dispatch_card_revision
+    token = version()
+    if token is None:
+        return store.scheduling_cards(aliases=True) if active_units(store) else None
+    units = active_units(store)
+    if not units:
+        return None
+    last = getattr(store, "_dispatch_cards", None)
+    if last and last[0] == token and last[1] is units:
+        return last[2]
+    rows = store.scheduling_cards(aliases=True)
+    if version() == token:
+        store._dispatch_cards = token, units, rows
+    return rows
 
 
 def finish_review(store, unit, event_id, state, *, skill, independent):

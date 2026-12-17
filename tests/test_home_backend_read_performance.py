@@ -1,9 +1,340 @@
 """Read-only home projections preserve ordering, state and refresh visibility."""
 from datetime import timedelta
+import asyncio
 import random
+import sqlite3
+from threading import Event
+from types import SimpleNamespace
 
 from support.learning_store_fixtures import START, item, question, ready, stores
 from kanamemory import study_path_catalog
+
+
+def test_shipped_route_is_bound_to_lexicon_review_lesson_order_and_library(tmp_path, monkeypatch):
+    from kanamemory import content_pack, learning_conditions, study_path_cache as cache
+    import hashlib
+    import json
+
+    monkeypatch.setattr(content_pack, "bundled_inventory_source", lambda: (tmp_path / "bank", "verified"))
+    monkeypatch.setattr(content_pack, "library_layers", lambda: ())
+    monkeypatch.setattr(learning_conditions, "_index_key", lambda: b"pack")
+    items = [{"id": "a"}, {"id": "b"}]
+    kana = [{"id": "ka", "hiragana": "か"}]
+    tree = {"version": study_path_catalog.PATH_VERSION, "stages": [{"id": "stage", "units": []}]}
+    body = json.dumps(tree).encode()
+    path = tmp_path / cache.BUNDLED_INDEX
+    key = cache.bundled_route_key(b"pack", kana, ["a", "b"])
+    path.write_bytes(hashlib.sha256(key + body).digest() + body)
+    assert cache.bundled_route(kana, items) == tree
+    assert cache.bundled_route(kana, list(reversed(items))) is None
+    assert cache.bundled_route([], items) is None
+    monkeypatch.setattr(content_pack, "library_layers", lambda: (object(),))
+    assert cache.bundled_route(kana, items) is None
+    monkeypatch.setattr(content_pack, "library_layers", lambda: ())
+    monkeypatch.setattr(learning_conditions, "_index_key", lambda: b"updated")
+    assert cache.bundled_route(kana, items) is None
+    monkeypatch.setattr(learning_conditions, "_index_key", lambda: b"pack")
+    path.write_bytes(path.read_bytes()[:-1])
+    assert cache.bundled_route(kana, items) is None
+
+
+def test_home_steps_release_serving_scope_before_yield_and_return_the_same_model():
+    from contextlib import contextmanager
+    from kanamemory.home.service import HomeOverviewService
+    active = []
+    model = object()
+
+    @contextmanager
+    def serving(scope):
+        active.append(scope)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    def read(inputs, arrangement, serve):
+        for _ in range(4):
+            assert active == ["main"]
+            yield
+        return model
+
+    arrangement = SimpleNamespace(review_filter=SimpleNamespace(current=lambda now: "main"), serving=serving)
+    home = SimpleNamespace(_arrangement=lambda: arrangement, _overview=read)
+    assert HomeOverviewService.overview(home, None) is model
+    steps = HomeOverviewService.overview_steps(home, None)
+    for _ in range(4):
+        assert next(steps) is None and not active
+    assert next(steps) is model and not active
+
+
+def test_home_drops_partial_model_after_navigation_or_input_change(monkeypatch):
+    from kanamemory import home_runtime
+    from kanamemory.home import previews
+
+    async def check(action):
+        active = [True]
+        key = [("old",)]
+        model = SimpleNamespace(next_change_at=START + timedelta(minutes=1))
+        def steps(inputs):
+            if action == "leave":
+                active[0] = False
+            elif action == "change":
+                key[0] = ("new",)
+            yield
+            assert action == "keep"
+            yield model
+        store = SimpleNamespace(study_day_end=lambda now: START + timedelta(hours=1))
+        app = SimpleNamespace(store=store, _queue_kinds=None, _word_drill_remaining=None)
+        monkeypatch.setattr(home_runtime, "home_drawing_key", lambda app: (key[0], START))
+        monkeypatch.setattr(home_runtime, "home_inputs", lambda *args, **kwargs: object())
+        monkeypatch.setattr(home_runtime, "home_service", lambda *args, **kwargs: SimpleNamespace(overview_steps=steps))
+        monkeypatch.setattr(previews, "cached_course_overview", lambda *args: object())
+        result = await home_runtime._native_overview(app, lambda: active[0])
+        if action == "keep":
+            assert result[-1] is model
+        else:
+            assert result is None
+
+    for action in ("leave", "change", "keep"):
+        asyncio.run(check(action))
+
+
+def test_continue_during_route_build_coalesces_and_respects_back(monkeypatch):
+    from kanamemory import home_runtime, study_path_runtime
+    from kanamemory.app import KanaMemory
+    calls = []
+
+    async def run(leave):
+        showing = SimpleNamespace(loading_course_overview=True, continue_after_path=False)
+        native = SimpleNamespace(request_refresh=lambda: calls.append("refresh"))
+        app = SimpleNamespace(page="home", store=object(), _study_home=showing, _native_ui=native,
+                              continue_initial_home=lambda: calls.append("continue"))
+
+        async def build(owner, active):
+            assert active()
+            KanaMemory.continue_initial_home(owner)
+            KanaMemory.continue_initial_home(owner)
+            await asyncio.sleep(0)
+            if leave:
+                owner.page = "settings_hub"
+                home_runtime.cancel_home_course_overview(owner)
+
+        monkeypatch.setattr(study_path_runtime, "prepare_initial_path", build)
+        await home_runtime.load_initial_course_overview(app, showing)
+        assert not showing.continue_after_path and not showing.preparing_path
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+    assert calls == ["refresh", "continue", "refresh"]
+
+
+def test_startup_path_handover_is_read_only_and_uses_ui_connections(stores, monkeypatch):
+    from kanamemory.content import ContentRepository
+    from kanamemory.content_pack import lexicon_path
+    from kanamemory import practice_worker, study_path_runtime as runtime
+
+    store, learning = stores
+    with ContentRepository(lexicon_path()) as repo:
+        app = SimpleNamespace(store=store, repo=repo, learning_store=learning,
+                              _native_ui=object(), _background_assembly=True)
+        app.study_path_service = lambda: runtime.StudyPathRuntimeMixin.study_path_service(app)
+        before = store.read_revision()
+        asyncio.run(runtime.prepare_initial_path(app, lambda: True))
+        service = app._study_path_service_value
+        assert store.read_revision() == before
+        assert service is app.study_path_service()
+        assert service.store is store and service.repo is repo and service.learning is learning
+        assert service.sections and app._initial_path_seed is None
+        app._study_path_service_value = None
+
+        async def changed(*args):
+            store.set_setting("path_revision_case", True)
+            return SimpleNamespace()
+
+        monkeypatch.setattr(practice_worker, "run_in_background", changed)
+        asyncio.run(runtime.prepare_initial_path(app, lambda: True))
+        assert app._study_path_service_value is None and app._initial_path_seed is None
+        asyncio.run(runtime.prepare_initial_path(app, lambda: False))
+        assert app._study_path_service_value is None and app._initial_path_seed is None
+
+
+def test_sentence_index_reuses_only_committed_history(stores):
+    from kanamemory.course_line.sentence_history import course_exposures
+    from kanamemory.course_planning import PassFacts
+
+    store, learning = stores
+    cid = "grammar:test"
+    learning.enroll([item(cid)], now=START)
+    learning.append_questions(question(cid, "q"), now=START)
+    queries = store.queries
+    original = queries.course_sentence_index(course_exposures)
+    assert store.queries.course_sentence_index(course_exposures) is original
+    alternate = lambda rows, *, segments: (frozenset({"alternate"}), frozenset())
+    assert queries.course_sentence_index(alternate)[0][0] == {"alternate"}
+    assert queries.course_sentence_index(course_exposures) == original
+
+    store._db.execute("BEGIN")
+    store._db.execute(
+        """UPDATE learning_question SET draft_json='{"presented":true}',
+           snapshot_json=json_set(snapshot_json,'$.prompt','これは新しい文章です。') WHERE question_id='q'"""
+    )
+    assert "これは新しい文章です" in PassFacts(queries).exposed_audio()
+    store._db.rollback()
+    assert "これは新しい文章です" not in PassFacts(queries).exposed_audio()
+    with sqlite3.connect(store.path) as other:
+        other.execute(
+            """UPDATE learning_question SET draft_json='{"presented":true}',
+               snapshot_json=json_set(snapshot_json,'$.prompt','これは新しい文章です。') WHERE question_id='q'"""
+        )
+    assert "これは新しい文章です" in PassFacts(queries).exposed_audio()
+    assert queries.course_sentence_index(course_exposures) != original
+
+
+def test_course_overview_forecast_expires_at_next_review_and_handles_round_limits():
+    from kanamemory.home.previews import CourseOverviewForecast
+
+    due = START + timedelta(minutes=1)
+    values = ({"ready": 4, "instruction": 2, "review_times": (START.isoformat(),)}, {"due": set()})
+    forecast = CourseOverviewForecast(START, due, values)
+    assert not forecast.current(START - timedelta(seconds=1))
+    assert forecast.current(due - timedelta(seconds=1))
+    assert not forecast.current(due)
+    assert forecast.for_round(True, True)[0] == {"ready": 0, "instruction": 0, "review_times": ()}
+    assert forecast.for_round(False, False)[0] == {"ready": 4, "instruction": 2}
+    assert forecast.for_round(False, True) == values
+
+
+def test_overview_switches_between_home_scope_and_unfiltered_records(stores):
+    from kanamemory.arrangement.rules.review_filter import ServeFilter
+    from kanamemory.home.previews import (CourseOverviewForecast, cached_course_overview,
+                                         course_overview_key, keep_course_overview)
+
+    store, _ = stores
+    kinds = ("grammar_text",)
+    scope = ServeFilter(only=frozenset({"grammar:a"}))
+    home = course_overview_key(store, kinds, scope)
+    records = course_overview_key(store, kinds, None)
+    home_forecast = CourseOverviewForecast(START, None, ({"ready": 1}, {}))
+    records_forecast = CourseOverviewForecast(START, None, ({"ready": 5}, {}))
+    keep_course_overview(store, home, home_forecast)
+    keep_course_overview(store, records, records_forecast)
+    assert cached_course_overview(store, home, START) is home_forecast
+    assert cached_course_overview(store, records, START) is records_forecast
+    store.set_setting("test_overview_revision", True)
+    assert cached_course_overview(store, course_overview_key(store, kinds, scope), START) is None
+
+
+def test_overview_worker_retries_after_write_before_publishing(stores, monkeypatch):
+    from kanamemory import home_runtime, practice_worker
+    from kanamemory.home.previews import CourseOverviewForecast, cached_course_overview, course_overview_key
+
+    store, _ = stores
+    app = SimpleNamespace(store=store, repo=None)
+    kinds = ("grammar_text",)
+    attempts = []
+
+    def request(app, *, scoped):
+        assert not scoped
+        return course_overview_key(app.store, kinds, None), {"now": START}
+
+    async def worker(repo, progress, work, options):
+        attempts.append(course_overview_key(progress, kinds, None))
+        if len(attempts) == 1:
+            progress.set_setting("test_overview_concurrent_write", True)
+        return CourseOverviewForecast(START, None, ({"ready": len(attempts)}, {}))
+
+    monkeypatch.setattr(home_runtime, "app_course_overview_request", request)
+    monkeypatch.setattr(practice_worker, "run_in_background", worker)
+    asyncio.run(home_runtime.load_course_overview(app, scoped=False, active=lambda: True, cancelled=Event()))
+    assert len(attempts) == 2
+    assert cached_course_overview(store, attempts[0], START) is None
+    assert cached_course_overview(store, attempts[1], START).values[0] == {"ready": 2}
+
+
+def test_overview_worker_finishes_once_across_navigation(stores, monkeypatch):
+    from kanamemory import home_runtime, practice_worker
+    from kanamemory.home.previews import CourseOverviewForecast, course_overview_key
+
+    store, _ = stores
+    app = SimpleNamespace(store=store, repo=None)
+    key = course_overview_key(store, ("grammar_text",), None)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    attempts = []
+
+    async def worker(repo, progress, work, options):
+        attempts.append(True)
+        started.set()
+        await finish.wait()
+        return CourseOverviewForecast(START, None, ({"ready": 3}, {}))
+
+    monkeypatch.setattr(home_runtime, "app_course_overview_request", lambda app, **_: (key, {"now": START}))
+    monkeypatch.setattr(practice_worker, "run_in_background", worker)
+
+    async def visit():
+        previous = asyncio.create_task(
+            home_runtime.load_course_overview(app, scoped=True, active=lambda: True, cancelled=Event())
+        )
+        await started.wait()
+        previous.cancel()
+        await asyncio.gather(previous, return_exceptions=True)
+        current = asyncio.create_task(
+            home_runtime.load_course_overview(app, scoped=False, active=lambda: True, cancelled=Event())
+        )
+        finish.set()
+        await current
+
+    asyncio.run(visit())
+    assert attempts == [True]
+
+
+def test_scoped_overview_is_available_before_unrestricted_prefetch(stores, monkeypatch):
+    from kanamemory import home_runtime, practice_worker
+    from kanamemory.arrangement.rules.review_filter import ServeFilter
+    from kanamemory.home.previews import CourseOverviewForecast, cached_course_overview, course_overview_key
+
+    store, _ = stores
+    app = SimpleNamespace(store=store, repo=None)
+    kinds = ("grammar_text",)
+    scope = ServeFilter(only=frozenset({"grammar:a"}))
+    home = course_overview_key(store, kinds, scope)
+    records = course_overview_key(store, kinds, None)
+    finish = asyncio.Event()
+    calls = []
+
+    async def worker(repo, progress, work, options):
+        calls.append(options["serve"])
+        publish = options["prefetch_unrestricted"]
+        first = CourseOverviewForecast(START, None, ({"ready": 1}, {}))
+        publish(scope, first)
+        await finish.wait()
+        publish(None, CourseOverviewForecast(START, None, ({"ready": 3}, {})))
+        return first
+
+    def request(app, *, scoped):
+        return (home, {"now": START, "serve": scope}) if scoped else (records, {"now": START, "serve": None})
+
+    monkeypatch.setattr(home_runtime, "app_course_overview_request", request)
+    monkeypatch.setattr(practice_worker, "run_in_background", worker)
+
+    async def visit():
+        drawing = []
+        await asyncio.wait_for(
+            home_runtime.load_course_overview(app, scoped=True, active=lambda: True, cancelled=Event(), drawing=drawing), 2,
+        )
+        assert cached_course_overview(store, home, START).values[0] == {"ready": 1}
+        assert cached_course_overview(store, records, START) is None
+        await asyncio.sleep(0)
+        assert drawing == [app._course_overview_job.drawn] and not drawing[0].is_set()
+        drawing[0].set()
+        finish.set()
+        await asyncio.wait_for(
+            home_runtime.load_course_overview(app, scoped=False, active=lambda: True, cancelled=Event()), 2,
+        )
+        assert cached_course_overview(store, records, START).values[0] == {"ready": 3}
+
+    asyncio.run(visit())
+    assert calls == [scope]
 
 
 def old_topological(nodes, dependencies, order):

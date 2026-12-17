@@ -331,6 +331,57 @@ def test_resume_practice_restores_frozen_feedback_timing_and_assisted_state(tmp_
         assert (sid, 0) in ks.assisted_attempts(app)
 
 
+def test_route_kana_cold_reopen_keeps_choices_then_resumes_rating_once(tmp_path, question_app):
+    from kanamemory import kana_practice_runtime, practice_round
+    from kanamemory.practice_archive import archive_previous_rounds, archived_session
+
+    path = tmp_path / "learner"
+    app = _wire_practice(question_app)
+    q = _kana_q()
+    q.metadata["study_path_entry"] = "kana:kana-shi:hiragana"
+    original_choices = q.options.copy()
+    with StudyStore(path, time_zone="UTC") as store:
+        app.store = store
+        sid = store.start_session([q])
+        store.save_session_progress(sid, 0, state={"page": "question"})
+
+    with StudyStore(path, time_zone="UTC", upgrade_defaults=True) as store:
+        app.store = store
+        kana_practice_runtime.init_startup_state(app)
+        assert archive_previous_rounds(store, keep_route_kana=True)["native"] == 0
+        practice_round.enable(store)
+        practice_round.begin(store)
+        app.page = "home"
+        app.resume_practice()
+        assert app.page == "question"
+        assert ks.question(app).options == original_choices
+        app.check_answer(q.answer)
+        assert app.page == "feedback"
+        submitted = store.load_session_progress()["state"]
+        assert submitted["feedback_pending"] and submitted["answered_text"] == q.answer
+        assert archived_session(store, sid) is None
+        assert not store._db.execute("SELECT 1 FROM review_event").fetchall()
+
+    with StudyStore(path, time_zone="UTC", upgrade_defaults=True) as store:
+        app.store = store
+        kana_practice_runtime.init_startup_state(app)
+        assert archive_previous_rounds(store, keep_route_kana=True)["native"] == 0
+        practice_round.enable(store)
+        practice_round.begin(store)
+        app.page = "home"
+        app.resume_practice()
+        assert app.page == "feedback" and ks.question(app).options == original_choices
+        assert ks.answer_submitted_at(app) == submitted["submitted_at_utc"]
+        assert ks.answer_duration_ms(app) == submitted["answer_duration_ms"]
+        assert not store._db.execute("SELECT 1 FROM session_answer").fetchall()
+        app.show_question = Mock()
+        app.save_rating(3)
+        app.save_rating(3)
+        assert store._db.execute("SELECT count(*) FROM review_event").fetchone()[0] == 1
+        assert store._db.execute("SELECT count(*) FROM session_answer").fetchone()[0] == 1
+        assert store.load_session_progress() is None
+
+
 def test_feedback_context_captures_evidence_fields_unchanged(question_app):
     app = _wire_practice(question_app)
     ks.set_questions(app, [_kana_q()])

@@ -75,6 +75,7 @@ class AISettingsRuntimeState:
     key_input: Any = None
     discovery_label: Any = None
     fetch_button: Any = None
+    native_form: Any = None
     discovery_token: Any = None
     form_loading: bool = False
     models_running: bool = False

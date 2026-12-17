@@ -11,9 +11,12 @@ mutate an uninitialised object.
 from __future__ import annotations
 
 from dataclasses import replace
+from weakref import WeakSet
 
 from .examples.model import ExamplePageBinding, ExampleRuntimeState
 from .examples.service import ExampleAppService
+
+_readonly_prewarm_tasks = WeakSet()
 
 
 # --- Page-bound snapshot accessors ------------------------------------------------------------------------
@@ -234,6 +237,56 @@ def example_store(app):
 
 def adopt_example_service(app, repo, state, svc) -> bool:
     return service(app).adopt_prewarmed_service(runtime(app), repo, state, svc)
+
+
+def request_prewarm(app, *, while_visible=None) -> bool:
+    """Join the current build, or schedule a read-only build off the page's draw."""
+    import asyncio
+
+    from .backup_activity import is_busy, peek_state
+    from .content import ContentRepository
+
+    if cache_key(app) is not None:
+        return False
+    if prewarm_running(app):
+        return True
+    repo, store = getattr(app, "repo", None), getattr(app, "store", None)
+    if (not isinstance(repo, ContentRepository) or store is None
+            or getattr(peek_state(app), "closing", False) or is_busy(app)):
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    rt = runtime(app)
+    if rt.prewarm_task is None or rt.prewarm_task.done():
+        async def run():
+            try:
+                if while_visible is not None:
+                    # A quick word review can leave before the optional examples
+                    # arrive. Never postpone the required grammar card.
+                    await asyncio.sleep(3.0)
+                    if not while_visible() and not any(active and active() for _, _, active, _
+                                                       in waiting_placeholders(app)):
+                        return
+                await prewarm_examples(app)
+            finally:
+                rt.prewarm_task = None
+                # The build normally drains the queue. Also notify holders if
+                # a cache appeared before the task ran or the start was refused.
+                if (not prewarm_running(app) and app.store is store and app.repo is repo
+                        and not getattr(peek_state(app), "closing", False) and not is_busy(app)):
+                    app._fill_example_placeholders()
+
+        task = loop.create_task(run())
+        rt.prewarm_task = task
+        _readonly_prewarm_tasks.add(task)
+    return True
+
+
+def is_readonly_prewarm_task(task) -> bool:
+    """Only standalone builds using separate read connections may overlap backup."""
+    return task in _readonly_prewarm_tasks
 
 
 async def prewarm_examples(app) -> bool:

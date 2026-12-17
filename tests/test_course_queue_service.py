@@ -24,6 +24,133 @@ def test_course_queue_service_plans_queues_and_replaces(stores):
     assert learning.get_question("q-svc-1") is not None
 
 
+def test_missing_questions_append_in_one_transaction_in_lesson_order(stores, monkeypatch):
+    import pytest
+
+    store, learning = stores
+    svc = CourseQueueService(store, learning)
+    lessons = [item(cid=f"grammar:queue-batch:{number}", abilities=["understanding"]) for number in range(3)]
+    for lesson in lessons:
+        learning.enroll(lesson, now=START)
+    retained = question(cid=lessons[0]["id"], qid="already-queued")
+    learning.append_questions(retained, now=START)
+    learning.save_draft(retained["id"], {"answer": "still typing"})
+    appended, available = [], []
+    append = learning.append_questions
+    availability = learning.availability
+
+    def capture(questions, **kwargs):
+        appended.append([question["id"] for question in questions])
+        return append(questions, now=START, **kwargs)
+
+    def read_availability(**kwargs):
+        if store._db.in_transaction:
+            available.append(True)
+        return availability(**kwargs)
+
+    monkeypatch.setattr(learning, "append_questions", capture)
+    monkeypatch.setattr(learning, "availability", read_availability)
+
+    def queue_one(lesson, tables, *, facts):
+        q = question(cid=lesson["id"], qid=f"pending:{lesson['id']}")
+        if broken and lesson["id"] == lessons[-1]["id"]:
+            q["answer"] = None
+        svc.queue_questions(lesson, plans_fn=lambda *_: [(None, q)], exposure_tables=tables, facts=facts)
+
+    def queue():
+        svc.queue_missing_questions(replace_withdrawn_fn=lambda: 0, queue_item_fn=queue_one)
+
+    expected = [f"pending:{lesson['id']}" for lesson in lessons[1:]]
+    broken = True
+    with pytest.raises(ValueError, match="Invalid question text"):
+        queue()
+    assert appended == [expected] and available == [True]
+    assert all(learning.get_question(qid) is None for qid in expected)
+    broken = False
+    queue()
+    queue()
+    assert appended == [expected, expected] and available == [True, True]
+    assert learning.get_question(retained["id"])["draft"] == {"answer": "still typing"}
+    rows = store._db.execute("SELECT question_id FROM learning_question ORDER BY rowid")
+    assert [row[0] for row in rows] == [retained["id"], *expected]
+
+
+def test_missing_queue_reuses_unit_states_and_applies_the_final_assessment_id(stores, monkeypatch):
+    from kanamemory.assessment_contract import for_question
+    from support.learning_practice_policy_support import lesson
+    from support.learning_store_fixtures import ready
+
+    store, learning = stores
+    source = lesson()
+    learning.enroll(source, now=START)
+    ready(learning, source["id"])
+    svc = CourseQueueService(store, learning)
+    kinds = list(source["question_templates"])
+    loaded = learning.items_needing_questions()
+    (_, expected), = svc.question_plans(loaded[0], enabled_kinds=kinds)
+    monkeypatch.setattr(learning, "items_needing_questions", lambda: loaded)
+
+    def no_second_read(*_):
+        raise AssertionError("queue should reuse the unit state attached to the lesson")
+
+    monkeypatch.setattr(learning, "get_unit", no_second_read)
+
+    def queue_one(item, tables, *, facts):
+        svc.queue_questions(item, plans_fn=lambda item, facts: svc.question_plans(
+            item, enabled_kinds=kinds, facts=facts), exposure_tables=tables, facts=facts)
+
+    svc.queue_missing_questions(replace_withdrawn_fn=lambda: 0, queue_item_fn=queue_one)
+    saved = learning.get_question(expected["id"])
+    assert saved["variant"] == expected["variant"]
+    assert saved["assessment_contract"] == for_question(saved)
+
+
+def test_prepared_queue_rows_are_read_only_deduplicated_and_revision_checked(stores):
+    store, learning = stores
+    first, second = "grammar:prepared:first", "grammar:prepared:second"
+    for cid in (first, second):
+        learning.enroll(item(cid=cid, abilities=["understanding"]), now=START)
+    questions = [question(cid=first, qid="shared"), question(cid=first, qid="duplicate-unit"),
+                 question(cid=second, qid="shared"), question(cid=second, qid="next")]
+    tables = learning.exposure_tables(now=START)
+    revision = store.read_revision()
+    store._db.execute("PRAGMA query_only=ON")
+    try:
+        rows = learning.prepare_question_rows(questions, exposure_tables=tables, now=START)
+    finally:
+        store._db.execute("PRAGMA query_only=OFF")
+    assert all(isinstance(row, tuple) for row in rows)
+    assert [row[0] for row in rows] == ["shared", "next"]
+    assert store.read_revision() == revision
+    assert learning.get_question("shared") is None
+    store.set_setting("test_prepared_revision", True)
+    assert learning.append_prepared_rows(rows, expected_revision=revision) is None
+    assert learning.get_question("next") is None
+    assert learning.append_prepared_rows(rows, expected_revision=store.read_revision()) == ["shared", "next"]
+    assert learning.get_question("shared")["target_id"] == first
+    assert learning.get_question("next")["target_id"] == second
+
+
+def test_sealed_queue_reconciles_without_scanning_missing_lessons(stores, monkeypatch):
+    from kanamemory import practice_round
+    from unittest.mock import Mock
+
+    store, learning = stores
+    svc = CourseQueueService(store, learning)
+    recover, replace, read, queue = Mock(), Mock(), Mock(), Mock()
+    monkeypatch.setattr(learning, "recover_open_probes", recover)
+    monkeypatch.setattr(learning, "items_needing_questions", read)
+    practice_round.enable(store)
+    practice_round.begin(store)
+    practice_round.seal(store)
+    svc.queue_missing_questions(replace_withdrawn_fn=replace, queue_item_fn=queue)
+    assert svc.prepare_missing_questions(queue_item_fn=queue) == []
+    recover.assert_called_once_with()
+    replace.assert_called_once_with()
+    read.assert_not_called()
+    queue.assert_not_called()
+
+
 def test_cue_reason_reaches_queued_snapshot_without_changing_review_state(stores, monkeypatch):
     from kanamemory import course_planning
     from support.learning_practice_policy_support import lesson, observed

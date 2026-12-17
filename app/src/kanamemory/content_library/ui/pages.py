@@ -95,9 +95,10 @@ def build_libraries_page(
         children.append(note_builder(model.replaced_note))
     add_buttons = [] if model.working else [u.button("添加内容库", on_add, primary=True)]
     if not model.has_imported:
+        only_core = len(model.rows) == 1 and model.rows[0].core_note is not None
         children.append(
             entry_card_builder(
-                u.label("还没有内容库", size=18, bold=True),
+                u.label("尚未添加扩展库" if only_core else "还没有内容库", size=18, bold=True),
                 u.label(model.empty_intro_text, size=13, color=u.MUTED),
                 *add_buttons,
             )

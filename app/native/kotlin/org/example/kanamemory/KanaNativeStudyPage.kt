@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
@@ -22,7 +23,9 @@ import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckedTextView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
@@ -39,6 +42,9 @@ object KanaNativeStudyPage {
             "study_choices" -> choices(context, spec, render)
             "study_navigation" -> navigation(context, spec, render)
             "study_library_item" -> libraryItem(context, spec, render)
+            "study_compact" -> compact(context, children(spec), render)
+            "study_group" -> group(context, spec, render)
+            "study_tabs" -> tabs(context, spec, render)
             else -> null
         }
     }
@@ -48,26 +54,9 @@ object KanaNativeStudyPage {
         val box = column(context)
         val inset = dp(context, 12)
         box.setPadding(inset, inset, inset, inset)
-        box.background = if (hero) Ridge(dp(context, 16).toFloat()) else GradientDrawable().apply {
-            cornerRadius = dp(context, 16).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(context, 1), Color.rgb(226, 230, 226))
-        }
+        box.background = if (hero) Ridge(dp(context, 16).toFloat()) else surface(context)
         val hdr = children(spec, "header")
-        if (hdr.isNotEmpty()) {
-            val header = LinearLayout(context).apply {
-                orientation = if (wide(context)) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            }
-            for (child in hdr) {
-                val view = render(child)
-                if (header.orientation == LinearLayout.HORIZONTAL) {
-                    header.addView(view, LinearLayout.LayoutParams(0, -2, 1f))
-                } else {
-                    add(header, view, 0)
-                }
-            }
-            add(box, header, 0)
-        }
+        if (hdr.isNotEmpty()) add(box, compact(context, hdr, render, hero), 0)
         val title = spec.optString("title")
         val subtitle = spec.optString("subtitle")
         if (title.isNotBlank()) add(box, heading(context, title, if (hero) 23f else 17f), if (hdr.isEmpty()) 0 else 8)
@@ -79,13 +68,109 @@ object KanaNativeStudyPage {
 
     private fun tintHero(view: View) {
         when (view) {
-            is Button -> {
-                view.setTextColor(Color.WHITE)
-                view.backgroundTintList = ColorStateList.valueOf(Color.rgb(37, 116, 103))
-            }
             is TextView -> view.setTextColor(Color.WHITE)
             is ViewGroup -> for (index in 0 until view.childCount) tintHero(view.getChildAt(index))
         }
+    }
+
+    private fun compact(
+        context: Context, values: List<JSONObject>, render: (JSONObject) -> View, hero: Boolean = false,
+    ): View {
+        val bar = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        for ((index, spec) in values.withIndex()) {
+            val view = render(spec)
+            val leading = index == 0 && values.size > 1
+            if (view is Button) {
+                view.textSize = 13f
+                view.minWidth = dp(context, 48)
+                view.minimumWidth = dp(context, 48)
+                view.setPaddingRelative(dp(context, 8), 0, dp(context, 8), 0)
+                view.setTextColor(Color.rgb(16, 90, 78))
+                if (hero && leading) view.background = tapBackground(context, 0x245DCEB9, 12)
+            }
+            // Let each text label wrap before sacrificing a trailing tap target.
+            val flexible = !hero && (leading || view is TextView && view !is Button)
+            bar.addView(view, LinearLayout.LayoutParams(if (flexible) 0 else -2, -2, if (flexible) 1f else 0f))
+            if (hero && leading) bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+        return bar
+    }
+
+    private fun group(context: Context, spec: JSONObject, render: (JSONObject) -> View): View {
+        val outer = column(context)
+        val title = spec.optString("title")
+        if (title.isNotBlank()) {
+            val header = children(spec, "header")
+            val bar = compact(context, listOf(JSONObject().put("text", title)) + header, { child ->
+                if (child.has("kind")) render(child) else heading(context, child.optString("text"), 17f)
+            })
+            add(outer, bar, 0)
+        }
+        val panel = column(context).apply {
+            background = surface(context)
+            clipToOutline = true
+        }
+        for ((index, child) in children(spec).withIndex()) {
+            if (index > 0) {
+                panel.addView(View(context).apply { setBackgroundColor(0xFFE2EAE5.toInt()) },
+                    LinearLayout.LayoutParams(-1, dp(context, 1)).apply {
+                        marginStart = dp(context, 12)
+                        marginEnd = dp(context, 12)
+                    })
+            }
+            add(panel, render(child), 0)
+        }
+        add(outer, panel, if (title.isBlank()) 0 else 4)
+        return outer
+    }
+
+    internal fun styleSearch(row: LinearLayout) {
+        val context = row.context
+        (row.getChildAt(0) as? TextView)?.let { field ->
+            field.background = null
+            field.textSize = 13f
+            field.minHeight = dp(context, 48)
+            field.setPaddingRelative(dp(context, 12), 0, dp(context, 4), 0)
+        }
+        (row.getChildAt(1) as? Button)?.let { submit ->
+            submit.textSize = 13f
+            submit.minWidth = dp(context, 48)
+            submit.minimumWidth = dp(context, 48)
+            submit.setPaddingRelative(dp(context, 8), 0, dp(context, 8), 0)
+            submit.setTextColor(NativePalette.header)
+        }
+        if (row.background == null) row.background = surface(context)
+    }
+
+    private fun tabs(context: Context, spec: JSONObject, render: (JSONObject) -> View): View =
+        LinearLayout(context).apply {
+            background = surface(context, 0xFFE2EBE6.toInt())
+            setPadding(dp(context, 3), 0, dp(context, 3), 0)
+            for (child in children(spec)) {
+                val tab = render(child)
+                if (tab is Button) {
+                    val selected = child.optBoolean("selected")
+                    tab.background = tapBackground(context, if (selected) Color.WHITE else Color.TRANSPARENT, 10)
+                    tab.textSize = 13f
+                    tab.setPaddingRelative(dp(context, 2), 0, dp(context, 2), 0)
+                    if (selected) tab.typeface = Typeface.DEFAULT_BOLD
+                }
+                addView(tab, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+        }
+
+    private fun surface(context: Context, fill: Int = Color.WHITE) = GradientDrawable().apply {
+        cornerRadius = dp(context, 16).toFloat()
+        setColor(fill)
+        setStroke(dp(context, 1), 0xFFE2EAE5.toInt())
+    }
+
+    private fun tapBackground(context: Context, fill: Int, radius: Int): Drawable {
+        fun shape(color: Int) = GradientDrawable().apply {
+            cornerRadius = dp(context, radius).toFloat()
+            setColor(color)
+        }
+        return RippleDrawable(ColorStateList.valueOf(0x24104F46), shape(fill), shape(Color.WHITE))
     }
 
     private fun outline(context: Context, spec: JSONObject, render: (JSONObject) -> View): View {
@@ -102,16 +187,29 @@ object KanaNativeStudyPage {
             isAllCaps = false
             minHeight = dp(context, 48)
             isEnabled = values.any { it.optBoolean("enabled", true) }
+            if (isEnabled) setTextColor(NativePalette.header)
             setOnClickListener {
                 val selected = values.indexOfFirst { it.optBoolean("selected") }
+                val adapter = object : ArrayAdapter<String>(
+                    context, android.R.layout.select_dialog_singlechoice, values.map { it.optString("text") },
+                ) {
+                    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                        return super.getView(position, convertView, parent).apply {
+                            if (this is CheckedTextView) {
+                                checkMarkTintList = ColorStateList.valueOf(NativePalette.header)
+                            }
+                        }
+                    }
+                }
                 AlertDialog.Builder(context)
-                    .setSingleChoiceItems(values.map { it.optString("text") }.toTypedArray(), selected) { dialog, index ->
+                    .setSingleChoiceItems(adapter, selected) { dialog, index ->
                         val action = values[index]
                         dialog.dismiss()
                         if (action.optBoolean("enabled", true)) render(action).performClick()
                     }
                     .setNegativeButton("取消", null)
                     .show()
+                    .getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(NativePalette.header)
             }
         }
     }
@@ -122,6 +220,7 @@ object KanaNativeStudyPage {
         if (view !is Button) return view
         val title = action.optString("text")
         val subtitle = spec.optString("subtitle")
+        val tile = spec.optBoolean("tile")
         val content = if (subtitle.isEmpty()) title else "$title\n$subtitle"
         view.text = SpannableString(content).apply {
             setSpan(StyleSpan(Typeface.BOLD), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -131,16 +230,20 @@ object KanaNativeStudyPage {
             }
         }
         view.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        view.setLineSpacing(dp(context, 3).toFloat(), 1f)
-        view.setPaddingRelative(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
-        view.compoundDrawablePadding = dp(context, 10)
-        val size = dp(context, 32)
+        view.textSize = 14f
+        view.setLineSpacing(dp(context, 2).toFloat(), 1f)
+        view.setPaddingRelative(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+        view.compoundDrawablePadding = dp(context, 8)
+        val size = dp(context, 28)
         val icon = Glyph(spec.optString("icon"), Color.rgb(230, 240, 234)).apply { setBounds(0, 0, size, size) }
         val arrow = Glyph("›", Color.TRANSPARENT).apply { setBounds(0, 0, dp(context, 20), size) }
-        view.setCompoundDrawablesRelative(icon, null, arrow, null)
-        view.background = GradientDrawable().apply {
-            cornerRadius = dp(context, 10).toFloat()
-            setColor(Color.rgb(246, 248, 244))
+        if (tile) {
+            view.setCompoundDrawablesRelative(null, icon, null, null)
+            view.minimumHeight = dp(context, 72)
+            view.background = RippleDrawable(ColorStateList.valueOf(0x24104F46), surface(context), surface(context))
+        } else {
+            view.setCompoundDrawablesRelative(icon, null, arrow, null)
+            view.background = tapBackground(context, Color.TRANSPARENT, 0)
         }
         if (Build.VERSION.SDK_INT >= 28) view.isScreenReaderFocusable = true
         return view
@@ -175,18 +278,14 @@ object KanaNativeStudyPage {
         }
         button.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         button.setPaddingRelative(dp(context, 12), dp(context, 7), dp(context, 12), dp(context, 7))
-        button.background = GradientDrawable().apply {
-            cornerRadius = dp(context, 12).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(context, 1), Color.rgb(226, 230, 226))
-        }
+        button.background = tapBackground(context, Color.TRANSPARENT, 0)
         return LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(button, LinearLayout.LayoutParams(0, -2, 1f))
             if (values.size > 1) {
-                addView(render(values[1]), LinearLayout.LayoutParams(-2, -2).apply {
-                    marginStart = dp(context, 6)
-                })
+                val audio = render(values[1])
+                if (audio is Button) audio.textSize = 13f
+                addView(audio, LinearLayout.LayoutParams(-2, -2))
             }
         }
     }
@@ -278,17 +377,40 @@ object KanaNativeStudyPage {
             canvas.save()
             canvas.clipPath(clip)
             canvas.drawColor(Color.rgb(16, 90, 78))
-            val w = box.width()
-            val h = box.height()
+            val size = minOf(box.height(), box.width() * 0.33f)
+            val x = box.right - size
+            val y = box.bottom - size
+            paint.color = Color.rgb(255, 204, 126)
+            canvas.drawCircle(x + size * 0.70f, y + size * 0.62f, size * 0.17f, paint)
+            paint.color = Color.rgb(212, 234, 225)
+            paint.strokeWidth = size * 0.014f
+            canvas.drawLine(x + size * 0.08f, y + size * 0.59f, x + size * 0.25f, y + size * 0.59f, paint)
+            canvas.drawLine(x + size * 0.86f, y + size * 0.48f, x + size * 0.98f, y + size * 0.48f, paint)
             profile.reset()
-            profile.moveTo(box.left + w * 0.28f, box.bottom)
-            profile.lineTo(box.left + w * 0.65f, box.top + h * 0.52f)
-            profile.lineTo(box.left + w * 0.76f, box.top + h * 0.71f)
-            profile.lineTo(box.left + w * 0.9f, box.top + h * 0.43f)
-            profile.lineTo(box.right, box.top + h * 0.59f)
+            profile.moveTo(x, box.bottom)
+            profile.lineTo(x + size * 0.54f, y + size * 0.55f)
+            profile.lineTo(x + size * 0.90f, y + size * 0.81f)
             profile.lineTo(box.right, box.bottom)
             profile.close()
-            paint.color = Color.rgb(25, 103, 90)
+            paint.color = Color.rgb(92, 161, 143)
+            canvas.drawPath(profile, paint)
+            profile.reset()
+            profile.moveTo(x + size * 0.38f, y + size * 0.68f)
+            profile.lineTo(x + size * 0.54f, y + size * 0.55f)
+            profile.lineTo(x + size * 0.68f, y + size * 0.65f)
+            profile.lineTo(x + size * 0.57f, y + size * 0.63f)
+            profile.lineTo(x + size * 0.52f, y + size * 0.67f)
+            profile.lineTo(x + size * 0.47f, y + size * 0.64f)
+            profile.close()
+            paint.color = Color.rgb(212, 234, 225)
+            canvas.drawPath(profile, paint)
+            profile.reset()
+            profile.moveTo(x, box.bottom)
+            profile.cubicTo(x + size * 0.34f, y + size * 0.93f, x + size * 0.65f, y + size * 0.94f,
+                box.right, y + size * 0.73f)
+            profile.lineTo(box.right, box.bottom)
+            profile.close()
+            paint.color = Color.rgb(37, 121, 105)
             canvas.drawPath(profile, paint)
             canvas.restore()
         }

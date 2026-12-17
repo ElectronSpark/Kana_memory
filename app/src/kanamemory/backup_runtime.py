@@ -101,9 +101,11 @@ def end_request(app: Any) -> None:
 
 
 def other_app_work() -> bool:
+    from .example_runtime import is_readonly_prewarm_task
+
     current = asyncio.current_task()
     for task in asyncio.all_tasks():
-        if task is current or task.done():
+        if task is current or task.done() or is_readonly_prewarm_task(task):
             continue
         awaited = task.get_coro()
         seen = set()
@@ -159,15 +161,20 @@ def store_snapshot_params(app: Any) -> tuple[Any, Any, Any, Any]:
     return old, old.data_dir, None if old._device_local else old.zone, old.practice_lane
 
 
-def begin_stage(app: Any, job: Any, cancel_notice_cb: Any, content: Any) -> None:
+def begin_stage(app: Any, job: Any, cancel_notice_cb: Any, content: Any) -> Any:
     current = state(app)
+    bridge = getattr(app, "_native_ui", None)
+    retained = bridge.capture() if bridge is not None else None
     app._page_token += 1
     current.busy = True
     current.job = job
     current.cancel_requested = False
     current.cancel_notice = cancel_notice_cb
     current.restore_committed = False
+    if bridge is not None:
+        bridge.show(None)
     app.main_window.content = content
+    return retained
 
 
 def record_stage_exit(app: Any, *, committed: bool) -> None:
@@ -206,15 +213,22 @@ def install_reopened_stores(app: Any, reopened: Any, learning: Any) -> None:
     app._study_path_service_value = None
 
 
-def finish_stage(app: Any, previous_content: Any) -> None:
+def finish_stage(app: Any, previous_content: Any, retained: Any, *, restored: bool = False) -> None:
     current = state(app)
     current.busy = False
     current.job = None
     app._page_token += 1
+    if restored:
+        # Rebuild the app root before returning it to the window. The old page
+        # and its native actions may still refer to data replaced by the import.
+        return
     app.main_window.content = previous_content
+    bridge = getattr(app, "_native_ui", None)
+    if not restored and retained is not None and bridge is not None:
+        bridge.show(retained.source, retained=retained)
 
 
-def refresh_restored_app(app: Any) -> None:
+def refresh_restored_app(app: Any, previous_content: Any) -> None:
     from .kana_practice_runtime import clear_session
 
     clear_session(app)
@@ -229,6 +243,7 @@ def refresh_restored_app(app: Any) -> None:
         record_error("arrangement_scopes", "reconcile", error)
     app.show_home()
     app.back_stack.pages.clear()
+    app.main_window.content = previous_content
 
 
 def record_management_overview(app: Any) -> dict[str, Any]:

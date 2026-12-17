@@ -1,8 +1,37 @@
 """Build the optional read-only bank and route indexes in the generated Android copy only."""
 from pathlib import Path
 import os
+import hashlib
+import json
 import sys
 import tempfile
+
+
+def opening_indexes(resources, items):
+    """Derive both products from authored data alone. Never use a previous index."""
+    from kanamemory import learning_conditions as conditions, study_path_cache as routes
+    from kanamemory.content import ContentRepository
+    from kanamemory.study_path_catalog import build_study_path
+
+    with ContentRepository(resources / "content.sqlite3") as lexicon:
+        kana = lexicon.kana_list()
+    key = conditions._index_key()
+    route_key = routes.bundled_route_key(key, kana, items)
+    if route_key is None:
+        raise ValueError("Cannot identify the bundled route")
+    tree = build_study_path(kana, list(items.values()), library_of=lambda _: None)
+    payload = json.dumps(tree, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(payload) + 32 > routes.MAX_BYTES or json.loads(payload) != tree:
+        raise ValueError("Cannot round-trip the initial route")
+    (resources / routes.BUNDLED_INDEX).write_bytes(hashlib.sha256(route_key + payload).digest() + payload)
+    if routes.bundled_route(kana, items.values()) != tree:
+        raise ValueError("Initial route did not match its runtime projection")
+    index = conditions._build_reviewed_index(copies=False)
+    target = resources / conditions.BUNDLED_INDEX
+    conditions._save_index(target, key, index)
+    if conditions._read_index(target, key) != index:
+        raise ValueError("Reviewed examples did not match the authored index")
+    print(f"Opening indexes: {len(items)} lessons, {len(index)} reviewed contexts")
 
 
 def main(resources):
@@ -24,6 +53,7 @@ def main(resources):
             # Match the reviewed pronunciation lessons shown by the native library.
             # Personal edits still have to pass the exact per-item signature check.
             items = {item["id"]: item for item in learning_content.learning_item_views()}
+            opening_indexes(resources, items)
             for source in items.values():
                 item = teaching_overlay(source)
                 signature = inventory_signature(item)

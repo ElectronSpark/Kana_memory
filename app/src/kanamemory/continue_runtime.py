@@ -60,6 +60,7 @@ class ContinueState:
     wait_timer: object = None
     kana_task: object = None
     course_task: object = None
+    warm: object = None
 
 
 def continue_state(app) -> ContinueState:
@@ -98,6 +99,10 @@ def continue_action(app, K, widget=None, *, checkpoint_saved=False, **kwargs):
     and the pages shown from here read it (StoreArrangement.serving).
     """
     from .domain import _utc
+    from .course_candidates import pending
+    batch = pending(app.store)
+    if batch is not None:
+        batch.yield_to_input()
     if not checkpoint_saved:
         from .practice_round import interrupt_operations
         interrupt_operations(app.store, keep_pending=True)
@@ -127,6 +132,8 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
     """continue_action under the review filter it put in force."""
     from .domain import _utc
     allow_intake = kwargs.get("_allow_intake") is True
+    if kwargs.get("_batch_ready"):
+        return _dispatch_queued(app, K, app.study_path_service(), allow_intake, kwargs)
     resume = kwargs.get("_course_resume")
     if resume is not None:
         resume_course(app, K, resume)
@@ -154,11 +161,14 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
         existing = app.store.load_session_progress(lane="main", lazy_questions=True)
         kinds = (K._queue_kinds(app, existing) if existing
                  else enabled_preference_kinds(preferences))
+        warm = None
         if sealed(app.store):
             queued = {"session_id": existing["session_id"] if existing else None}
         else:
             audio, handwriting = bool(app.platform.tts_ready), app.model_state == "ready"
             plan = kwargs.get("_kana_plan")
+            if not allow_intake and plan is None and not existing:
+                plan = _preview_kana_plan(app, kinds, audio, handwriting, _utc(None))
             # WP5: assemble the kana queue on a worker connection when the app
             # enabled it; this action then ends on a short wait page and resumes
             # here with the plan (finish_kana_wait).
@@ -166,6 +176,8 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
                     audio_available=audio, handwriting_available=handwriting,
                     attempt=kwargs.get("_kana_attempt", 0))) is not None and perform(app, step):
                 return
+            if not allow_intake:
+                warm = _take_warm_queue(app)
             queued = service.ensure_kana_queue(kinds, audio_available=audio,
                 handwriting_available=handwriting, lazy_questions=True, plan=plan)
         if queued["session_id"]:
@@ -173,7 +185,15 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
             pending = app.store.load_session_progress(lazy_questions=True)
             if pending and app.store.get_setting("practice_queue_kinds", {}).get("session_id") != queued["session_id"]:
                 K._set_queue_kind_policy(app, queued["session_id"], kinds)
+        if not allow_intake and not kwargs.get("_batch_inline") and _start_queue_wait(app, kwargs, warm):
+            return
         app._queue_missing_learning_questions()
+    return _dispatch_queued(app, K, service, allow_intake, kwargs)
+
+
+def _dispatch_queued(app, K, service, allow_intake, kwargs):
+    from .domain import _utc
+    from .practice_round import sealed
     pending = app.store.load_session_progress(lane="main", lazy_questions=True)
     now = _utc(None)
     prepared_kana = None
@@ -202,6 +222,11 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
     # dispatch, protected-teaching probes and the course page share it.
     rearrange = not kwargs.get("_rearranged")
     was_sealed = sealed(app.store)
+    if kwargs.get("_yield_opening") is not None and not was_sealed:
+        arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+        kwargs["_yield_opening"].append((K, service, pending, now, prepared_kana, scope,
+                                        rearrange, arrangement, arrangement.serving_now()))
+        return
     with app.learning_store.read_operation(now=now) as read:
         step = decide(app, K, pending, now, read, service, prepared_kana, scope=scope, rearrange=rearrange,
                       **({"allow_intake": True} if allow_intake else {}))
@@ -213,9 +238,86 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
         rearrange_round(app, step, **({"allow_intake": True} if allow_intake else {}))
 
 
+async def _preview_services(app, store, now, ticket, batch):
+    """Reuse this connection's history caches without blocking for a whole pass."""
+    import asyncio
+    from .first_teaching_dispatch import service_parts, assembled_services
+    from .course_candidates import pending
+    parts = []
+    remaining = service_parts(store, now)
+    while True:
+        await asyncio.sleep(0.008)
+        if (app.store is not store or not ticket.page_current(app.page, app._page_token)
+                or not ticket.data_current(store) or pending(store) is not batch):
+            return None
+        try:
+            parts.append(next(remaining))
+        except StopIteration:
+            return assembled_services(parts)
+
+
+async def _opening_dispatch(app, K, service, pending, now, prepared_kana, scope, rearrange, arrangement, serve):
+    """Release the UI between kana, first course lookup and presentation.
+
+    Only the read-only head lookup can be retried. Its first pass freezes
+    the order. No DB transaction, read projection or filter spans an await.
+    """
+    import asyncio
+    from .course_candidates import pending as candidates, LessonPending, commit_heads
+    from .first_teaching_dispatch import teaching_services
+    from .explicit_learning_start import active as explicit_start
+    store = app.store
+    batch = candidates(store)
+    ticket = BackgroundTicket.capture(app.page, app._page_token, store)
+    step = None
+    services = await _preview_services(app, store, now, ticket, batch) if batch is None and explicit_start(store) else None
+    while True:
+        # On Android a zero-delay callback may run inside the same native
+        # message. Let pending frame and input callbacks run between steps.
+        await asyncio.sleep(0.008)
+        if app.store is not store or not ticket.page_current(app.page, app._page_token):
+            return
+        if not ticket.data_current(store) or candidates(store) is not batch:
+            return app.continue_study_path(_checkpoint_saved=True, _batch_inline=True)
+        try:
+            with arrangement.serving(serve), app.learning_store.read_operation(now=now) as read:
+                if step is not None:
+                    return perform(app, step, K=K, read=read)
+                if services is not None:
+                    teaching_services(store, now, read, prepared=services)
+                heads = None
+                if batch is not None:
+                    batch.defer_read = True
+                    try:
+                        heads = _read_dispatch_heads(app, K, pending, now, read, scope=scope)
+                    finally:
+                        batch.defer_read = False
+                step = decide(app, K, pending, now, read, service, prepared_kana,
+                              scope=scope, rearrange=rearrange, heads=heads)
+                if isinstance(step, CourseItem) and step.selected_current:
+                    commit_heads(app.learning_store)
+                    ticket = BackgroundTicket.capture(app.page, app._page_token, store)
+                    continue
+                if not isinstance(step, Rearrange):
+                    step = _perform_or_fallback(app, K, step, pending=pending, now=now, read=read,
+                        service=service, prepared_kana=prepared_kana, scope=scope,
+                        rearrange=rearrange, sealed_before=False)
+            if isinstance(step, Rearrange):
+                rearrange_round(app, step)
+            return
+        except LessonPending as missing:
+            # Resolve explicit-start history while the reader is assembling
+            # the first lesson. Nothing here chooses or promotes a candidate.
+            if services is None and not missing.args[0].done() and explicit_start(store):
+                services = await _preview_services(app, store, now, ticket, batch)
+            await asyncio.shield(asyncio.wrap_future(missing.args[0]))
+
+
 def _perform_or_fallback(app, K, step, *, pending, now, read, service, prepared_kana, scope, rearrange, sealed_before):
     """Perform ``step``; if a consolidation deck had nothing to serve, fall through cleanly on the same read."""
     while True:
+        from .course_candidates import commit_heads
+        commit_heads(app.learning_store)
         if not isinstance(step, Consolidate):
             perform(app, step, K=K, read=read)
             return step
@@ -227,6 +329,235 @@ def _perform_or_fallback(app, K, step, *, pending, now, read, service, prepared_
             scope=scope, rearrange=rearrange, sealed_before=sealed_before, after_empty=step.after_empty)
         if isinstance(step, Rearrange):
             return step
+
+
+@dataclass
+class _WarmQueue:
+    store: object
+    repo: object
+    revision: tuple
+    enabled: tuple
+    day_end: datetime
+    introduced: frozenset
+    task: object
+    kana: tuple | None = None
+
+
+def _preview_kana_plan(app, kinds, audio, handwriting, now):
+    from dataclasses import replace
+    state = getattr(app, "_continue_state", None)
+    warm = getattr(state, "warm", None)
+    if warm and warm.kana and warm.store is app.store and warm.repo is app.repo:
+        plan, expires = warm.kana
+        if (plan.now <= now < expires and warm.day_end == app.store.study_day_end(now)
+                and plan.current(app.store, kinds, audio, handwriting, True)):
+            return replace(plan, now=now)
+    return None
+
+
+def warm_course_queue(app):
+    """Start at home without writing a queue or changing the active round."""
+    import asyncio
+    from .domain import _utc
+    from .material_qualification import bound_resources
+    from .practice_round import sealed
+    from .practice_worker import prepare_course_queue
+    if (not getattr(app, "_background_assembly", False) or getattr(app, "_native_ui", None) is None
+            or sealed(app.store) or app.store.in_transaction or getattr(app.store, "practice_lane", "main") != "main"
+            or bound_resources(app.store)[1] is not None or not app.learning_store.large_queue_gap()):
+        return
+    state = continue_state(app)
+    enabled = tuple(app.learning_preferences()["enabled"])
+    revision = app.store.read_revision()
+    day_end = app.store.study_day_end(_utc(None))
+    if state.warm is not None:
+        previous = state.warm
+        if (previous.store is app.store and previous.repo is app.repo and previous.revision == revision
+                and previous.enabled == enabled and previous.day_end == day_end):
+            return
+        previous.task.cancel()
+
+    kana = None
+    if not app.store.load_session_progress(lane="main", lazy_questions=True):
+        preferences = clean_preferences(getattr(app, "_practice_preferences", {}))
+        kana = app.study_path_service().kana_queue_plan_options(
+            enabled_preference_kinds(preferences), audio_available=bool(app.platform.tts_ready),
+            handwriting_available=app.model_state == "ready", lazy_questions=True)
+
+    async def warm(repo, store):
+        overview = getattr(app, "_course_overview_job", None)
+        if overview is not None and not overview.task.done():
+            await asyncio.wait({overview.task})
+        if kana is not None:
+            from .study_path import preview_kana_queue
+            try:
+                plan = await run_in_background(repo, store, preview_kana_queue, dict(kana, revision=revision))
+                if state.warm is preview:
+                    preview.kana = plan
+            except Exception as exc:
+                from .diagnostic_events import record_error
+                record_error("kana_queue_preview", "read", exc)
+        # A large opening has its own on-demand renderer. Never keep an
+        # additional full queue of serialized questions alive on Home.
+        if state.warm is not preview or store is not app.store or store.queries.large_queue_gap(minimum=128):
+            return None
+        try:
+            return await run_in_background(repo, store, prepare_course_queue,
+                dict(enabled=enabled, allocated={}))
+        except Exception as exc:
+            from .diagnostic_events import record_error
+            record_error("course_queue_preview", "read", exc)
+            return None
+
+    preview = _WarmQueue(app.store, app.repo, revision, enabled, day_end,
+        frozenset(app.store.queries.introduced_kana_ids()), None)
+    preview.task = asyncio.create_task(warm(app.repo, app.store))
+    state.warm = preview
+
+
+def drop_queue_preview(app):
+    """Do not let speculative reads delay export, restore or other pages."""
+    state = getattr(app, "_continue_state", None)
+    if isinstance(state, ContinueState) and state.warm is not None:
+        state.warm.task.cancel()
+        state.warm = None
+
+
+def _take_warm_queue(app):
+    from .domain import _utc
+    state = continue_state(app)
+    warm, state.warm = state.warm, None
+    if warm is not None:
+        if (warm.store is app.store and warm.repo is app.repo and warm.revision == app.store.read_revision()
+                and warm.enabled == tuple(app.learning_preferences()["enabled"])
+                and warm.day_end == app.store.study_day_end(_utc(None))):
+            return warm
+        warm.task.cancel()
+    return None
+
+
+def _start_queue_wait(app, kwargs, warm):
+    """Stage large fresh rounds without holding a UI transaction or sharing the UI plan."""
+    import asyncio
+    from .content import ContentRepository
+    from .domain import StudyStore
+    from .material_qualification import bound_resources
+    from .practice_round import collecting, begin
+    if (not getattr(app, "_background_assembly", False) or not isinstance(app.store, StudyStore)
+            or not isinstance(app.repo, ContentRepository) or app.store.in_transaction
+            or not collecting(app.store) or getattr(app.store, "practice_lane", "main") != "main"
+            or bound_resources(app.store)[1] is not None or not app.learning_store.large_queue_gap()):
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    from .next_step.display import KANA_ASSEMBLY_PAGE
+    from .draft_debounce import create_task_awake
+    before = app.store.read_revision()
+    if not _path.show_continue_wait(app, KANA_ASSEMBLY_PAGE, loop):
+        return False
+    app.learning_store.recover_open_probes()
+    app._replace_withdrawn_questions()
+    plan = begin(app.store)
+    enabled = tuple(app.learning_preferences()["enabled"])
+    ticket = BackgroundTicket.capture(app.page, app._page_token, app.store)
+    # The only intervening UI writes allowed are the kana session and its
+    # policy. Enrolled kana are the only kana input to course selection.
+    if warm and (plan.question_ids or before != ticket.revision or before[1] != warm.revision[1] or warm.enabled != enabled
+                 or warm.introduced != app.store.queries.introduced_kana_ids()):
+        warm.task.cancel()
+        warm = None
+    continue_state(app).course_task = create_task_awake(loop, _finish_queue_wait(
+        app, ticket, plan, dict(plan.question_ids), enabled, kwargs.get("_rearranged", False), warm))
+    return True
+
+
+async def _finish_queue_wait(app, ticket, plan, allocated, enabled, rearranged, warm=None):
+    from .practice_round import collecting, begin
+    from .practice_worker import prepare_course_queue
+    result = None
+    try:
+        options = dict(allocated=allocated.copy(), enabled=enabled)
+        if warm is not None:
+            from .domain import _utc
+            if warm.task.done() and not warm.task.cancelled():
+                prepared = warm.task.result()
+            else:
+                warm.task.cancel()
+                prepared = None
+            if not ticket.page_current(app.page, app._page_token):
+                return
+            if warm.day_end == app.store.study_day_end(_utc(None)):
+                options["prepared"] = prepared
+        if options.get("prepared") is not None:
+            result = await run_in_background(app.repo, app.store, prepare_course_queue, options)
+        else:
+            from .course_candidates import start
+            result = await start(app.repo, app.store, options, runner=run_in_background)
+    except Exception as exc:
+        from .diagnostic_events import record_error
+        record_error("course_queue_assembly", "read", exc)
+    from .course_candidates import Candidates, abandon
+    staged = result[0] if result is not None and isinstance(result[0], Candidates) else None
+    if not ticket.page_current(app.page, app._page_token):
+        if staged is not None:
+            staged.task.cancel()
+        return
+    _path.cancel_continue_wait(app)
+    try:
+        ready = False
+        if (result is not None and collecting(app.store) and begin(app.store) is plan
+                and plan.question_ids == allocated and tuple(app.learning_preferences()["enabled"]) == enabled
+                and ticket.data_current(app.store)):
+            rows, ids = result
+            if isinstance(rows, Candidates):
+                plan.candidates = rows if rows.rows else None
+                plan.question_ids.update(ids)
+                ready = True
+            elif app.learning_store.append_prepared_rows(rows, expected_revision=ticket.revision) is not None:
+                plan.question_ids.update(ids)
+                ready = True
+        if not ready and staged is not None:
+            staged.task.cancel()
+        deferred = ready and ((staged is not None and bool(staged.rows))
+                              or (warm is not None and getattr(app, "_native_ui", None) is not None))
+        opening = []
+        app.continue_study_path(_checkpoint_saved=True, _batch_ready=ready,
+                                _batch_inline=True, _rearranged=rearranged,
+                                **({"_yield_opening": opening} if deferred else {}))
+        if opening:
+            await _opening_dispatch(app, *opening[0])
+    except Exception as exc:
+        abandon(app.store, plan, staged)
+        continue_failed(app, exc, source="async_task")
+        return
+    if ready and getattr(plan, "candidates", None):
+        from .course_candidates import fill_tail
+        try:
+            await fill_tail(app, plan)
+        except Exception as exc:
+            # The first page has already taken ownership. Never navigate away
+            # from a newer page or discard the learner's draft on a late error.
+            from .diagnostic_events import record_error
+            abandon(app.store, plan, staged)
+            record_error("course_queue_assembly", "tail", exc)
+            return
+    if (ready and opening and getattr(app, "_native_ui", None) is not None
+            and len(plan.course_order or ()) >= 128 and not plan.finished):
+        # The screen is already mounted. Avoid leaving an almost full WAL
+        # for the first rating transaction to checkpoint on the UI thread.
+        from .practice_round import _plan
+        if _plan(app.store) is plan and not app.store.in_transaction:
+            try:
+                await run_in_background(app.repo, app.store, _checkpoint_course_queue)
+            except Exception as error:
+                from .diagnostic_events import record_error
+                record_error("course_queue_assembly", "checkpoint", error)
+
+
+def _checkpoint_course_queue(content, progress):
+    return progress.checkpoint_course_queue()
 
 
 def kana_wait_request(app, service, kinds, *, audio_available, handwriting_available,
@@ -302,6 +633,7 @@ def course_wait_request(app, pending, now, prepared_kana):
     from .practice_round import RoundSnapshot
     if (not getattr(app, "_background_assembly", False) or not isinstance(app.repo, ContentRepository)
             or _path.skipped_teaching_ids(app)
+            or getattr(getattr(app.store, "_practice_run_plan", None), "candidates", None)
             or StudyPathRuntimeMixin.study_arrangement(app).serving_now() is not None
             or not isinstance(app.store, StudyStore) or app.store.in_transaction
             or getattr(app.store, "practice_lane", "main") != "main"
@@ -548,15 +880,21 @@ def _maybe_scope_done(serve, step, *, due=None):
 
 def _read_dispatch_heads(app, K, pending, now, read, *, scope):
     """Read queue availability, course head, priorities and normal kana head (without drawing)."""
+    from .kana_question_policy import route_kana_feedback
     from .practice_round import frozen_priority, native_key
     from .review_dispatch import kana_resume_priority, stored_review_priority
     scoped = {} if scope is None else {"scope_content_ids": scope}
-    availability = summarize_queue_availability(app.store, pending,
-        allowed_kinds=K._queue_kinds(app, pending) if pending else None, now=now)
-    if isinstance(pending, dict) and pending.get("serve_counts") is not None:
-        held_ready, held_waiting, held_next = pending["serve_counts"]
-        availability = _replace(availability, ready_count=held_ready, waiting_count=held_waiting,
-                                next_due_utc=held_next)
+    held = pending.get("serve_counts") if isinstance(pending, dict) else None
+    if held and (held[0] or held[1] or pending.get("serve_held")):
+        # prepare_next_question already reconciled these directions under the
+        # running filter. Blocked counts are only consulted at an empty lane.
+        from .practice_availability import QueueAvailability
+        availability = QueueAvailability(*held)
+    else:
+        availability = summarize_queue_availability(app.store, pending,
+            allowed_kinds=K._queue_kinds(app, pending) if pending else None, now=now)
+        if held:
+            availability = _replace(availability, ready_count=held[0], waiting_count=held[1], next_due_utc=held[2])
     serve = StudyPathRuntimeMixin.study_arrangement(app).serving_now()
     skipped = _path.skipped_teaching_ids(app)
     current = app.learning_store.current(app.learning_preferences()["enabled"], now=now, fair_new=True,
@@ -580,7 +918,10 @@ def _read_dispatch_heads(app, K, pending, now, read, *, scope):
     course_priority = (current.get("dispatch_priority", (4 if current["type"] == "question" else 5, 0))
                        if current and current["type"] in {"question", "instruction"}
                        and not current.get("input_recovery") else None)
-    if kana_priority is not None:
+    # A submitted route answer is already waiting for its explicit rating.
+    # Collecting a new round may have frozen this question's old new-item
+    # priority; keep the result ahead of any first-teaching dispatch.
+    if kana_priority is not None and not (kana_priority[0] == 0 and route_kana_feedback(q, pending["state"])):
         kana_priority = frozen_priority(app.store, "cross-kana",
             (pending["session_id"], native_key(q)), kana_priority)
     if course_priority is not None:
@@ -914,7 +1255,7 @@ def _fallback_after_empty_consolidation(app, K, pending, now, read, service, pre
 
 
 def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD, rearrange=True,
-           allow_intake=False):
+           allow_intake=False, heads=None):
     """The next step of this continue action, with the round's writes made in order; nothing is drawn.
 
     ``scope``: the focus scope's content the caller read for this action (None: no scope); read here when not given.
@@ -925,8 +1266,9 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
         scope = StudyPathRuntimeMixin._focus_scope(app)
     # Sealed before this action: its queueing step could add nothing.
     sealed_before = sealed(app.store)
-    availability, serve, skipped, current, kana_priority, course_priority, normal_kana = _read_dispatch_heads(
-        app, K, pending, now, read, scope=scope)
+    if heads is None:
+        heads = _read_dispatch_heads(app, K, pending, now, read, scope=scope)
+    availability, serve, skipped, current, kana_priority, course_priority, normal_kana = heads
     normal_course = None if current and current.get("input_recovery") else current
     share_lane = None
     intake = _intake_preference(app, now, read, serve=serve, scope=scope, skipped=skipped,

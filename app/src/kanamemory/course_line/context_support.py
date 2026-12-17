@@ -25,6 +25,7 @@ def _drop_redundant_glosses(
     *,
     store: Any = None,
     known: Any = None,
+    prompt_plan: Any = None,
 ) -> list[dict[str, Any]]:
     """Drop glosses that repeat ruby already shown on the prompt or repeat a sub-word of a longer gloss."""
     if not hints:
@@ -36,9 +37,11 @@ def _drop_redundant_glosses(
         isinstance(h.get("reading"), str) and h.get("reading") and h.get("meaning") == h.get("reading")
         for h in hints
     )
-    if has_reading_only and store is not None:
-        prefs = question_support.clean_prompt_preferences(store.get_setting("prompt_display_v1", {}))
-        plan = question_support.answering_prompt_support(question, prefs, known)
+    if has_reading_only and (prompt_plan is not None or store is not None):
+        plan = prompt_plan
+        if plan is None:
+            prefs = question_support.clean_prompt_preferences(store.get_setting("prompt_display_v1", {}))
+            plan = question_support.answering_prompt_support(question, prefs, known)
         if plan.get("furigana_visible"):
             ruby_ranges = [
                 (seg["start"], seg["end"])
@@ -87,6 +90,7 @@ def build_context_support_data(
     *,
     known: Any = None,
     probe: bool = False,
+    prompt_plan: Any = None,
 ) -> ContextSupportData:
     """Resolve context hint, deduplicated word glosses with study ranges, and unmet rule hints."""
     display = question_support.learning_question_display(question)
@@ -121,7 +125,7 @@ def build_context_support_data(
     if probe:
         hints = [hint for hint in hints if hint.get("target_id") != question.get("target_id")]
     hints = [hint for hint in hints if shown_before_answer(question, hint["surface"], hint["meaning"])]
-    hints = _drop_redundant_glosses(hints, question, store=store, known=known)
+    hints = _drop_redundant_glosses(hints, question, store=store, known=known, prompt_plan=prompt_plan)
 
     gloss_text = None
     ranges: list[tuple[int, int]] = []

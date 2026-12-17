@@ -237,6 +237,40 @@ def test_d3_a_due_kana_review_resumes_the_kana_line_with_its_prepared_token(app,
     assert app.page == "question" and "take_over" not in cs.names(log)
 
 
+@pytest.mark.parametrize("submitted", [False, True])
+def test_breadth_round_opens_new_teaching_except_when_route_kana_is_waiting_for_rating(app, monkeypatch, submitted):
+    from kanamemory import first_teaching_dispatch
+    from kanamemory.practice_archive import archive_previous_rounds
+    from support.study_path_runtime_support import source_question
+
+    store = app.store
+    now = app._test_clock[0]
+    q = source_question(app)
+    q.metadata["study_path_entry"] = f"kana:{q.content_id}:{q.script}"
+    sid = store.start_session([q], now=now)
+    state = {"page": "question"}
+    if submitted:
+        state = {"page": "feedback", "feedback_pending": True, "answered_text": q.answer,
+                 "question_audio_ok": True, "submitted_at_utc": now.isoformat(),
+                 "answer_duration_ms": 901, "answer_correct": True}
+    store.save_session_progress(sid, 0, state=state)
+    assert archive_previous_rounds(store, now=now, keep_route_kana=True)["native"] == 0
+    ArrangementPreferences(store).set_orientation(Orientation.BREADTH)
+    practice_round.enable(store)
+    opening = Mock(wraps=first_teaching_dispatch.opening_lesson)
+    monkeypatch.setattr(first_teaching_dispatch, "opening_lesson", opening)
+    log = cs.watch(app, monkeypatch)
+    app.continue_study_path()
+    if submitted:
+        opening.assert_not_called()
+        assert [call.name for call in lines(log)] == ["resume_practice"]
+        assert app.page == "feedback"
+    else:
+        opening.assert_called_once()
+        assert store.load_session_progress()["questions"][0].options == q.options
+    assert not store._db.execute("SELECT 1 FROM session_answer").fetchall()
+
+
 def test_a_course_input_recovery_head_does_not_preempt_a_ready_kana_review(app, monkeypatch):
     reviewed(app, "あ")
     seed_main(app)

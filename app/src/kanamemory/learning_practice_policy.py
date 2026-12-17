@@ -220,7 +220,8 @@ def _reserved_sentence(kind, meta):
             and meta.get("opens_after_reviews", 0) > 0 and meta["task_family"] == "unseen_short_sentence_listening")
 
 
-def _usable_templates(item, ability, kinds, state, known, *, templates=None, shared=False):
+def _usable_templates(item, ability, kinds, state, known, *, templates=None, shared=False, retired_kinds=None,
+                      historical_matches=None):
     """The templates of item x ability that _candidate_questions considers, in its order, lazily.
 
     (kind, variant, raw template with its kind, requires, stem_only, practice metadata view) of every template
@@ -235,10 +236,17 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
     if not shared:
         provider = getattr(questions, "practice_templates", None)
         templates = provider(item) if provider else item.get("question_templates")
-    retired = questions.retired_practice_variants(item, templates)
+    retired = questions.table_fact(templates, ("retired_practice_variants", questions.retired_practice_variants,
+                                               questions.cognate_class(item)),
+                                   lambda table: questions.retired_practice_variants(item, table))
+    historical = (questions.table_fact(templates, ("historically_retired_variants", questions.historically_retired_variants),
+                                       lambda table: questions.historically_retired_variants(item, table))
+                  if historical_matches is not None else frozenset())
     reviews = review_count(state)
     from .answer_input import available, needs_text
     non_typing = state.get("non_typing_only") is True
+    system_japanese = state.get("system_japanese_input") is True
+    input_checks = questions.table_fact(templates, ("input_checks", available, system_japanese), lambda _: {})
     for kind in enabled:
         variants = templates.get(kind, []) if isinstance(templates, dict) else None
         sound = dict(questions.sound_variants(item, kind, known)) if kind in questions.SOUND_KINDS else None
@@ -250,6 +258,11 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
                    else range(len(variants) if variants is not None else 4))
         for variant in numbers:
             if (kind, variant) in retired:
+                if retired_kinds is not None:
+                    retired_kinds.add(kind)
+                continue
+            if (kind, variant) in historical:
+                historical_matches.add(kind)
                 continue
             if variants is None:
                 try:
@@ -268,9 +281,15 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
             requires, stem_only = questions.template_facts(item, kind, raw)
             template = raw if variants is not None and not sound else None  # a raw template: its overlay row
             raw = dict(raw, kind=kind)
-            if not available(dict(raw, family=item.get("family"), domain=item.get("domain"),
-                                  target_id=raw.get("target_id", item.get("id"))),
-                             system_japanese=state.get("system_japanese_input") is True, template=template):
+            key = (kind, variant)
+            can_answer = input_checks.get(key) if template is not None else None
+            if can_answer is None:
+                can_answer = available(dict(raw, family=item.get("family"), domain=item.get("domain"),
+                                            target_id=raw.get("target_id", item.get("id"))),
+                                       system_japanese=system_japanese, template=template)
+                if template is not None:
+                    input_checks[key] = can_answer
+            if not can_answer:
                 continue
             meta = practice_metadata_view(raw)   # read only here and in _descriptor
             if "practice" in raw and meta is None:
@@ -302,7 +321,8 @@ def has_practice_candidate(item, ability, kinds, state, *, templates=None, share
                    item, ability, kinds, state, known, templates=templates, shared=shared))
 
 
-def _candidate_questions(item, ability, kinds, state, admit=None, templates=None, shared=False):
+def _candidate_questions(item, ability, kinds, state, admit=None, templates=None, shared=False, *,
+                         include_historical=False):
     """Enabled, available, dependency-safe descriptors for one item x ability.
 
     Dependency gate (design 11 section 5, D3/D4): a template whose declared
@@ -370,8 +390,12 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
     the caller for this very lesson (course_planning plans every ability of a
     lesson from one table); it is read here, never changed.
     """
+    kinds = tuple(kinds)
     known = _known_set(item, state)
     gated, early_gated, gloss_gated, fallback, relaxed, missing = [], [], [], [], [], set()
+    retired_kinds = set()
+    historical_matches = None if include_historical else set()
+    usable = False
     met_any = False
     seen = {True: set(), False: set()}
     early_allowance = state.get("early_allowance") is True
@@ -381,11 +405,13 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
     enrolled = _enrolled_reader(state)
     sentence_aware = callable(state.get("met_sentences"))
     for kind, variant, raw, requires, stem_only, meta in _usable_templates(
-            item, ability, kinds, state, known, templates=templates, shared=shared):
+            item, ability, kinds, state, known, templates=templates, shared=shared, retired_kinds=retired_kinds,
+            historical_matches=historical_matches):
         unmet = requires - known if requires is not None else frozenset()
         missing |= unmet
         if not isinstance(raw.get("prompt"), str) or not isinstance(raw.get("answer"), str):
             continue
+        usable = True
         descriptor = _descriptor(raw)
         declared = requires is not None
         entry = {**descriptor, "kind": kind, "variant": variant,
@@ -452,6 +478,12 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
                         and (len(stimuli) < 2 or candidate["kind"] in thin))
         yield from early_extra
         return
+    if not early_extra and not relaxed and historical_matches:
+        # A newer lesson can reintroduce an unchanged template. Keep it
+        # available when no other eligible task survived the usual gates.
+        yield from _candidate_questions(item, ability, kinds, state, admit=admit, templates=templates,
+                                        shared=shared, include_historical=True)
+        return
     if missing and not met_any:
         from .content_gaps import record_gap
         record_gap(item["id"], ability, len(missing), _enabled_kinds(item, ability, kinds, templates, shared))
@@ -461,6 +493,11 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
         yield from early_extra
         return
     if not relaxed:
+        if retired_kinds and not usable:
+            # No dependency was missing. Record the unavailable kind for
+            # content triage without falling back to a retired task.
+            from .content_gaps import record_gap
+            record_gap(item["id"], ability, 0, retired_kinds)
         return
     # Fewest unmet first; duplicates are dropped only within that tier so a
     # lower-count copy of a stimulus is never hidden by a higher-count one.

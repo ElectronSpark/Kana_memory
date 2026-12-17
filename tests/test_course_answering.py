@@ -140,7 +140,7 @@ def test_a_drawn_question_is_noted_as_seen_once(stores):
     stores[1].save_draft("q1", {"answer": "ab"})
     writes = record(stores[1], *WRITES)
     service.presented(session)
-    assert writes == [("save_draft", ("q1", {"presented": True}), {})]
+    assert writes == [("save_draft", ("q1", {"presented": True}), {"return_question": False})]
     assert session.state is state and state == {"answer": "ab", "presented": True}
     assert stores[1].get_question("q1")["draft"] == {"answer": "ab", "presented": True}
     service.presented(session)
@@ -518,7 +518,7 @@ def test_the_record_of_an_answer(stores, monkeypatch, outcome, status, correct):
     service, _, session, _ = opened(stores)
     session.state["assisted"] = outcome == "revealed"
     plans = []
-    monkeypatch.setattr(answer_module, "prompt_support", lambda question, preferences, known: plans.append(
+    monkeypatch.setattr(answer_module, "answering_prompt_support", lambda question, preferences, known: plans.append(
         (question, preferences, known)) or {"furigana_visible": True, "accent_visible": False})
     writes = record(stores[1], *WRITES)
     recorded = service.record(session, RIGHT, Graded({"status": status}, outcome))
@@ -536,7 +536,7 @@ def test_the_record_of_an_answer(stores, monkeypatch, outcome, status, correct):
 def test_the_record_uses_the_plan_of_the_prompt_that_was_drawn_for_this_very_question(stores, monkeypatch):
     service, _, session, _ = opened(stores, qid="q1")
     asked = []
-    monkeypatch.setattr(answer_module, "prompt_support", lambda question, preferences, known: asked.append(known) or {
+    monkeypatch.setattr(answer_module, "answering_prompt_support", lambda question, preferences, known: asked.append(known) or {
         "furigana_visible": False, "accent_visible": True})
     known = {"word:known"}
     drawn = replace(session, prompt_known=(session.question, known), audio_ok=True)

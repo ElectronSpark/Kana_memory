@@ -1,7 +1,7 @@
 """Named read projections owned by StudyStore's existing SQLite connection.
 
-This reader never opens/closes a connection, starts a transaction, caches rows,
-or writes. Call it on the owning thread. Each method documents its filters;
+This reader never opens/closes a connection, starts a transaction or writes.
+Call it on the owning thread. Each method documents its filters;
 pending headers deliberately differ from eligible pending learning questions.
 
 Library availability (design 08 section 8.2) is never embedded in SQL: the
@@ -29,12 +29,61 @@ def _listed(rows):
 
 
 class StudyQueries:
-    def __init__(self, connection: sqlite3.Connection):
+    def __init__(self, connection: sqlite3.Connection, *, revision=None, pinned=False):
         self._connection = connection
+        self._revision = revision
+        self._pinned = pinned
+        self._sentence_index = None
+
+    def dispatch_card_revision(self):
+        """Only this connection's card changes and external commits affect these rows."""
+        db = self._connection
+        if db.in_transaction:
+            return None
+        return (db.execute("PRAGMA data_version").fetchone()[0],
+                db.execute("PRAGMA schema_version").fetchone()[0],
+                db.execute("SELECT revision FROM temp.dispatch_card_revision").fetchone()[0])
+
+    def course_sentence_index(self, project, *, combine=None):
+        """Cache the course caller's immutable exposure projection of committed rows."""
+        token = (self._revision() if self._revision is not None
+                 and not self._connection.in_transaction else None)
+        if (token is not None and self._sentence_index is not None
+                and self._sentence_index[0] == token and self._sentence_index[1] is project):
+            return self._sentence_index[2]
+        segments = set()
+        # A dedicated query-only WAL snapshot also sees a consistent pair
+        # of summary + deltas. Never cache its result for a later transaction.
+        if combine is not None and (token is not None or self._pinned) and self._connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='dispatch_sentence'").fetchone():
+            try:
+                matches = combine(self._sentence_deltas(), self._sentence_payloads(), segments=segments)
+            except (ValueError, TypeError):
+                segments.clear()
+                matches = project(self.course_sentence_sources(), segments=segments)
+            if token is not None and self._revision() != token:
+                # A commit between reading the delta and the summary can move
+                # an exposure from one to the other. Do not publish a mixed view.
+                segments.clear()
+                matches = project(self.course_sentence_sources(), segments=segments)
+        else:
+            matches = project(self.course_sentence_sources(), segments=segments)
+        result = matches, frozenset(segments)
+        if token is not None and token == self._revision():
+            self._sentence_index = token, project, result
+        return result
 
     def has_course_table(self) -> bool:
         return bool(self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='learning_content'").fetchone())
+
+    def next_adaptive_event(self, now):
+        """Earliest event a future adaptive replay would newly admit (including clock corrections)."""
+        stamp = now.isoformat()
+        values = (self._connection.execute(
+            f"SELECT MIN(occurred_at_utc) FROM {table} WHERE occurred_at_utc>?", (stamp,)
+        ).fetchone()[0] for table in ("review_event", "word_spelling_attempt"))
+        return min((datetime.fromisoformat(value) for value in values if value), default=None)
 
     def has_course_history(self) -> bool:
         tables = {row[0] for row in self._connection.execute(
@@ -94,9 +143,22 @@ class StudyQueries:
         return total
 
     def taught_course_ids(self, content_ids: Iterable[str]) -> set[str]:
-        selected = set(content_ids)
-        rows = [r for r in self.course_progress_rows() if r['content_id'] in selected]
-        return {r['content_id'] for r in rows} - {r['content_id'] for r in rows if r['stage'] not in ('bridge', 'check', 'done')}
+        from .ability_teaching import read
+        complete = {"bridge", "check", "done"}
+        selected = tuple(dict.fromkeys(content_ids))
+        if len(selected) > 32:
+            wanted = set(selected)
+            rows = [r for r in self.course_progress_rows() if r['content_id'] in wanted]
+            return {r['content_id'] for r in rows} - {r['content_id'] for r in rows if r['stage'] not in complete}
+        if not selected:
+            return set()
+        # Kana prerequisites normally refer to four lessons. Check all their
+        # added scopes without decoding every other lesson's teaching state.
+        marks = ",".join("?" for _ in selected)
+        rows = self._connection.execute(
+            f"SELECT content_id,stage FROM learning_content WHERE content_id IN ({marks})", selected)
+        return {cid for cid, stage in rows if stage in complete and all(
+            scope["stage"] in complete for scope in (read(self._connection, cid) or {}).get("additions", {}).values())}
 
     def contribution_valid(self, identity: str, content_id: str, ability: str) -> bool:
         from .content_history import contribution_valid
@@ -312,6 +374,19 @@ class StudyQueries:
             SELECT 'question' AS source,u.content_id,q.snapshot_json,q.draft_json,q.result_json
             FROM learning_question q JOIN learning_unit u USING(unit_id)
             WHERE q.question_id<>? AND (q.result_json IS NOT NULL OR q.draft_json<>'{}')""", (exclude_id,))
+        yield from self._other_sentence_sources()
+
+    def _sentence_payloads(self):
+        yield from self._connection.execute("SELECT payload FROM dispatch_seen")
+
+    def _sentence_deltas(self):
+        yield from self._connection.execute("""
+            SELECT 'question' AS source,u.content_id,q.snapshot_json,q.draft_json,q.result_json
+            FROM dispatch_sentence d JOIN learning_question q USING(question_id)
+            JOIN learning_unit u USING(unit_id) WHERE d.payload IS NULL AND q.question_id<>''""")
+        yield from self._other_sentence_sources()
+
+    def _other_sentence_sources(self):
         yield from self._connection.execute("""
             SELECT 'lesson' AS source,content_id,content_json AS snapshot_json,
                    checkpoint_json AS draft_json,NULL AS result_json
@@ -375,6 +450,106 @@ class StudyQueries:
                 WHERE u.review_count>0 AND u.scheduler_state_json IS NOT NULL AND NOT u.suspended
                 AND NOT EXISTS (SELECT 1 FROM app_setting a WHERE a.key='retention_reservation_v1:' || u.unit_id)
                 ORDER BY u.rowid""")
+
+    def missing_course_units(self):
+        """Same stable order as items_needing_questions and its nested units."""
+        return self._connection.execute("""
+            SELECT u.content_id,u.ability,u.unit_id,c.exposure_group,
+                COALESCE(d.attempts,(SELECT COUNT(*) FROM learning_event e WHERE e.unit_id=u.unit_id))
+                    AS attempt_count
+            FROM learning_content c JOIN learning_unit u USING(content_id)
+            LEFT JOIN dispatch_unit d USING(unit_id)
+            WHERE NOT u.suspended AND NOT EXISTS (SELECT 1 FROM learning_question q
+                WHERE q.unit_id=u.unit_id AND q.status='pending')
+            ORDER BY c.rowid,u.rowid""")
+
+    def large_queue_gap(self, *, minimum=16) -> bool:
+        """Keep single additions inline, send bulk round planning to the reader."""
+        return self._connection.execute("""SELECT 1 FROM learning_unit u WHERE NOT EXISTS (
+            SELECT 1 FROM learning_question q WHERE q.unit_id=u.unit_id AND q.status='pending')
+              LIMIT 1 OFFSET ?""", (minimum - 1,)).fetchone() is not None
+
+    def unit_started(self, unit_id):
+        return self._connection.execute("SELECT 1 FROM learning_event WHERE unit_id=? LIMIT 1",
+                                        (unit_id,)).fetchone() is not None
+
+    def enrolled_ability_names(self):
+        """Lesson membership in the same order as list_items, without FSRS payloads."""
+        return self._connection.execute("SELECT content_id,ability FROM learning_unit ORDER BY rowid")
+
+    def enrolled_unit(self, content_id, ability):
+        return self._connection.execute("SELECT * FROM learning_unit WHERE content_id=? AND ability=?",
+                                        (content_id, ability)).fetchone()
+
+    def unit_by_id(self, unit_id):
+        return self._connection.execute("SELECT * FROM learning_unit WHERE unit_id=?", (unit_id,)).fetchone()
+
+    def course_question_exists(self, qid):
+        return self._connection.execute("SELECT 1 FROM learning_question WHERE question_id=?",
+                                        (qid,)).fetchone() is not None
+
+    def queue_lesson(self, cid):
+        return self._connection.execute(
+            "SELECT revision,content_json,exposure_group FROM learning_content WHERE content_id=?", (cid,)
+        ).fetchone()
+
+    def dispatch_units(self, ids):
+        """Only the live eligibility and ranking fields of still-unpublished candidates."""
+        keys = tuple(ids)
+        for start in range(0, len(keys), 400):
+            chunk = keys[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            yield from self._connection.execute(f"""
+                SELECT u.unit_id,u.content_id,u.ability,u.suspended,u.instruction_ready,
+                       u.due_at_utc,u.probe_due_at_utc,u.review_count,u.scheduler_state_json,
+                       r.value_json AS queue_reservation,c.revision AS queue_revision
+                FROM learning_unit u JOIN learning_content c USING(content_id)
+                LEFT JOIN app_setting r ON r.key='retention_reservation_v1:' || u.unit_id
+                WHERE u.unit_id IN ({marks})
+                  AND NOT EXISTS (SELECT 1 FROM learning_question q
+                                  WHERE q.unit_id=u.unit_id AND q.status='pending')""", chunk)
+
+    def queue_units(self, keys, *, by_unit_id=False):
+        """Unit, pending, reservation and cooldown facts for a proposed queue batch."""
+        column = "u.unit_id" if by_unit_id else "u.content_id"
+        keys = tuple(dict.fromkeys(keys))
+        for start in range(0, len(keys), 400):
+            chunk = keys[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            yield from self._connection.execute(f"""
+                SELECT u.*, q.question_id AS queue_pending, r.value_json AS queue_reservation,
+                       c.checkpoint_json AS queue_checkpoint,
+                       (SELECT result_json FROM learning_event e WHERE e.unit_id=u.unit_id
+                        ORDER BY e.rowid DESC LIMIT 1) AS queue_latest_result
+                FROM learning_unit u JOIN learning_content c USING(content_id)
+                LEFT JOIN learning_question q ON q.unit_id=u.unit_id AND q.status='pending'
+                LEFT JOIN app_setting r ON r.key='retention_reservation_v1:' || u.unit_id
+                WHERE {column} IN ({marks})""", chunk)
+
+    def queue_lessons(self, ids):
+        ids = tuple(dict.fromkeys(ids))
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            yield from self._connection.execute(
+                f"SELECT content_id,revision,content_json,exposure_group FROM learning_content "
+                f"WHERE content_id IN ({marks})", chunk)
+
+    def queue_existing_question_ids(self, ids):
+        ids = tuple(dict.fromkeys(ids))
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            yield from (row[0] for row in self._connection.execute(
+                f"SELECT question_id FROM learning_question WHERE question_id IN ({marks})", chunk))
+
+    def existing_setting_keys(self, keys):
+        keys = tuple(dict.fromkeys(keys))
+        for start in range(0, len(keys), 400):
+            chunk = keys[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            yield from (row[0] for row in self._connection.execute(
+                f"SELECT key FROM app_setting WHERE key IN ({marks})", chunk))
 
     def first_pending_question_id(self, unit_id: str) -> str | None:
         """Any retained pending snapshot, without eligibility/reservation filters."""
@@ -846,10 +1021,10 @@ class StudyQueries:
         valid = """AND NOT EXISTS (SELECT 1 FROM learning_evidence v
                    WHERE v.event_id='course:' || e.event_id AND v.retracted=1)""" if tables_present(self._connection) else ""
         return chain(self._connection.execute(f"""SELECT DISTINCT u.content_id
-        FROM learning_event e JOIN learning_unit u ON u.unit_id=e.unit_id
-        WHERE e.role='primary' AND e.outcome='correct' AND e.assisted=0
-        AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true'
-        AND e.rating>1 AND u.ability IN ('understanding','application','reading','use') {valid}"""),
+        FROM learning_unit u WHERE u.ability IN ('understanding','application','reading','use')
+        AND EXISTS (SELECT 1 FROM learning_event e WHERE e.unit_id=u.unit_id
+            AND e.role='primary' AND e.outcome='correct' AND e.assisted=0 AND e.rating>1
+            AND json_type(e.result_json,'$.answer.presentation.translation_opened') IS NOT 'true' {valid})"""),
                      ((cid,) for cid in sorted(read_lesson_ids(self._connection))))
 
     def course_has_primary_event(self, cid: str) -> sqlite3.Row | None:
@@ -1050,6 +1225,16 @@ class StudyQueries:
         return self._connection.execute("""SELECT occurred_at_utc,before_due_at_utc,after_due_at_utc
             FROM learning_aux_adjustment WHERE card_kind=? AND card_id=? AND retracted=0""",
             (card_kind, card_id)).fetchall()
+
+    def finalized_kana_reviews(self, batch):
+        placeholders = ",".join("?" for _ in batch)
+        return self._connection.execute(f"""SELECT c.content_id,c.script,e.review_log_json
+                FROM study_card c JOIN review_event e ON e.rowid=(
+                    SELECT MAX(previous.rowid) FROM review_event previous
+                    WHERE previous.card_id=c.card_id
+                    AND instr(previous.review_log_json, '"finalized_at_utc"')>0)
+                WHERE c.content_id IN ({placeholders})
+                AND c.skill NOT IN ('word_kana','word_meaning_kana','word_romaji')""", batch)
 
     def practice_exposures(self, content_ids: Iterable[str], since: str) -> list[sqlite3.Row]:
         """Kana practice answers that showed an answer after ``since``: target_id, ability, latest occurred_at_utc.

@@ -51,6 +51,25 @@ def titles(tree):
     return [s["title"] for s in flatten_sections(tree)]
 
 
+def test_restored_extra_course_titles_are_recovered_without_replacing_core_titles():
+    old = [
+        {"id": "grammar:old:instruction", "family": "grammar", "title": " ",
+         "instruction": {"title": "旧课程标题"}},
+        {"id": "word:old:no-title", "family": "word", "instruction": "旧讲解"},
+        {"id": "grammar:old:explicit", "family": "grammar", "title": "保留标题",
+         "instruction": {"title": "另一个标题"}},
+        {"id": "grammar:g1", "family": "grammar", "instruction": {"title": "过时标题"}},
+    ]
+    before = deepcopy(old)
+    records = {entry["id"]: (topic, entry["title"])
+               for _, _, _, topic, _, entry in study_path_records(KANA, CATALOGUE, extra_items=old)}
+    assert records["grammar:old:instruction"] == ("旧课程标题", "旧课程标题")
+    assert records["word:old:no-title"] == ("word:old:no-title", "word:old:no-title")
+    assert records["grammar:old:explicit"] == ("保留标题", "保留标题")
+    assert records["grammar:g1"][1] == "syn-g1"
+    assert old == before
+
+
 # --- constants and route identities -------------------------------------------------
 
 def test_core_route_constants_and_route_id_rules():

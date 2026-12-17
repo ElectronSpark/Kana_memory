@@ -617,7 +617,7 @@ try {
             & $projectPython -I -B -X utf8 $generator $buildResources
             if ($LASTEXITCODE -ne 0) { throw 'Question inventory generation failed.' }
             $stagedResources = Join-Path $appBuild 'build/kanamemory/android/gradle/app/src/main/python/kanamemory/resources'
-            foreach ($index in @('question_inventory.idx', 'route_readiness.idx')) {
+            foreach ($index in @('question_inventory.idx', 'route_readiness.idx', 'initial_route.idx', 'reviewed_examples.idx')) {
                 Copy-Item -LiteralPath (Join-Path $buildResources $index) -Destination $stagedResources -Force -ErrorAction Stop
             }
         }

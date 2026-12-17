@@ -34,6 +34,45 @@ def connection_app(ai_navigation_app):
     return app, value
 
 
+def test_return_to_ai_center_refreshes_saved_draft_and_counts(connection_app):
+    from kanamemory.navigation import PageState
+    from support.fake_ui import View
+
+    app, _ = connection_app
+    app.show_ai_center = MethodType(KanaMemory.show_ai_center, app)
+    app._ai_scope = Mock(return_value={})
+    remaining, proposals = {"remaining": 0}, []
+    app.ai_practice_store = lambda: SimpleNamespace(counts=lambda *args: remaining)
+    app.ai_material_store = lambda **kwargs: SimpleNamespace(list_proposals=lambda **kwargs: proposals)
+    app.shared_material_rows = lambda: []
+    library = PageState(("show_learning_library", None), "learning_library", "学习库", View())
+    app.back_stack.pages.append(library)
+    app.show_ai_center()
+    center_key = app._view_key
+    app._page_scroll.position = (0, 75)
+    assert "继续上次输入" not in text_of(app.body)
+    assert "待确认内容（0 批）" in text_of(app.body)
+
+    click(app, "解析日文")
+    raw = "学校へ行きます。駅で会いましょう。"
+    _ai.form_fields(app)["source_text"].value = raw
+    app.save_ai_form()
+    assert app.store.get_setting(AI_FORM_SETTING)["drafts"]["analyze:"]["source_text"] == raw
+    remaining["remaining"] = 2
+    proposals.append({})
+    assert app.go_back()
+    assert app.page == "ai_center" and app._view_key == center_key
+    assert app.back_stack.pages == [library]
+    assert app._page_scroll.position == (0, 75)
+    assert "继续 AI 练习（剩 2 题）" in text_of(app.body)
+    assert "待确认内容（1 批）" in text_of(app.body)
+    click(app, "继续上次输入")
+    assert app.page == "ai_form"
+    assert _ai.form_fields(app)["source_text"].value == raw
+    assert [page.name for page in app.back_stack.pages] == ["learning_library", "ai_center"]
+    app.ai_client.assert_not_called()
+
+
 def test_local_selection_to_word_recall_without_ime_tts_or_ai(connection_app):
     from support.fake_ui import descendants
     from kanamemory.materials.clips import SETTING

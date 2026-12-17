@@ -74,7 +74,7 @@ def test_old_thousand_row_history_shows_only_three_unfinished_questions(question
         _ks.set_question_index(app, 1000)
         _ks.set_session_right(app, pending["session_right"])
         app.show_question()
-        assert app.title == "本轮剩 3 题 · 第 1001 / 1003 题"
+        assert app.title == "第1001/1003题 · 剩3题"
         assert reopened.load_session_progress()["question_index"] == 1000
         assert memory(reopened) == records
 

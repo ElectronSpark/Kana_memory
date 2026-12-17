@@ -16,6 +16,31 @@ from kanamemory.kana_ability_bridge import (
 from support.kana_ability_bridge_support import START, CID, UID, store, legacy_rows, prepare
 
 
+def test_bridge_shares_unfinished_suffix_only_within_one_pass(store, monkeypatch):
+    from kanamemory import session_questions
+    from kanamemory.kana_ability_bridge import _pending_lookup
+    rows = [Question(CID, "kana_choice", "hiragana", "あ", "a"),
+            Question("other", "kana_choice", "hiragana", "い", "i", metadata={"context_kana_ids": ["context"]})]
+    sid = store.start_session(rows)
+    store.save_session_progress(sid, 0)
+    calls = []
+    original = session_questions.iter_rows
+
+    def counted(db, session_id, start):
+        calls.append(start)
+        yield from original(db, session_id, start)
+
+    monkeypatch.setattr(session_questions, "iter_rows", counted)
+    lookup = _pending_lookup(store)
+    assert lookup("context", "hiragana") and lookup(CID, "hiragana")
+    assert not lookup(CID, "katakana") and not lookup("unknown", "hiragana")
+    assert lookup("other", "hiragana") and calls == [0]
+    store.save_session_progress(sid, 1)
+    lookup = _pending_lookup(store)
+    assert not lookup(CID, "hiragana") and lookup("context", "hiragana")
+    assert calls[-1] == 1
+
+
 def test_registration_is_audited_identity_only_and_combined_is_not_split(store):
     for kind in ("kana_choice", "kana_romaji", "romaji_kana", "romaji_kana_full", "kana_handwriting"):
         store.record_review(CID, kind, "hiragana", 4, now=START)
@@ -75,6 +100,31 @@ def test_explicit_activation_aliases_only_same_script_and_ability(store):
     assert effective_carrier(store, CID, "katakana", "kana_romaji") is None
     assert effective_carrier(store, CID, "hiragana", "romaji_kana") is None
     assert len({auxiliary_anchor(store, cid) for cid in active["legacy_card_ids"]}) == 1
+
+
+def test_dispatch_cards_follow_writes_rollback_external_commits_and_bridge_changes(store):
+    from kanamemory.kana_routing import dispatch_cards
+    _, ready = prepare(store)
+    activate_bridge(store, UID, routing_ready=True)
+    first = dispatch_cards(store)
+    assert first == store.scheduling_cards(aliases=True)
+    store.set_setting("unrelated_dispatch_test", 1)
+    assert dispatch_cards(store) is first
+    key = ready["carrier_card_id"]
+    store._db.execute("UPDATE study_card SET suspended=1 WHERE card_id=?", (key,))
+    assert dispatch_cards(store) != first
+    store._db.rollback()
+    assert dispatch_cards(store) == first
+    with store._db:
+        store._db.execute("UPDATE study_card SET suspended=1 WHERE card_id=?", (key,))
+    changed = dispatch_cards(store)
+    assert first != changed == store.scheduling_cards(aliases=True)
+    with StudyStore(store.data_dir) as second:
+        with second._db:
+            second._db.execute("UPDATE study_card SET suspended=0 WHERE card_id=?", (key,))
+    assert dispatch_cards(store) == first
+    store.set_setting(BRIDGE_SETTING, {"units": {}})
+    assert dispatch_cards(store) is None
 
 
 def test_real_shared_review_is_atomic_idempotent_and_preserves_old_history(store):

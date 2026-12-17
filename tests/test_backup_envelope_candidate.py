@@ -2,11 +2,13 @@
 import base64
 from copy import deepcopy
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import zlib
+import zipfile
 
 import pytest
 
@@ -29,6 +31,36 @@ def payload(store, version=8):
 def rows(store):
     return {name: [tuple(r) for r in store._db.execute('SELECT * FROM '+name+' ORDER BY rowid')]
             for name in (*backup.TABLES, *LEARNING_TABLES)}
+
+
+@pytest.mark.skipif(not hasattr(zipfile.ZipInfo, "compress_level"), reason="Per-member level requires Python 3.13")
+def test_full_export_retries_only_the_zip_limit_in_the_same_snapshot(tmp_path, monkeypatch):
+    original = record_transport.encode_zip_tables
+    seen = []
+    force_zip_limit = True
+
+    def limited(specs, **kwargs):
+        level = kwargs["table_level"]
+        seen.append((level, kwargs["created_at_utc"]))
+        if force_zip_limit and level == 3:
+            kwargs["outer_limit"] = 1
+        return original(specs, **kwargs)
+
+    with StudyStore(tmp_path / "source") as store:
+        LearningStore(store)
+        store.start_session([q()], seed=3)
+        snapshot = rows(store)
+        monkeypatch.setattr(record_transport, "encode_zip_tables", limited)
+        output = store.export_backup()
+        assert store.inspect_backup(output)["sessions"] == 1
+        assert [level for level, _ in seen] == [3, 6] and seen[0][1] == seen[1][1]
+        assert rows(store) == snapshot
+        seen.clear()
+        force_zip_limit = False
+        monkeypatch.setattr(record_transport, "EXPANDED_LIMIT", 1)
+        with pytest.raises(ValueError, match="磁盘数据上限"):
+            store.export_backup()
+        assert [level for level, _ in seen] == [3]
 
 
 @pytest.mark.parametrize('version', range(1, 9))
@@ -64,6 +96,69 @@ def test_current_export_has_one_format_and_separate_limits(tmp_path, monkeypatch
         store.set_setting('padding', 'x'*70000)
         with pytest.raises(ValueError, match='磁盘数据上限'):
             store.export_backup()
+
+
+def test_stream_encoder_matches_reference_zip_across_row_paths(monkeypatch):
+    json_options = dict(ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    rows = [
+        {'text': '仮名\n\0😀', 'value': -1.25e-25},
+        {'text': '大' * (record_transport.BLOCK // 3), 'value': [False, None, {'a': 3}]},
+        {'text': '"\\', 'value': 10**60},
+    ]
+    written = BytesIO()
+    original_write = zipfile._ZipWriteFile.write
+    sizes = []
+
+    def measure(stream, payload):
+        if stream._zinfo.filename.startswith('tables/'):
+            sizes.append(len(payload))
+        return original_write(stream, payload)
+
+    manifest = dict(format=record_transport.FORMAT, version=record_transport.VERSION,
+                    container=record_transport.ZIP_CONTAINER, algorithm_version=1,
+                    created_at_utc='2026-01-01T00:00:00+00:00', tables=[])
+    with zipfile.ZipFile(written, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for name, values in [('items', rows), ('empty', [])]:
+            filename = f'tables/{name}.json'
+            payload = ('[\n' + ',\n'.join(json.dumps(row, **json_options) for row in values) +
+                       '\n]\n' if values else '[]\n').encode('utf-8')
+            with archive.open(record_transport._zip_info(filename), 'w') as stream:
+                stream.write(payload)
+            manifest['tables'].append(dict(name=name, file=filename, columns=['text', 'value'],
+                rows=len(values), bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
+        archive.writestr(record_transport._zip_info('manifest.json'),
+                         (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+
+    monkeypatch.setattr(zipfile._ZipWriteFile, 'write', measure)
+    encoded = record_transport.encode_zip_tables(
+        [('items', ('text', 'value'), iter(rows)), ('empty', ('text', 'value'), iter(()))],
+        algorithm_version=1, created_at_utc=manifest['created_at_utc'], outer_limit=backup.MAX_BYTES)
+    assert encoded == written.getvalue()
+    assert sizes and max(sizes) <= record_transport.BLOCK
+
+
+@pytest.mark.parametrize('row, limit', [('あ' * 10, 35), ({'nested': 'あ' * 40}, 110)])
+def test_stream_encoder_checks_utf8_row_limit_on_both_paths(monkeypatch, row, limit):
+    monkeypatch.setattr(record_transport, 'ROW_LIMIT', limit)
+    with pytest.raises(ValueError, match='单行'):
+        record_transport.encode_zip_tables([('items', ('value',), iter([(row,)]))],
+            algorithm_version=1, created_at_utc='2026-01-01', outer_limit=backup.MAX_BYTES)
+
+
+def test_stream_encoder_checks_cancellation_within_large_row():
+    checks = 0
+
+    def cancel_inside_row():
+        nonlocal checks
+        checks += 1
+        if checks == 4:
+            raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        record_transport.encode_zip_tables(
+            [('items', ('value',), iter([('あ' * record_transport.BLOCK,), ('unreached',)]))],
+            algorithm_version=1, created_at_utc='2026-01-01', outer_limit=backup.MAX_BYTES,
+            cancel_check=cancel_inside_row)
 
 
 @pytest.mark.parametrize('damage', ['bool', 'version', 'encoding', 'length', 'negative',

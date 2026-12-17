@@ -117,7 +117,7 @@ def _short(value, limit=280):
     return value if len(value) <= limit else value[:limit - 1] + '…'
 
 
-def _samples(item):
+def _samples(item, *, copies=True):
     identity = item['id']
     if identity in _FOUNDATION:
         return [{'text': text, 'translation': translation,
@@ -130,7 +130,7 @@ def _samples(item):
             continue
         try:
             if example.get('spans'):
-                spans = deepcopy(example['spans'])
+                spans = deepcopy(example['spans']) if copies else example['spans']
                 if any(type(s.get('start')) is not int or type(s.get('end')) is not int
                        or not 0 <= s['start'] < s['end'] <= len(text)
                        or text[s['start']:s['end']] != s.get('quote') for s in spans):
@@ -199,7 +199,7 @@ def bundled_example_pack(items, *, apply_review=True, copies=True):
             references[rid]['surface_hint'] = True
 
     for item in sorted(items, key=lambda i: i['id']):
-        for sample in _samples(item):
+        for sample in _samples(item, copies=copies):
             add(item, sample['text'], sample['translation'], sample['spans'])
 
     # These annotations are individually selected, rather than attaching every

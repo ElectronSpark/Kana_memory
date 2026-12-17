@@ -516,13 +516,30 @@ class _Services(NamedTuple):
                 + self.ability['unscored_today'] + self.kana_ability['unscored_today']) >= 2
 
 
-def _services(store, now) -> _Services:
+def service_parts(store, now):
+    """The four independent reads end before each yield, including their cursors."""
     service = _teaching_service(store,now)
+    yield service
     from .first_teaching_kana import teaching_state as kana_state, direction_service
     ks = kana_state(store,now,service['start'],service['end'])
-    ability_service = _ability_service(store, now, service)
-    kana_ability_service = direction_service(store,now,service['start'],service['end'],ks['started'])
-    return _Services(service, ks, ability_service, kana_ability_service)
+    yield ks
+    yield _ability_service(store, now, service)
+    yield direction_service(store,now,service['start'],service['end'],ks['started'])
+
+
+def _services(store, now) -> _Services:
+    return _Services(*service_parts(store, now))
+
+
+def teaching_services(store, now, projection=None, *, prepared=None):
+    """A read-only snapshot for one moment and one unchanged dispatch revision."""
+    if not callable(getattr(projection, "kept", None)):
+        return _services(store, now)
+    return projection.kept(("teaching_services", now), lambda: prepared or _services(store, now))
+
+
+def assembled_services(parts):
+    return _Services(*parts)
 
 
 def _normal_head(store, normal_kana, normal_course):
@@ -554,7 +571,7 @@ def explicit_start_head(store, learning, normal_kana, normal_course, *, enabled_
     priority = _priority(_normal_head(store, normal_kana, normal_course)[1])
     if priority is None or priority[0] < 3:
         return None
-    services = _services(store, now)
+    services = teaching_services(store, now, projection)
     return _explicit_head(store, learning, intent, services, enabled_kinds=enabled_kinds,
                           kana_kinds=kana_kinds, now=now, projection=projection)
 
@@ -621,7 +638,7 @@ def share_probe(store, learning, *, enabled_kinds, kana_kinds, now, projection=N
     the probe is then the one without it. Reads only.
     """
     now = _utc(now)
-    services = _services(store, now)
+    services = teaching_services(store, now, projection)
     # Design 12 B3/B8 (2026-11-18): under breadth first two unscored first checks no longer stop new
     # content for the day (an unjudged typed answer is not a reason to stop teaching); 扎实 keeps the stop.
     anchors = _block_anchors(services.service, services.kana, services.ability, services.kana_ability)
@@ -704,7 +721,7 @@ def choose_protected(store, learning, normal_kana, normal_course, *, enabled_kin
     intent = explicit_start(store)
     if priority is None or priority[0] < 3 or (priority[0] != 3 and intent is None):
         return None
-    services = _services(store, now)
+    services = teaching_services(store, now, projection)
     service, ks = services.service, services.kana
     ability_service, kana_ability_service = services.ability, services.kana_ability
     from .first_teaching_kana import probe as kana_probe

@@ -70,7 +70,7 @@ def bind_budget_page(app: Any, config: dict[str, Any], fields: dict[str, Any], s
     )
 
 
-def bind_service_page(app: Any, widgets: Any) -> AISettingsRuntimeState:
+def bind_service_page(app: Any, widgets: Any, *, native_form: Any = None) -> AISettingsRuntimeState:
     rt = runtime(app)
     rt.preset_input = widgets.preset_input
     rt.protocol_input = widgets.protocol_input
@@ -82,6 +82,7 @@ def bind_service_page(app: Any, widgets: Any) -> AISettingsRuntimeState:
     rt.key_input = widgets.key_input
     rt.discovery_label = widgets.discovery_label
     rt.fetch_button = widgets.fetch_button
+    rt.native_form = native_form
     set_page(
         app,
         replace(

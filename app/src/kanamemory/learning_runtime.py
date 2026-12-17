@@ -275,10 +275,12 @@ def queue_service(app: Any):
     return CourseQueueService(app.store, app.learning_store)
 
 
-def context_support_data(app: Any, question: Any, *, known: Any = None, probe: bool = False):
+def context_support_data(app: Any, question: Any, *, known: Any = None, probe: bool = False,
+                         prompt_plan: Any = None):
     from .course_line.context_support import build_context_support_data
 
-    return build_context_support_data(app.store, app.learning_store, question, known=known, probe=probe)
+    return build_context_support_data(app.store, app.learning_store, question,
+                                      known=known, probe=probe, prompt_plan=prompt_plan)
 
 
 def leave_learning(app: Any) -> None:

@@ -95,6 +95,10 @@ class TeachingQueries:
         from .ability_teaching import state_map
         return state_map(self._connection)
 
+    def dispatch_states(self, owner) -> dict:
+        from .ability_teaching import dispatch_states
+        return dispatch_states(self._connection, owner)
+
     def ability_first_events(self, states):
         from .ability_teaching import first_events
         return first_events(self._connection, states)

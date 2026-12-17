@@ -125,6 +125,34 @@ def test_native_operation_group_uses_real_mature_heads_without_rewriting_the_que
         assert head["question"]["id"] == bypassed["id"]
 
 
+def test_frozen_course_head_reads_only_its_first_rating(tmp_path, monkeypatch):
+    from kanamemory.arrangement.sources.recent import RecentFirsts
+
+    with StudyStore(tmp_path, time_zone="UTC") as store:
+        learning = LearningStore(store)
+        questions = [_operation_review(learning, str(i), mode="choice", offset=i) for i in range(6)]
+        kinds = ["grammar_meaning"]
+        now = START + timedelta(days=41)
+        rounds.enable(store)
+        plan = rounds.begin(store)
+        first = learning.current(kinds, now=now, fair_new=True)
+        order = plan.course_order
+        assert len(order) == len(questions)
+        rounds.seal(store)
+        original = RecentFirsts.prime
+        units = []
+
+        def record(reader, unit_ids):
+            requested = tuple(unit_ids)
+            units.extend(requested)
+            return original(reader, requested)
+
+        monkeypatch.setattr(RecentFirsts, "prime", record)
+        assert learning.current(kinds, now=now, fair_new=True) == first
+        assert len(set(units)) == 1
+        assert plan.course_order == order
+
+
 @pytest.mark.parametrize("length", [2, 3, 4])
 def test_native_operation_group_reduces_mode_switches_in_an_interleaved_round(tmp_path, monkeypatch, length):
     from time import perf_counter

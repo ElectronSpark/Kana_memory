@@ -48,8 +48,14 @@ def _view(item, shared=False):
     if has_item_review(item.get("id")):
         return reviewed_item(item)  # a reviewed correction may replace fields: the full rule decides
     if shared:
-        from .shared_tables import share
-        return {key: (_shared(value) if key in _SHARED_FIELDS else share(value)) for key, value in item.items()}
+        from .shared_tables import GUARD, share
+        if GUARD:
+            return {key: (_shared(value) if key in _SHARED_FIELDS else share(value)) for key, value in item.items()}
+        view = dict(item)
+        for key in _SHARED_FIELDS:
+            if key in view:
+                view[key] = _shared(view[key])
+        return view
     # isolated_copy: the same independent copy as deepcopy for these plain fields, without a call per string
     # (listing the catalogue copies every small field of every lesson, several times per added lesson).
     return {key: (_shared(value) if key in _SHARED_FIELDS else isolated_copy(value)) for key, value in item.items()}
@@ -79,6 +85,19 @@ def learning_item_views(family: str | None = None, *, shared: bool = False) -> l
 
 
 OWN_ITEM_VIEWS = learning_item_views   # the function itself (a test may replace the module's name)
+
+
+def word_sound_sources():
+    """Only the fields used by the immutable pronunciation pool, in catalogue order."""
+    from .material_review import has_item_review, reviewed_item
+    for row in _ITEMS.values():
+        if row["family"] != "word":
+            continue
+        # Apply the complete reviewed correction (including its exact
+        # fingerprint checks) before discarding unrelated teaching fields.
+        item = reviewed_item(row) if has_item_review(row.get("id")) else row
+        yield {k: item[k] for k in ("id", "title", "reading", "accepted_readings",
+                                     "alternative_readings", "source_ids") if k in item}
 
 
 def learning_item_view(content_id: str) -> dict | None:
@@ -328,7 +347,13 @@ def _extend_catalogue():
                        ("usage_grammar_curriculum", _rows(usage_grammar_curriculum))]
     for identity, metadata in getattr(grammar_curriculum, "LEGACY_GRAMMAR_METADATA", {}).items():
         _ITEMS[identity].update(deepcopy(metadata))
-    sources = [*grammar_sources, ("vocabulary_catalog", _rows(_vocabulary_catalog, "WORD_LESSONS")),
+    # The bundled word provider exposes only read-only tables and deep-copied
+    # public snapshots. Route prerequisites and listening replace top-level
+    # fields, so don't duplicate the entire nested question bank at launch.
+    # Keep extension-managed mappings on their existing isolated-copy path.
+    words = (_rows(_vocabulary_catalog, "WORD_LESSONS") if content_pack.library_layers()
+             else [dict(row) for row in _vocabulary_catalog.WORD_LESSONS])
+    sources = [*grammar_sources, ("vocabulary_catalog", words),
                ("pronunciation_curriculum", _rows(pronunciation_curriculum))]
     added = _without_extension_duplicates(sources)
     added_objects = {id(item) for item in added}

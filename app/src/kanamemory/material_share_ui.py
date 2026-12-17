@@ -21,7 +21,7 @@ class MaterialShareUIMixin:
             from .native_ui import request_refresh
 
             showing.shared_count = count
-            if self.page == "home":
+            if getattr(self, "page", None) == "home":
                 request_refresh(self)
         slot.clear()
         if count:

@@ -783,13 +783,14 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
     # Keep the original records recoverable, including when the user chooses
     # the wrong valid backup. The live SQLite file is never replaced while open.
     rollback = store.data_dir / ("learning-before-restore-" + utc_now().strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".zip")
-    with store._db:
-        store._db.execute("BEGIN IMMEDIATE")
+    db = store._db
+    with db:
+        db.execute("BEGIN IMMEDIATE")
         # A concurrent writer cannot create records after the recovery snapshot
         # and before replacement. Never bypass recovery if its export fails.
         original = _export_locked_snapshot(store, cancel_check=check)
         from .material_budget import snapshot as budget_snapshot, merge_after_restore
-        retained_budgets = budget_snapshot(store._db)
+        retained_budgets = budget_snapshot(db)
         check()
         _write_recovery_file(rollback, original)
         del original
@@ -797,14 +798,14 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
         # Trusted app-owned DDL, never backup SQL. SQLite rolls these additions
         # back with the rows if cancellation or insertion fails later.
         for kind, name, sql in schemas:
-            if store._db.execute('SELECT 1 FROM sqlite_master WHERE type=? AND name=?', (kind,name)).fetchone() is None:
-                store._db.execute(sql)
+            if db.execute('SELECT 1 FROM sqlite_master WHERE type=? AND name=?', (kind,name)).fetchone() is None:
+                db.execute(sql)
         # The content library registry is device configuration (design 08 Q7,
         # review B-02): this device's row survives the restore; the backup's
         # registry is kept only as a read-only hint and installs nothing.
         device_registry = store.get_setting(_library_rules().REGISTRY_SETTING, None)
         for name in reversed((*TABLES, *LEARNING_TABLES, *_teaching_tables())):
-            store._db.execute("DELETE FROM " + name)
+            db.execute("DELETE FROM " + name)
         for name in (*TABLES, *LEARNING_TABLES, *_teaching_tables()):
             check()
             rows = tables[name] if name != "app_setting" else _with_device_registry(tables[name], device_registry)
@@ -812,10 +813,15 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
                 if index % 256 == 0:
                     check()
                 columns = list(row)
-                store._db.execute("INSERT INTO " + name + " (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ")", list(row.values()))
-        merge_after_restore(store._db, retained_budgets)
+                db.execute("INSERT INTO " + name + " (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ")", list(row.values()))
+        merge_after_restore(db, retained_budgets)
         from .semantic_errors import rebuild
-        rebuild(store._db)
+        rebuild(db)
+        from .dispatch_state import install, refresh_missing
+        install(db)
+        refresh_missing(db)
+        from .adaptive_checkpoint import checkpoint
+        checkpoint(db)
         check()
     # Other connections in this process may also have cached the replaced enrolment.
     invalidate_enrolment()

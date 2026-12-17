@@ -57,6 +57,18 @@ internal object NativeAnswerLayout {
                 if (child.visibility == GONE) continue
                 child.measure(widthLimit, heightLimit)
                 val params = child.layoutParams as? Params
+                // Reserve space for an adjacent standalone closing mark even when the
+                // preceding token's natural width fills the line at a large font size.
+                val next = getChildAt(index + 1)
+                if (next != null && next.visibility != GONE &&
+                    (next.layoutParams as? Params)?.breakBefore != true &&
+                    isClosingPunctuation(closingText(next))) {
+                    next.measure(widthLimit, heightLimit)
+                    val widthWithClosing = available - gap(child, next) - next.measuredWidth
+                    if (widthWithClosing > 0 && child.measuredWidth > widthWithClosing) {
+                        child.measure(MeasureSpec.makeMeasureSpec(widthWithClosing, MeasureSpec.AT_MOST), heightLimit)
+                    }
+                }
                 if (params?.breakBefore == true) finishLine()
                 if (current.isNotEmpty() && rowWidth + gap(current.last().view, child) + child.measuredWidth > available) {
                     val previous = current.last().view
@@ -84,13 +96,19 @@ internal object NativeAnswerLayout {
         private fun gap(previous: View, next: View) =
             if (previous is Button || previous is EditText || next is Button || next is EditText) touchGap else 0
 
-        private fun beginsWithClosingPunctuation(view: View): Boolean {
+        private fun closingText(view: View): CharSequence {
+            if (view is Button || view is EditText) return ""
             val text = (view as? TextView) ?: (view as? ViewGroup)?.let {
                 it.getChildAt(it.childCount - 1) as? TextView
             }
-            val first = text?.text?.firstOrNull() ?: return false
-            return first in "。、，．！？!?」』）】"
+            return text?.text ?: ""
         }
+
+        private fun isClosingPunctuation(text: CharSequence) =
+            text.isNotEmpty() && text.all { it in "。、，．！？!?」』）】" }
+
+        private fun beginsWithClosingPunctuation(view: View) =
+            isClosingPunctuation(closingText(view).take(1))
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             var y = paddingTop

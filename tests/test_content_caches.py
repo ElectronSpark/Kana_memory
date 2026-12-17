@@ -26,6 +26,7 @@ REGISTERED = "registered"
 
 # "file::name" -> REGISTERED, or why the cache cannot outlive the content it was computed from.
 CACHES = {
+    "learning_store.py::_input_cache_generation": REGISTERED,
     # Derived from the catalogue (learning_content and the namespaces read at import): registered.
     "browse_bank/service.py::_bundled_inventory": REGISTERED,
     "browse_bank/service.py::_bundled_inventory_changes": REGISTERED,
@@ -47,6 +48,7 @@ CACHES = {
     "learning_questions.py::_content_json_question_kinds": REGISTERED,
     "question_support.py::_background_word_senses": REGISTERED,
     "learning_conditions.py::_reviewed_index": REGISTERED,
+    "learning_conditions.py::_index_path": "application cache location only, no lesson or library content",
     "learning_dependencies.py::_bundled_dependency_signature": REGISTERED,
     "learning_dependencies.py::_bundled_fingerprint": REGISTERED,
     "structured_lessons.py::catalogue": REGISTERED,
@@ -57,6 +59,7 @@ CACHES = {
     "kanji_profiles.py::_CACHE": REGISTERED,        # cleared on content reload with the catalogue
     "semantic_errors.py::_SHARED": REGISTERED,      # keyed by the pack file only, not by the library layers
     "semantic_errors.py::_LOCAL": "a per-thread flag while an entry is resolved; holds no content",
+    "semantic_errors.py::_variant_resolver.candidate": "bounded to one resolution of a single lesson and kind",
     "content_library_service.py::_DEPENDENCIES": REGISTERED,  # keyed by the catalogue ids only
     "example_dependencies.py::_loaded_examples": REGISTERED,
     "study_path_cache.py::_DERIVATION_MEMO": REGISTERED,
@@ -78,7 +81,8 @@ CACHES = {
     "content_pack.py::_merge_reports": "merge diagnostics; clear_cache",
     "content_pack.py::_catalogue_rejections": "keyed by the catalogue token",
     "content_pack.py::_catalogue_bystanders": "keyed by the catalogue token",
-    "content_pack.py::_SHARD_READS": "per-thread connections inside shard_reads() only",
+    "content_pack.py::_SHARD_READS": "connections and bounded decoded rows scoped to worker reads, closed on exit",
+    "content_pack.py::_catalogue_ids_by_digest": "verified namespace, digest and size, cleared by clear_cache",
     "content_caches.py::_CLEARS": "the registry itself",
     # Keyed by everything they are computed from.
     "example_store.py::_MEMO": REGISTERED,

@@ -18,6 +18,17 @@ def _units(text):
     return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
 
 
+def native_selection(text, event):
+    """Decode the projected editor's UTF-16 range into Python string offsets."""
+    end = event.get("end", -1)
+    start = event.get("start", end)
+    if start < 0 or end < 0:
+        return len(text), len(text)
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    first, last = sorted((start, end))
+    return tuple(len(encoded[:2 * offset].decode("utf-16-le", errors="ignore")) for offset in (first, last))
+
+
 def selection(field, text):
     if current_platform != "android" or field.readonly:
         return len(text), len(text)
@@ -150,7 +161,7 @@ def inline_gap(u, field, gap, role):
     fragment = prompt._feedback_fragment
     plan = fragment["plan"]
     scale = font_scale()
-    size = fragment.get("font_size", 20)
+    size = max(24, fragment.get("font_size", 20))
     ruby_size = max(11, size * .55)
     widgets, cells = [], []
     newline = False
@@ -164,6 +175,7 @@ def inline_gap(u, field, gap, role):
             width = ceil(max(_text_width(text, size, scale), _text_width(ruby, ruby_size, scale))
                          + (max(4, 4 * scale) if ruby else 2))
             body = u.label(text, size=size, text_role=role, text_align="center", margin_bottom=0, wrap=False)
+            mark(body, size=size)
             widget = u.col(u.label(ruby, size=ruby_size, text_role="study", color=u.MUTED,
                                    text_align="center", margin_bottom=0, wrap=False), body) if ruby else body
             if ruby:

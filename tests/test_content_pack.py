@@ -23,6 +23,42 @@ def _write(source, name, value):
     (source / (name + ".json")).write_text(json.dumps(namespace_document(name, value)), encoding="utf-8")
 
 
+def test_checked_shard_restores_nested_collections_without_recopying(monkeypatch):
+    from kanamemory import content_pack as pack
+    original = {"rows": [("日本語", {("a", 1.25)}, frozenset({"b"}))]}
+    payload = json.dumps(encode_value(original)).encode()
+    monkeypatch.setattr(pack, "decode_value", lambda _: pytest.fail("Unexpected second pass"))
+    assert pack._decode_payload(payload, pack.shard_digest(payload), len(payload)) == original
+    for bad in (payload.replace(b"1.25", b"1e999"), payload.replace(b'"tuple"', b'"unknown"'),
+                payload.replace(b'"tuple"', b'"set"')):
+        with pytest.raises(ContentPackError):
+            pack._decode_payload(bad, pack.shard_digest(bad), len(bad))
+
+
+def test_queue_worker_retains_only_a_window_of_private_checked_shards(monkeypatch):
+    from kanamemory import content_pack as pack
+    keys = [str(i) for i in range(40)]
+    table = {pack.ITEM_PREFIX + key: ("digest", 5) for key in keys}
+    data = pack._LazyMapping("file", "lessons", table, keys, pack.ITEM_PREFIX)
+    monkeypatch.setattr(pack, "_read_shard", lambda src, name, key, sha, size: {"key": key})
+    original = data["0"]
+    with pack.course_shard_reads():
+        assert data["0"] is original
+        row = data["1"]
+        assert data["1"] is row
+        with pack.course_shard_reads():
+            assert data["1"] == row and data["1"] is not row
+        assert data["1"] is row
+        with pack.foreground_course_reads():
+            visible = data["2"]
+        assert data["2"] is visible and data["1"] is row
+        for key in keys:
+            assert data[key]["key"] == pack.ITEM_PREFIX + key
+        assert data["1"] is not row
+        assert set(data.loaded_keys()) == {"0", "2"}
+    assert data["1"] is data["1"] and set(data.loaded_keys()) == {"0", "1", "2"}
+
+
 def test_roundtrip_preserves_order_collection_types_and_plain_text():
     original = {"second": ["__import__('os').remove('learner.db')"], "first": (1, {"a", "b"}),
                 "frozen": frozenset({"x"}), "mapping": {"z": 1, "a": 2}}

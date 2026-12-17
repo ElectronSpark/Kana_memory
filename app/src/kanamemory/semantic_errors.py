@@ -5,6 +5,7 @@ are rebuilt on restore/retraction; neither is another scheduler or backup format
 """
 from copy import deepcopy
 from datetime import datetime, timedelta
+from functools import cache
 import json
 import math
 import threading
@@ -18,7 +19,7 @@ _LOCAL = threading.local()  # set while entries are resolved: the questions buil
 
 
 def _shared():
-    """(stamp, read-only shared copy of the installed annotations, {(target, kind): equivalence index}).
+    """The installed annotations, with direct and per-target indexes.
 
     load_namespace deep-copies the whole namespace per call, and for_question
     runs per question/keystroke. Reuse one copy until the pack file changes.
@@ -34,7 +35,13 @@ def _shared():
     key = (loader, str(path), stamp)
     entry = _SHARED.get('entry')
     if entry is None or entry[0] != key:
-        entry = _SHARED['entry'] = (key, loader('semantic_assessments', {}), {})
+        pack = loader('semantic_assessments', {})
+        sources = {}
+        for stored_key, question in pack.get('questions', {}).items():
+            parts = entry_source(question)
+            if parts:
+                sources.setdefault(parts[:2], []).append((stored_key, parts[2]))
+        entry = _SHARED['entry'] = (key, pack, {}, sources)
     return entry
 
 
@@ -91,28 +98,47 @@ def resolve_entry(key, entry):
     if parts is None:
         return None
     target_id, kind, hint = parts
+    return _variant_resolver(target_id, kind)(key, hint)
+
+
+def _variant_resolver(target_id, kind):
+    """Resolve a lesson's entries without rebuilding the same candidate for each one."""
     from .learning_content import get_learning_item
     from .learning_questions import build_learning_question, practice_templates
     item = get_learning_item(target_id)
     if not item:
-        return None
+        return lambda key, hint: None
     before = getattr(_LOCAL, 'resolving', False)
     _LOCAL.resolving = True
     try:
-        try:
-            count = len((practice_templates(item) or {}).get(kind, []))
-        except (ValueError, KeyError, TypeError):
-            return None
-        for variant in dict.fromkeys([hint, *range(count)]):
-            try:
-                q = build_learning_question(item['id'], kind, variant=variant, item=item)
-            except (ValueError, KeyError, TypeError, IndexError):
-                continue
-            if question_key(q) == key:
-                return sentence_key(q)
-        return None
+        templates = practice_templates(item)
+        count = len((templates or {}).get(kind, []))
+    except (ValueError, KeyError, TypeError):
+        return lambda key, hint: None
     finally:
         _LOCAL.resolving = before
+
+    @cache
+    def candidate(variant):
+        before = getattr(_LOCAL, 'resolving', False)
+        _LOCAL.resolving = True
+        try:
+            question = build_learning_question(item['id'], kind, variant=variant, item=item, templates=templates,
+                                               _defer_assessment=True)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return None
+        finally:
+            _LOCAL.resolving = before
+        return question_key(question), sentence_key(question)
+
+    def resolve(key, hint):
+        for variant in dict.fromkeys([hint, *range(count)]):
+            matched = candidate(variant)
+            if matched is not None and matched[0] == key:
+                return matched[1]
+        return None
+
+    return resolve
 
 
 def _equivalents(shared, target_id, kind):
@@ -122,10 +148,11 @@ def _equivalents(shared, target_id, kind):
     found = index.get((target_id, kind))
     if found is None:
         claims = {}
-        for key, entry in shared[1].get('questions', {}).items():
-            parts = entry_source(entry)
-            if parts and parts[:2] == (target_id, kind):
-                resolved = resolve_entry(key, entry)
+        entries = shared[3].get((target_id, kind), ())
+        if entries:
+            resolve = _variant_resolver(target_id, kind)
+            for key, hint in entries:
+                resolved = resolve(key, hint)
                 if resolved is not None:
                     claims.setdefault(resolved, []).append(key)
         found = index[(target_id, kind)] = {k: keys[0] for k, keys in claims.items() if len(keys) == 1}
@@ -135,7 +162,10 @@ def _equivalents(shared, target_id, kind):
 def entry_for(q):
     """(stored key, pack entry) of a question: its stored key, else the entry of the same sentence, answer
     and kind (sentence_key). None without one."""
-    shared = _shared()
+    return _entry_for(q, _shared())
+
+
+def _entry_for(q, shared):
     questions = shared[1].get('questions', {})
     key = question_key(q)
     if key in questions:
@@ -152,8 +182,8 @@ def for_question(q):
         return None
     if any(len(str(q.get(k, ''))) > 1000 for k in ('prompt', 'answer')):
         return None  # The raw evidence snapshot must preserve the full source anchor.
-    pack = _assessments()
-    found = entry_for(q) if pack.get('version') == 1 else None
+    shared = _shared()
+    found = _entry_for(q, shared) if shared[1].get('version') == 1 else None
     if not found:
         return None
     entry = found[1]

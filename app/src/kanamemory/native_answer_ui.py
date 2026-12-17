@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from itertools import count
 
+from .native_selection import selection_options
+
 
 QUESTIONS = frozenset({
     "learning_question", "learning_guide", "learning_batch_quiz", "question", "word_question",
@@ -42,7 +44,132 @@ def answer_page(app, name, children, *, answer_id=None):
     if name not in QUESTIONS | RESULTS | SUPPORT:
         return None
     capture = _AnswerPage(app, name, tuple(children), _card(app, name, answer_id))
-    return capture.build
+    return capture
+
+
+def choice_panel(ui, options, role):
+    """Keep labels and guarded actions together until the active host needs them."""
+    panel = ui.col()
+    panel._native_choices = (tuple(options), role, ui)
+    panel._native_answer_dock = True
+    return panel
+
+
+class DeferredButton:
+    """An answer action whose compatibility widget is needed only on fallback."""
+
+    def __init__(self, text, handler, **options):
+        self._text, self.handler, self.options = text, handler, options
+        self.enabled = True
+        self._text_role = options.get("text_role", "ui")
+        self._native_answer = dict(size=options.get("font_size", 14), weight=options.get("flex", 1),
+                                   style="primary" if options.get("primary") else "secondary")
+        self.description = ""
+        self._button = None
+
+    @property
+    def text(self):
+        return self._text
+
+    @text.setter
+    def text(self, caption):
+        self._text = caption
+        if self._button is not None:
+            self._button.text = caption
+
+    def describe(self, value):
+        self.description = value
+        if self._button is not None:
+            self._button._impl.native.setContentDescription(value)
+
+    def on_press(self, widget=None):
+        if self.enabled:
+            return self.handler(self)
+
+    def mount(self, ui):
+        if self._button is None:
+            self._button = ui.button(self.text, self.on_press, **self.options)
+            if self.description:
+                self.describe(self.description)
+        return self._button
+
+
+class _CueText:
+    def __init__(self, text, **options):
+        from types import SimpleNamespace
+        self.text, self.options = str(text), options
+        self.style = SimpleNamespace(font_size=options.get("size", 14),
+                                     font_weight="bold" if options.get("bold") else "normal")
+        self._text_role = options.get("text_role", "ui")
+        self._label = None
+
+    def mount(self, ui):
+        if self._label is None:
+            self._label = ui.label(self.text, **self.options)
+        return self._label
+
+
+class _CueGroup:
+    """Keep expanded help and translation state across a host fallback."""
+
+    def __init__(self, layout, children):
+        self._native_answer = {"layout": layout}
+        self.children = list(children)
+        self._box = None
+
+    def mount(self, ui):
+        if self._box is None:
+            self._ui = ui
+            factory = ui.row if self._native_answer["layout"] == "row" else ui.col
+            self._box = factory(*(child.mount(ui) for child in self.children))
+        return self._box
+
+    def add(self, child):
+        self.children.append(child)
+        if self._box is not None:
+            self._box.add(child.mount(self._ui))
+
+    def remove(self, child):
+        self.children.remove(child)
+        if self._box is not None:
+            self._box.remove(child.mount(self._ui))
+
+    def clear(self):
+        self.children.clear()
+        if self._box is not None:
+            self._box.clear()
+
+
+class InstructionUI:
+    """The small widget interface used by question_instruction_ui."""
+
+    current_platform = "android"
+    button = DeferredButton
+    label = _CueText
+
+    def __init__(self, ui):
+        self.ui = ui
+        self.INK, self.MUTED = ui.INK, ui.MUTED
+
+    def row(self, *children):
+        return _CueGroup("row", children)
+
+    def col(self, *children):
+        return _CueGroup("column", children)
+
+    def panel(self, *children):
+        panel = self.ui.col()
+        panel._native_answer = dict(layout="column", children=children)
+        panel._answer_cue_ui = self.ui
+        return panel
+
+
+def button_row(ui, *actions):
+    """A top-level row. Keep the same action identities over refresh and fallback."""
+    row = ui.row()
+    row._native_answer = dict(layout="row", children=actions)
+    row._answer_button_ui = ui
+    return row
 
 
 def _card(app, name, identity):
@@ -72,7 +199,23 @@ class _AnswerPage:
         self._ids = count(1)
         self._identity = object()
 
-    def build(self):
+    def mount_compat(self):
+        # Also needed when a later refresh or restoring feedback fails.
+        for panel in self.children:
+            cues = getattr(panel, "_answer_cue_ui", None)
+            if cues is not None and not panel.children:
+                for child in panel._native_answer["children"]:
+                    panel.add(child.mount(cues) if isinstance(child, (_CueText, _CueGroup, DeferredButton)) else child)
+            ui = getattr(panel, "_answer_button_ui", None)
+            if ui is not None and not panel.children:
+                panel.add(*(key.mount(ui) for key in panel._native_answer["children"]))
+            choices = getattr(panel, "_native_choices", None)
+            if choices is not None and not panel.children:
+                options, role, ui = choices
+                for label, press in options:
+                    panel.add(ui.button(label, press, multiline=True, text_role=role))
+
+    def __call__(self):
         from .native_ui import Page, node
         self.node = node
         self.actions, self.edits, self.images = {}, {}, {}
@@ -140,8 +283,20 @@ class _AnswerPage:
 
     def _project(self, widget, accessibility):
         meta = getattr(widget, "_native_answer", {})
+        choices = getattr(widget, "_native_choices", None)
+        if choices is not None:
+            options, role, _ = choices
+            identity = self._id(widget)
+            buttons = []
+            for index, (label, callback) in enumerate(options):
+                key = f"{identity}.choice.{index}"
+                self.actions[key] = callback
+                buttons.append(self.node("button", key, text=label, enabled=True, style="secondary",
+                                         selected=False, description="", size=14, study=role == "study",
+                                         weight=1, repeatable=False))
+            return self.node("grid", identity, columns=2, children=buttons), []
         kind = next((base.__name__ for base in type(widget).__mro__ if base.__name__ in _CONTROLS), None)
-        if kind == "Button":
+        if kind == "Button" or isinstance(widget, DeferredButton):
             identity = self._id(widget)
             enabled = bool(widget.enabled)
             text = _text(widget)
@@ -182,11 +337,11 @@ class _AnswerPage:
             if force_text:
                 widget._native_answer_force_text = False
             return self.node("field", identity, text=widget.value or "", hint=widget.placeholder or "",
-                             readonly=readonly, multiline=kind == "MultilineTextInput", submit=submit,
+                             answer=True, readonly=readonly, multiline=kind == "MultilineTextInput", submit=submit,
                              focus="editor" if not readonly and getattr(widget, "_native_answer_focus", False) else "none",
                              inline=meta.get("inline", False), latin=meta.get("latin", False), forceText=force_text,
                              **({"selectionStart": selection[0], "selectionEnd": selection[1]} if selection else {})), []
-        if kind == "Label":
+        if kind == "Label" or isinstance(widget, _CueText):
             if not (text := _text(widget)) and not (meta.get("placeholder") or accessibility.get("live")):
                 return None, []
             return self._label(widget, text, meta), []
@@ -195,12 +350,12 @@ class _AnswerPage:
             if len(widget.items) > 12:
                 raise UnsupportedControl(kind)
             options = []
-            for index, value in enumerate(widget.items):
+            for index, (value, title, selected) in enumerate(selection_options(widget)):
                 action = f"{identity}.{index}"
                 if widget.enabled:
                     self.actions[action] = lambda option=value: setattr(widget, "value", option)
-                options.append(self.node("button", action, text=str(value), enabled=widget.enabled,
-                                         selected=value == widget.value, style="secondary"))
+                options.append(self.node("button", action, text=title, enabled=widget.enabled,
+                                         selected=selected, style="secondary"))
             return self.node("flow", identity, children=options), []
         if kind == "Switch":
             identity = self._id(widget)
@@ -241,7 +396,7 @@ class _AnswerPage:
             if widget.content is None:
                 return None, []
             return self._control(widget.content)
-        if kind != "Box":
+        if kind != "Box" and not isinstance(widget, _CueGroup):
             raise UnsupportedControl(type(widget).__name__)
         return self._box(widget, meta)
 
@@ -349,6 +504,8 @@ def _text(widget):
 
 
 def _description(widget):
+    if isinstance(widget, DeferredButton):
+        return widget.description
     native = getattr(getattr(widget, "_impl", None), "native", None)
     getter = getattr(native, "getContentDescription", None)
     return str(getter() or "") if callable(getter) else ""
@@ -404,6 +561,10 @@ def _edit(widget, edit):
     if not widget.enabled or widget.readonly:
         return
     widget._native_answer_composing = edit.get("composing_start", -1) >= 0
+    if not widget._native_answer_composing and getattr(widget, "_native_composition_notice", None) is not None:
+        from .ui_components import clear_composing_submission_notice
+
+        clear_composing_submission_notice(widget)
     if handler := getattr(widget, "_native_answer_edit", None):
         handler(edit)
     else:

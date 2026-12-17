@@ -184,7 +184,7 @@ def test_question_header_and_wait_screen_report_the_same_ready_waiting_split(wai
     app.show_question()
     assert app.page == "question"
     # The failed first answer queued a later repetition: position 2 of 3.
-    assert app.title_label.text == "本轮剩 1 题 · 第 2 / 3 题"
+    assert app.title_label.text == "第2/3题 · 剩1题"
     rate(app.store, _ks.session_id(app), 4, clock.now)
     app.show_question()
     assert app.page == "session_wait"

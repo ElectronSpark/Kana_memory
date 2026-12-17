@@ -20,7 +20,8 @@ def question_answer_space(ui, question, *targets):
     return ui.answer_space(*targets)
 
 
-def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=None, on_instruction=None):
+def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=None, on_instruction=None,
+                       typed_gap=False):
     """Widgets for an instruction_view: the public cue and the Chinese hint as a line under it.
 
     Only when the view says folded (a question the content marks as
@@ -29,8 +30,24 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
     opening separately. Operation help never invokes that callback.
     """
     text, role, hint, folded = view
+    android = getattr(ui, "current_platform", None) == "android"
+    compact_gap = typed_gap and android
+    prominent = prominent_instruction(text)
+    format_cue = ""
+    target_cue = compact_gap and hint and not folded
+    if compact_gap and text.partition(" · ")[0] == "补一处":
+        text = text.partition(" · ")[2]
+    if target_cue:
+        text, format_cue, hint = hint, text, ""
+        role = "ui"
     children = []
-    if text:
+    if text or (compact_gap and operation_help and active):
+        if target_cue:
+            cue_style = dict(size=20, bold=True, color=ui.INK)
+        elif prominent:
+            cue_style = dict(size=15, bold=True, color=ui.INK)
+        else:
+            cue_style = dict(size=13, color=ui.MUTED)
         if operation_help and active:
             body = ui.col()
             if on_instruction:
@@ -48,17 +65,22 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
                     if on_instruction:
                         on_instruction(True)
 
-            style = dict(size=15, bold=True, color=ui.INK) if prominent_instruction(text) else dict(size=13, color=ui.MUTED)
             # Android wraps text at the allocated width. An unsized button
             # beside a flex label would get zero width, even when enabled.
-            help_style = (dict(width=88, height=48, multiline=True)
-                          if getattr(ui, "current_platform", None) == "android" else {})
-            children.extend((ui.row(ui.label(text, **style, text_role=role, flex=1),
-                                    ui.button("怎么答", toggle_help, compact=True, font_size=12, **help_style)), body))
-        elif prominent_instruction(text):
-            children.append(ui.label(text, size=15, bold=True, color=ui.INK, text_role=role))
+            cue = [ui.label(text, **cue_style, text_role=role, flex=1)] if text else []
+            help_style = dict(width=88, height=48, multiline=True) if android else {}
+            button = ui.button("怎么答", toggle_help, compact=True, font_size=12, **help_style)
+            if android:
+                from .ui_components import mark_native_answer
+                mark_native_answer(button, style="answer_help", size=12)
+            children.append(ui.row(*cue, button))
+            if format_cue:
+                children.append(ui.label(format_cue, size=13, color=ui.MUTED, text_role=role))
+            children.append(body)
         else:
-            children.append(ui.label(text, size=13, color=ui.MUTED, text_role=role))
+            children.append(ui.label(text, **cue_style, text_role=role))
+            if format_cue:
+                children.append(ui.label(format_cue, size=13, color=ui.MUTED, text_role=role))
     if hint and not folded:
         children.append(ui.label(hint, size=13, color=ui.MUTED))
     elif hint:

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+from types import SimpleNamespace
 from typing import Any
 
+from ..arrangement.sources.recent import RecentFirsts, serviceable
 from ..content_availability import AVAILABLE
 from ..domain import _utc
 from ..learning_questions import stored_enabled_kinds
@@ -19,6 +21,11 @@ def learning_records_snapshot(learning: Any, *, offset: int = 0, limit: int = PA
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         raise ValueError("Invalid learning-record page")
     now = _utc(now)
+    with learning.read_operation(now=now) as read:
+        return _learning_records_snapshot(learning, read, offset, limit, now)
+
+
+def _learning_records_snapshot(learning, read, offset, limit, now):
     queries = learning.store.queries
     total = queries.course_count()
     offset = min(offset, max(0, ((total - 1) // limit) * limit)) if total else 0
@@ -30,40 +37,54 @@ def learning_records_snapshot(learning: Any, *, offset: int = 0, limit: int = PA
     # would include disabled, paused or answer-feedback cooling opportunities.
     ready_content = set()
     dependency_states: dict[str, Any] = {}
+    content_rows = {}
+    tables = SimpleNamespace(first_rated=RecentFirsts(learning.store))
+
+    def content_row(cid):
+        if cid not in content_rows:
+            content_rows[cid] = queries.course_row(cid)
+        return content_rows[cid]
 
     def dependency_state(cid: str) -> Any:
         if cid not in dependency_states:
-            dependency_states[cid] = learning.prerequisite_status(cid)
+            dependency_states[cid] = learning.prerequisite_status(cid, ready_ids=read.ready_ids())
         return dependency_states[cid]
 
-    for pending in learning.iter_pending_questions(enabled):
-        if dependency_state(pending["content_id"])["blocked"]:
+    for pending in learning.iter_pending_questions(enabled, projection=read):
+        cid = pending["content_id"]
+        if cid in ready_content:
             continue
-        content = queries.course_row(pending["content_id"])
+        content = content_row(cid)
         if content["stage"] in {"intro", "guide"}:
             continue
         if content["stage"] == "bridge" and not learning.retrieval_ready(content, now):
             continue
-        question = learning.get_question(pending["question_id"])
-        effective_due = _latest_due(learning.serviceable_ability_due(pending, question, now), pending["not_before_utc"])
-        if question["result"] is not None or not effective_due or datetime.fromisoformat(effective_due) <= now:
-            ready_content.add(pending["content_id"])
+        # Only a scheduled unit date and the checkpoint floor enter this
+        # count. The question's full presentation and assessment belong to
+        # its per-ability details below.
+        submitted = pending["result_json"] is not None and json.loads(pending["result_json"]) is not None
+        effective_due = (None if submitted else _latest_due(
+            serviceable(pending, pending["due_at_utc"], tables.first_rated, now)[0], pending["not_before_utc"]))
+        if ((submitted or not effective_due or datetime.fromisoformat(effective_due) <= now)
+                and not dependency_state(cid)["blocked"]):
+            ready_content.add(cid)
     due = len(ready_content)
     items = []
-    availability = learning.availability()
+    availability = learning.availability(projection=read)
     non_typing = learning.non_typing_only()
     for content_id in queries.course_ids_page(limit, offset):
         item = learning.get_item(content_id)
         item["dependency_status"] = dependency_state(content_id)
         # 08 section 7.3: records stay readable; unavailable content is not practisable.
         item["availability"] = availability.state_of(content_id)
-        content = queries.course_row(content_id)
+        content = content_row(content_id)
         for unit in item["units"]:
             event = queries.latest_primary_rating(unit["unit_id"])
             unit["latest_rating"] = dict(event) if event is not None else None
             unit.update(pending_review_state(
                 learning, unit, content, enabled=enabled, non_typing=non_typing,
                 available=item["availability"] == AVAILABLE, blocked=item["dependency_status"]["blocked"], now=now,
+                tables=tables,
             ))
         items.append(item)
     return {

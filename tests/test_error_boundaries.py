@@ -102,11 +102,13 @@ def test_feedback_failure_status_survives_final_render_without_resending(monkeyp
         tutor_client=lambda: SimpleNamespace(model="fixture", config={}),
         _feedback_analysis_consents={digest(['feedback_text_and_selected_content_v1', '', '', 'fixture', 'single'])},
         _render_feedback_reports=Mock(side_effect=None if save_fails else RuntimeError("render")),
+        _native_ui=SimpleNamespace(request_refresh=Mock()),
         loop=SimpleNamespace(create_task=asyncio.run))
     module.FeedbackAnalysisUIMixin.run_feedback_analysis(app, view)
     assert not view['busy'] and view['status'].text
     assert '核查未完成' in view['status'].text if save_fails else '报告显示未完成' in view['status'].text
     assert generate.call_count == 1 and service.finish.call_count == (2 if save_fails else 1)
+    app._native_ui.request_refresh.assert_called_once_with()
 
 
 def test_tutor_saved_reply_is_not_cancelled_when_render_fails():

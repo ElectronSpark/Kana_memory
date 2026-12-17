@@ -238,8 +238,9 @@ register_content_cache(lambda: _DEPENDENCIES.clear(), "content_library_service._
 def _catalogue_dependencies(ids):
     if _DEPENDENCIES and _DEPENDENCIES[0][0] == ids:
         return _DEPENDENCIES[0][1]
-    from .learning_content import learning_item_views
-    dependencies = {item["id"]: tuple(item.get("depends_on") or ()) for item in learning_item_views()
+    from .learning_content import learning_item_views, OWN_ITEM_VIEWS
+    items = learning_item_views(shared=True) if learning_item_views is OWN_ITEM_VIEWS else learning_item_views()
+    dependencies = {item["id"]: tuple(item.get("depends_on") or ()) for item in items
                     if item.get("depends_on")}
     _DEPENDENCIES[:] = [(ids, dependencies)]
     return dependencies

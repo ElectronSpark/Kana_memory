@@ -2,6 +2,7 @@
 import asyncio
 
 from . import feedback_runtime as _feedback_rt
+from .native_ui import request_refresh
 from .content_correction_plan import ContentCorrectionPlanStore, LABELS, REQUIREMENTS
 from .feedback_bindings import field_value
 from .feedback_impact import FeedbackImpactStore, calculate
@@ -79,7 +80,10 @@ def render_plan(app, u, phase, source, box, *, history_only=False):
                 record_error('feedback_plan', 'refresh' if saved else 'save', exc)
                 if active(): status.text = ('计划已保存，但显示未完成；请重新打开报告。' if saved else
                     str(exc) if isinstance(exc, ValueError) else '计划未准备完成，原内容与进度未改动。')
-            finally: view['correction_plan_busy'] = False
+            finally:
+                view['correction_plan_busy'] = False
+                if active():
+                    request_refresh(app)
         app.loop.create_task(work())
 
     if not history_only: box.add(u.button('准备修改计划（本地）', start, compact=True))

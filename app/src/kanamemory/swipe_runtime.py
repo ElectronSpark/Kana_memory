@@ -27,6 +27,10 @@ def _active_container(app: Any) -> Any:
 
 
 def _active_step(app: Any) -> Callable[[int], bool] | None:
+    from .backup_activity import is_busy
+
+    if is_busy(app):
+        return None
     container = _active_container(app)
     if container is None:
         return None

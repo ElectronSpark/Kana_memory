@@ -315,31 +315,71 @@ class ExampleUIMixin(LexicalExampleUIMixin):
     def _title_highlight(item, text):
         return title_highlight(item, text)
 
-    def example_cards(self, item, *, limit=2, known_ids=None, authored_only=False):
+    def example_cards(self, item, *, limit=2, known_ids=None, authored_only=False, defer_until=None):
         """Ranked shared examples, else the lesson's own example."""
-        if _example_rt.prewarm_running(self) and _example_rt.cache_key(self) is None:
-            holder = u.col(u.label("例句准备中…", size=13, color=u.MUTED))
-            holder._feedback_fragment = {"kind": "example_pending", "target_id": item["id"]}
-            _example_rt.enqueue_placeholder(self, (holder, item, limit, known_ids, authored_only))
-            return holder
-        return self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only)
+        return self._example_content(
+            item, lambda: self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only),
+            active=defer_until, optional=authored_only and item.get("family") == "word")
+
+    def _example_content(self, item, render, *, active=None, pending_text="例句准备中…", optional=False):
+        """Mount a page-owned holder while the shared read-only catalogue is prepared."""
+        from .course_candidates import pending as pending_courses
+        defer = (optional and active is not None and (pending_courses(getattr(self, "store", None)) is not None
+                 or getattr(self, "_native_ui", None) is not None))
+        pending = (_example_rt.prewarm_running(self) if active is None else
+                   _example_rt.request_prewarm(self, while_visible=active) if defer else
+                   _example_rt.request_prewarm(self))
+        if not pending or _example_rt.cache_key(self) is not None:
+            return render()
+        status = u.label(pending_text, size=13, color=u.MUTED)
+        u.announce_changes(status)
+        holder = u.col(status)
+        holder._feedback_fragment = {"kind": "example_pending", "target_id": item["id"]}
+        entry = (holder, render, active, status)
+        _example_rt.enqueue_placeholder(self, entry)
+        return holder
 
     def _fill_example_placeholders(self):
         """Replace waiting placeholders still on screen; runs on the UI thread."""
+        from .native_ui import request_refresh
+
         waiting = _example_rt.take_waiting_placeholders(self)
-        for entry in waiting:
-            holder, item, limit, known_ids, *rest = entry
-            authored_only = bool(rest[0]) if rest else False
-            if getattr(holder, "window", True) is None:
-                continue  # its page is gone; a new render builds normally
+        refreshed = False
+        for holder, render, active, status in waiting:
+            def still_active(holder=holder, active=active):
+                return active() if active is not None else getattr(holder, "window", True) is not None
+
+            current = still_active()
+            if not current and active is None:
+                continue
             try:
-                cards = self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only)
-            except Exception as exc:  # the page stays usable; the label remains
+                cards = render() if current and _example_rt.cache_key(self) is not None else None
+            except Exception as exc:
                 _example_rt.set_prewarm_error(self, type(exc).__name__)
+                cards = None
+            if cards is None:
+                status.text = "例句暂未加载。" if current else "返回后可加载例句。"
+
+                def retry(widget, holder=holder, render=render, active=active, status=status, still_active=still_active):
+                    if not still_active() or widget not in holder.children:
+                        return
+                    if _example_rt.cache_key(self) is None and not _example_rt.request_prewarm(self):
+                        return
+                    holder.remove(widget)
+                    status.text = "例句准备中…"
+                    _example_rt.enqueue_placeholder(self, (holder, render, active, status))
+                    if _example_rt.cache_key(self) is not None:
+                        self._fill_example_placeholders()
+
+                holder.add(u.button("重试加载", retry, compact=True))
+                refreshed = refreshed or current
                 continue
             holder.clear()
             holder.add(cards)
-            holder._feedback_fragment = getattr(cards, "_feedback_fragment", holder._feedback_fragment)
+            holder._feedback_fragment = getattr(cards, "_feedback_fragment", None)
+            refreshed = True
+        if refreshed:
+            request_refresh(self)
 
     @with_example_progress
     def _example_cards_now(self, item, *, limit=2, known_ids=None, authored_only=False):

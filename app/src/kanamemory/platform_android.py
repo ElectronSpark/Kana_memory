@@ -1117,18 +1117,27 @@ class AndroidPlatform:
             # Google Task has no general cancellation API; a download may finish later.
             raise PlatformError("设备操作暂未完成，请稍后重新检查状态；若正在下载，下载可能仍在继续。") from exc
 
+    @staticmethod
+    def _ink_options(c):
+        """Resolve the model and options without accessing an Activity or publishing a client."""
+        prefix = "com.google.mlkit.vision.digitalink.recognition."
+        identifier = c(prefix + "DigitalInkRecognitionModelIdentifier").fromLanguageTag("ja")
+        if identifier is None:
+            raise PlatformError("当前识别器没有日语手写模型。")
+        model = c(prefix + "DigitalInkRecognitionModel").builder(identifier).build()
+        options = c(prefix + "DigitalInkRecognizerOptions").builder(model).build()
+        manager = c("com.google.mlkit.common.model.RemoteModelManager").getInstance()
+        return c(prefix + "DigitalInkRecognition"), options, model, manager
+
     async def initialize(self):
         self._check_open()
         if self._manager is None:
             try:
-                c = self._jclass
-                identifier = c("com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModelIdentifier").fromLanguageTag("ja")
-                if identifier is None:
-                    raise PlatformError("当前识别器没有日语手写模型。")
-                self._model = c("com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModel").builder(identifier).build()
-                options = c("com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOptions").builder(self._model).build()
-                self._recognizer = c("com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognition").getClient(options)
-                self._manager = c("com.google.mlkit.common.model.RemoteModelManager").getInstance()
+                factory, options, model, manager = await asyncio.to_thread(self._ink_options, self._jclass)
+                self._check_open()
+                if self._manager is None:
+                    self._recognizer = factory.getClient(options)
+                    self._model, self._manager = model, manager
             except Exception as exc:
                 self._model_state = "error"
                 raise PlatformError(f"无法初始化日语手写识别：{exc}") from exc
@@ -1276,7 +1285,12 @@ class AndroidPlatform:
                     return self.tts_status
                 engine = self._tts.getDefaultEngine()
                 self.tts_engine = str(engine) if engine else None
-                voices = self._read_voices()
+                engine = self._tts
+                inventory = await asyncio.to_thread(self._voice_inventory, engine)
+                self._check_open()
+                if self._tts is not engine:
+                    return self.tts_status
+                voices = self._adopt_voices(inventory)
                 for language in ("cmn", "yue"):
                     candidates = self._voice_candidates[language]
                     if candidates:
@@ -1338,17 +1352,36 @@ class AndroidPlatform:
     def _read_voices(self):
         if self._voice_cache is not None:
             return self._voice_cache
-        voices = self._tts.getVoices()
+        return self._adopt_voices(self._voice_inventory(self._tts))
+
+    def _voice_inventory(self, engine):
+        voices = engine.getVoices()
         if voices is None:
             raise PlatformError("无法读取系统语音列表，请稍后重新检查声音。")
-        iterator, result = voices.iterator(), []
-        while iterator.hasNext():
-            result.append(iterator.next())
-        profiles = [(describe_voice(voice), voice) for voice in result]
-        self.tts_voice_inventory = [profile.to_dict() for profile, _ in profiles]
-        self._voice_candidates = {language: sorted(
-            ((profile, voice) for profile, voice in profiles if profile.supports(language)),
+        if callable(getattr(voices, "toArray", None)):
+            # JNI per field on hundreds of voices competes with the route
+            # worker. Transfer metadata in one call, importing only usable
+            # native objects. Ranking remains exclusively in voice_policy.
+            import json
+            from .voice_policy import VoiceProfile
+            result = voices.toArray()
+            bridge = self._jclass("org.example.kanamemory.KanaTtsListener")
+            profiles = [VoiceProfile(*row) for row in json.loads(str(bridge.describeVoices(result)))]
+            if len(profiles) != len(result):
+                raise PlatformError("系统语音列表发生变化，请重新检查声音。")
+        else:
+            iterator, result = voices.iterator(), []
+            while iterator.hasNext():
+                result.append(iterator.next())
+            profiles = [describe_voice(voice) for voice in result]
+        inventory = [profile.to_dict() for profile in profiles]
+        candidates = {language: sorted(
+            ((profile, result[i]) for i, profile in enumerate(profiles) if profile.supports(language)),
             key=lambda item: (-item[0].quality, item[0].name)) for language in VOICE_LABELS}
+        return result, inventory, candidates
+
+    def _adopt_voices(self, inventory):
+        result, self.tts_voice_inventory, self._voice_candidates = inventory
         self._voice_cache = result
         return result
 
@@ -1391,7 +1424,9 @@ class AndroidPlatform:
             # ranking cached. Never trust an old native Voice after removal.
             installed = self._tts.getVoices()
             current_voice = None
-            if installed is not None:
+            if installed is not None and callable(getattr(installed, "toArray", None)):
+                current_voice = self._jclass("org.example.kanamemory.KanaTtsListener").findVoice(installed, profile.name)
+            elif installed is not None:
                 iterator = installed.iterator()
                 while iterator.hasNext():
                     current = iterator.next()

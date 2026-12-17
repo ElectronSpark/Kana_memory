@@ -1,9 +1,37 @@
 package org.example.kanamemory;
 
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
 
-/** Only bridges Android's abstract listener to a Python-implemented interface. */
+/** Android speech callbacks and bulk access to the installed voice descriptors. */
 public final class KanaTtsListener extends UtteranceProgressListener {
+    // The caller keeps the very same array. Its order links each profile
+    // to the engine's Voice object, even for repeated locale/quality pairs.
+    public static String describeVoices(Object[] voices) {
+        JSONArray rows = new JSONArray();
+        for (Object entry : voices) {
+            Voice voice = (Voice) entry;
+            Locale locale = voice.getLocale();
+            Set<String> features = voice.getFeatures();
+            rows.put(new JSONArray()
+                    .put(voice.getName()).put(locale.getLanguage()).put(locale.getCountry())
+                    .put(locale.toLanguageTag()).put(voice.getQuality())
+                    .put(voice.isNetworkConnectionRequired())
+                    .put(features != null && features.contains("notInstalled")));
+        }
+        return rows.toString();
+    }
+
+    public static Voice findVoice(Set<Voice> voices, String name) {
+        for (Voice voice : voices) {
+            if (name.equals(voice.getName())) return voice;
+        }
+        return null;
+    }
+
     public interface Events {
         void onStart(String utteranceId);
         void onDone(String utteranceId);

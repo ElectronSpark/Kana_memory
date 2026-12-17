@@ -31,22 +31,25 @@ def source_matches(item, original):
 @lru_cache(maxsize=1)
 def catalogue():
     from .learning_content import learning_item_views
-    from .structured_lessons_grammar_a import LESSONS as a
-    from .structured_lessons_grammar_b import LESSONS as b
-    from .structured_lessons_words import LESSONS as words
-    from .structured_lessons_pronunciation import LESSONS as pronunciation
     plans = {}
-    for source in (a, b, words, pronunciation):
+    for source in _sources():
         if plans.keys() & source.keys():
             raise ValueError("Duplicate structured lesson")
         plans.update(source)
     from .material_review import reviewed_plan
     plans = {cid: reviewed_plan(cid, plan) for cid, plan in plans.items()}
-    # Kept for the process: views (source_matches reads SOURCE_FIELDS only), not copies with every template.
     originals = {item["id"]: item for item in learning_item_views()}
     for plan in plans.values():
         validate_plan(plan)
     return originals, plans
+
+
+def _sources():
+    from .structured_lessons_grammar_a import LESSONS as a
+    from .structured_lessons_grammar_b import LESSONS as b
+    from .structured_lessons_words import LESSONS as words
+    from .structured_lessons_pronunciation import LESSONS as pronunciation
+    return a, b, words, pronunciation
 
 
 def validate_plan(plan):
@@ -114,14 +117,22 @@ def original_sections(item):
 
 
 def lesson_view(item):
-    originals, plans = catalogue()
+    # Full-pack auditing still uses catalogue(). A page only consumes one
+    # reviewed plan and never needs copies of every other lesson.
+    from .learning_content import learning_item_view
+    from .material_review import reviewed_plan
     key = item.get("id")
-    original = originals.get(key)
-    if original and key in plans and source_matches(item, original):
+    found = [source for source in _sources() if key in source]
+    if len(found) > 1:
+        raise ValueError("Duplicate structured lesson")
+    original = learning_item_view(key) if found else None
+    if original and original["id"] == key and source_matches(item, original):
         from .lesson_diagrams import diagram_for
+        plan = reviewed_plan(key, found[0][key])
+        validate_plan(plan)
         diagram = diagram_for(key)
         return {"format": FORMAT, "version": VERSION, "authored": True,
-                **deepcopy(plans[key]), **({'diagram': diagram} if diagram else {})}
+                **plan, **({'diagram': diagram} if diagram else {})}
     instruction = item.get("instruction") or {}
     # Imported/older material retains all its own information. Do not invent a
     # construction or hide a warning merely because the ID resembles a lesson.

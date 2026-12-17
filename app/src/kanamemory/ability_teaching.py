@@ -42,29 +42,66 @@ def state_map(db):
         "SELECT value_json FROM app_setting WHERE key GLOB 'ability_teaching_v1:*'") if (value := json.loads(raw))}
 
 
-def exposure_times(db, now):
+def dispatch_states(db, owner):
+    """Private, read-only states. A write or rollback changes the exact JSON keys."""
+    previous = getattr(owner, "_dispatch_teaching", {})
+    kept, states = {}, {}
+    for raw, in db.execute("SELECT value_json FROM app_setting WHERE key GLOB 'ability_teaching_v1:*'"):
+        value = previous.get(raw)
+        if value is None:
+            value = json.loads(raw)
+        if value:
+            states[value['content_id']] = value
+            if len(kept) < 1024 and len(raw) < 8192:
+                kept[raw] = value
+    owner._dispatch_teaching = kept
+    return states
+
+
+def _title_exposure(raw, previous, current):
+    if raw not in previous:
+        checkpoint = json.loads(raw)
+        profile = checkpoint.get('initial_familiarity', {})
+        values = [checkpoint.get('instruction_exposed_at_utc'),
+                  profile.get('selected_at_utc') if profile.get('title_answer_exposed') else None]
+        value = max((datetime.fromisoformat(v) for v in values if v), default=None)
+    else:
+        value = previous[raw]
+    if len(current) < 2048 and len(raw) <= 4096:
+        current[raw] = value
+    return value
+
+
+def exposure_times(db, now, *, states=None, cache=None):
     from datetime import timedelta
     from .learning_store import FEEDBACK_COOLDOWN_SECONDS
     result = {}
-    for cid, state in state_map(db).items():
+    previous = getattr(cache, "_teaching_dates", {})
+    current = {}
+    if states is None:
+        states = state_map(db)
+    if not states:
+        return result
+    originals = {row["content_id"]: row for row in db.execute(
+        "SELECT content_id,checkpoint_json FROM learning_content WHERE content_id IN "
+        "(SELECT value FROM json_each(?))", (json.dumps(list(states)),))}
+    for cid, state in states.items():
         admitted = {*state['original_abilities'], *state['additions']}
-        original = db.execute('SELECT checkpoint_json FROM learning_content WHERE content_id=?', (cid,)).fetchone()
+        original = originals.get(cid)
         sources = [(set(state['original_abilities']), original),
                    *(({ability}, row) for ability, row in state['additions'].items())]
         for source, row in sources:
-            checkpoint = json.loads(row['checkpoint_json'])
-            profile = checkpoint.get('initial_familiarity', {})
-            values = [checkpoint.get('instruction_exposed_at_utc'),
-                      profile.get('selected_at_utc') if profile.get('title_answer_exposed') else None]
-            value = max((v for v in values if v), default=None, key=lambda v: datetime.fromisoformat(v))
+            value = _title_exposure(row['checkpoint_json'], previous, current)
             if not value:
                 continue
-            until = datetime.fromisoformat(value) + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)
+            until = value + timedelta(seconds=FEEDBACK_COOLDOWN_SECONDS)
             if until <= now:
                 continue
             for target in admitted - source:
                 pair = (cid, target)
                 result[pair] = max(result.get(pair, until.isoformat()), until.isoformat())
+    if cache is not None:
+        cache._teaching_dates = current
     return result
 
 

@@ -346,6 +346,52 @@ def test_retired_queued_question_matches_history_source_sha_across_fingerprints(
     assert lq.retired_queued_question(new_item, active_queued) is False
 
 
+@pytest.mark.parametrize("kind", ["grammar_meaning", "grammar_audio_meaning"])
+@pytest.mark.parametrize("has_replacement", [False, True])
+@pytest.mark.parametrize("current_retirement", [False, True])
+def test_missing_queue_prefers_a_replacement_but_only_current_retirements_are_excluded(
+        stores, monkeypatch, kind, has_replacement, current_retirement):
+    from kanamemory.course_line.queue import CourseQueueService
+    from kanamemory import content_gaps
+
+    store, learning = stores
+    removed = _choice("本を読みます。", "读书", "买书")
+    active = _choice("本を買います。", "买书", "读书")
+    old_item = _grammar_item(revision="v1", meaning_templates=[removed])
+    new_item = _grammar_item(revision="v2", meaning_templates=[removed, active] if has_replacement else [removed])
+    old_item["domain"] = new_item["domain"] = "expression"
+    old_fp = item_fingerprint(old_item)
+    new_fp = item_fingerprint(new_item)
+    assert new_fp != old_fp
+    _set_practice(monkeypatch, {
+        "schema_version": 1, "items": {}, "template_retirements": {
+            CID: {new_fp if current_retirement else old_fp: {"grammar_meaning": [lq.template_fingerprint(removed)]}},
+        },
+    })
+    learning.enroll(new_item, now=NOW)
+    ready(learning, CID, when=NOW)
+    service = CourseQueueService(store, learning)
+    gaps = []
+    monkeypatch.setattr(content_gaps, "record_gap", lambda *args: gaps.append(args))
+
+    def collect(item, tables, *, facts):
+        service.queue_questions(item, plans_fn=lambda item, facts: service.question_plans(
+            item, enabled_kinds=(kind,), facts=facts), exposure_tables=tables, facts=facts)
+
+    service.queue_missing_questions(replace_withdrawn_fn=lambda: 0, queue_item_fn=collect)
+    rows = list(learning.iter_pending_questions())
+    if has_replacement or not current_retirement:
+        (row,) = rows
+        question = learning.get_question(row["question_id"])
+        assert question["kind"] == kind and question["variant"] == int(has_replacement)
+        assert question["answer"] == (active if has_replacement else removed)["answer"]
+        assert not learning.retired_pending_ids() and gaps == []
+    else:
+        assert rows == []
+        assert learning.get_unit(CID, "understanding")["attempt_count"] == 0
+        assert gaps == [(CID, "understanding", 0, {kind})]
+
+
 def test_retired_queued_question_without_source_sha_matches_across_revision_bumps(monkeypatch):
     retired_reorder = _reorder("排成一句话。", "家から駅まで歩く。", ["家から", "駅まで", "歩く。"])
     active_reorder = _reorder("排成一句话。", "家から学校まで走ります。", ["家から", "学校まで", "走ります。"])

@@ -10,27 +10,35 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.Editable
 import android.text.InputType
+import android.text.Spannable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.ClickableSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.method.ArrowKeyMovementMethod
 import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.TextAttribute
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -41,10 +49,12 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.Space
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 internal object NativePalette {
@@ -55,6 +65,9 @@ internal object NativePalette {
     val muted = Color.rgb(85, 110, 104)
     val border = Color.rgb(207, 224, 216)
     val pale = Color.rgb(228, 242, 234)
+    val disabledSurface = Color.rgb(231, 237, 233)
+    val disabledMark = Color.rgb(137, 155, 149)
+    val selection = 0x40137D66
     val danger = Color.rgb(146, 53, 46)
     val again = Color.rgb(175, 53, 70)
     val hard = Color.rgb(145, 85, 0)
@@ -66,14 +79,27 @@ internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.den
 
 internal fun JSONObject.nativeString(name: String): String = if (isNull(name)) "" else optString(name)
 
+private fun enabledColors(active: Int, disabled: Int) = ColorStateList(
+    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+    intArrayOf(disabled, active),
+)
+
 internal class KanaNativeControls(
     private val context: Context,
     private val sendClick: (String, Boolean) -> Unit,
     private val sendEdit: (String, String) -> Unit,
     private val loadImage: (String) -> Bitmap?,
     private val pressEpoch: () -> Int,
+    private val editEpoch: () -> Int,
 ) {
+    private val bindings = WeakHashMap<View, BoundAction>()
+    private val pendingFields = linkedSetOf<Field>()
     var actions: Set<String> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            bindings.forEach { (view, binding) -> binding.updateAvailability(view) }
+        }
     var inputs: Set<String> = emptySet()
 
     private data class Bound(val key: String, val kind: String, val spec: JSONObject)
@@ -128,7 +154,10 @@ internal class KanaNativeControls(
         if (parent is NativeAnswerLayout.Flow) {
             return NativeAnswerLayout.Flow.Params(breakBefore = spec.optBoolean("breakBefore"))
         }
-        val weight = spec.optDouble("weight", 0.0).toFloat()
+        // Projected controls carry their horizontal weight even in columns.
+        // Height in a fillViewport scroll body must come from content.
+        val compactHelp = spec.optString("style") == "answer_help"
+        val weight = if (horizontal && !compactHelp) spec.optDouble("weight", 0.0).toFloat() else 0f
         val kind = spec.optString("kind")
         val height = when {
             kind == "list" -> context.dp(spec.optInt("height", 240))
@@ -136,9 +165,9 @@ internal class KanaNativeControls(
             else -> WRAP
         }
         val width = when {
-            horizontal && weight > 0 -> 0
+            weight > 0 -> 0
             kind == "answer_image" && spec.has("width") -> context.dp(spec.optInt("width").coerceIn(1, 600))
-            horizontal -> WRAP
+            horizontal || compactHelp -> WRAP
             else -> MATCH
         }
         return LinearLayout.LayoutParams(width,
@@ -155,12 +184,12 @@ internal class KanaNativeControls(
         val result = when (val kind = spec.getString("kind")) {
             "text", "ruby" -> text(current as? LinearLayout, spec, text, style)
             "button" -> button(current as? Button, spec, text, style)
-            "checkbox" -> (current as? CheckBox ?: CheckBox(context)).apply {
+            "checkbox" -> (current as? ModelCheckBox ?: ModelCheckBox(context)).apply {
                 this.text = text
-                isChecked = spec.optBoolean("checked")
+                render(spec.optBoolean("checked"), spec.optBoolean("mixed"))
                 minimumHeight = context.dp(48)
-                setTextColor(NativePalette.ink)
-                if (!action(this, spec, spec.optString("id"))) isClickable = false
+                setTextColor(enabledColors(NativePalette.ink, NativePalette.muted))
+                action(this, spec, spec.optString("id"))
             }
             "field" -> field(current as? Field, spec, text)
             "ink" -> (current as? NativeAnswerLayout.Ink ?: NativeAnswerLayout.Ink(context)).apply {
@@ -169,7 +198,7 @@ internal class KanaNativeControls(
                 onStroke = if (id in inputs) ({ payload -> sendEdit(id, payload) }) else null
                 bind(spec)
             }
-            "column", "card", "row", "grid" -> group(current as? LinearLayout, spec, kind)
+            "column", "card", "row", "grid", "study_search" -> group(current as? LinearLayout, spec, kind)
             "flow" -> (current as? NativeAnswerLayout.Flow ?: NativeAnswerLayout.Flow(context)).apply {
                 sync(this, spec.optJSONArray("children") ?: JSONArray(), horizontal = true)
             }
@@ -227,24 +256,47 @@ internal class KanaNativeControls(
     private fun text(current: LinearLayout?, spec: JSONObject, text: String, style: String): LinearLayout {
         val container = current ?: column().apply {
             addView(TextView(context), LinearLayout.LayoutParams(MATCH, WRAP))
-            addView(TextView(context), LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(TextView(context).apply { highlightColor = NativePalette.selection },
+                LinearLayout.LayoutParams(MATCH, WRAP))
         }
         val reading = spec.optString("reading")
         val top = container.getChildAt(0) as TextView
         val label = container.getChildAt(1) as TextView
         top.visibility = if (reading.isEmpty()) View.GONE else View.VISIBLE
         top.text = reading
-        top.textSize = 13f
-        top.setTextColor(NativePalette.muted)
+        top.textSize = spec.optDouble("readingSize", 13.0).coerceIn(8.0, 40.0).toFloat()
+        top.textLocale = Locale.JAPANESE
+        val pitchMark = spec.optBoolean("pitchMark")
+        top.typeface = if (pitchMark) Typeface.MONOSPACE else Typeface.DEFAULT
+        top.setTextColor(if (pitchMark) NativePalette.header else NativePalette.muted)
         top.gravity = Gravity.CENTER
         val links = spec.optJSONArray("links")
+        val hasLinks = (links?.length() ?: 0) > 0
+        val selectable = spec.optBoolean("selectable")
+        val before = (current?.tag as? Bound)?.spec
+        val resolvedReadings = spec.optJSONArray("resolvedReadings")
         describe(label, spec)
-        if ((current?.tag as? Bound)?.spec?.toString() != spec.toString()) {
-            label.text = formatted(text, spec.optJSONArray("highlight"), links)
-            label.movementMethod = if ((links?.length() ?: 0) > 0) LinkMovementMethod.getInstance() else null
-            label.setLinkTextColor(NativePalette.header)
+        if (label.isTextSelectable != selectable) label.setTextIsSelectable(selectable)
+        if (before == null || before.optString("text") != text ||
+            before.optJSONArray("highlight")?.toString() != spec.optJSONArray("highlight")?.toString() ||
+            before.optBoolean("teachingHighlight") != spec.optBoolean("teachingHighlight") ||
+            before.optJSONArray("resolvedReadings")?.toString() != resolvedReadings?.toString() ||
+            before.optJSONArray("links")?.toString() != links?.toString()) {
+            val styled = formatted(text, spec.optJSONArray("highlight"), links, spec.optBoolean("teachingHighlight"))
+            label.text = if (resolvedReadings == null) styled else KanaRubySpan.restoreReadings(styled, resolvedReadings)
         }
-        label.gravity = if (reading.isEmpty() && style != "slot") Gravity.START else Gravity.CENTER
+        val movement = when {
+            selectable && hasLinks -> (label.movementMethod as? SelectableLinks) ?: SelectableLinks()
+            selectable -> ArrowKeyMovementMethod.getInstance()
+            hasLinks -> LinkMovementMethod.getInstance()
+            else -> null
+        }
+        if (label.movementMethod !== movement) label.movementMethod = movement
+        label.isClickable = selectable || hasLinks
+        label.isLongClickable = selectable
+        label.isFocusable = selectable || hasLinks
+        label.setLinkTextColor(NativePalette.header)
+        label.gravity = if (reading.isEmpty() && style != "slot" && !spec.optBoolean("center")) Gravity.START else Gravity.CENTER
         val defaultSize = when (style) {
             "prompt" -> 26f
             "title" -> 19f
@@ -254,19 +306,23 @@ internal class KanaNativeControls(
         }
         label.textSize = spec.optDouble("size", defaultSize.toDouble()).coerceIn(11.0, 40.0).toFloat()
         label.textLocale = if (spec.optBoolean("study")) Locale.JAPANESE else context.resources.configuration.locales[0]
-        label.setTypeface(null, if (style in setOf("title", "header", "prompt")) Typeface.BOLD else Typeface.NORMAL)
+        label.setTypeface(null, if (style in setOf("title", "header", "prompt", "pitch_mark"))
+            Typeface.BOLD else Typeface.NORMAL)
         label.setTextColor(when (style) {
             "header_caption", "caption", "muted" -> NativePalette.muted
+            "pitch_mark" -> NativePalette.header
             else -> NativePalette.ink
         })
         val slot = style == "slot"
         label.minimumHeight = if (slot) context.dp(48) else 0
         label.minimumWidth = if (slot) context.dp(48) else 0
-        if (slot && current == null) label.background = shape(NativePalette.pale, NativePalette.border)
+        if (slot != (before?.optString("style") == "slot")) {
+            label.background = if (slot) shape(NativePalette.pale, NativePalette.border) else null
+        }
         return container
     }
 
-    private fun formatted(text: String, ranges: JSONArray?, links: JSONArray?): CharSequence {
+    private fun formatted(text: String, ranges: JSONArray?, links: JSONArray?, teachingHighlight: Boolean): CharSequence {
         if (ranges == null && links == null) return text
         return SpannableString(text).apply {
             for (index in 0 until (ranges?.length() ?: 0)) {
@@ -274,7 +330,12 @@ internal class KanaNativeControls(
                 val start = range.optInt(0, -1)
                 val end = range.optInt(1, -1)
                 if (start in 0 until end && end <= length) {
-                    setSpan(BackgroundColorSpan(NativePalette.pale), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (teachingHighlight) {
+                        setSpan(ForegroundColorSpan(0xFF9A3D00.toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    } else {
+                        setSpan(BackgroundColorSpan(NativePalette.pale), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                 }
             }
             for (index in 0 until (links?.length() ?: 0)) {
@@ -282,9 +343,11 @@ internal class KanaNativeControls(
                 val start = link.optInt("start", -1)
                 val end = link.optInt("end", -1)
                 val id = link.nativeString("id")
-                if (start in 0 until end && end <= length && id in actions) {
+                if (start in 0 until end && end <= length && id.isNotEmpty()) {
                     setSpan(object : ClickableSpan() {
-                        override fun onClick(widget: View) = sendClick(id, false)
+                        override fun onClick(widget: View) {
+                            if (id in actions) sendClick(id, false)
+                        }
                     }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
@@ -293,15 +356,17 @@ internal class KanaNativeControls(
 
     private fun group(current: LinearLayout?, spec: JSONObject, kind: String): LinearLayout {
         val result = current ?: column()
-        val horizontal = kind == "row"
+        val search = kind == "study_search"
+        val horizontal = kind == "row" || search
         result.orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        result.gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.TOP
+        result.gravity = if (horizontal && spec.optString("align") != "top") Gravity.CENTER_VERTICAL else Gravity.TOP
         val isCard = kind == "card"
         val inset = context.dp(spec.optInt("padding", if (isCard) 12 else 0))
         result.setPadding(inset, inset, inset, inset)
         if (isCard && current == null) result.background = shape(NativePalette.white, NativePalette.border)
         val children = spec.optJSONArray("children") ?: JSONArray()
         sync(result, if (kind == "grid") gridRows(children, spec.optInt("columns", 2)) else children, horizontal)
+        if (search) KanaNativeStudyPage.styleSearch(result)
         return result
     }
 
@@ -327,15 +392,20 @@ internal class KanaNativeControls(
         }
         val selected = spec.optBoolean("selected")
         val rating = style in setOf("again", "hard", "good", "easy")
+        val back = style == "header" && spec.nativeString("id") == "@back"
+        val compactHelp = style == "answer_help"
+        val transparent = style in setOf("header", "tab", "quiet", "answer_help")
         val foreground = when (style) {
             "primary", "again", "hard", "good", "easy" -> NativePalette.white
             "danger" -> NativePalette.danger
-            "header", "tab", "quiet" -> if (selected) NativePalette.header else NativePalette.muted
-            else -> NativePalette.ink
+            "header" -> if (back) NativePalette.ink else NativePalette.header
+            "answer_help" -> NativePalette.header
+            "tab", "quiet" -> if (selected) NativePalette.header else NativePalette.muted
+            else -> if (selected) NativePalette.header else NativePalette.ink
         }
         val background = when (style) {
             "primary" -> NativePalette.header
-            "header", "tab", "quiet" -> Color.TRANSPARENT
+            "header", "tab", "quiet", "answer_help" -> Color.TRANSPARENT
             "danger" -> Color.rgb(255, 232, 228)
             "again" -> NativePalette.again
             "hard" -> NativePalette.hard
@@ -343,23 +413,32 @@ internal class KanaNativeControls(
             "good" -> NativePalette.good
             else -> if (selected) NativePalette.pale else NativePalette.white
         }
-        val outline = if (style == "secondary" || style.isEmpty()) NativePalette.border else background
+        val outline = if (style == "secondary" || style.isEmpty()) {
+            if (selected) NativePalette.header else NativePalette.border
+        } else background
         val bound = current?.tag as? Bound
         if (bound == null || bound.spec.optBoolean("selected") != selected || bound.spec.optString("style") != style) {
             val radius = when {
                 rating || style == "primary" -> 16
                 else -> 12
             }
-            view.background = RippleDrawable(ColorStateList.valueOf(0x24104F46), shape(background, outline, radius),
+            val surface = shape(background, outline, radius).apply {
+                if (!transparent) {
+                    setColor(enabledColors(background, NativePalette.disabledSurface))
+                    setStroke(context.dp(1), enabledColors(outline, NativePalette.border))
+                }
+            }
+            view.background = RippleDrawable(ColorStateList.valueOf(0x24104F46), surface,
                 shape(Color.WHITE, Color.WHITE, radius))
             val icon = if (style == "tab") TabIcon(context, spec.nativeString("id"), selected) else null
             view.setCompoundDrawables(null, icon, null, null)
         }
         view.text = text
         val defaultSize = when {
+            back -> 28.0
             style == "primary" -> 18.0
             rating -> 17.0
-            style == "tab" || style == "header" -> 13.0
+            style == "tab" || style == "header" || compactHelp -> 13.0
             else -> 16.0
         }
         view.textSize = if (rating || style == "primary") defaultSize.toFloat()
@@ -374,57 +453,121 @@ internal class KanaNativeControls(
         }
         view.minimumHeight = context.dp(maxOf(spec.optInt("height"), minimumHeight))
         view.minimumWidth = context.dp(48)
+        if (back || compactHelp || spec.optBoolean("compact")) view.minWidth = context.dp(48)
         view.setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
-        view.setTextColor(foreground)
+        view.setTextColor(enabledColors(foreground, NativePalette.muted))
         view.isSelected = selected
-        view.setTypeface(null, if (selected || rating || style == "primary") Typeface.BOLD else Typeface.NORMAL)
-        val enabled = action(view, spec, spec.optString("id"))
-        view.alpha = if (enabled) 1f else 0.55f
+        view.setTypeface(null, if (back || selected || rating || style == "primary") Typeface.BOLD else Typeface.NORMAL)
+        action(view, spec, spec.optString("id"))
         return view
     }
 
-    private fun action(view: View, spec: JSONObject, id: String): Boolean {
-        val enabled = spec.optBoolean("enabled", true) && id in actions
-        view.isEnabled = enabled
-        view.isFocusable = enabled
-        val repeatable = spec.optBoolean("repeatable")
-        var pressed: Int? = null
-        view.setOnTouchListener(if (!enabled) null else View.OnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    pressed = pressEpoch()
-                    pressed == -1
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (pressed == pressEpoch() && pressed != -1) false else {
-                        pressed = null
+    private fun action(view: View, spec: JSONObject, id: String) {
+        bindings.getOrPut(view) { BoundAction(view) }.bind(view, spec, id)
+    }
+
+    private inner class BoundAction(view: View) : View.OnAttachStateChangeListener {
+        private var id = ""
+        private var enabled = false
+        private var repeatable = false
+        private var requested = false
+        private var detached = false
+        private var pressed: Int? = null
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+        init {
+            view.addOnAttachStateChangeListener(this)
+            view.setOnTouchListener { target, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val epoch = if (enabled) pressEpoch() else -1
+                        pressed = epoch
+                        epoch < 0
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val started = pressed
+                        val invalid = started == null || started < 0 || started != pressEpoch() || !within(target, event)
+                        if (invalid) {
+                            pressed = null
+                            cancelPress(target)
+                        } else if (!target.isPressed) {
+                            // A layout can clear Android's visual press during a still-valid gesture.
+                            // Let View complete its usual click, including its accessibility event.
+                            target.isPressed = true
+                        }
+                        invalid
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (pressed != null && !within(target, event)) cancelPress(target)
+                        pressed == -1
+                    }
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        cancelPress(target)
                         true
                     }
+                    MotionEvent.ACTION_CANCEL -> {
+                        pressed = null
+                        false
+                    }
+                    else -> pressed == -1
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    pressed = null
-                    false
-                }
-                else -> pressed == -1
             }
-        })
-        view.setOnClickListener(if (!enabled) null else View.OnClickListener {
-            val started = pressed
+            view.setOnClickListener {
+                val started = pressed
+                pressed = null
+                if (enabled && !detached && (started == null || started >= 0 && started == pressEpoch())) {
+                    sendClick(id, repeatable)
+                }
+            }
+        }
+
+        fun bind(view: View, spec: JSONObject, id: String) {
+            if (this.id != id) cancelPress(view)
+            this.id = id
+            requested = spec.optBoolean("enabled", true)
+            repeatable = spec.optBoolean("repeatable")
+            updateAvailability(view)
+        }
+
+        fun updateAvailability(view: View) {
+            val available = requested && id in actions
+            if (enabled && !available) cancelPress(view)
+            enabled = available
+            if (view.isEnabled != available) view.isEnabled = available
+            if (view.isFocusable != available) view.isFocusable = available
+            if (view.isClickable != available) view.isClickable = available
+        }
+
+        private fun within(view: View, event: MotionEvent): Boolean =
+            event.x >= -touchSlop && event.x < view.width + touchSlop &&
+                event.y >= -touchSlop && event.y < view.height + touchSlop
+
+        private fun cancelPress(view: View) {
+            if (pressed != null) pressed = -1
+            view.cancelPendingInputEvents()
+            view.isPressed = false
+        }
+
+        override fun onViewDetachedFromWindow(view: View) {
+            detached = true
+            cancelPress(view)
+        }
+
+        override fun onViewAttachedToWindow(view: View) {
+            detached = false
             pressed = null
-            if (started == null || (started >= 0 && started == pressEpoch())) sendClick(id, repeatable)
-        })
-        if (!enabled) view.isClickable = false
-        return enabled
+        }
     }
 
     private fun field(current: Field?, spec: JSONObject, text: String): Field {
         val id = spec.optString("id")
-        val view = current ?: Field(context).apply { onEdit = { sendEdit(id, it) } }
+        val view = current ?: Field(context, { if (id in inputs) editEpoch() else -1 }, pendingFields) { sendEdit(id, it) }
         val before = (current?.tag as? Bound)?.spec
         view.bind(spec, before, text, id in inputs)
         val submit = spec.nativeString("submit")
         if (submit.isNotEmpty()) view.setOnEditorActionListener { _, action, event ->
-            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN && !event.isShiftPressed
+            val enter = !spec.optBoolean("multiline") && event?.keyCode == KeyEvent.KEYCODE_ENTER &&
+                event.action == KeyEvent.ACTION_DOWN && !event.isShiftPressed
             if (action == EditorInfo.IME_ACTION_DONE || enter) {
                 view.publish()
                 sendClick(submit, false)
@@ -435,6 +578,7 @@ internal class KanaNativeControls(
     }
 
     fun publishFocused(view: View?) {
+        pendingFields.toList().forEach { it.publish() }
         (view as? Field)?.publish()
     }
 
@@ -480,6 +624,105 @@ internal class KanaNativeControls(
     }
 
     private fun column(): LinearLayout = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+    private class SelectableLinks : ArrowKeyMovementMethod() {
+        private var down: ClickableSpan? = null
+        private var x = 0f
+        private var y = 0f
+
+        override fun onTouchEvent(widget: TextView, buffer: Spannable, event: MotionEvent): Boolean {
+            val handled = super.onTouchEvent(widget, buffer, event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    down = link(widget, buffer, event)
+                    x = event.x
+                    y = event.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val slop = ViewConfiguration.get(widget.context).scaledTouchSlop
+                    if (kotlin.math.abs(event.x - x) > slop || kotlin.math.abs(event.y - y) > slop) down = null
+                }
+                MotionEvent.ACTION_CANCEL -> down = null
+                MotionEvent.ACTION_UP -> {
+                    val span = down
+                    down = null
+                    if (span != null && span === link(widget, buffer, event) &&
+                        event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
+                        span.onClick(widget)
+                        return true
+                    }
+                }
+            }
+            return handled
+        }
+
+        private fun link(widget: TextView, buffer: Spannable, event: MotionEvent): ClickableSpan? {
+            val offset = widget.getOffsetForPosition(event.x, event.y)
+            if (offset < 0) return null
+            return buffer.getSpans(offset, offset, ClickableSpan::class.java).firstOrNull { span ->
+                offset < buffer.getSpanEnd(span)
+            }
+        }
+    }
+
+    private class ModelCheckBox(context: Context) : CheckBox(context) {
+        private val standardMark = buttonDrawable
+        private val standardTint = ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(NativePalette.disabledMark, NativePalette.header, NativePalette.muted),
+        )
+        private val mixedMark = MixedMark(context, standardMark)
+
+        init {
+            buttonTintList = standardTint
+            background = RippleDrawable(ColorStateList.valueOf(0x24104F46), null, ColorDrawable(Color.WHITE))
+        }
+
+        // The model owns the displayed state, including after a throttled tap.
+        override fun toggle() = Unit
+
+        fun render(checked: Boolean, mixed: Boolean) {
+            val mark = if (mixed) mixedMark else standardMark
+            if (buttonDrawable !== mark) {
+                buttonTintList = if (mixed) null else standardTint
+                buttonDrawable = mark
+            }
+            isChecked = checked && !mixed
+            ViewCompat.setStateDescription(this, if (mixed) "部分选中" else null)
+        }
+    }
+
+    private class MixedMark(context: Context, normal: Drawable?) : Drawable() {
+        private val width = normal?.intrinsicWidth?.takeIf { it > 0 } ?: context.dp(24)
+        private val height = normal?.intrinsicHeight?.takeIf { it > 0 } ?: context.dp(24)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+
+        override fun getIntrinsicWidth() = width
+        override fun getIntrinsicHeight() = height
+        override fun isStateful() = true
+
+        override fun onStateChange(stateSet: IntArray): Boolean {
+            invalidateSelf()
+            return true
+        }
+
+        override fun draw(canvas: Canvas) {
+            val copy = canvas.save()
+            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+            paint.color = if (android.R.attr.state_enabled in state) NativePalette.header else NativePalette.disabledMark
+            canvas.drawRoundRect(3f, 3f, 21f, 21f, 3f, 3f, paint)
+            paint.color = NativePalette.white
+            paint.strokeWidth = 2f
+            canvas.drawLine(7f, 12f, 17f, 12f, paint)
+            canvas.restoreToCount(copy)
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Drawable")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
 
     private class TabIcon(context: Context, private val id: String, private val selected: Boolean) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -556,20 +799,41 @@ internal class KanaNativeControls(
         override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
-    private class Field(context: Context) : EditText(context) {
-        var onEdit: ((String) -> Unit)? = null
+    private class Field(
+        context: Context,
+        private val scope: () -> Int,
+        private val pendingFields: MutableSet<Field>,
+        private val onEdit: (String) -> Unit,
+    ) : EditText(context) {
+        private data class PendingEdit(val scope: Int, val payload: String)
+
         private var updating = false
-        private var lastEdit = ""
+        private var lastEdit: PendingEdit? = null
+        private var pendingEdit: PendingEdit? = null
         private var sensitive = false
-        private val edited = Runnable { publish() }
+        private var editable = false
+        private var connectionGeneration = 0
+        private val defaultMinimumWidth = minimumWidth
+        private val defaultTextSize = textSize
+        private val edited = Runnable { drainEdit() }
 
         init {
             id = View.generateViewId()
             minimumHeight = context.dp(48)
             setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
-            setTextColor(NativePalette.ink)
+            setTextColor(enabledColors(NativePalette.ink, NativePalette.muted))
             setHintTextColor(NativePalette.muted)
-            backgroundTintList = ColorStateList.valueOf(NativePalette.header)
+            highlightColor = NativePalette.selection
+            backgroundTintList = ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(NativePalette.disabledMark, NativePalette.header, NativePalette.muted),
+            )
+            if (Build.VERSION.SDK_INT >= 29) {
+                textCursorDrawable = textCursorDrawable?.mutate()?.apply { setTint(NativePalette.header) }
+                textSelectHandle?.mutate()?.apply { setTint(NativePalette.header) }?.let(::setTextSelectHandle)
+                textSelectHandleLeft?.mutate()?.apply { setTint(NativePalette.header) }?.let(::setTextSelectHandleLeft)
+                textSelectHandleRight?.mutate()?.apply { setTint(NativePalette.header) }?.let(::setTextSelectHandleRight)
+            }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -580,26 +844,27 @@ internal class KanaNativeControls(
         fun bind(spec: JSONObject, before: JSONObject?, value: String, subscribed: Boolean) {
             updating = true
             try {
-                val editable = subscribed && !spec.optBoolean("readonly")
+                editable = subscribed && !spec.optBoolean("readonly") && spec.optBoolean("enabled", true)
                 val multiline = spec.optBoolean("multiline")
                 val inline = spec.optBoolean("inline")
+                val answer = spec.optBoolean("answer")
+                val wasSensitive = sensitive
                 sensitive = spec.optBoolean("sensitive") || spec.optBoolean("password")
                 val variation = when {
                     spec.optBoolean("password") -> InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    spec.optBoolean("latin") -> InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                    answer || spec.optBoolean("latin") -> InputType.TYPE_TEXT_VARIATION_NORMAL or
                         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     else -> InputType.TYPE_TEXT_VARIATION_NORMAL
                 }
                 var type = InputType.TYPE_CLASS_TEXT or variation
                 if (multiline) type = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 if (inputType != type) inputType = type
-                if (spec.optBoolean("latin") && !spec.optBoolean("password")) transformationMethod = null
                 imeOptions = if (spec.nativeString("submit").isEmpty()) EditorInfo.IME_ACTION_NONE else EditorInfo.IME_ACTION_DONE
-                if (sensitive) {
-                    imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-                    isSaveEnabled = false
-                }
+                if (sensitive) imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                importantForAutofill = if (sensitive) View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                                      else if (answer) View.IMPORTANT_FOR_AUTOFILL_NO
+                                      else View.IMPORTANT_FOR_AUTOFILL_AUTO
+                isSaveEnabled = !sensitive
                 isEnabled = spec.optBoolean("enabled", true)
                 if (!editable && hasFocus()) {
                     val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -610,21 +875,28 @@ internal class KanaNativeControls(
                 isCursorVisible = editable
                 showSoftInputOnFocus = editable
                 hint = spec.optString("hint")
-                if (inline) minimumWidth = context.dp(76)
-                val reset = before != null && before.optInt("revision") != spec.optInt("revision")
+                minimumWidth = if (inline) context.dp(104) else defaultMinimumWidth
+                if (inline) textSize = spec.optDouble("size", 22.0).coerceIn(16.0, 40.0).toFloat()
+                else setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, defaultTextSize)
+                val reset = before != null && (wasSensitive != sensitive || before.optInt("revision") != spec.optInt("revision"))
                 val forceText = spec.optBoolean("forceText")
+                if (forceText || reset || !editable) discardPendingEdit()
+                if (forceText || reset) {
+                    lastEdit = null
+                    connectionGeneration++
+                }
                 if (forceText || reset || before == null || before.nativeString("text") != value) {
                     val activeText = text
                     if (activeText != null) {
-                        if (forceText) BaseInputConnection.removeComposingSpans(activeText)
+                        if (forceText || reset) BaseInputConnection.removeComposingSpans(activeText)
                         if ((forceText || reset || BaseInputConnection.getComposingSpanStart(activeText) < 0) &&
                             activeText.toString() != value) {
                             val index = selectionStart.coerceAtLeast(0)
                             setText(value)
-                            lastEdit = ""
+                            lastEdit = null
                             setSelection(if (before == null) length() else index.coerceAtMost(length()))
                         }
-                        if (forceText && hasFocus()) {
+                        if ((forceText || reset) && hasFocus()) {
                             val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                             ime.restartInput(this)
                         }
@@ -637,8 +909,10 @@ internal class KanaNativeControls(
                 }
                 val enteringEditor = before == null || before.optBoolean("readonly") || before.optString("focus") != "editor"
                 if (enteringEditor && editable && spec.optString("focus") == "editor") {
+                    val startingScope = scope()
                     post {
-                        if (isAttachedToWindow && isFocusableInTouchMode && requestFocus()) {
+                        if ((startingScope < 0 || startingScope == scope()) && isAttachedToWindow &&
+                            isFocusableInTouchMode && requestFocus()) {
                             val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                             ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                         }
@@ -651,34 +925,65 @@ internal class KanaNativeControls(
 
         fun forgetSensitive() {
             if (!sensitive) return
-            removeCallbacks(edited)
+            discardPendingEdit()
             updating = true
             try {
                 text?.clear()
-                lastEdit = ""
+                lastEdit = null
             } finally {
                 updating = false
             }
         }
 
-        private fun queueEdit() {
-            if (updating || onEdit == null || !hasFocus()) return
+        private fun discardPendingEdit() {
             removeCallbacks(edited)
-            post(edited)
+            pendingFields.remove(this)
+            pendingEdit = null
         }
 
-        fun publish() {
-            val callback = onEdit ?: return
-            if (updating || !hasFocus()) return
-            val text = text ?: return
+        private fun snapshot(currentScope: Int): PendingEdit? {
+            if (updating || !editable || !isAttachedToWindow || currentScope < 0) return null
+            val text = text ?: return null
             val payload = JSONObject().put("text", text.toString())
                 .put("start", selectionStart).put("end", selectionEnd)
                 .put("composing_start", BaseInputConnection.getComposingSpanStart(text))
                 .put("composing_end", BaseInputConnection.getComposingSpanEnd(text)).toString()
-            if (payload != lastEdit) {
-                lastEdit = payload
-                callback(payload)
+            return PendingEdit(currentScope, payload)
+        }
+
+        private fun queueEdit(afterBlur: Boolean = false) {
+            if (!hasFocus() && !afterBlur) return
+            val snapshot = snapshot(scope()) ?: return
+            pendingEdit = snapshot
+            pendingFields.add(this)
+            removeCallbacks(edited)
+            post(edited)
+        }
+
+        private fun drainEdit() {
+            val edit = pendingEdit ?: return
+            pendingFields.remove(this)
+            pendingEdit = null
+            if (isAttachedToWindow && editable && edit.scope == scope() && edit != lastEdit) {
+                lastEdit = edit
+                onEdit(edit.payload)
             }
+        }
+
+        fun publish() {
+            val currentScope = scope()
+            val queued = pendingEdit
+            if (hasFocus() && (queued == null || queued.scope == currentScope)) {
+                snapshot(currentScope)?.let { pendingEdit = it }
+            }
+            removeCallbacks(edited)
+            drainEdit()
+        }
+
+        override fun onDetachedFromWindow() {
+            connectionGeneration++
+            discardPendingEdit()
+            super.onDetachedFromWindow()
         }
 
         override fun onSelectionChanged(selStart: Int, selEnd: Int) {
@@ -686,17 +991,81 @@ internal class KanaNativeControls(
             queueEdit()
         }
 
+        override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+            // The old connection may finish composition after blur, but it cannot
+            // start editing again if this field later receives focus.
+            if (focused) connectionGeneration++
+            super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        }
+
         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
             val connection = super.onCreateInputConnection(outAttrs) ?: return null
-            return object : InputConnectionWrapper(connection, false) {
-                override fun finishComposingText(): Boolean = super.finishComposingText().also { queueEdit() }
-                override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
-                    super.setComposingText(text, newCursorPosition).also { queueEdit() }
-                override fun setComposingRegion(start: Int, end: Int): Boolean =
-                    super.setComposingRegion(start, end).also { queueEdit() }
-                override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
-                    super.commitText(text, newCursorPosition).also { queueEdit() }
+            // Android can query a second connection without replacing the one
+            // already served to the keyboard. A query does not end the edit session.
+            val generation = connectionGeneration
+            return if (Build.VERSION.SDK_INT >= 33) ModernEditingConnection(connection, generation)
+                   else EditingConnection(connection, generation)
+        }
+
+        private open inner class EditingConnection(
+            connection: InputConnection,
+            private val generation: Int,
+        ) : InputConnectionWrapper(connection, false) {
+            private var closed = false
+
+            protected fun applyEdit(edit: () -> Boolean): Boolean {
+                if (!hasFocus() || !isCurrent()) return false
+                return edit().also { if (it) queueEdit() }
             }
+
+            private fun isCurrent() = !closed && editable && isAttachedToWindow &&
+                generation == connectionGeneration && scope() >= 0
+
+            override fun closeConnection() {
+                if (closed) return
+                closed = true
+                super.closeConnection()
+            }
+
+            override fun finishComposingText(): Boolean {
+                if (!isCurrent()) return false
+                val hadComposition = BaseInputConnection.getComposingSpanStart(text) >= 0
+                return super.finishComposingText().also { if (it && hadComposition) queueEdit(afterBlur = true) }
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                applyEdit { super.setComposingText(text, newCursorPosition) }
+
+            override fun setComposingRegion(start: Int, end: Int): Boolean = applyEdit { super.setComposingRegion(start, end) }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                applyEdit { super.commitText(text, newCursorPosition) }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+                applyEdit { super.deleteSurroundingText(beforeLength, afterLength) }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+                applyEdit { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
+
+            override fun setSelection(start: Int, end: Int): Boolean = applyEdit { super.setSelection(start, end) }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean = applyEdit { super.sendKeyEvent(event) }
+
+            override fun performEditorAction(actionCode: Int): Boolean = applyEdit { super.performEditorAction(actionCode) }
+        }
+
+        @RequiresApi(33)
+        private inner class ModernEditingConnection(connection: InputConnection, generation: Int) :
+            EditingConnection(connection, generation) {
+
+            override fun setComposingText(text: CharSequence, newCursorPosition: Int, attribute: TextAttribute?): Boolean =
+                applyEdit { super.setComposingText(text, newCursorPosition, attribute) }
+
+            override fun setComposingRegion(start: Int, end: Int, attribute: TextAttribute?): Boolean =
+                applyEdit { super.setComposingRegion(start, end, attribute) }
+
+            override fun commitText(text: CharSequence, newCursorPosition: Int, attribute: TextAttribute?): Boolean =
+                applyEdit { super.commitText(text, newCursorPosition, attribute) }
         }
     }
 

@@ -73,6 +73,32 @@ async def run_in_background(repository, store, work, options=None):
         cancelled.set()
 
 
+def prepare_course_queue(content, progress, *, allocated, enabled, prepared=None):
+    """Plan on a private connection, retaining only immutable rows and ID assignments."""
+    from .course_line.queue import CourseQueueService
+    from .learning_store import LearningStore
+    from .material_qualification import bind_resources
+    bind_resources(progress, repo=content)
+    progress._practice_round_question_ids = allocated
+    learning = LearningStore.reader(progress)
+    queue = CourseQueueService(progress, learning)
+
+    def plans(item, facts):
+        return queue.question_plans(item, enabled_kinds=enabled, facts=facts)
+
+    def collect(item, tables, *, facts):
+        progress._build_cancel_check()
+        queue.queue_questions(item, plans_fn=plans, exposure_tables=tables, facts=facts)
+
+    with learning.read_operation():
+        if prepared is None:
+            rows = queue.prepare_missing_questions(queue_item_fn=collect)
+        else:
+            rows, allocated = prepared
+            rows = learning.retime_prepared_rows(rows)
+    return rows, allocated
+
+
 async def build_in_background(repository, store, builder, options):
     def build(content, progress, **arguments):
         questions = builder(content, progress, **arguments)

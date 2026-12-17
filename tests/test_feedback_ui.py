@@ -27,6 +27,58 @@ def packet_records(data):
         return json.loads(packet.read("feedback.json"))["records"]
 
 
+def test_completed_feedback_report_is_present_while_screen_mounts(feedback_app, monkeypatch):
+    from kanamemory.feedback_analysis_ui import FeedbackAnalysisUIMixin
+    from kanamemory import feedback_runtime
+
+    app = feedback_app
+    record = app.feedback_store().create("合成反馈", capture())
+    job = {"request": {"feedback": {"id": record["id"]}, "bindings": []}, "status": "completed",
+           "response": {"summary": "保持折叠的核查结论", "issues": [], "maintenance": ""}}
+    app.feedback_analysis = lambda: SimpleNamespace(reports=lambda _: [job], feedbacks_current=lambda _: True)
+    for name in ("_render_feedback_fragments", "_render_feedback_reports"):
+        setattr(app, name, MethodType(getattr(FeedbackAnalysisUIMixin, name), app))
+    monkeypatch.setattr(feedback_runtime, "sync_personal_notes", lambda _: None)
+    monkeypatch.setattr(feedback_runtime, "sync_compensation", lambda _: None)
+    mount = Mock()
+
+    def capture_screen(_name, _title, *children, **kwargs):
+        mount(text_of(View(*children)))
+
+    app.screen = capture_screen
+    FeedbackAnalysisUIMixin.show_feedback_analysis.__wrapped__(app, record["id"])
+    (first_frame,) = mount.call_args.args
+    assert "核查报告已准备 · 查看" in first_frame
+    assert "保持折叠的核查结论" not in first_frame
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_feedback_batch_renders_its_initial_controls_before_mount(feedback_app, monkeypatch, saved):
+    from kanamemory import feedback_batch_ui
+
+    app = feedback_app
+    record = app.feedback_store().create("合成反馈", capture())
+    app.feedback_analysis = Mock()
+    _fv.set_selected(app, {record["id"]})
+    batch = {"id": "fixture", "feedback_ids": [record["id"]], "archive_after": False}
+    monkeypatch.setattr(feedback_batch_ui, "FeedbackBatchStore",
+                        lambda _: SimpleNamespace(get=lambda _: batch))
+
+    def render_saved(_app, view):
+        view["jobs"].add(View(text="打开核查组"))
+
+    monkeypatch.setattr(feedback_batch_ui, "render_jobs", render_saved)
+    captured = []
+
+    def screen(_name, _title, *children, **kwargs):
+        captured.append(text_of(View(*children)))
+
+    app.screen = screen
+    feedback_batch_ui.show(app, batch["id"] if saved else None)
+    assert len(captured) == 1
+    assert ("打开核查组" if saved else "查看片段（可能含答案）") in captured[0]
+
+
 def test_editor_saves_frozen_context_and_screenshot_then_restores_origin(feedback_app):
     app = feedback_app
     context = capture()

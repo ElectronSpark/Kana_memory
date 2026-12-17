@@ -24,6 +24,7 @@ FILE_NAME = "study_path_derivation_v1.json"
 TEMPORARY_NAME = FILE_NAME + ".tmp"
 CACHE_VERSION = 1
 MAX_BYTES = 8 * 1024 * 1024
+BUNDLED_INDEX = "initial_route.idx"
 _MAX_MEMO = 4
 
 _ORIGINAL_BUILD_STUDY_PATH = study_path_catalog.build_study_path
@@ -127,6 +128,39 @@ def _valid_tree(tree) -> bool:
             for stage in tree["stages"]
         )
     )
+
+
+def bundled_route_key(content_key, kana_rows, lesson_ids):
+    """Bind the shipped tree to exact course order, kana rows and reviewed pack."""
+    if content_key is None:
+        return None
+    try:
+        payload = json.dumps([CACHE_VERSION, study_path_catalog.PATH_VERSION, kana_rows, list(lesson_ids)],
+                             sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    except (ValueError, TypeError):
+        return None
+    return hashlib.sha256(content_key + payload).digest()
+
+
+def bundled_route(kana_rows, items):
+    """Use only the bundled catalogue. A miss leaves the ordinary builder in charge."""
+    from . import content_pack, learning_conditions
+    if content_pack.library_layers() or not (source := content_pack.bundled_inventory_source()):
+        return None
+    path = source[0].with_name(BUNDLED_INDEX)
+    try:
+        if not 32 < path.stat().st_size <= MAX_BYTES:
+            return None
+        key = bundled_route_key(learning_conditions._index_key(), kana_rows, (item["id"] for item in items))
+        if key is None:
+            return None
+        data = path.read_bytes()
+        if hashlib.sha256(key + data[32:]).digest() != data[:32]:
+            return None
+        tree = json.loads(data[32:])
+        return tree if _valid_tree(tree) else None
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
 
 
 def get_memo(key: dict | None) -> dict | None:

@@ -221,6 +221,54 @@ class _Capture:
                 self.warn(path + "/native/viewport", "native_measurement_unavailable", error_type=type(exc).__name__)
         return result
 
+    def native_tree(self, frame, legacy_root):
+        """Capture only painted properties. IDs, callback tables and closed choices are private."""
+        header = [{"kind": "button", "text": "‹"}] if frame.get("back") else []
+        header += [{"kind": "text", "text": frame["title"]}]
+        if frame.get("subtitle"):
+            header.append({"kind": "text", "text": frame["subtitle"]})
+        header.append({"kind": "button", "text": "反馈"})
+        sections = (("overlay", frame["overlay"]),) if frame.get("overlay") else (
+            ("header", header), ("body", frame["body"]), ("dock", frame["dock"]),
+            ("tabs", [dict(tab, kind="tab") for tab in frame["tabs"]]),
+        )
+        root = self._display_node({"kind": "AndroidPage", "children": [
+            {"kind": name, "children": children} for name, children in sections if children
+        ]}, "root", 0)
+        # The hidden desktop-compatible tree owns the evidence fragments and draft
+        # bindings. Keep its paths resolvable without showing it in the preview.
+        if legacy_root is not None:
+            root.setdefault("children", []).append(
+                self.widget(legacy_root, "root/legacy", depth=1, parent_visible=False))
+        return root
+
+    def _display_node(self, spec, path, depth):
+        self.widget_count += 1
+        kind = spec.get("kind", "unknown")
+        node = {"path": path, "type": kind, "attached": True, "visible": True}
+        if spec.get("sensitive") or spec.get("password") or _SENSITIVE_LABEL.search(spec.get("hint") or ""):
+            node["text"] = self.redact(path + "/text")
+            return node
+        for name in ("text", "title", "subtitle", "reading", "meaning", "status", "hint",
+                     "enabled", "readonly", "checked", "mixed", "selected", "multiline"):
+            value = spec.get(name)
+            if isinstance(value, (str, bool)):
+                node[name] = self.copy(value, path + "/" + name)
+        if kind == "progress":
+            for name in ("value", "max"):
+                node[name] = self.copy(spec.get(name), path + "/" + name)
+        if kind == "study_choices":
+            return node  # Only the selected title is visible until the Android dialog opens.
+        children = [*spec.get("header", ()), *spec.get("children", ())]
+        if kind == "study_navigation":
+            children.append(spec["action"])
+        for index, child in enumerate(children):
+            if self.widget_count >= MAX_WIDGETS or depth >= MAX_DEPTH or self.values >= MAX_VALUES:
+                self.warn(path, "widget_children_omitted", remaining_children=len(children) - index)
+                break
+            node.setdefault("children", []).append(self._display_node(child, f"{path}/{index}", depth + 1))
+        return node
+
     def widget(self, widget, path="root", depth=0, parent_visible=True):
         if widget is None:
             self.warn(path, "missing_widget")
@@ -727,7 +775,13 @@ def capture_feedback_context(app, *, overlay=None):
         c.redact("widget_tree")
         c.warn("widget_tree", omission + "_omitted")
     else:
-        result["widget_tree"] = c.widget(root)
+        bridge = c.attr(app, "_native_ui", "widget_tree")
+        snapshot = c.attr(bridge, "feedback_frame", "widget_tree")
+        frame = c.read(bridge, "feedback_frame", "widget_tree") if callable(snapshot) else None
+        if isinstance(frame, dict) and frame.get("route") == page:
+            result["widget_tree"] = c.native_tree(frame, root)
+        else:
+            result["widget_tree"] = c.widget(root)
     result["fragments"] = c.fragments
     result["content"] = {} if private_reader or private_settings else _capture_content(c, app, page, key)
     result["practice"] = {} if private_reader or private_settings else _capture_practice(c, app, page)

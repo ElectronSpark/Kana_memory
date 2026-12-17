@@ -40,6 +40,7 @@ class AppRunPlan:
     exit_token: object | None = None
     exit_reason: str | None = None
     exit_grouped: bool | None = None
+    candidates: object | None = None
 
 
 def enable(store):
@@ -332,23 +333,31 @@ def admit_course_question(store, question_id, priority):
     return True
 
 
+def _copy_priority(value):
+    # Numerical ranks and timestamps are immutable. Rich/custom priorities
+    # still need the same protection against mutation on both boundaries.
+    if type(value) is tuple and all(type(x) in (int, float, str, bool, type(None)) for x in value):
+        return value
+    return deepcopy(value)
+
+
 def frozen_priority(store, lane, stable_id, initial_priority):
     """Remember a semantic entry, not its mutable position in a queue.
 
     Unknown entries after seal return None, so callers must filter them. In
     legacy/non-round paths the original priority passes through unchanged.
     """
-    if finished(store):
-        return None
-    if not active(store):
+    plan = _plan(store)
+    if not getattr(store, '_practice_run_enabled', False) or not isinstance(plan, AppRunPlan):
         return initial_priority
+    if plan.finished:
+        return None
     key = (lane, stable_id)
-    plan = store._practice_run_plan
     if key not in plan.priorities:
-        if not collecting(store):
+        if plan.is_sealed:
             return None
-        plan.priorities[key] = deepcopy(initial_priority)
-    return deepcopy(plan.priorities[key])
+        plan.priorities[key] = _copy_priority(initial_priority)
+    return _copy_priority(plan.priorities[key])
 
 
 def course_order_token(store):
@@ -384,6 +393,7 @@ class RoundSnapshot:
     revision: tuple
     token: tuple
     promoted: tuple | None = None
+    candidates: object | None = None
 
     @classmethod
     def capture(cls, store):
@@ -393,7 +403,8 @@ class RoundSnapshot:
         plan = store._practice_run_plan
         return cls(_lane(store), plan.run_id, plan.course_order, deepcopy(plan.priorities),
                    deepcopy(plan.native_orders), deepcopy(plan.native_positions),
-                   tuple(store.read_revision()), course_order_token(store), plan.promoted)
+                   tuple(store.read_revision()), course_order_token(store), plan.promoted,
+                   plan.candidates.subset(plan.candidates.rows) if plan.candidates else None)
 
     def _state(self):
         return (self.lane, self.run_id, self.course_order, self.priorities, self.native_orders,
@@ -409,7 +420,8 @@ class RoundSnapshot:
         plan = AppRunPlan(run_id=self.run_id, is_sealed=True, finished=False,
                           priorities=deepcopy(self.priorities), course_order=self.course_order,
                           native_orders=deepcopy(self.native_orders),
-                          native_positions=deepcopy(self.native_positions), promoted=self.promoted)
+                          native_positions=deepcopy(self.native_positions), promoted=self.promoted,
+                          candidates=self.candidates)
         store.practice_lane = self.lane
         store._practice_run_plans = {self.lane: plan}
         enable(store)

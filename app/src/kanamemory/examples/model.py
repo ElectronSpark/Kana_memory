@@ -48,6 +48,7 @@ class ExampleRuntimeState:
     targets_state: Any = None
     access_token: Any = None
     prewarm_running: bool = False
+    prewarm_task: Any = None
     prewarm_error: str | None = None
     waiting_placeholders: list = field(default_factory=list)
     sentence_views: list = field(default_factory=list)

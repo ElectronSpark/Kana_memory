@@ -10,6 +10,7 @@ from .ai_settings.model import BUSY_STATUS, CONNECTION_SETTING, MODEL_PLACEHOLDE
 from .ai_settings.service import AISettingsAppService, is_locked_save_error as _locked
 from .ai_settings.ui import pages as _pages
 from .navigation import page_view
+from .native_ui import request_refresh
 
 
 class AIServiceUIMixin:
@@ -18,6 +19,17 @@ class AIServiceUIMixin:
 
     def clear_ai_secret_input(self):
         _ai_settings_rt.clear_secret_input(self)
+        rt = _ai_settings_rt.peek_runtime(self)
+        if rt is None or rt.native_form is None:
+            return
+        rt.discovery_token = None
+        rt.form_loading = True
+        try:
+            discarded = rt.native_form.discard_address_draft()
+        finally:
+            rt.form_loading = False
+        if discarded:
+            self._change_ai_endpoint()
 
     def ai_connection_status(self):
         return _ai_settings_rt.service(self).connection_status(validate_token_fn=validate_token)
@@ -74,11 +86,14 @@ class AIServiceUIMixin:
                 on_prepare_import=self._prepare_ai_key_import,
                 on_complete_import=self._complete_ai_key_import,
             )
-            _ai_settings_rt.bind_service_page(self, built)
+            native_form = ServiceSettingsPage(built, address_dependents=(built.protocol_input, built.auth_input,
+                                                                        built.format_input, built.model_input,
+                                                                        built.tutor_model_input))
+            native = native_args(native_form.page)
+            _ai_settings_rt.bind_service_page(self, built, native_form=native_form if native else None)
         finally:
             rt.form_loading = False
-        self.screen("ai_service", "AI 服务", *built.children,
-                    **native_args(ServiceSettingsPage(built).page))
+        self.screen("ai_service", "AI 服务", *built.children, **native)
 
     def _ai_form_config(self, *, require_models=True):
         rt = _ai_settings_rt.runtime(self)
@@ -117,6 +132,8 @@ class AIServiceUIMixin:
             rt.format_input.value = OUTPUT_MODES[value["output_mode"]]
             _ai_settings_rt.model_input(self).value = value["model"]
             _ai_settings_rt.tutor_model_input(self).value = value["tutor_model"]
+            if rt.native_form is not None:
+                rt.native_form.set_default_address(value["base_url"])
         finally:
             rt.form_loading = False
         self._change_ai_endpoint()
@@ -141,6 +158,10 @@ class AIServiceUIMixin:
         rt.models_running = True
         token = rt.discovery_token = object()
         page_token = self._page_token
+
+        def current():
+            return token is rt.discovery_token and self._page_token == page_token and self.page == "ai_service"
+
         try:
             config = self._ai_form_config(require_models=False)
             raw = rt.key_input.value or ""
@@ -149,10 +170,9 @@ class AIServiceUIMixin:
             )
             rt.fetch_button.enabled = False
             rt.discovery_label.text = _display.FETCHING_MODELS_TEXT
-            from .native_ui import request_refresh
             request_refresh(self)
             models = await asyncio.to_thread(fetch_models, config, key)
-            if token is not rt.discovery_token or self._page_token != page_token or self.page != "ai_service":
+            if not current():
                 return
             for picker in (rt.model_picker, rt.tutor_model_picker):
                 picker.items = [MODEL_PLACEHOLDER, *models]
@@ -160,15 +180,19 @@ class AIServiceUIMixin:
                 picker.enabled = bool(models)
             rt.discovery_label.text = _display.discovery_result_text(models)
         except AIServiceError as exc:
-            if token is rt.discovery_token and self._page_token == page_token:
+            if current():
                 rt.discovery_label.text = _display.discovery_error_text(exc)
         except Exception:
-            if token is rt.discovery_token and self._page_token == page_token:
+            if current():
                 rt.discovery_label.text = "获取失败，可继续手动填写模型 ID。"
         finally:
             rt.models_running = False
-            if self.page == "ai_service" and rt.fetch_button is not None:
+            if rt.fetch_button is not None:
                 rt.fetch_button.enabled = True
+                if rt.discovery_label.text == _display.FETCHING_MODELS_TEXT:
+                    rt.discovery_label.text = _display.DEFAULT_DISCOVERY_TEXT
+                if self.page == "ai_service":
+                    request_refresh(self)
 
     def _save_ai_device_settings(self, widget=None):
         rt = _ai_settings_rt.runtime(self)
@@ -181,6 +205,12 @@ class AIServiceUIMixin:
             )
             if result.clear_key_input:
                 rt.key_input.value = ""
+            if result.ok and rt.native_form is not None:
+                rt.form_loading = True
+                try:
+                    rt.native_form.set_default_address(config["base_url"])
+                finally:
+                    rt.form_loading = False
             label.text = result.message
         except AIServiceError as exc:
             label.text = str(exc)

@@ -7,7 +7,7 @@ from . import native_ui
 from .admission import display as labels
 from .native_study_pages import StudyPage, caption, entry, form, node, row, section
 from .native_widget_controls import UnsupportedWidget, widget_parts
-from .study_path_display import route_kwargs, route_title
+from .study_path_display import active_route, route_key, route_kwargs, route_title
 from .study_path_views.display import ROUTE_DELETE_HINT, build_route_list_model
 
 
@@ -31,10 +31,12 @@ class RoutePage:
         overview = self.session.selection.overview
         route = route_kwargs(self.shown)
         plan = self.add.last_plan
-        title = route_title(self.app.study_path_service(), self.shown)
+        service = self.app.study_path_service()
+        title = route_title(service, self.shown)
+        is_current = route_key(self.shown) == route_key(active_route(service))
         count = overview.get("required_added_sections", 0)
         partial_count = overview.get("required_partial_sections", 0)
-        current = section("当前路线", caption(title, "title"),
+        current = section("当前路线" if is_current else "浏览路线", caption(title, "title"),
                           caption(f"已加入 {count} 节 · 部分加入 {partial_count} 节"),
                           p.button("route.manage", "收起管理" if self.manage else "切换与管理",
                                    partial(self.update, "manage", not self.manage), style="quiet"))
@@ -43,16 +45,19 @@ class RoutePage:
             body += self._route_manager(p)
         recommendation = self.add._recommendation
         next_section = overview.get("next_section")
+        continue_buttons = []
+        if is_current:
+            continue_buttons.append(p.button("route.current.continue", "继续已加入的学习", self.app.continue_study_path))
         if next_section:
             identity = str(next_section["id"])
-            body.append(section("当前进度",
-                                p.button("route.current.details", next_section["title"],
-                                         partial(self.app.show_study_section, identity, **route)),
-                                p.button("route.current.learn", "学习下一小节",
-                                         partial(self.app._add_study_sections, (identity,), **route)),
-                                p.button("route.current.continue", "继续已加入的学习", self.app.continue_study_path)))
+            next_buttons = [p.button("route.current.details", next_section["title"],
+                                     partial(self.app.show_study_section, identity, **route))]
+            if is_current:
+                next_buttons.append(p.button("route.current.learn", "学习下一小节",
+                                             partial(self.app._add_study_sections, (identity,), **route)))
+            body.append(section("当前进度" if is_current else "下一小节", *next_buttons, *continue_buttons))
         elif not self.select:
-            body.append(p.button("route.current.continue", "继续已加入的学习", self.app.continue_study_path))
+            body.extend(continue_buttons)
 
         if self.select:
             controls = [
@@ -189,11 +194,13 @@ class RoutePage:
             if self.select:
                 check, _, _, _ = self.add.node_controls[item.key]
                 controls = [p.check(key + ".selected", f"选择{item.title}", check.value,
-                                    partial(self.add.tick, item.key), enabled=item.enabled)]
+                                    partial(self.add.tick, item.key), enabled=item.enabled,
+                                    mixed=getattr(check, "_study_selection_state", None) == "partial")]
                 review = self.add.review_controls.get(item.key)
                 if review is not None:
                     controls.append(p.check(key + ".review", f"复习{item.title}", review.value,
-                                            partial(self.add.tick_review, item.key), enabled=review.enabled))
+                                            partial(self.add.tick_review, item.key), enabled=review.enabled,
+                                            mixed=getattr(review, "_study_review_state", None) == "partial"))
                 contents += controls
             result.append(node("study_outline", depth=item.depth, children=contents))
         return result

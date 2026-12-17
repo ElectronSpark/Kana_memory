@@ -174,6 +174,28 @@ def test_question_outside_reviewed_targets_skips_the_large_index(monkeypatch):
                                              "audio_text": "私は学生です。"}) == {}
 
 
+def test_reviewed_sentence_index_hashes_only_the_requested_proof(monkeypatch):
+    from kanamemory import learning_conditions as conditions
+
+    refs = (("grammar:a", "v1"), ("word:b", "v1"))
+    first = ("example:first", "1", refs, ({"id": "reference:first"},))
+    second = ("example:second", "1", refs, ({"id": "reference:second"},))
+    expected = conditions._condition(*first)
+    proof = conditions._proof
+    called = []
+
+    def record(ref):
+        called.append(ref["id"])
+        return proof(ref)
+
+    monkeypatch.setattr(conditions, "_proof", record)
+    index = conditions._ReviewedIndex({"一。": first, "二。": second})
+    assert list(index) == ["一。", "二。"] and not called
+    assert index.get("一。") == index.get("一。") == expected
+    assert index.get("三。") is None
+    assert called == ["reference:first"]
+
+
 def test_repeated_warmup_does_not_start_another_worker_or_adopt_after_store_reopen(monkeypatch):
     from kanamemory import example_runtime, practice_worker
     from kanamemory.content import ContentRepository
@@ -212,5 +234,66 @@ def test_repeated_warmup_does_not_start_another_worker_or_adopt_after_store_reop
         resume.set()
         assert not await task
         assert not example_runtime.prewarm_running(app) and not example_runtime.waiting_placeholders(app)
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=5))
+
+
+def test_cold_lesson_uses_one_read_only_warmup_without_blocking_backup(monkeypatch):
+    from kanamemory import backup_runtime, example_runtime, native_ui, practice_worker, ui_components as u
+    from kanamemory.content import ContentRepository
+    from support.fake_ui import View
+
+    monkeypatch.setattr(u, "col", lambda *children: View(*children))
+    monkeypatch.setattr(u, "label", lambda text, **kwargs: View(text=text, **kwargs))
+    monkeypatch.setattr(u, "button", lambda text, handler, **kwargs: View(text=text, on_press=handler, **kwargs))
+    refreshes = []
+    monkeypatch.setattr(native_ui, "request_refresh", lambda app: refreshes.append(app))
+
+    class App(ExampleUIMixin):
+        def learning_items_available(self):
+            pytest.fail("catalogue reads belong to the worker")
+
+        def example_targets_available(self):
+            pytest.fail("catalogue reads belong to the worker")
+
+        def _adopt_example_service(self, repo, state, built):
+            example_runtime.runtime(self).cache_key = ("ready",)
+            return True
+
+        def _example_cards_now(self, item, **kwargs):
+            assert example_runtime.cache_key(self) == ("ready",)
+            return View(text=item["id"])
+
+    app = App()
+    app.repo = ContentRepository.__new__(ContentRepository)
+    app.store = SimpleNamespace(get_setting=lambda _, default: default)
+
+    async def exercise():
+        started, resume = asyncio.Event(), asyncio.Event()
+        another_page = False
+
+        async def worker(*args):
+            assert not started.is_set()
+            started.set()
+            await resume.wait()
+            return (), object()
+
+        monkeypatch.setattr(practice_worker, "run_in_background", worker)
+        first = app.example_cards({"id": "first"}, defer_until=lambda: not another_page)
+        other = app.example_cards({"id": "other"}, defer_until=lambda: another_page)
+        task = example_runtime.runtime(app).prewarm_task
+        assert first.children[0].text == other.children[0].text == "例句准备中…"
+        await started.wait()
+        assert not backup_runtime.other_app_work()
+        resume.set()
+        await task
+        assert first.children[0].text == "first"
+        assert other.children[0].text == "返回后可加载例句。"
+        assert refreshes == [app]
+        another_page = True
+        retry = other.children[1]
+        retry.on_press(retry)
+        assert other.children[0].text == "other"
+        assert refreshes == [app, app]
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=5))

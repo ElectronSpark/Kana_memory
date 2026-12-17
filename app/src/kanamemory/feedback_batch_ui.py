@@ -2,6 +2,7 @@
 import asyncio  # noqa: F401 - kept for test monkeypatch seam
 
 from .native_widget_controls import form_args as native_form_args
+from .native_ui import request_refresh
 from . import feedback_runtime as _rt
 from .feedback import display as _display
 from .feedback.model import BATCH_STATES as STATES
@@ -54,10 +55,14 @@ def show(app, identity=None):
     view["jobs"] = handles.jobs
     view["archive"] = handles.archive
     _rt.bind_batch_view(app, view)
-    app.screen("feedback_batch", "批量 AI 检查", *handles.children,
-                **native_form_args("feedback_batch", handles.children))
+
+    def mount():
+        app.screen("feedback_batch", "批量 AI 检查", *handles.children,
+                   **native_form_args("feedback_batch", handles.children))
+
     if saved:
         render_jobs(app, view)
+        mount()
         return
 
     pools = [candidates(record["context"]) for record in records]
@@ -93,6 +98,7 @@ def show(app, identity=None):
         _pages.render_batch_preview_values(box, [b["value"] for b in picked])
 
     _pages.render_batch_selection(view["selection"], batch_models, on_toggle=on_toggle, on_reveal=on_reveal)
+    mount()
 
 
 def render_jobs(app, view):
@@ -195,6 +201,7 @@ def run(app, view):
                 current = _rt.batch_view(app) or {}
                 if app.page == "feedback_batch" and current.get("id") == batch["id"]:
                     render_jobs(app, current)
+                    request_refresh(app)
         except Exception as exc:
             record_error("feedback_batch", "save", exc)
             failure = "已暂停后续请求。原任务保留，可稍后继续检查。"
@@ -214,5 +221,6 @@ def run(app, view):
                     failure = failure or "任务列表未刷新，请重新打开检查已保存的结果。"
                 if failure:
                     current["status"].text = failure
+                request_refresh(app)
 
     app.loop.create_task(work())

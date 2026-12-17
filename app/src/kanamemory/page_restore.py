@@ -27,6 +27,24 @@ def mount_retained_content(app, previous: PageState) -> None:
     app.content_slot.add(previous.content)
 
 
+def rebuild_return(app, previous: PageState, render) -> None:
+    """Refresh a returned page in place, keeping its history key and scroll."""
+    navigating = app._navigating
+    app._navigating = True
+    try:
+        render()
+    finally:
+        app._navigating = navigating
+    app._view_key = previous.key
+    app._sync_back_handler()
+    scroll, token = getattr(app, "_page_scroll", None), app._page_token
+    if scroll:
+        def restore_position():
+            if app._page_token == token:
+                scroll.position = previous.position
+        app.loop.call_soon(restore_position)
+
+
 def schedule_scroll_restore(app, previous: PageState, *, only_if_changed: bool) -> None:
     """Wait for layout; a newer page invalidates this callback."""
     bridge = getattr(app, '_native_ui', None)

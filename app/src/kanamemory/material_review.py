@@ -354,6 +354,16 @@ def reviewed_pack(pack, *, include_additions=False, known_targets=None, copies=T
     source_examples = {row["id"]: row for row in pack["examples"]}
     index = review_index(data)
     payload_changes = index["payload_changes"]
+    hashes = {change.get("example_before_sha256") for change in payload_changes.values()}
+    unanchored = any(not value for value in hashes)
+    hashes_by_example = {}
+
+    def example_hash(example_id):
+        if example_id not in hashes_by_example:
+            example = source_examples.get(example_id)
+            hashes_by_example[example_id] = fingerprint(example) if example is not None else None
+        return hashes_by_example[example_id]
+
     for source in pack["examples"]:
         change = data.get("examples", {}).get(source["id"])
         row = (change["replacement"] if change and fingerprint(source) in change.get("input_sha256s", [change["before_sha256"]])
@@ -365,14 +375,16 @@ def reviewed_pack(pack, *, include_additions=False, known_targets=None, copies=T
         exact_match = change and fingerprint(source) in change.get("input_sha256s", [change["before_sha256"]])
         if not exact_match:
             # Importers can reassign IDs. Retiring an exact old annotation must
-            # not depend on its ID, but a genuinely edited annotation survives.
-            change = payload_changes.get(fingerprint({k: v for k, v in source.items() if k != "id"}))
+            # not depend on its ID. If every replacement pins its original
+            # example, hash each example once to rule out unrelated references.
+            if payload_changes and (unanchored or example_hash(source.get("example_id")) in hashes):
+                change = payload_changes.get(fingerprint({k: v for k, v in source.items() if k != "id"}))
+            else:
+                change = None
             exact_match = change is not None
         # Do not migrate a reference away from user-edited source material.
-        if change and change.get("example_before_sha256"):
-            example = source_examples.get(source["example_id"])
-            if example is None or fingerprint(example) != change["example_before_sha256"]:
-                change = None
+        if change and change.get("example_before_sha256") and example_hash(source["example_id"]) != change["example_before_sha256"]:
+            change = None
         row = change["replacement"] if change and exact_match else source
         if row is not None:
             references[row["id"]] = own(row)

@@ -1,10 +1,13 @@
 """Bind existing form controls inside Android pages that share a desktop form controller."""
 from functools import partial
+import json
 
 import toga
+from toga.platform import current_platform
 
 from .native_study_pages import StudyPage, caption, form, native_args, node
 from .native_answer_ui import _accessibility, _description, _ranges, _text, image_node, vector_node
+from .native_selection import selection_options
 
 
 class UnsupportedWidget(ValueError):
@@ -45,9 +48,10 @@ def widget_part(page, widget, namespace):
             if widget.enabled and callable(widget.on_press):
                 return widget.on_press()
 
-        return page.button(key, _text(widget), press, enabled=enabled,
-                           selected=meta.get("selected", False), style=meta.get("style", "secondary"),
-                           description=_description(widget))
+        return {**page.button(key, _text(widget), press, enabled=enabled,
+                              selected=meta.get("selected", False), style=meta.get("style", "secondary"),
+                              description=_description(widget)),
+                "repeatable": meta.get("repeatable", False)}
     if isinstance(widget, toga.Label):
         value = _text(widget)
         accessibility = _accessibility(widget)
@@ -65,19 +69,21 @@ def widget_part(page, widget, namespace):
                     return None
                 page.actions[action] = follow
                 links.append({"start": start, "end": end, "id": action})
+        resolved = _resolved_readings(widget, value)
         return node("text", key, text=value, style=style, reading=meta.get("reading", ""),
                     highlight=_ranges(value, getattr(widget, "_example_highlights", ())),
+                    teachingHighlight=bool(getattr(widget, "_example_emphasis_color", "")),
                     study=getattr(widget, "_text_role", "ui") == "study", description=_description(widget),
-                    links=links, **accessibility)
+                    links=links, **({"resolvedReadings": resolved} if resolved else {}), **accessibility)
     if isinstance(widget, toga.Switch):
         return page.check(key, str(widget.text), bool(widget.value), partial(set_value, widget, not widget.value),
                           enabled=enabled)
     if isinstance(widget, toga.Selection):
-        values = tuple(widget.items)
-        return node("study_choices", key, title=str(widget.value or "选择"), children=[
-            page.button(f"{key}.{index}", str(value), partial(set_value, widget, value), enabled=enabled,
-                        selected=widget.value == value)
-            for index, value in enumerate(values)
+        options = selection_options(widget)
+        title = next((title for _, title, selected in options if selected), "选择")
+        return node("study_choices", key, title=title, children=[
+            page.button(f"{key}.{index}", title, partial(set_value, widget, value), enabled=enabled, selected=selected)
+            for index, (value, title, selected) in enumerate(options)
         ])
     if key in page.private_fields:
         callback, hint, revision = page.private_fields[key]
@@ -87,11 +93,12 @@ def widget_part(page, widget, namespace):
     if isinstance(widget, toga.PasswordInput) or getattr(widget, "_feedback_sensitive", False):
         raise UnsupportedWidget(type(widget).__name__)
     if isinstance(widget, (toga.TextInput, toga.MultilineTextInput)):
-        if getattr(widget, "readonly", False) or not enabled:
-            return caption(str(widget.value or ""), "body")
+        readonly = getattr(widget, "readonly", False)
+        if readonly or not enabled:
+            return node("text", key, text=str(widget.value or ""), style="body", selectable=readonly)
         submit = None
         on_confirm = getattr(widget, "on_confirm", None)
-        if callable(on_confirm):
+        if callable(on_confirm) and getattr(on_confirm, "_raw", on_confirm) is not None:
             submit = key + ".confirm"
             page.actions[submit] = on_confirm
         return page.field(key, str(widget.value or ""), partial(set_value, widget),
@@ -115,17 +122,58 @@ def widget_part(page, widget, namespace):
         raise UnsupportedWidget(type(widget).__name__)
     if segments := meta.get("ruby"):
         from .native_answer_ui import ruby_nodes
-        return node("flow", key, children=ruby_nodes(segments, style="body"))
+        highlights = getattr(widget, "_practice_target_spans", ()) or getattr(widget, "_cloze_selected_spans", ())
+        return node("flow", key, children=ruby_nodes(segments, style="body", highlights=highlights))
+    if cells := meta.get("annotation_cells"):
+        parts = [_annotation_cell(page, namespace, cell, meta.get("pitch_contour", False)) for cell in cells]
+        flow = node("flow", key + ".readings", children=parts)
+        headings = widget_parts(page, meta.get("annotation_headings", ()), namespace)
+        return node("column", key, children=[*headings, flow]) if headings else {**flow, "id": key}
     if getattr(widget, "_kana_browse_row", False):
         cells = [widget_part(page, child, namespace) or node("spacer", dp=1) for child in widget.children]
         return node("row", key, children=[{"weight": 0.8 if index == 0 else 1, "gap": 1, **cell}
                                           for index, cell in enumerate(cells)])
-    children = widget_parts(page, widget.children, namespace)
+    pairs = [(child, part) for child in widget.children
+             if (part := widget_part(page, child, namespace)) is not None]
+    children = [part for _, part in pairs]
     if not children:
         return None
     horizontal = str(getattr(widget.style, "direction", "")) == "row" and len(children) <= 3
+    if horizontal and any(part["kind"] in {"text", "flow", "column"} for part in children):
+        compact = [i for i, (child, part) in enumerate(pairs) if part["kind"] == "button"
+                   and isinstance(getattr(child.style, "width", None), (int, float))]
+        if compact:
+            return node("row", key, align="top", children=[
+                {**part, "compact": True} if i in compact else {"weight": 1, **part}
+                for i, part in enumerate(children)])
     return node("row" if horizontal else "column", key,
                 children=[{"weight": 1, **child} for child in children] if horizontal else children)
+
+
+def _annotation_cell(page, namespace, cell, pitch):
+    surface, annotation, new_line = cell
+    if surface is None:
+        mark = widget_part(page, annotation, namespace)
+        return {**mark, "style": "pitch_mark", "size": _label_size(annotation), "center": True}
+    result = widget_part(page, surface, namespace)
+    result.update(size=_label_size(surface), breakBefore=new_line)
+    if annotation is not None:
+        result.update(reading=_text(annotation), readingSize=_label_size(annotation), pitchMark=pitch)
+    return result
+
+
+def _label_size(widget):
+    size = getattr(widget.style, "font_size", 14)
+    return float(size) if isinstance(size, (int, float)) else 14.0
+
+
+def _resolved_readings(widget, text):
+    """Project readings already attached by the compatibility Android label."""
+    if current_platform != "android" or ("（" not in text and "(" not in text):
+        return []
+    from java import jclass
+    bridge = jclass("org.example.kanamemory.KanaRubySpan")
+    return json.loads(str(bridge.exportReadings(widget._impl.native, text)))
 
 
 def set_value(widget, value):

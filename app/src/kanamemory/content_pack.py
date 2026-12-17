@@ -127,17 +127,29 @@ def decode_value(value):
     if type(value) is dict:
         if _TAG not in value:
             return {key: decode_value(item) for key, item in value.items()}
-        if set(value) != {_TAG, "items"} or not isinstance(value["items"], list):
-            raise ContentPackError("Invalid typed content value")
-        kind = value[_TAG]
-        constructor = {"tuple": tuple, "set": set, "frozenset": frozenset}.get(kind) if isinstance(kind, str) else None
-        if constructor is None:
-            raise ContentPackError("Unknown content value type")
-        try:
-            return constructor(decode_value(item) for item in value["items"])
-        except (TypeError, ValueError) as error:
-            raise ContentPackError("Invalid content collection") from error
+        return _typed_object(value, decode_value)
     raise ContentPackError("Unsupported JSON content value")
+
+
+def _typed_object(value, decode=None):
+    """json.loads invokes this bottom-up, so its children already have their final types."""
+    if _TAG not in value:
+        return value
+    if set(value) != {_TAG, "items"} or not isinstance(value["items"], list):
+        raise ContentPackError("Invalid typed content value")
+    kind = value[_TAG]
+    constructor = {"tuple": tuple, "set": set, "frozenset": frozenset}.get(kind) if isinstance(kind, str) else None
+    if constructor is None:
+        raise ContentPackError("Unknown content value type")
+    try:
+        return constructor(map(decode, value["items"]) if decode else value["items"])
+    except (TypeError, ValueError) as error:
+        raise ContentPackError("Invalid content collection") from error
+
+
+def _finite_float(token):
+    value = float(token)
+    return value if math.isfinite(value) else _reject_nonfinite(token)
 
 
 def namespace_document(name, value):
@@ -1050,8 +1062,12 @@ def _decode_payload(payload, sha, size):
     if not isinstance(payload, bytes) or len(payload) != size or shard_digest(payload) != sha:
         raise ContentPackError("Teaching content shard checksum mismatch")
     try:
-        parsed = json.loads(payload.decode("utf-8"), parse_constant=_reject_nonfinite)
-        return parsed if _TAG_BYTES not in payload else decode_value(parsed)
+        # Avoid a second in-memory copy of the large vocabulary tree. A
+        # typed payload still rejects exponent overflow as decode_value did.
+        if _TAG_BYTES in payload:
+            return json.loads(payload.decode("utf-8"), parse_constant=_reject_nonfinite,
+                              parse_float=_finite_float, object_hook=_typed_object)
+        return json.loads(payload.decode("utf-8"), parse_constant=_reject_nonfinite)
     except (ValueError, TypeError, RecursionError) as error:
         if isinstance(error, ContentPackError):
             raise
@@ -1128,6 +1144,39 @@ def _pack_manifest(path, modified_ns, size):
 
 
 _SHARD_READS = threading.local()  # .connections: pack path -> connection, only inside shard_reads()
+
+
+@contextmanager
+def foreground_course_reads():
+    """Keep the opening lessons available for the page that requested them.
+
+    Use the normal shared mapping, still on the worker's scoped connection.
+    The remaining queue keeps its own small window.
+    """
+    previous = getattr(_SHARD_READS, "course_items", None)
+    _SHARD_READS.course_items = None
+    try:
+        yield
+    finally:
+        _SHARD_READS.course_items = previous
+
+
+@contextmanager
+def course_shard_reads():
+    """Bound decoded item rows on a queue worker, retaining global hits.
+
+    The worker owns one connection per pack. Repeated reads for the current
+    lesson share a checked object, while walking hundreds of lessons doesn't
+    permanently warm the UI's entire template bank.
+    """
+    from collections import OrderedDict
+    previous = getattr(_SHARD_READS, "course_items", None)
+    with shard_reads():
+        _SHARD_READS.course_items = OrderedDict()
+        try:
+            yield
+        finally:
+            _SHARD_READS.course_items = previous
 
 
 @contextmanager
@@ -1210,6 +1259,18 @@ class _LazyMapping(Mapping):
             return self._values[key]
         except KeyError:
             pass
+        local = getattr(_SHARD_READS, "course_items", None)
+        if local is not None and self._prefix == ITEM_PREFIX:
+            identity = (id(self), key)
+            if identity in local:
+                local.move_to_end(identity)
+                return local[identity][1]
+            value = self.read_once(key)
+            if len(local) >= 24:
+                local.popitem(last=False)
+            # The owner stays alive for the lifetime of the cache key.
+            local[identity] = (self, value)
+            return value
         with self._lock:
             if key not in self._values:
                 sha, size = self._table[self._prefix + key]
@@ -1527,6 +1588,31 @@ def _core_namespace_names():
         raise ContentPackError("Cannot read teaching content pack") from error
 
 
+_catalogue_ids_by_digest = {}
+
+
+def _core_catalogue_ids():
+    """Reuse IDs from verified whole namespaces already decoded by the lesson providers."""
+    source, manifest = _installed_manifest()
+    if not source or not manifest:
+        return _core_catalogue_items()
+    names = set(library_merge.CATALOGUE_NAMESPACES).intersection(manifest)
+    if not names:
+        return _core_catalogue_items()
+    result = set()
+    for name in names:
+        layout, _, table, _ = manifest[name]
+        if layout == WHOLE:
+            ids = _catalogue_ids_by_digest.get((name, tuple(table[WHOLE_KEY])))
+            if ids is not None:
+                result.update(ids)
+                continue
+        found, value = _core_namespace(name, None)
+        if found:
+            result.update(cid for cid, _ in library_merge.catalogue_items(value))
+    return result
+
+
 def _core_catalogue_items(extra_names=()):
     """content id -> core catalogue item, from the catalogue tables of the core pack."""
     names = set(_core_namespace_names())
@@ -1648,7 +1734,7 @@ def _build_effective_catalogue():
     core = _core_layer()
     unavailable = _unavailable_libraries(registry, library_root(), loaded)
     if not extensions:
-        return library_merge.core_only(core_ids=_core_catalogue_items, unavailable=unavailable, token=token)
+        return library_merge.core_only(core_ids=_core_catalogue_ids, unavailable=unavailable, token=token)
     return _merge_extensions(registry, extensions, core, unavailable, token)
 
 
@@ -1722,7 +1808,11 @@ def _core_namespace(name, default):
     layout, structure, table, ids = entry
     if layout == WHOLE:
         sha, size = table[WHOLE_KEY]
-        return True, _read_shard(source, name, WHOLE_KEY, sha, size)
+        value = _read_shard(source, name, WHOLE_KEY, sha, size)
+        if name in library_merge.CATALOGUE_NAMESPACES:
+            _catalogue_ids_by_digest[name, (sha, size)] = frozenset(
+                cid for cid, _ in library_merge.catalogue_items(value))
+        return True, value
     return True, ShardedNamespace(source, name, structure, table, ids)
 
 
@@ -1843,6 +1933,7 @@ def clear_cache():
     of the last catalogue is kept, so a catalogue rebuilt with another one drops them once more.
     """
     _pack_manifest.cache_clear()
+    _catalogue_ids_by_digest.clear()
     _mirror.cache_clear()
     _teaching_sha256.cache_clear()
     _layers_for.cache_clear()

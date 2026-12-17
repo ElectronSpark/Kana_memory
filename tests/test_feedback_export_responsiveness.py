@@ -4,7 +4,7 @@ from datetime import timedelta, timezone
 from io import BytesIO
 import json
 from threading import Event, get_ident
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 import zipfile
@@ -418,7 +418,10 @@ def test_clipboard_overflow_offers_zip_without_copying_or_archiving(feedback_app
     app.show_feedback_manager()
     app.select_feedback(saved['id'], True)
     _fv.export_controls(app)['format'].value = '复制到剪贴板'
+    native_refresh = Mock()
+    app._native_ui = SimpleNamespace(request_refresh=native_refresh)
     asyncio.run(export_and_wait(app, selected=True))
+    native_refresh.assert_called_once_with()
     app.platform.copy_text.assert_not_awaited()
     assert app.feedback_store().get(saved['id']) == saved
     fallback = [item for item in descendants(app.body)

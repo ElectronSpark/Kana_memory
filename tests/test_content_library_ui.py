@@ -45,9 +45,21 @@ def test_empty_state_lists_core_and_offers_add(library_app):
     click(app, "内容库")
     assert app.page == "content_libraries"
     text = text_of(app.body)
-    assert "还没有内容库" in text and "添加内容库" in text and "内置核心库" in text and rules.CORE_LIBRARY_ID in text
+    assert "尚未添加扩展库" in text and "还没有内容库" not in text
+    assert "添加内容库" in text and "内置核心库" in text and rules.CORE_LIBRARY_ID in text
     assert "核心库始终启用，不可移除" in text and "移除" not in _buttons(app)
     assert "停用后立即不再派题，重启后从目录与路线中移除" in text and "都在重启后生效" not in text  # review B-06
+
+
+def test_empty_state_without_any_library_keeps_original_message(library_app, monkeypatch):
+    app = library_app
+    service = library_ui._rt.app_service(app)
+    overview = service.load_overview()
+    monkeypatch.setattr(type(service), "load_overview", lambda self: {**overview, "rows": ()})
+    app.show_content_libraries()
+    text = text_of(app.body)
+    assert "还没有内容库" in text and "尚未添加扩展库" not in text
+    assert "添加内容库" in _buttons(app)
 
 
 def test_add_flow_shows_precheck_then_installs_pending_restart(library_app):
@@ -62,6 +74,7 @@ def test_add_flow_shows_precheck_then_installs_pending_restart(library_app):
     assert app.page == "content_libraries"
     text = text_of(app.body)
     assert "测试扩展库" in text and "author.n3 · 版本 20260102" in text and "重启后生效" in text and "语法 1" in text
+    assert "尚未添加扩展库" not in text and "还没有内容库" not in text
     assert "重启应用后生效" in app.alert.call_args[0][0]
     registry = app.store.get_setting(rules.REGISTRY_SETTING)
     assert registry["libraries"][1]["state"] == "pending_restart" and registry["libraries"][1]["enabled"]
@@ -76,7 +89,7 @@ def test_add_flow_shows_precheck_then_installs_pending_restart(library_app):
     asyncio.run(app.remove_content_library("author.n3"))
     app.main_window.dialog.assert_awaited_once()
     assert [e["library_id"] for e in app.store.get_setting(rules.REGISTRY_SETTING)["libraries"]] == [rules.CORE_LIBRARY_ID]
-    assert "还没有内容库" in text_of(app.body)
+    assert "尚未添加扩展库" in text_of(app.body)
 
 
 def test_precheck_cancel_discards_staging_and_blocking_pack_needs_explicit_accept(library_app):

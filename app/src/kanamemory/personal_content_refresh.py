@@ -31,15 +31,6 @@ def refresh_return(app, previous):
         state = _example_rt.binding_state(previous.bindings, attr, legacy)
         if state is not None: callback = lambda: getattr(app, method)(*state)
     if callback is None: return False
-    navigating = app._navigating
-    app._navigating = True
-    try: callback()
-    finally: app._navigating = navigating
-    app._view_key = previous.key
-    app._sync_back_handler()
-    scroll = getattr(app, '_page_scroll', None); page_token = app._page_token
-    if scroll:
-        def position():
-            if app._page_token == page_token: scroll.position = previous.position
-        app.loop.call_soon(position)
+    from .page_restore import rebuild_return
+    rebuild_return(app, previous, callback)
     return True

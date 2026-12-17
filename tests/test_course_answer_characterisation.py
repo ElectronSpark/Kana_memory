@@ -147,7 +147,7 @@ def native_course_screen(app, monkeypatch):
         _impl = SimpleNamespace(native=Mock())
 
     class Button(View):
-        pass
+        _impl = SimpleNamespace(native=Mock())
 
     class ScrollContainer(ScrollView):
         pass
@@ -177,13 +177,15 @@ def native_course_screen(app, monkeypatch):
     monkeypatch.setattr(u, "current_platform", "android")
     monkeypatch.setattr(u, "has_answer_dock", lambda: True)
     monkeypatch.setattr(u, "button", button)
-    monkeypatch.setattr(u, "label", lambda text, **style: Label(text=text, style=SimpleNamespace(**style)))
+    monkeypatch.setattr(u, "label", lambda text, size=14, bold=False, **style: Label(
+        text=text, style=SimpleNamespace(**{"font_size": size, "font_weight": "bold" if bold else "normal", **style})))
     monkeypatch.setattr(u, "col", tree("column"))
     monkeypatch.setattr(u, "row", tree("row"))
     monkeypatch.setattr(u.toga, "ScrollContainer", ScrollContainer)
     monkeypatch.setattr(u.toga, "TextInput", TextInput)
     monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": button(description, handler))
-    for name in ("announce_changes", "focus_answer", "dismiss_keyboard", "keep_above_keyboard", "describe_android"):
+    monkeypatch.setattr(u, "focus_answer", lambda field, *_args, **_kwargs: setattr(field, "_native_answer_focus", True))
+    for name in ("announce_changes", "dismiss_keyboard", "keep_above_keyboard", "describe_android"):
         monkeypatch.setattr(u, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(u, "bind_enter_submit", confirm)
     monkeypatch.setattr(native_answer_ui, "_text", lambda widget: str(widget.text))
@@ -256,6 +258,7 @@ def test_real_native_answer_round_trip_and_report_cancel(app, native_course_scre
     showing = port.screen["token"]
     if mode == "text":
         field = next(node for node in port.controls() if node["kind"] == "field")
+        assert field["answer"] is True
         assert port.bridge.dispatch(showing, field["id"], "edit", json.dumps({"text": "正在", "composing_start": 0}))
         assert port.press("提交")
         assert app.learning_store.get_question(row["id"])["result"] is None
@@ -289,6 +292,128 @@ def test_real_native_answer_round_trip_and_report_cancel(app, native_course_scre
     app.continue_learning = Mock()
     assert port.press("记住了")
     assert app.learning_store.get_question(row["id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize("kind", ["vocab_usage", "grammar_cloze"])
+def test_native_typed_gap_shares_the_inline_editor_and_compact_help(app, native_course_screen, monkeypatch, kind):
+    from json import dumps
+
+    from kanamemory import inline_gap_ui
+    from kanamemory.answer_input import SETTING
+
+    port = native_course_screen
+    app.store.set_setting(SETTING, {"system_japanese": False})
+    vocab = kind == "vocab_usage"
+    task = "用本课表示“来”的单词补全，用词典形，可写汉字或假名。" if vocab else "用假名补全句子。"
+    practice = dict(schema_version=1, reviewed=True, scaffold="retrieval", task_family=kind, context_id="station",
+                    background_ids=[], target_spans=[dict(start=4, end=7, quote="（　）")])
+    q = course(app, "native-gap-cue", kind, input_mode="text", prompt="姉が駅に（　）。", task=task, choices=[],
+               answer="来る", accepted_answers=["来る", "くる"], practice=practice)
+    ask(app, kind)
+    port.bridge.refresh()
+
+    nodes = list(port.controls())
+    assert all("补一处" not in node.get("text", "") for node in nodes)
+    field = next(node for node in nodes if node["kind"] == "field")
+    assert field["answer"] and field["inline"] and field["latin"]
+    assert field["hint"] == "罗马音" and field["focus"] == "editor"
+    flow = next(node for node in nodes if field in node.get("children", ()))
+    assert flow["kind"] == "flow"
+    assert "".join(cell["text"] for cell in flow["children"] if cell is not field) == "姉が駅に。"
+    assert all(cell["size"] >= 24 for cell in flow["children"] if cell is not field)
+    if vocab:
+        cue = next(node for node in nodes if node.get("text") == "来 · 用词典形")
+        format_cue = next(node for node in nodes if node.get("text") == "本课写法或假名")
+        assert cue["bold"] and cue["size"] > format_cue["size"]
+        assert nodes.index(cue) < nodes.index(format_cue)
+    for caption in ("怎么答", "收起说明"):
+        help_button = next(node for node in port.controls() if node.get("text") == caption)
+        assert help_button["style"] == "answer_help" and help_button["size"] == 12
+        assert port.press(caption)
+        assert any(node.get("id") == field["id"] for node in port.controls())
+        assert all("来る" not in node.get("text", "") for node in port.controls())
+    assert app.learning_store.get_question(q["id"])["task"] == task
+    monkeypatch.setattr(inline_gap_ui, "selection", Mock(side_effect=AssertionError("hidden editor selection")))
+    monkeypatch.setattr(inline_gap_ui, "replace_edit", Mock(side_effect=AssertionError("hidden editor replacement")))
+
+    def visible_field():
+        port.bridge.refresh()
+        return next(node for node in port.controls() if node.get("id") == field["id"])
+
+    def edit(text, start, end):
+        assert port.bridge.dispatch(port.screen["token"], field["id"], "edit",
+                                    dumps({"text": text, "start": start, "end": end}))
+        return visible_field()
+
+    assert edit("ku", 2, 2)["text"] == "く"
+    converted = edit("くru", 3, 3)
+    assert (converted["text"], converted["selectionStart"], converted["selectionEnd"]) == ("くる", 2, 2)
+    assert port.press("⌫")
+    assert visible_field()["text"] == "く"
+    assert edit("😀くru。", 5, 5)["text"] == "😀くる。"
+    edit("😀くる。", 2, 3)
+    assert port.press("⌫")
+    deleted = visible_field()
+    assert (deleted["text"], deleted["selectionStart"], deleted["selectionEnd"]) == ("😀る。", 2, 2)
+    assert port.press("⌫")
+    assert visible_field()["text"] == "る。"
+    assert port.press("清空")
+    cleared = visible_field()
+    assert (cleared["text"], cleared["selectionStart"], cleared["selectionEnd"]) == ("", 0, 0)
+
+
+@pytest.mark.parametrize("surface", ["kana", "practice_deck"])
+@pytest.mark.parametrize("use_done", [False, True])
+def test_native_romaji_runs_the_judge_only_after_ime_commit(app, native_course_screen, monkeypatch, surface, use_done):
+    from json import dumps
+
+    from kanamemory.answer_input_ui import INCOMPLETE_IME
+    from kanamemory.arrangement.model import Credit, DeckItem, PracticeEffect, StateRef
+    from kanamemory.arrangement.services.practice_deck import PracticeDeck
+    from kanamemory.arrangement.sources.deck_kana import KanaDeckLane
+    from kanamemory.domain import Question
+    from support import kana_support as kana
+
+    port = native_course_screen
+    question = Question("kana:synthetic:shi", "kana_romaji", "hiragana", "し", "shi",
+                        metadata={"kana_symbol": "し", "romaji": "shi", "content_version": "test"})
+    if surface == "kana":
+        monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+        monkeypatch.setattr("kanamemory.app.current_platform", "android")
+        kana.set_session_id(app, app.store.start_session([question]))
+        kana.set_questions(app, [question])
+        app.show_question()
+        expected = kana.question(app).answer
+        caption = "提交答案"
+    else:
+        item = DeckItem(StateRef.kana(question.content_id, "kana_romaji", "hiragana"), question.to_dict())
+        exposure = Mock()
+        deck = PracticeDeck([item], questions=KanaDeckLane(app.store), exposure=exposure,
+                            credit=Mock(classify=Mock(return_value=Credit.PRACTICE)),
+                            sitting=Mock(record=Mock(return_value=PracticeEffect.NONE)))
+        assert KanaMemory.show_practice_deck(app, deck)
+        expected = question.answer
+        caption = "提交"
+
+    field = next(item for item in port.controls() if item["kind"] == "field")
+    bridge, token = port.bridge, port.screen["token"]
+    button = next(item["id"] for item in port.controls() if item.get("text") == caption)
+    submit = field["submit"] if use_done else button
+    assert bridge.dispatch(token, field["id"], "edit", dumps({"text": expected, "composing_start": 0}))
+    assert bridge.dispatch(token, submit, "click", "")
+    assert port.screen["token"] == token
+    assert any(item.get("text") == INCOMPLETE_IME for item in port.controls())
+    if surface == "practice_deck":
+        exposure.record.assert_not_called()
+    assert bridge.dispatch(token, field["id"], "edit", dumps({"text": expected, "composing_start": -1}))
+    assert not any(item.get("text") == INCOMPLETE_IME for item in port.controls())
+    assert bridge.dispatch(token, submit, "click", "")
+    assert not bridge.dispatch(token, submit, "click", "")
+    if surface == "kana":
+        assert port.screen["route"] == "feedback"
+    else:
+        assert deck.correct == 1
+        exposure.record.assert_called_once()
 
 
 def with_loop(app):
@@ -598,7 +723,7 @@ def test_the_presented_mark_is_written_after_the_page_is_drawn_and_only_the_mark
     course_line.watch(app, monkeypatch, names=(), log=log)
     head = ask(app)
     assert course_line.calls(log) == [("screen", ("learning_question", "语法含义"), {"answer_id": q["id"], "subtitle": "可答剩 1 题"}),
-                                      ("save_draft", (q["id"], {"presented": True}), {})]
+                                      ("save_draft", (q["id"], {"presented": True}), {"return_question": False})]
     # The line works on its own copy of the draft handed in: the head's draft is left as it was.
     assert course_line.answer_draft(app) is not head["draft"] and head["draft"] == {"answer": "正在"}
     assert course_line.answer_draft(app) == {"answer": "正在", "presented": True}
@@ -2521,6 +2646,41 @@ def test_short_reply_done_from_a_dismissed_field_cannot_replace_skip_or_write_an
     field.on_confirm(field)
     saved = app.learning_store.get_question(q["id"])
     assert "reply_before_choices" not in saved["draft"] and not saved["result"]
+
+
+@pytest.mark.parametrize("action", ["button", "done", "skip"])
+def test_native_listening_reply_does_not_record_composing_text(app, native_course_screen, monkeypatch, action):
+    from json import dumps
+
+    from kanamemory.answer_input_ui import INCOMPLETE_IME
+
+    port = native_course_screen
+    q = _short_prompt(app, monkeypatch)
+    assert port.press("🔊")
+    field = next(item for item in port.controls() if item["kind"] == "field")
+    bridge, token = port.bridge, port.screen["token"]
+    assert bridge.dispatch(token, field["id"], "edit", dumps({"text": "书", "composing_start": 0}))
+    if action == "skip":
+        assert port.press("直接看选项")
+        assert "reply_before_choices" not in stored_draft(app, q["id"])
+    else:
+        def submit():
+            return (port.press("记下短答") if action == "button"
+                    else bridge.dispatch(token, field["submit"], "click", ""))
+
+        assert submit()
+        assert "reply_before_choices" not in stored_draft(app, q["id"])
+        assert any(item.get("text") == INCOMPLETE_IME for item in port.controls())
+        assert not any(item.get("text") == "本と水" for item in port.controls())
+        assert bridge.dispatch(token, field["id"], "edit", dumps({"text": "书", "composing_start": -1}))
+        assert any(item.get("text") == "可跳过。只有接下来的选择题计分。" for item in port.controls())
+        assert not any(item.get("text") == INCOMPLETE_IME for item in port.controls())
+        assert submit()
+        assert stored_draft(app, q["id"])["reply_before_choices"] == "partial"
+    assert app.learning_store.get_question(q["id"])["result"] is None
+    assert not bridge.dispatch(token, field["submit"], "click", "")
+    assert port.press("本と水")
+    assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
 @pytest.mark.parametrize("text,tier", [("书", "partial"), ("书和水", "accepted"), ("其他", "unlisted")])

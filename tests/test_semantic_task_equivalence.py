@@ -114,3 +114,11 @@ def test_stored_key_wins_over_the_sentence(lesson):
     lesson['pack']['questions'] = {se.question_key(OLD): _entry(0), se.question_key(NEW): _entry(2, 'を')}
     assert se.entry_for(NEW)[0] == se.question_key(NEW)
     assert se.entry_for(OLD)[0] == se.question_key(OLD)
+
+
+def test_equivalence_reuses_candidate_builds_for_unresolved_entries(lesson):
+    missing = [_question(f'旧例文{i}', '已撤下的任务') for i in range(3)]
+    lesson['pack']['questions'] = {se.question_key(q): _entry(2) for q in missing}
+    lesson['pack']['questions'][se.question_key(OLD)] = _entry(1)
+    assert se.for_question(NEW)['source_id'] == _entry(1)['source_id']
+    assert lesson['builds'] == len(lesson['templates'])

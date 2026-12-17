@@ -166,6 +166,19 @@ def plan_kana_queue_in_worker(content, progress, *, catalogue, kinds, audio_avai
     return replace(plan, revision=tuple(revision), append_token=token)
 
 
+def preview_kana_queue(content, progress, **options):
+    """A disposable home preview, valid only until a time-dependent input can change."""
+    from .domain import CONTENT_CONTROLS_SETTING
+    plan = plan_kana_queue_in_worker(content, progress, **options)
+    now = plan.now
+    deadlines = [progress.study_day_end(now), progress.queries.next_adaptive_event(now)]
+    deadlines.extend(datetime.fromisoformat(card["due_at_utc"]) for card in progress.scheduling_cards(aliases=True))
+    deadlines.extend(datetime.fromisoformat(control["buried_until_utc"])
+                     for control in progress.get_setting(CONTENT_CONTROLS_SETTING, {}).values()
+                     if control.get("buried_until_utc"))
+    return plan, min(deadline for deadline in deadlines if deadline is not None and deadline > now)
+
+
 class _StudyPathRead:
     """One synchronous UI action. Never retained by a page or used to enroll.
 
@@ -296,7 +309,7 @@ class StudyPathService:
     """
 
     def __init__(self, repo, store, learning_store, catalogue=None, *, library_routes=None, previous=None,
-                 route_mix=None):
+                 route_mix=None, availability=None):
         """``previous``: the service this one replaces in the same app (study_path_service).
 
         The app rebuilds its service whenever a lesson is enrolled, and each
@@ -319,7 +332,9 @@ class StudyPathService:
         self.repo, self.store, self.learning = repo, store, learning_store
         # 08 section 8.2: content of a disabled/missing library is not in the
         # route; its progress and the saved path strings stay as they are.
-        view = learning_store.availability() if callable(getattr(learning_store, "availability", None)) else None
+        view = availability
+        if view is None and callable(getattr(learning_store, "availability", None)):
+            view = learning_store.availability()
         self.unavailable_ids = view.unavailable_ids if view is not None else frozenset()
         try:
             all_saved = learning_store.list_items(include_units=False)
@@ -413,6 +428,11 @@ class StudyPathService:
                     loaded = _path_cache.get_memo(cache_key)
                     if loaded is None:
                         loaded = _path_cache.load_derivation_tree(getattr(store, "data_dir", None), cache_key)
+                        if (loaded is None and cache_key is not None and not self.unavailable_ids
+                                and self.library_of is not None and self._route_registry is not None
+                                and not self._extra_saved_digest and all(
+                                    item["id"] in self._catalogue_item_ids for item in saved)):
+                            loaded = _path_cache.bundled_route(kana_rows, items)
                         if loaded is not None:
                             _path_cache.put_memo(cache_key, loaded)
                     if loaded is None:
@@ -806,26 +826,18 @@ class StudyPathService:
             return True
         return any(rid != CORE_ROUTE_ID for rid in self._routes_state()["routes"])
 
-    def routes_overview(self):
-        """Every route for the route list page (design 10 sections 8.3, 9, 10.2).
-
-        {"active_route_id", "stored_active_route_id", "routes": [row...],
-         "diagnostics": [{code, route_id, library_id, source, error_type, reason}]}
-        A row: route_id, title, library_id, source (core/library/local),
-        available, status (available / library_unavailable / invalid / refused:
-        the merge refused its route_id prefix),
-        enabled, active, progress (overview counters or None), next_section
-        ({id, title, new_count} or None), in_progress_sections,
-        recorded_added_sections. Stored rows whose route is not in the set
-        (library disabled or not installed, or a broken personal spec) are
-        listed read-only after the available routes.
-        """
+    def other_routes_overview(self, current):
+        """Available, enabled routes apart from the route the caller just read."""
         route_set = self.route_set()
         state = self._routes_state()
-        active = self.active_route_id()
+        route_ids = [rid for rid in route_set.route_ids() if rid != current
+                     and (rid == CORE_ROUTE_ID or state["routes"].get(rid, {}).get("enabled", True))]
+        return self._route_overview_rows(route_set, state, self.active_route_id(), route_ids)
+
+    def _route_overview_rows(self, route_set, state, active, route_ids):
         rows = []
         with self.read_operation() as read:
-            for rid in route_set.route_ids():
+            for rid in route_ids:
                 overview = read.overview(None if rid == CORE_ROUTE_ID else rid)
                 following = overview["next_section"]
                 if rid == CORE_ROUTE_ID:
@@ -844,6 +856,26 @@ class StudyPathService:
                                  "new_count": following["new_count"]},
                              "in_progress_sections": overview["in_progress_sections"],
                              "recorded_added_sections": recorded})
+        return rows
+
+    def routes_overview(self):
+        """Every route for the route list page (design 10 sections 8.3, 9, 10.2).
+
+        {"active_route_id", "stored_active_route_id", "routes": [row...],
+         "diagnostics": [{code, route_id, library_id, source, error_type, reason}]}
+        A row: route_id, title, library_id, source (core/library/local),
+        available, status (available / library_unavailable / invalid / refused:
+        the merge refused its route_id prefix),
+        enabled, active, progress (overview counters or None), next_section
+        ({id, title, new_count} or None), in_progress_sections,
+        recorded_added_sections. Stored rows whose route is not in the set
+        (library disabled or not installed, or a broken personal spec) are
+        listed read-only after the available routes.
+        """
+        route_set = self.route_set()
+        state = self._routes_state()
+        active = self.active_route_id()
+        rows = self._route_overview_rows(route_set, state, active, route_set.route_ids())
         skipped = {row["route_id"] for row in route_set.diagnostics}
         refused = self._refused_route_ids()
         for rid, row in sorted(state["routes"].items()):
@@ -1844,7 +1876,18 @@ class StudyPathService:
         projected = project_cards(self.store, aliases=True)
         stages = {script: _adaptive_stages(self.store, script, now) for script in ("hiragana", "katakana")}
         occupied = {identity(self.store, cid, kind, script) for cid, kind, script in active}
-        build, catalogue = card_builder(self.repo, self.store, seed=seed, now=now)
+        # Group competing directions by ability before creating prompts,
+        # distractors or handwriting metadata. Each card uses its own RNG
+        # seeded with the same session seed, independent of discarded peers.
+        cards = None
+        if PER_PASS_CARDS:
+            from .domain import KanaCardPass
+            cards = KanaCardPass(self.repo, self.store, seed=seed, now=now)
+            catalogue = cards.catalogue
+            def build(cid, kind, script):
+                return cards.targets([cid], kind, script)
+        else:
+            build, catalogue = card_builder(self.repo, self.store, seed=seed, now=now)
 
         def can_build(content_id, kind, script):
             nonlocal audio_candidates
@@ -1923,6 +1966,15 @@ class StudyPathService:
                     kinds=kinds, requested_script=script, rounds=1)
             questions.extend(made)
         questions = deduplicate_questions(self.store, questions, now, new_abilities=True)
+        if cards is not None:
+            rendered = []
+            for target in questions:
+                question, = cards.questions(target.content_id, target.kind, target.script)
+                config = question.metadata["practice_config"]
+                config.update(target.metadata["practice_config"])
+                question.metadata.update(target.metadata, practice_config=config)
+                rendered.append(question)
+            questions = rendered
         prepared = prepare_session_snapshot(questions, seed) if questions else None
         return KanaQueuePlan(tuple(requested_kinds), bool(audio_available), bool(handwriting_available),
                              bool(lazy_questions), now, pending["session_id"] if pending and questions else None,

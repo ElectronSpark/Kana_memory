@@ -9,6 +9,7 @@ section 4b).
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from datetime import datetime
 from types import MappingProxyType
@@ -20,7 +21,98 @@ from ..practice_preferences import enabled_preference_kinds
 UNREAD = object()
 
 
-def course_preview(store, learning_store, *, course_kinds, costs, projection=None, round_limited=True, backlog=False):
+@dataclass(frozen=True)
+class CourseOverviewForecast:
+    """A count-only projection valid until the first time-dependent input changes."""
+
+    now: datetime
+    expires: datetime | None
+    values: tuple
+
+    def current(self, now):
+        return self.now <= now and (self.expires is None or now < self.expires)
+
+    def for_round(self, limited, backlog):
+        counts, ids = self.values
+        counts = counts.copy()
+        if not backlog:
+            counts.pop("review_times")
+        if limited:
+            counts.update(ready=0, instruction=0)
+            if backlog:
+                counts["review_times"] = ()
+        return counts, {name: value.copy() for name, value in ids.items()}
+
+
+def course_overview_forecast(store, learning, *, enabled, costs, read):
+    expires = []
+    values = course_preview(store, learning, course_kinds=lambda: enabled, costs=costs,
+                            projection=read, round_limited=False, backlog=True, expires=expires)
+    return CourseOverviewForecast(read.moment(), min(expires, default=None), values)
+
+
+def course_overview_key(store, enabled, serve):
+    if store.in_transaction:
+        return None
+    return store.read_revision(), tuple(enabled), serve
+
+
+def cached_course_overview(store, key, now):
+    if key is None:
+        return None
+    forecast = getattr(store, "_home_course_forecasts", {}).get(key)
+    return forecast if forecast is not None and forecast.current(now) else None
+
+
+def keep_course_overview(store, key, forecast):
+    """Keep both the home scope and the unrestricted records scope."""
+    forecasts = getattr(store, "_home_course_forecasts", {})
+    forecasts = {saved: value for saved, value in forecasts.items() if saved[0] == key[0] and saved != key}
+    forecasts[key] = forecast
+    if len(forecasts) > 4:
+        del forecasts[next(iter(forecasts))]
+    store._home_course_forecasts = forecasts
+
+
+def course_overview_in_worker(content, progress, *, enabled, serve, now, cancelled=None, prefetch_unrestricted=None):
+    from concurrent.futures import CancelledError
+    from ..admission.costs import AdmissionCosts
+    from ..arrangement.services.review_filter import serving
+    from ..learning_store import LearningStore
+    from ..material_qualification import bind_resources
+
+    if cancelled is not None:
+        check_worker = progress._build_cancel_check
+
+        def check_cancelled():
+            if cancelled.is_set():
+                raise CancelledError("Home course preview cancelled")
+            check_worker()
+
+        progress._build_cancel_check = check_cancelled
+        check_cancelled()
+    bind_resources(progress, repo=content)
+    learning = LearningStore.reader(progress)
+    costs = AdmissionCosts(progress)
+    from ..content_pack import course_shard_reads
+    with course_shard_reads(), learning.read_operation(now=now) as read:
+        with serving(progress, serve):
+            primary = course_overview_forecast(progress, learning, enabled=enabled, costs=lambda: costs, read=read)
+        if prefetch_unrestricted is not None:
+            drawn = prefetch_unrestricted(serve, primary)
+            if drawn is not None:
+                # Keep speculative record counts off the CPU while home draws.
+                # Bound the wait even if its event loop is shutting down.
+                drawn.wait(timeout=2.0)
+            progress._build_cancel_check()
+            with serving(progress, None):
+                unrestricted = course_overview_forecast(progress, learning, enabled=enabled, costs=lambda: costs, read=read)
+            prefetch_unrestricted(None, unrestricted)
+        return primary
+
+
+def course_preview(store, learning_store, *, course_kinds, costs, projection=None, round_limited=True,
+                   backlog=False, expires=None):
     """(the unqueued course counts, the teaching ids for home_counts).
 
     The gap between finalizing a course and saving its next question: a
@@ -109,7 +201,7 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     plans = costs().plan_preview()
     from ..arrangement.services.review_filter import serving_filter
     serve = serving_filter(store)
-    from ..arrangement.sources.recent import RecentFirsts, serviceable
+    from ..arrangement.sources.recent import RecentFirsts, last_rated, serviceable
     firsts = getattr(exposures, "first_rated", None) or RecentFirsts(store)
     served = {KIND_ABILITIES[kind] for kind in enabled}
     from ..learning_probe import GateReader
@@ -226,20 +318,25 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
         """
         if not PLAN_FREE_BOUNDS or item.get('checkpoint', {}).get(ROUTE_KEY) == ROUTE:
             return None
-        from ..learning_questions import practice_templates
-        if learning_store.content_question_may_block(item, practice_templates(item)):
-            return None   # a question of it can be blocked by its material: planned, so blocked_material is exact
         record = _LessonRecord()
         pending = store.queries.pending_abilities(item['id'])
         admitted = item.get("enrolled_abilities", item.get("abilities", []))
+        candidates = []
         for unit in item['units']:
             if (not unit or unit['ability'] not in admitted or unit['ability'] in pending
                     or unit['ability'] not in served or unit["suspended"]):
                 continue   # iter_question_plans plans none of these, or the preview skips it (suspended)
-            if not live_template(item, unit['ability']):
-                return None   # its templates of the enabled kinds are all retired: no question, planned as before
             if not unit['due_at_utc'] or datetime.fromisoformat(unit['due_at_utc']) <= now:
                 return None   # due now as stored, or without a due: planned as before (no bound is read)
+            candidates.append(unit)
+        if not candidates:
+            return record
+        from ..learning_questions import practice_templates
+        if learning_store.content_question_may_block(item, practice_templates(item)):
+            return None
+        for unit in candidates:
+            if not live_template(item, unit['ability']):
+                return None   # its templates of the enabled kinds are all retired: no question, planned as before
             reading = serviceable(unit, unit['due_at_utc'], firsts, now)[0]
             if reading and datetime.fromisoformat(reading) <= now:
                 return None
@@ -261,7 +358,10 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     items = {row[0]: learning_store.get_item(row[0]) for row in missing}
     firsts.prime(unit["unit_id"] for item in items.values() for unit in item["units"]
                  if unit and unit.get("review_count"))
+    check_cancelled = getattr(store, "_build_cancel_check", None)
     for item in items.values():
+        if check_cancelled is not None:
+            check_cancelled()
         record = bounded(item)
         records[item['id']] = planned(item) if record is None else record
     # The next-review moment stays exact: the lesson of the unit with the earliest lower bound is planned,
@@ -287,6 +387,23 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
     result["instruction"] = len(teaching)
     result["blocked_content"] = len(blocked_content)
     result["next_due"] = min(future) if future else None
+    if expires is not None:
+        from ..arrangement.rules.recent import RECENT
+        from ..retention_schedule import records as confirmation_records, stamp
+        # Even before the next planned due, a review may age out of its
+        # early interval, an exposure guard may end or a confirmation expire.
+        for item in items.values():
+            for unit in item["units"]:
+                first = firsts.first(unit["unit_id"]) if unit.get("review_count") else None
+                expires.extend(when for when in (first + RECENT if first else None, last_rated(unit))
+                               if when is not None and when > now)
+        for table in (exposures, exposures.tutor, exposures.retention, exposures.additional_teaching):
+            expires.extend(when for value in table.values() if (when := datetime.fromisoformat(value)) > now)
+        if exposures.confirmation:
+            expires.extend(when for row in confirmation_records(store, active=True)
+                           if (when := stamp(row["expires_at"])) > now)
+        if result["next_due"]:
+            expires.append(datetime.fromisoformat(result["next_due"]))
     if limited:
         result["ready"] = result["instruction"] = 0
     elif backlog:

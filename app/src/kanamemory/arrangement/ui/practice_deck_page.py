@@ -166,6 +166,8 @@ class _QuestionForm:
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         elif model.mode is DeckAnswerMode.TEXT:
             self.field = u.toga.TextInput(placeholder=model.input_hint, style=u.text_style(font_size=18, margin_bottom=8))
+            self._input_status = u.label("", size=12, color=u.MUTED)
+            u.announce_changes(self._input_status)
             u.bind_enter_submit(self.field, lambda widget: self._submit())
             if listening is None:
                 u.focus_answer(self.field, lambda: True)
@@ -174,7 +176,7 @@ class _QuestionForm:
             submit = u.button(model.submit_caption, lambda widget: self._submit(), primary=True)
             targets = [submit]
             u.bind_keyboard_companion(self.field, submit)
-            rows.extend([self.field, submit,
+            rows.extend([self.field, self._input_status, submit,
                          u.button(model.reveal_caption, lambda widget: self._on_reveal())])
         else:
             self._self_check.add(u.button(model.show_answer_caption, lambda widget: self._show_answer(), primary=True))
@@ -223,7 +225,8 @@ class _QuestionForm:
         self._on_answer("".join(self._model.options[i] for i in self._used))
 
     def _submit(self) -> None:
-        self._on_answer(str(self.field.value or ""))
+        if not u.defer_composing_submission(self.field, self._input_status):
+            self._on_answer(str(self.field.value or ""))
 
     def _show_answer(self) -> None:
         self._self_check.clear()

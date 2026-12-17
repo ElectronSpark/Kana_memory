@@ -15,6 +15,7 @@ import json
 import pickle
 import random
 import re
+import sys
 import threading
 from typing import NamedTuple
 import unicodedata
@@ -185,11 +186,11 @@ def learning_order_translation_source(question):
     return text
 
 
-def _item(value, item=None):
-    result = deepcopy(item or (value if isinstance(value, dict) else get_learning_item(value)))
+def _item(value, item=None, *, copy=True):
+    result = item or (value if isinstance(value, dict) else get_learning_item(value))
     if not result:
         raise ValueError(f"Unknown learning item: {value}")
-    return result
+    return deepcopy(result) if copy else result
 
 
 def validate_practice(raw, *, target_id=None):
@@ -515,8 +516,9 @@ def _valid_retired_fingerprints(values):
 def retired_practice_variants(item, templates):
     """Future selection exclusions, bound to exact lesson and raw template.
 
-    Retired templates remain reconstructible for saved questions and history.
-    Custom lessons and model-authored flags cannot retire local material.
+    Retirements pinned to this lesson fingerprint are exclusions. Historical
+    matches are tracked separately because the current lesson may reintroduce
+    an unchanged template as an active task.
     """
     from .material_review import item_fingerprint
     if item.get('ai_generated') or not isinstance(templates, dict):
@@ -530,10 +532,10 @@ def retired_practice_variants(item, templates):
     entries = _PRACTICE.get('template_retirements', {}).get(item.get('id'), {})
     if not entries:
         return _with_retired_twins(result, templates)
-    retired = entries.get(item_fingerprint(item), {})
-    if not isinstance(retired, dict):
+    current = entries.get(item_fingerprint(item), {})
+    if not isinstance(current, dict):
         raise ValueError('Invalid exact template retirement')
-    for kind, hashes in retired.items():
+    for kind, hashes in current.items():
         if not _valid_retired_fingerprints(hashes):
             raise ValueError('Invalid retired template fingerprints')
         fingerprints = set(hashes)
@@ -541,6 +543,25 @@ def retired_practice_variants(item, templates):
             if _template_fingerprint(raw) in fingerprints:
                 result.add((kind, variant))
     return _with_retired_twins(result, templates)
+
+
+def historically_retired_variants(item, templates):
+    """Current template positions whose exact source is on an older retirement list."""
+    if (item.get("ai_generated") or item.get("personal_revision") or not isinstance(templates, dict)
+            or not _PRACTICE.get("template_retirements", {}).get(item.get("id"))):
+        return frozenset()
+    from .material_review import item_fingerprint
+    current_fingerprint = item_fingerprint(item)
+    result = set()
+    for kind, raws in templates.items():
+        fingerprints = _retired_template_hashes(item["id"], kind, except_fingerprint=current_fingerprint)
+        if not fingerprints or not isinstance(raws, (list, tuple)):
+            continue
+        for variant, raw in enumerate(raws):
+            if (_template_fingerprint(raw) in fingerprints
+                    or kind in DERIVED_KINDS and dependency_fingerprint(kind, raw)[1] in fingerprints):
+                result.add((kind, variant))
+    return frozenset(result)
 
 
 def _derived_source(raw):
@@ -1262,8 +1283,11 @@ def _reviewed_context(question):
 @lru_cache(maxsize=1)
 def _word_pool():
     """The bundled catalogue is fixed for a process; options must not rescan it."""
-    from .learning_content import learning_item_views
-    return sound_questions.word_pool(learning_item_views("word"))
+    from .learning_content import learning_item_views, OWN_ITEM_VIEWS, word_sound_sources
+    # word_pool stores only strings and frozensets. Do not copy every
+    # instruction and lesson diagram to extract a spelling and its readings.
+    views = word_sound_sources() if learning_item_views is OWN_ITEM_VIEWS else learning_item_views("word")
+    return sound_questions.word_pool(views)
 
 
 def unique_sound_option_reading(title):
@@ -1354,27 +1378,17 @@ def withdrawn_task(question):
     return bool(isinstance(question, dict) and sound_questions.is_kana_audio_word_question(question))
 
 
-def _retired_template_hashes(content_id, kind, *, source_fingerprint=None):
+def _retired_template_hashes(content_id, kind, *, except_fingerprint=None):
     """Union of retired template SHA-256 hashes for ``content_id`` and ``kind`` (plus derived source kind)."""
     entries = _PRACTICE.get("template_retirements", {}).get(content_id, {})
     if not isinstance(entries, dict) or not entries:
         return frozenset()
     kinds = (kind, DERIVED_KINDS[kind]) if kind in DERIVED_KINDS else (kind,)
-    hashes = set()
-    ordered = []
-    if isinstance(source_fingerprint, str) and source_fingerprint and isinstance(entries.get(source_fingerprint), dict):
-        ordered.append(entries[source_fingerprint])
-    for fp, retired_map in entries.items():
-        if fp != source_fingerprint and isinstance(retired_map, dict):
-            ordered.append(retired_map)
-    for retired_map in ordered:
-        for check_kind in kinds:
-            values = retired_map.get(check_kind)
-            if isinstance(values, list):
-                for value in values:
-                    if isinstance(value, str) and value:
-                        hashes.add(value)
-    return frozenset(hashes)
+    return frozenset(value for fingerprint, retired in entries.items()
+                     if fingerprint != except_fingerprint and isinstance(retired, dict)
+                     for check_kind in kinds
+                     if isinstance(values := retired.get(check_kind), list)
+                     for value in values if isinstance(value, str) and value)
 
 
 def _historical_templates(content_id, kind):
@@ -1402,6 +1416,8 @@ def retired_queued_question(item, question):
     revisions / ``history`` fingerprints and derived twins whose source is retired or unhearable)
     are silently exchanged via ``LearningReplacementStore`` before presentation, while drafted or
     assisted questions, completed history, and user-edited or AI-authored lessons remain untouched.
+    A source pinned to the current fingerprint, or an exact current-revision
+    slot for an unpinned snapshot, follows the current lesson's exclusions.
     """
     if (not isinstance(item, dict) or not isinstance(question, dict)
             or item.get("ai_generated") or item.get("personal_revision") or question.get("personal_rubric")):
@@ -1420,18 +1436,15 @@ def retired_queued_question(item, question):
 
     practice_source = question.get("practice_source")
     source_sha = practice_source.get("template_sha256") if isinstance(practice_source, dict) else None
-    source_fp = practice_source.get("item_fingerprint") if isinstance(practice_source, dict) else None
-    retired_hashes = _retired_template_hashes(cid, kind, source_fingerprint=source_fp)
+    retired_hashes = _retired_template_hashes(cid, kind)
 
     if isinstance(source_sha, str) and source_sha:
-        if source_sha in retired_hashes:
-            return True
         templates = practice_templates(item)
         variants = (templates or {}).get(kind, [])
         if not isinstance(variants, list) or not variants:
-            return False
+            return source_sha in retired_hashes
         retired = retired_practice_variants(item, templates)
-        if not retired:
+        if not retired and source_sha not in retired_hashes:
             return False
         index = next(
             (i for i, raw in enumerate(variants)
@@ -1440,7 +1453,12 @@ def retired_queued_question(item, question):
                   or (kind in DERIVED_KINDS and dependency_fingerprint(kind, raw)[1] == source_sha))),
             None,
         )
-        return index is not None and (kind, index) in retired
+        if index is not None and (kind, index) in retired:
+            return True
+        if source_sha not in retired_hashes:
+            return False
+        from .material_review import item_fingerprint
+        return index is None or practice_source.get("item_fingerprint") != item_fingerprint(item)
 
     templates = practice_templates(item)
     variants = (templates or {}).get(kind, [])
@@ -1476,6 +1494,9 @@ def retired_queued_question(item, question):
         # A legacy snapshot without a source hash is retired only when every matching slot is retired.
         matched = [i for i, raw in enumerate(variants) if _matches_raw(raw)]
         if matched:
+            if (variant in matched and (kind, variant) not in retired
+                    and str(question.get("revision")) == str(item.get("revision"))):
+                return False
             return all(_is_retired_raw(variants[i], i) for i in matched)
 
     if retired_hashes:
@@ -1586,7 +1607,9 @@ def _forget_facts(table):
 _TABLES = OrderedDict()
 _TABLES_LOCK = threading.Lock()
 _TABLES_GENERATION = object()
-TEMPLATE_TABLE_LIMIT = 384
+# The active lesson and its neighbours are re-used frequently. Retaining
+# every table visited by an Android queue pass doubles up with pack shards.
+TEMPLATE_TABLE_LIMIT = 48 if hasattr(sys, "getandroidapilevel") else 384
 
 
 def _clear_template_tables():
@@ -2130,10 +2153,10 @@ def _grammar_question(item, kind, variant):
 
 
 def build_learning_question(content_id, kind=None, *, variant=0, guided=False, item=None, apply_review=True,
-                            _practice_template=None, templates=NO_TEMPLATES):
+                            _practice_template=None, templates=NO_TEMPLATES, _defer_assessment=False):
     """``templates``: practice_templates of this lesson as the caller planned from it (the planning pass
     builds from the table its plan was chosen from); left out, the shared table of the lesson is read."""
-    target = _item(content_id, item)
+    target = _item(content_id, item, copy=not apply_review)
     if apply_review:
         from .material_review import reviewed_item
         target = reviewed_item(target)
@@ -2293,7 +2316,7 @@ def build_learning_question(content_id, kind=None, *, variant=0, guided=False, i
         result = reviewed_question(result)
     from .personal_question import apply as apply_personal_rubric
     result = apply_personal_rubric(result, target)
-    if not guided:
+    if not guided and not _defer_assessment:
         from .assessment_contract import for_question as assessment_contract
         result["assessment_contract"] = assessment_contract(result)
     return result

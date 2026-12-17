@@ -219,6 +219,35 @@ def test_appended_choices_are_visible_in_same_connection_history(tmp_path):
                 assert current[q.content_id] == q.options
 
 
+def test_projected_choice_history_keeps_last_options_and_advances_past_nonchoices(tmp_path):
+    from kanamemory import session_questions
+
+    with StudyStore(tmp_path, time_zone="UTC") as store:
+        _, questions = begin(store)
+        first = next(q for q in questions if q.kind == "kana_choice")
+        updated = replace(first, options=list(reversed(first.options)))
+        reverse = replace(first, kind="romaji_kana")
+        other_script = replace(first, script="katakana")
+        unrelated = replace(first, kind="kana_romaji", options=[])
+        added = store.start_session([updated, reverse, other_script])
+        store.start_session([unrelated])
+
+        expected = {}
+        db = store._db
+        for session_id, in db.execute("SELECT session_id FROM study_session ORDER BY rowid"):
+            for row in session_questions.iter_rows(db, session_id):
+                if row["kind"] in {"kana_choice", "romaji_kana"}:
+                    expected[row["kind"], row["script"], row["content_id"]] = row["options"]
+        for kind, script in {key[:2] for key in expected}:
+            assert store.previous_choice_options(kind, script) == {
+                content: options for (entry_kind, entry_script, content), options in expected.items()
+                if (entry_kind, entry_script) == (kind, script)
+            }
+        assert store._choice_history_rowid == db.execute("SELECT MAX(rowid) FROM study_session").fetchone()[0]
+        assert store.previous_choice_options(first.kind, first.script)[first.content_id] == updated.options
+        assert store.get_session_questions(added)[0].options == updated.options
+
+
 def test_empty_or_overlapping_cross_script_addition_keeps_live_queue(tmp_path):
     with StudyStore(tmp_path, time_zone="UTC") as store:
         session, original = begin(store)

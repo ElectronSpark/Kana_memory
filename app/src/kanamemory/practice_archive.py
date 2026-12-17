@@ -361,6 +361,8 @@ def _owned_course(db, row):
 
 
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+_HEX_QUESTION_ID = re.compile(r'[0-9a-f]{32}')
+_JSON_HEX_QUESTION_ID = re.compile(r'"(?<!\\.)(?:[0-9a-f]{32})"')
 
 
 def untouched_course_questions(db, rows) -> set[str]:
@@ -403,19 +405,28 @@ def untouched_course_questions(db, rows) -> set[str]:
             "SELECT json_extract(snapshot_json,'$.question_id') FROM learning_evidence WHERE rowid IN "
             "(SELECT rowid FROM learning_evidence WHERE NOT julianday(occurred_at_utc) < julianday(?))",
             (earliest,)))
-    keys, strings = [], set()
+    ids -= used
+    if not ids:
+        return set()
+    escaped_ids = {text: question_id for question_id in ids
+                   for text in (json.dumps(question_id, ensure_ascii=False), json.dumps(question_id))}
+    # Default question IDs are bare UUID hex strings. In valid JSON the
+    # opening quote of such a string cannot be preceded by a backslash.
+    # Imported custom IDs keep the general token scanner.
+    strings = (_JSON_HEX_QUESTION_ID if all(_HEX_QUESTION_ID.fullmatch(qid) for qid in ids)
+               else _JSON_STRING)
+    keys, referenced = [], set()
     for key, raw in db.execute('SELECT key,value_json FROM app_setting WHERE key NOT GLOB ?', (PREFIX + '*',)):
         keys.append(key)
-        strings.update(_JSON_STRING.findall(raw))
+        referenced.update(escaped_ids[token] for token in strings.findall(raw) if token in escaped_ids)
     for (raw,) in db.execute('SELECT checkpoint_json FROM learning_content'):
-        strings.update(_JSON_STRING.findall(raw))
+        referenced.update(escaped_ids[token] for token in strings.findall(raw) if token in escaped_ids)
     keys = '\n'.join(keys)
     result = set()
-    for question_id in ids - used:
+    for question_id in ids - referenced:
         names = (question_id, hashlib.sha256(question_id.encode('utf-8')).hexdigest(),
                  hashlib.sha256(_dump(question_id).encode('utf-8')).hexdigest())
-        texts = {json.dumps(question_id, ensure_ascii=False), json.dumps(question_id)}
-        if not any(name in keys for name in names) and not texts & strings:
+        if not any(name in keys for name in names):
             result.add(question_id)
     return result
 
@@ -430,7 +441,26 @@ def _validate_written(db, keys):
             _validate_course(db, key, value)
 
 
-def archive_previous_rounds(store, *, now=None):
+def _keep_route_kana_checkpoint(store, db, row, head):
+    from .kana_question_policy import ordinary_route_kana, route_kana_feedback
+    from .session_content import answered, retired
+
+    if head is None or store.session_lane(row['session_id']) != 'main':
+        return False
+    question = _load(head[0])
+    if not ordinary_route_kana(question) or retired(question):
+        return False
+    state = _load(row['state_json'])
+    # Keep old incomplete feedback in the archive instead of inventing a submission.
+    if state.get('page') == 'feedback' or state.get('feedback_pending') is True:
+        if not route_kana_feedback(question, state):
+            return False
+    elif state.get('page') not in {'question', 'ink_question'}:
+        return False
+    return not answered(db, row['session_id'], row['question_index'])
+
+
+def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoint_dispatch=False):
     """One idempotent commit ending local plans, preserving every observation.
 
     Retention reservations, handoffs, source guards and AI-owned course work
@@ -440,6 +470,9 @@ def archive_previous_rounds(store, *, now=None):
     this pass writes are validated here: the full check of all receipts runs
     where a record comes in from outside (backup inspection, restore, legacy
     conversion: learning_store.validate_backup_rows).
+
+    App startup can retain the visible ordinary-route kana question or its
+    confirmed submission awaiting a rating. Backup import still ends plans.
     """
     from .domain import _utc
     db = store._db
@@ -454,6 +487,8 @@ def archive_previous_rounds(store, *, now=None):
             before = dict(row)
             head = db.execute('SELECT snapshot_json FROM session_question WHERE session_id=? AND question_index=?',
                               (row['session_id'], row['question_index'])).fetchone()
+            if keep_route_kana and _keep_route_kana_checkpoint(store, db, row, head):
+                continue
             value = {'version': 1, 'kind': 'native', 'archived_at_utc': stamp,
                      'before': before, 'before_sha256': _sha(before),
                      'head': {'question_index': row['question_index'], 'snapshot_json': head[0],
@@ -492,6 +527,13 @@ def archive_previous_rounds(store, *, now=None):
                 written.append(key)
                 summary['course'] += 1
         _validate_written(db, written)
+        # Only app startup requests maintenance. Archival on its own owns
+        # receipts and queue rows, never a scheduling projection.
+        if checkpoint_dispatch and _table(db, 'dispatch_meta'):
+            from .adaptive_checkpoint import checkpoint
+            from .dispatch_state import refresh_missing
+            refresh_missing(db)
+            checkpoint(db)
     if _table(db, 'learning_content'):
         from .learning_store import LearningStore
         LearningStore(store).recover_open_probes(now=now)

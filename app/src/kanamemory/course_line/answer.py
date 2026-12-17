@@ -127,7 +127,7 @@ class CourseAnswering:
         from ..day0_practice import is_day0_question
         if session.state.get("presented") is not True:
             if not is_day0_question(session.question):
-                self.learning_store.save_draft(session.question["id"], {"presented": True})
+                self.learning_store.save_draft(session.question["id"], {"presented": True}, return_question=False)
             session.state["presented"] = True
 
     def save_draft(self, question_id, state):

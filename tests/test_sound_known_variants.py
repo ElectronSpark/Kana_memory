@@ -53,6 +53,36 @@ def test_fewer_than_three_known_candidates_keep_the_bank():
     assert sound.known_audio_word_variants(TARGET, POOL, set()) is None
 
 
+def test_reading_bank_keeps_full_rank_rotations_for_small_and_large_pools():
+    large = sound.word_pool([*ITEMS, *(lesson(f"extra-{i}", f"文字{i}", f"か{kana}う")
+                                      for i, kana in enumerate("あいうえおかきくけこがぎぐげごさしすせそざじずぜぞ"))])
+    for pool in ((), POOL, large):
+        for item in ITEMS:
+            options, _ = sound._reading_options(item, sound.bank_pool(item, pool))
+            expected = [sound._reading_template(item, [options[i] for i in group])
+                        for group in sound._reading_groups(list(range(len(options))))] if options else []
+            assert sound.reading_choice_templates(item, pool) == expected
+
+
+def test_known_reading_variants_keep_positions_of_shared_and_unknown_options():
+    mixed = sound.word_pool([*ITEMS, lesson("also-known", "もう一つ", READINGS["c"]),
+                             lesson("other-target-reading", TARGET["title"], READINGS["h"])])
+    for item in ITEMS:
+        known = {"a", "b", "also-known", "g"}
+        options, owners = sound._reading_options(item, mixed)
+        attested = sound._spelling_sounds(mixed).get(item["title"], ())
+        positions = [i for i, value in enumerate(options)
+                     if (value not in owners or owners[value] & known) and sound._sound_key(value) not in attested]
+        expected = sound._numbered(sound._reading_groups(positions), sound.reading_choice_templates(item, mixed),
+                                   lambda group: sound._reading_template(item, [options[i] for i in group])
+                                   ) if len(positions) >= 3 else None
+        result = sound.known_reading_choice_variants(item, mixed, known)
+        assert result == expected
+        for number, raw in result or ():
+            if sound.is_known_variant(number):
+                assert sound.known_variant_template(sound.READING_CHOICE, item, mixed, number) == raw
+
+
 def test_heard_word_options_come_only_from_known_words():
     known = {"c", "e", "g", "h"}
     variants = sound.known_audio_word_variants(TARGET, POOL, known)

@@ -58,13 +58,15 @@ def summarize_queue_availability(store, pending=None, *, allowed_kinds=None,
     paused_directions = {(row["content_id"], row["skill"], row["script"])
         for row in rows if row["suspended"]}
 
-    def permitted(question):
-        from .kana_question_policy import preserved_retired_question
+    def permitted(question, *, is_head=False):
+        from .kana_question_policy import preserved_retired_question, route_kana_feedback
         from .kana_context_words import context_active
         from .session_content import retired
-        permitted = question_allowed(question) or (question is questions[index]
-            and preserved_retired_question(question, pending.get("state")))
-        return permitted and not retired(question) and context_active(question, store) and (allowed is None or question.kind in allowed)
+        state = pending.get("state") or {}
+        permitted = question_allowed(question) or (is_head and preserved_retired_question(question, state))
+        rating_only = is_head and route_kana_feedback(question, state)
+        return (permitted and not retired(question) and context_active(question, store)
+                and (allowed is None or question.kind in allowed or rating_only))
 
     def paused(question):
         # Word examples are auxiliary practice. Only obsolete word timers
@@ -77,7 +79,7 @@ def summarize_queue_availability(store, pending=None, *, allowed_kinds=None,
                 (question.content_id, question.kind, question.script) in paused_directions)
 
     active = [(old, question) for old, question in enumerate(questions[index:], start=index)
-              if permitted(question) and not paused(question)]
+              if permitted(question, is_head=old == index) and not paused(question)]
     excluded = len(questions) - index - len(active)
     if allowed:
         original = store._session_snapshot(pending["session_id"])

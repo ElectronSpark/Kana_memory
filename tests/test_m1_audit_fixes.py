@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import preview_question_card as preview
+import pytest
 
 from kanamemory import learning_content, learning_questions as lq, question_support, result_readings as rr
 from kanamemory.answer_speech import clean_utterance
@@ -473,6 +474,14 @@ def test_unmet_glosses_respect_kanji_boundaries_and_deduplicate_cognate_ruby_and
     monkeypatch.setattr("kanamemory.learning_dependencies.independent_ready_ids", lambda _ls: set())
     data = build_context_support_data(fake_store, fake_ls, q2, known=set())
     assert data.gloss_text == "会社員：公司职员"
+
+    drawn_plan = question_support.prompt_support(q2, {}, set())
+
+    def redundant_plan(*args, **kwargs):
+        pytest.fail("Context support should reuse the prompt's drawn annotation plan")
+
+    monkeypatch.setattr(question_support, "answering_prompt_support", redundant_plan)
+    assert build_context_support_data(fake_store, fake_ls, q2, known=set(), prompt_plan=drawn_plan) == data
 
 
 # ------------------------------------------------------------------ 6. P1 above-the-fold layout density
