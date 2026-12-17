@@ -1359,7 +1359,7 @@
     "tests/test_study_store_transactions.py": "baf29ad32414144eac414e05fea059216b3aa29e71c6973284e2e0ae88ce301c",
     "tests/test_swipe_navigation.py": "5e21d27bc24aac04b2f1652d20233c83d634764d931e3ea2267f5263ad740227",
     "tests/test_targeted_correction_c2.py": "0875715c8264708a5b2a306e1aab49f1e0f05058a07dd0286cd2afa316fcf667",
-    "tests/test_text_layout.py": "f38238599cadcf8210242582e6d70a63f49891df8c0178841d72ee5e341848cd",
+    "tests/test_text_layout.py": "97f03bf6bd1fca15b6b7b5d60494cee9ef98d82c4448d4c077103d3317bdfedb",
     "tests/test_tree_checkbox.py": "6aa4d481f86ac173f7ed0b73f9bd2201b0a0577174a05e73df4e2b15ee7fa002",
     "tests/test_tts_setup.py": "a0f9cbb78c4f39be79a57e01fe9f0886c25ea45aafdc3d7f6b2560e773a61616",
     "tests/test_tutor_app_service.py": "a628ec97b905372beff57b7e14139e344fa3d5ae1401b0d4537f4727648d1060",

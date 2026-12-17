@@ -37,6 +37,9 @@ def test_right_thumb_ratings_follow_the_visible_pane_and_survive_resize(phone, w
     scroll = phone.col(flex=1)
     buttons = [phone.col(flex=1, height=48, margin_bottom=6) for _ in range(4)]
     rows = phone.rating_rows(*buttons)
+    _, hard, good, _ = buttons
+    assert [[b._native_answer["style"] for b in row.children] for row in rows] == [
+        ["easy", "good"], ["again", "hard"]]
     dock = phone.answer_dock(*rows)
     frame = phone.answer_frame(scroll, dock)
     footer = frame.children[-1]
@@ -54,7 +57,9 @@ def test_right_thumb_ratings_follow_the_visible_pane_and_survive_resize(phone, w
                 x = footer.layout.content_left + button.layout.content_left + button.layout.content_width / 2
                 y = header + top + row.layout.content_top + button.layout.content_height / 2
                 assert .20 < x / width < .84 and .64 < y / height < .82
-                if button is buttons[2]:
+                if button is good:
+                    assert .70 < x / width < .76 and .64 < y / height < .75
+                elif button is hard:
                     assert .70 < x / width < .76 and .75 < y / height < .80
 
 
