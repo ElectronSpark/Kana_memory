@@ -173,6 +173,42 @@ def action(page, text):
                 if node["kind"] == "button" and node["text"] == text)
 
 
+@pytest.mark.parametrize("expected,entered,marked", [
+    ("しつれいします", "ちつれいします", [(0, "し", "ち")]),
+    ("がっこう", "がこう", [(1, "っ", " ")]),
+    ("かな", "かんな", [(1, " ", "ん")]),
+    ("きょう", "きよう", [(1, "ょ", "よ")]),
+    ("かきく", "きかく", [(0, "か", "き"), (1, "き", "か")]),
+    ("しつれいします", "ちつれいします", []),
+])
+def test_spelling_highlights_stay_with_their_partner_on_wrap(monkeypatch, expected, entered, marked):
+    from kanamemory import spelling_display, text_layout, ui_components
+
+    def group(direction):
+        def make(*children, **kwargs):
+            box = Box(*children)
+            box.style = SimpleNamespace(direction=direction)
+            return box
+        return make
+
+    monkeypatch.setattr(ui_components, "row", group("row"))
+    monkeypatch.setattr(ui_components, "col", group("column"))
+    monkeypatch.setattr(ui_components, "label", widgets().label)
+    monkeypatch.setattr(text_layout, "font_scale", lambda: 1.5)
+    app = SimpleNamespace(main_window=SimpleNamespace(size=SimpleNamespace(width=210)))
+    comparison = spelling_display.build_spelling_comparison(app, expected, entered, assisted=not marked)
+    page = answer_page(app, "learning_feedback", [comparison], answer_id="spelling")()
+    flow, = page.body
+    assert flow["kind"] == "flow"
+    pairs = [cell["children"] for cell in flow["children"]]
+    assert [(a["text"].strip(), b["text"].strip()) for a, b in pairs] == list(
+        spelling_display.spelling_pairs(expected, entered))
+    assert [(i, a["text"], b["text"]) for i, (a, b) in enumerate(pairs)
+            if b["style"] == "spelling_error"] == marked
+    assert [i for i, (a, b) in enumerate(pairs) if a["style"] == "spelling_target"] == [
+        i for i, target, _ in marked if target.strip()]
+
+
 def test_native_multigap_uses_current_bank_and_pins_existing_submit_callback():
     row = question()
     app = SimpleNamespace(page="learning_question")

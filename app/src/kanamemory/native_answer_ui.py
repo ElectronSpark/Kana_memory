@@ -250,7 +250,7 @@ class _AnswerPage:
         except UnsupportedControl:
             return None
         if self.advance:
-            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "submit", "backspace")
+            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "reveal", "submit", "backspace")
                                                         if role in self.advance]))
         # The platform uses the dock's natural size, which allows the body to
         # scroll on a short display. Large multi-row forms remain in the body.

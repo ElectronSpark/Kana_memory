@@ -203,18 +203,18 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     The fixed alphabet is never filtered to letters in a correct answer. The
     separate public-character drawer can only repeat characters already shown.
     """
-    spec = None
-    if spelling is not None and gap is None and u.current_platform == "android":
-        from .spelling_input import course_readings
-        paths = course_readings(question)
-        if paths:
-            spec = (*spelling, paths, question.get("id") or id(question))
     native = japanese_text(question) and not system_japanese
     romaji = romaji_reading_input(question)
     scope = _gap_scope(gap[0]) if gap is not None else _field_scope(question)
     inline = (gap is not None and getattr(u, "current_platform", None) == "android"
               and gap[1]._feedback_fragment.get("plan", {}).get("prompt") == "".join(gap[0]))
     live = inline and mixed_script_input(question)
+    spec = None
+    if spelling is not None and (gap is None or live) and u.current_platform == "android":
+        from .spelling_input import course_readings
+        paths = course_readings(question, inline=live)
+        if paths:
+            spec = (*spelling, paths, question.get("id") or id(question))
     compact_gap = not inline and gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
     field_layout = {"flex": 1} if compact_gap else {}
     script_saved = saved_script in ("hiragana", "katakana")
@@ -295,7 +295,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             value = value[:10000]
             if live:
                 composer.accept(value, len(value) if caret is None else min(len(value), caret))
-                if native_selection is None:
+                if native_selection is None and not field.readonly:
                     gap_ui.replace_edit(field, field.value or "", value, composer.caret)
                 else:
                     clear_native_editor_composition(field)
@@ -502,12 +502,26 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     # Keep the course action next to the draft. Switching from Latin input to
     # the full kana table must not push it down by the height of the keypad.
     actions = [submit_control] if submit_control is not None else []
+
+    def erase(widget):
+        raw = field.value or ""
+        if not live:
+            return edit(raw[:-1])
+        start, end = native_selection if native_selection is not None else gap_ui.selection(field, raw)
+        if start == end:
+            if not start:
+                return
+            start = composer.erase_start(start)
+        edit(raw[:start] + raw[end:], start)
+
     if spec:
         from .spelling_input_ui import course_pad
         bar, menu, pad = course_pad(u, field, state, spec, edit=edit, active=active,
                                     changed=original_change, script=script, refresh_preview=refresh_preview,
-                                    scope=scope, public="".join(public_characters(question)), actions=actions)
-        return field, [*answer_widgets, note_slot, typed, bar, menu, pad]
+                                    scope=scope, public="".join(public_characters(question)),
+                                    actions=[] if inline else actions, inline_erase=erase if inline else None)
+        # Deferred inline controls must remain top-level for compatibility mounting.
+        return field, [*answer_widgets, note_slot, typed, bar, menu, *(actions if inline else []), pad]
     if not native:
         if romaji:
             script_row = u.row(script)
@@ -587,17 +601,6 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
              key_button("罗马音" if romaji else "ABC", lambda w: select("罗马音" if romaji else "ABC"), compact=True, flex=1)]
     if visible_keys:
         extra.append(key_button("题干用字", lambda w: select("题干用字"), compact=True, flex=1))
-    def erase(widget):
-        raw = field.value or ""
-        if not live:
-            return edit(raw[:-1])
-        start, end = native_selection if native_selection is not None else gap_ui.selection(field, raw)
-        if start == end:
-            if not start:
-                return
-            start = composer.erase_start(start)
-        edit(raw[:start] + raw[end:], start)
-
     backspace = key_button("⌫", erase, compact=True, flex=1)
     if u.current_platform == "android":
         mark(backspace, repeatable=True)

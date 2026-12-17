@@ -62,13 +62,42 @@ def readings(answers):
                    and _KANA.fullmatch(text := unicodedata.normalize("NFC", raw.strip())))
 
 
-def course_readings(question):
-    """Only kana spelling tasks. No sentence, choice, pitch or reverse-romaji tasks."""
-    if question.get("kind") not in {"vocab_reading", "vocab_recall", "vocab_usage"}:
+def _gap_readings(question):
+    """Use only complete, gradeable kana spellings of the missing expression."""
+    from .answer_policy import overlay
+    from .answer_policy.source import near_miss_candidates, policy_for
+    from .learning_questions import grade_learning_answer, typed_answer_normal
+    from .question_presentation import typed_gap_parts
+
+    if typed_gap_parts(question) is None:
+        return None
+    policy = policy_for(question)
+    view = overlay.view(question, policy)
+    normal = typed_answer_normal(view)
+    # Preserve the reference answer's priority. Punctuation such as the comma
+    # in じゃあ、また may disappear only if the resulting spelling is accepted.
+    candidates = [normal(question.get("answer", ""))]
+    candidates.extend(near_miss_candidates(view, normal))
+    accepted = [value for value in readings(candidates)
+                if grade_learning_answer(question, value, policy=policy).get("status") == "correct"]
+    if not accepted:
+        return None
+    return accepted, readings(normal(value) for value in policy.known_wrong)
+
+
+def course_readings(question, *, inline=False):
+    """Word spelling, or one visible blank in a controlled sentence."""
+    from .question_kinds.grammar_production import PRODUCTION_KIND
+    if inline:
+        if question.get("kind") != PRODUCTION_KIND:
+            return None
+    elif question.get("kind") not in {"vocab_reading", "vocab_recall", "vocab_usage"}:
         return None
     from .answer_input import romaji_reading_input
     if not romaji_reading_input(question):
         return None
+    if inline:
+        return _gap_readings(question)
     if question["kind"] == "vocab_usage":
         from .question_presentation import question_presentation, response_operation
         if response_operation(question, question_presentation(question)) != "word_reading":

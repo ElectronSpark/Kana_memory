@@ -296,7 +296,9 @@ internal class KanaNativeControls(
         label.isLongClickable = selectable
         label.isFocusable = selectable || hasLinks
         label.setLinkTextColor(NativePalette.header)
-        label.gravity = if (reading.isEmpty() && style != "slot" && !spec.optBoolean("center")) Gravity.START else Gravity.CENTER
+        val spelling = style.startsWith("spelling_")
+        label.gravity = if (reading.isEmpty() && style != "slot" && !spelling && !spec.optBoolean("center"))
+            Gravity.START else Gravity.CENTER
         val defaultSize = when (style) {
             "prompt" -> 26f
             "title" -> 19f
@@ -306,14 +308,15 @@ internal class KanaNativeControls(
         }
         label.textSize = spec.optDouble("size", defaultSize.toDouble()).coerceIn(11.0, 40.0).toFloat()
         label.textLocale = if (spec.optBoolean("study")) Locale.JAPANESE else context.resources.configuration.locales[0]
-        val emphasized = spec.optBoolean("bold", style in setOf("title", "header", "prompt", "pitch_mark"))
+        val emphasized = style == "spelling_target" || style == "spelling_error" ||
+            spec.optBoolean("bold", style in setOf("title", "header", "prompt", "pitch_mark"))
         label.setTypeface(null, if (emphasized) Typeface.BOLD else Typeface.NORMAL)
         label.setTextColor(when (style) {
-            "result_incorrect" -> Color.rgb(154, 30, 32)
-            "result_correct" -> NativePalette.good
+            "result_incorrect", "spelling_error" -> Color.rgb(154, 30, 32)
+            "result_correct", "spelling_target" -> NativePalette.good
             "result_assisted" -> Color.rgb(122, 77, 0)
             "result_ungraded" -> NativePalette.muted
-            "header_caption", "caption", "muted" -> NativePalette.muted
+            "header_caption", "caption", "muted", "spelling_attempt" -> NativePalette.muted
             "pitch_mark" -> NativePalette.header
             else -> NativePalette.ink
         })
@@ -323,18 +326,20 @@ internal class KanaNativeControls(
         if (slot != (before?.optString("style") == "slot")) {
             label.background = if (slot) shape(NativePalette.pale, NativePalette.border) else null
         }
-        if (style != before?.optString("style") &&
-            (style.startsWith("result_") || before?.optString("style")?.startsWith("result_") == true)) {
+        val previousStyle = before?.optString("style").orEmpty()
+        if (style != previousStyle && (spelling || previousStyle.startsWith("spelling_") ||
+                style.startsWith("result_") || previousStyle.startsWith("result_"))) {
             val fill = when (style) {
-                "result_incorrect" -> Color.rgb(255, 226, 223)
-                "result_correct" -> NativePalette.pale
+                "result_incorrect", "spelling_error" -> Color.rgb(255, 226, 223)
+                "result_correct", "spelling_target" -> NativePalette.pale
                 "result_assisted" -> Color.rgb(255, 242, 211)
                 "result_ungraded" -> NativePalette.disabledSurface
                 else -> null
             }
-            val x = if (fill != null) context.dp(14) else 0
-            val y = if (fill == null) 0 else context.dp(if (style == "result_incorrect") 10 else 6)
-            container.background = fill?.let { shape(it, it, 12) }
+            // Keep both halves of every spelling column the same size, even for omissions.
+            val x = context.dp(if (spelling) 3 else if (fill != null) 14 else 0)
+            val y = context.dp(if (spelling) 1 else if (fill == null) 0 else if (style == "result_incorrect") 10 else 6)
+            container.background = fill?.let { shape(it, it, if (spelling) 5 else 12) }
             container.setPadding(x, y, x, y)
         }
         return container

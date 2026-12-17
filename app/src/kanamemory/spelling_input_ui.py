@@ -126,14 +126,17 @@ class TapPad:
         self._render()
 
 
-def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_preview, scope, public, actions):
+def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_preview, scope, public, actions,
+               inline_erase=None):
     """Own only input controls. Preview, submission and persistence remain with the answer field."""
     from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana
     from .kana_keyboard_ui import key_table
     from .text_layout import font_scale, narrow_controls
 
     default, saved, paths, seed = spec
-    mode = initial_mode(default, saved, field.value or "")
+    inline = inline_erase is not None
+    # Older inline drafts predate the switch and were edited from the keyboard.
+    mode = initial_mode(default, KEYBOARD if inline and saved is None else saved, field.value or "")
     holder = u.col()
     pad = None
 
@@ -202,8 +205,16 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
         field.spelling_mode = bar.mode
         if field.readonly != (bar.mode != KEYBOARD):
             field.readonly = bar.mode != KEYBOARD
+            if inline:
+                from .inline_gap_ui import use_latin_keyboard
+                from .text_layout import wrap_editor
+                wrap_editor(field)
+                if field.kana_only and not field.readonly:
+                    use_latin_keyboard(field)
         state["group"] = "罗马音" if bar.mode == KEYBOARD else group
-        if bar.mode == KEYBOARD:
+        if inline:
+            field.placeholder = "罗马音" if bar.mode == KEYBOARD else "かな"
+        elif bar.mode == KEYBOARD:
             field.placeholder = f"{scope}（罗马音或假名）" if scope else "输入罗马音或假名"
         else:
             field.placeholder = scope or "点选下方假名"
@@ -222,6 +233,8 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
             table()
         else:
             bar.tools.add(script)
+            if inline:
+                bar.tools.add(mark(u.button("⌫", inline_erase, compact=True, flex=1), repeatable=True))
         if bar.mode != TABLE and actions:
             holder.add(*actions)
         bar.refresh()

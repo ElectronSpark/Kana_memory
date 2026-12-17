@@ -201,7 +201,7 @@ def build_learning_settings_page(
         values = {label: key for key, label in modes.items()}
         picker = u.selection(items=list(values), value=modes[current])
         picker.on_change = lambda w: on_spelling_mode(values[w.value]) if w.value in values else None
-        input_controls += (u.label("单词拼写默认输入方式", bold=True), picker)
+        input_controls += (u.label("单词拼写与受控造句填空的默认输入方式", bold=True), picker)
     system_input = u.switch(
         "使用系统日文键盘（可选）",
         value=model.system_japanese,

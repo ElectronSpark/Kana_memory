@@ -1973,19 +1973,20 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         status_label, answer_id=q["id"])
             return
 
-        # Secondary help follows the answering area: hint, card, AI, and
-        # "show answer" last, so active recall starts from the task itself.
         shown = q
         batch_hints, batch_actions = self.intro_batch_question_help(current, active=current_page)
+        reveal_answer = while_current(self.reveal_learning_answer)
 
         def question_actions():
-            return [
+            actions = [
                 u.button("再看讲解", while_current(self.learning_hint), compact=True, font_size=12, flex=1),
                 *batch_actions,
                 u.button("问 AI", while_current(lambda w: self.open_tutor_question(
                     source="learning", question_id=q["id"])), compact=True, font_size=12, flex=1),
-                u.button("显示答案", while_current(self.reveal_learning_answer), compact=True, font_size=12, flex=1),
             ]
+            if u.current_platform != "android":
+                actions.append(u.button("显示答案", reveal_answer, compact=True, font_size=12, flex=1))
+            return actions
 
         play_here = while_current(self.play_learning_audio)
 
@@ -2156,12 +2157,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     more_panel.add(*more_rows)
                     widget.text = "收起"
 
-            return make_action("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
-                            color=u.MUTED, background_color=u.PAPER, height=52, multiline=True)
+            return mark(make_action("更多", while_current(toggle_more), compact=True, flex=1, font_size=13,
+                                    color=u.MUTED, background_color=u.PAPER, height=52, multiline=True), style="quiet")
 
         # Keep the action beside the draft (also when the IME is open).
         # For one-tap answers, leave the options and replay in their original order.
         fold_tools = u.current_platform == "android" and not compact_practice
+        if u.current_platform == "android":
+            reveal = mark(make_action("不知道", reveal_answer, compact=True, flex=1, font_size=14,
+                                      height=52, multiline=True), weight=1.4)
         secondary = None
         if fold_tools:
             more_panel = u.col()
@@ -2181,7 +2185,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 children.append(more_panel)
                 more = more_button("点选词语自动填入下一空。点句中的空位可切换，点已填的词可改填。")
             bank = cloze_controls(self, u, q, state, binding.save_cloze, binding.submit,
-                                  current_page, prompt=prompt, known_ids=known, more=more)
+                                  current_page, prompt=prompt, known_ids=known, more=more,
+                                  reveal=reveal if touch_gaps else None)
             children.append(bank)
             targets = (bank,)
             if touch_gaps:
@@ -2291,8 +2296,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     compact=True, flex=1, font_size=13, height=52, multiline=True)
                 self._draw_reorder_slots(context, state)
                 more = more_button("点词块填入最左空位，点已填词块放回原位。", context["undo"])
-                controls = u.row(more, context["reset"], context["submit"])
-                mark(controls, children=(context["reset"], more, context["submit"]))
+                controls = u.row(more, context["reset"], reveal, context["submit"])
+                mark(controls, children=(context["reset"], more, reveal, context["submit"]))
                 action_group = u.answer_dock(controls)
                 if action_group._answer_dock:
                     practice_dock = action_group
@@ -2307,9 +2312,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             submit = make_action("提交", submit_text, primary=True,
                               **({"flex": 3, "height": 52} if fold_tools else {})) if can_submit else None
             if submit is not None and secondary is not None:
-                mark(submit, advance="submit", weight=4)
-                mark(secondary, advance="more", style="quiet", weight=1)
-                submit = action_row(submit, secondary)
+                # Leave room for spelling's backspace in the same pinned row.
+                mark(submit, advance="submit", weight=2)
+                mark(secondary, advance="more", weight=1)
+                mark(reveal, advance="reveal")
+                submit = action_row(secondary, reveal, submit)
                 secondary = None
             android_course = u.current_platform == "android"
             answer_input, controls = answer_controls(u, q, answer_session(self).answer,
@@ -2335,8 +2342,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if not audio_choice:
             children.append(status_label)
         if secondary is not None:
-            mark(secondary, style="quiet", weight=0)
-            children.append(mark(action_row(secondary), layout_args={"align": "end"}))
+            # One-tap choices keep their own bank. Never add a pseudo-option.
+            mark(secondary, weight=0)
+            mark(reveal, style="answer_help", weight=0)
+            tools = mark(action_row(secondary, reveal), layout_args={"align": "end"})
+            tools._native_answer_dock = tools._native_answer_pin = True
+            children.append(tools)
         if not compact_practice and not fold_tools:
             children.append(u.row(*question_actions()))
         old = answering.replaced(q)

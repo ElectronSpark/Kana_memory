@@ -239,6 +239,55 @@ def native_course_screen(app, monkeypatch):
                           restores=restores, frame=frame, owner=owner)
 
 
+@pytest.mark.parametrize("mode", ["choice", "tap", "keyboard", "reorder", "multi_cloze"])
+def test_android_unknown_is_in_dock_and_records_reveal(app, native_course_screen, mode, request):
+    from kanamemory.learning.service import LearningViewService
+    from kanamemory.spelling_input import TAP
+
+    port = native_course_screen
+    if mode == "tap":
+        LearningViewService(app.store, app.learning_store).set_spelling_mode(TAP)
+        q = course(app, "tap-recall", "vocab_recall", input_mode="text", prompt="打扰了；告辞了",
+                   task="写本课单词。", answer="しつれいします", choices=[])
+    elif mode == "keyboard":
+        q = typed_course(app, "keyboard-reveal")
+    elif mode == "reorder":
+        q = blocks_course(app, "blocks-reveal")
+    elif mode == "multi_cloze":
+        case = request.getfixturevalue("cloze_case")
+        app.store, app.learning_store = case.store, case.learning
+        app.store.set_setting(PREFS, {"enabled": [GAP_KIND]})
+        q = enqueue(case, "gap-reveal")
+    else:
+        q = course(app, "choice-reveal")
+    ask(app, q["kind"])
+
+    def dock_buttons(nodes):
+        for node in nodes:
+            if node["kind"] == "button":
+                yield node
+            yield from dock_buttons(node.get("children", ()))
+
+    token = port.screen["token"]
+    pinned = [node for node in port.screen["dock"] if node.get("pin")]
+    buttons = list(dock_buttons(pinned))
+    reveal, = [node for node in buttons if node["text"] == "不知道"]
+    assert reveal["enabled"] and reveal["style"] != "primary"
+    if mode == "tap":
+        assert [node["text"] for node in buttons][-4:] == ["更多", "不知道", "提交", "退格"]
+        assert port.press("し")
+    if mode == "keyboard":
+        assert port.press("更多")
+    port.bridge.refresh()
+    labels = [node.get("text") for node in port.controls()]
+    assert labels.count("不知道") == 1 and "显示答案" not in labels
+    assert port.press("不知道")
+    assert app.page == "learning_feedback"
+    result = app.learning_store.get_question(q["id"])["result"]
+    assert result["assisted"] and result["outcome"] == "revealed"
+    assert not port.bridge.dispatch(token, reveal["id"], "click", "")
+
+
 @pytest.mark.parametrize("mode", ["text", "reorder", "multi_cloze"])
 def test_real_native_answer_round_trip_and_report_cancel(app, native_course_screen, mode, request):
     import json
@@ -644,6 +693,93 @@ def test_single_arrow_gap_keeps_the_unchanged_part_of_a_compound_in_the_answer(a
     course_line.type_into(course_line.answer_field(app), "undoushite")
     course_line.press(app, "提交")
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
+
+
+@pytest.mark.parametrize("default_tap", [False, True])
+def test_controlled_dialogue_inline_spelling_switch_resume_and_submit(app, native_course_screen, default_tap):
+    from json import dumps
+
+    from kanamemory.learning.service import LearningViewService
+    from kanamemory.spelling_input import TAP, course_readings
+
+    port = native_course_screen
+    if default_tap:
+        LearningViewService(app.store, app.learning_store).set_spelling_mode(TAP)
+    kind = "controlled_sentence_production"
+    prompt = "A：もう帰るね。\nB：（　）。"
+    meta = dict(schema_version=1, reviewed=True, scaffold="retrieval", task_family=kind,
+                context_id="bye", background_ids=[], target_spans=[dict(start=0, end=len(prompt), quote=prompt)])
+    q = course(app, "dialogue-tap", kind, prompt=prompt, task="补全句子：回头见", choices=[],
+               input_mode="text", answer="じゃあ、また", accepted_answers=["じゃあ、また", "じゃ、また", "またね"],
+               strict=True, practice=meta)
+    assert course_readings(q, inline=True)[0] == ["じゃあまた", "じゃまた", "またね"]
+    for change in (dict(requires_audio=True), dict(prompt="（　）と（　）"), dict(prompt="挨拶"),
+                   dict(answer="123", accepted_answers=["123"]), dict(input_mode="choice")):
+        assert course_readings({**q, **change}, inline=True) is None
+    ask(app, kind)
+
+    def field():
+        return next(node for node in port.controls() if node["kind"] == "field")
+
+    def tap(label):
+        assert port.press(label)
+        port.bridge.refresh()
+
+    def enter(key):
+        if not any(node.get("text") == key and node["kind"] == "button" for node in port.controls()):
+            tap("换一组")
+        tap(key)
+
+    assert field()["inline"] and field()["readonly"] == default_tap
+    if not default_tap:
+        tap("键盘输入 ▾")
+        tap("点选拼写")
+    assert field()["readonly"] and field()["focus"] == "none"
+    enter("じゃ")
+    assert field()["text"] == "じゃ"
+    tap("退格")
+    assert field()["text"] == ""
+    enter("じゃ")
+    tap("清空")
+    tap("点选拼写 ▾")
+    tap("键盘输入")
+    assert not field()["readonly"] and field()["hint"] == "罗马音"
+    assert port.bridge.dispatch(port.screen["token"], field()["id"], "edit",
+                                dumps(dict(text="ja", start=2, end=2, composing_start=0, composing_end=2)))
+    port.bridge.refresh()
+    assert field()["text"] == "じゃ"
+    tap("清空")
+    assert not field()["text"]
+    tap("键盘输入 ▾")
+    tap("点选拼写")
+    enter("じゃ")
+    assert field()["text"] == "じゃ"
+    assert app.flush_learning_draft() is not False
+    draft = stored_draft(app, q["id"])
+    assert draft.get("spelling_mode") == TAP and draft["answer"] == "じゃ", draft
+    ask(app, kind)
+    assert field()["readonly"] and field()["text"] == "じゃ"
+    assert "不知道" in [n.get("text") for n in port.controls()]
+    for key in ("あ", "ま", "た"):
+        enter(key)
+    assert field()["text"] == "じゃあまた"
+    tap("提交")
+    result = app.learning_store.get_question(q["id"])["result"]
+    assert result["correct"] and result["answered_text"] == "じゃあまた"
+
+
+def test_controlled_gap_preserves_legacy_keyboard_draft_under_tap_default(app, native_course_screen):
+    from kanamemory.learning.service import LearningViewService
+    from kanamemory.spelling_input import TAP
+
+    LearningViewService(app.store, app.learning_store).set_spelling_mode(TAP)
+    kind = "controlled_sentence_production"
+    course(app, "gap-old-keyboard", kind, prompt="A：帰るね。\nB：（　）。", task="补全句子：回头见",
+           input_mode="text", choices=[], answer="またね", draft={"answer": "mata"})
+    ask(app, kind)
+    field = next(node for node in native_course_screen.controls() if node["kind"] == "field")
+    assert field["inline"] and not field["readonly"] and field["text"] == "また"
+    assert any(node.get("text") == "键盘输入" for node in native_course_screen.controls())
 
 
 def test_dialogue_scope_preserves_the_greeting_and_only_submits_the_marked_blank(app):
@@ -3515,12 +3651,13 @@ def test_android_multi_gap_taps_edit_the_sentence_and_keep_actions_together(
 
     ctx = context()
     assert not ({"显示答案", "怎么答", "撤销", "填 ①", "问 AI"} & set(course_line.captions(app)))
-    assert [w.text for w in ctx["actions"].children] == ["更多", "重置", "提交"]
+    assert [w.text for w in ctx["actions"].children] == ["更多", "重置", "不知道", "提交"]
     assert not ctx["submit"].enabled and not ctx["reset"].enabled
     assert all(slot in list(descendants(ctx["prompt"])) for slot in ctx["slots"].values())
     assert not ctx["prompt"]._prompt_support["furigana_visible"]
     course_line.press(app, "更多")
-    assert {"问 AI", "显示答案"} <= set(course_line.captions(app))
+    assert {"问 AI", "不知道"} <= set(course_line.captions(app))
+    assert "显示答案" not in course_line.captions(app)
     course_line.press(app, "收起")
     first = ctx["choices"][0]
     first.on_press(first)
@@ -3739,12 +3876,13 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     more, reset, submit = [course_line.control(app, name) for name in ("更多", "重置", "提交")]
     group = next(child for child in app.body.children if getattr(child, "_answer_dock", None) is not None)
     assert group._answer_dock is docked
-    assert group.children[0].children == [more, reset, submit]
+    assert group.children[0].children == [more, reset, course_line.control(app, "不知道"), submit]
     assert not reset.enabled and not submit.enabled
     before = stored_draft(app, q["id"])
     for _ in range(2):
         course_line.press(app, "更多")
-        assert {"再看讲解", "问 AI", "显示答案", "撤回末项"} <= set(course_line.captions(app))
+        assert {"再看讲解", "问 AI", "不知道", "撤回末项"} <= set(course_line.captions(app))
+        assert "显示答案" not in course_line.captions(app)
         course_line.press(app, "收起")
         assert "显示答案" not in course_line.captions(app)
     assert stored_draft(app, q["id"]) == before
@@ -4296,7 +4434,7 @@ def test_android_reading_focus_keeps_editor_with_prompt(app, monkeypatch, system
     focus.assert_called_once()
     assert focus.call_args.args[0] is field and not field.readonly
     assert not any(hasattr(child, "_answer_targets") for child in app.body.children)
-    assert {"提交", "更多"} <= set(course_line.captions(app))
+    assert {"提交", "不知道", "更多"} <= set(course_line.captions(app))
 
 
 @pytest.mark.parametrize("correct_index", range(4))
@@ -4311,9 +4449,11 @@ def test_android_thumb_placement_keeps_each_original_choice_position(app, monkey
     targets, = [child._answer_targets for child in app.body.children if hasattr(child, "_answer_targets")]
     assert [b.text for b in targets] == choices
     assert [b for b in app.body.children if b.text in choices] == list(targets)
+    assert "不知道" in course_line.captions(app)
     assert "显示答案" not in course_line.captions(app)
     course_line.press(app, "更多")
-    assert {"再看讲解", "问 AI", "显示答案"} <= set(course_line.captions(app))
+    assert {"再看讲解", "问 AI", "不知道"} <= set(course_line.captions(app))
+    assert "显示答案" not in course_line.captions(app)
     course_line.press(app, "收起")
     assert "显示答案" not in course_line.captions(app)
     assert [b for b in app.body.children if b.text in choices] == list(targets)

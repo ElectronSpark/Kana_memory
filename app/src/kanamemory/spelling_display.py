@@ -62,7 +62,7 @@ def build_spelling_comparison(app, expected, actual, *, correct=False, assisted=
     communicates assistance. Neither display normalization nor truncation
     changes the original answer or the evidence used by the scheduler.
     """
-    from .ui_components import col, row, label, INK, MUTED
+    from .ui_components import col, row, label, INK, MUTED, mark_native_answer as mark
     from .text_layout import font_scale
 
     try:
@@ -108,18 +108,20 @@ def build_spelling_comparison(app, expected, actual, *, correct=False, assisted=
             mistaken = target != entered and not correct and not assisted
             # A space reserves the missing side's line height, and is not an
             # answer placeholder. No links or pitch marks belong in this block.
-            cells.append(col(
-                label(target or " ", size=size, color=ERROR_RED if mistaken and target else INK,
-                      width=width, text_align="center", wrap=False, margin_bottom=0, text_role=text_role),
-                label(entered or " ", size=size * 2 / 3,
-                      color=ERROR_RED if mistaken and not target else MUTED,
-                      width=width, text_align="center", wrap=False, margin_bottom=0, text_role=text_role),
-                width=width))
+            upper = label(target or " ", size=size, color=ERROR_RED if mistaken and target else INK,
+                          width=width, text_align="center", wrap=False, margin_bottom=0, text_role=text_role)
+            lower = label(entered or " ", size=size * 2 / 3, color=ERROR_RED if mistaken and not target else MUTED,
+                          width=width, text_align="center", wrap=False, margin_bottom=0, text_role=text_role)
+            # Android projects semantic styles, not the compatibility label's color.
+            mark(upper, style="spelling_target" if mistaken and target else "spelling_reference", size=size)
+            mark(lower, style="spelling_error" if mistaken else "spelling_attempt", size=size * 0.85)
+            cells.append(col(upper, lower, width=width))
         children.append(row(*cells, margin_bottom=4, align_items="start"))
     if truncated:
         children.append(label("…", size=size * 2 / 3, color=MUTED, margin_bottom=0,
                               text_role=text_role))
-    return col(*children, margin_bottom=8)
+    # Android measures and wraps whole pairs at the available width.
+    return mark(col(*children, margin_bottom=8), layout="flow", layout_args={"weight": 1})
 
 
 def near_miss_block(app, question, result, *, text_role="study", comparison=True):
@@ -143,11 +145,11 @@ def near_miss_block(app, question, result, *, text_role="study", comparison=True
     found = shown_near_miss(question, result.get("answered_text", result.get("answer", "")))
     if found is None:
         return None
-    from .ui_components import col, row, label, MUTED, font_scale
+    from .ui_components import col, row, label, MUTED, font_scale, mark_native_answer as mark
     children = []
     if comparison:
         width = (5 * 12 * 96 / 72 + 4) * font_scale()
-        children.append(row(label("我的回答：", size=12, color=MUTED, width=width),
+        children.append(row(mark(label("我的回答：", size=12, color=MUTED, width=width), weight=0),
                             build_spelling_comparison(app, found.target, found.answer, text_role=text_role,
                                                       reserved_width=width),
                             align_items="start", margin_bottom=0))

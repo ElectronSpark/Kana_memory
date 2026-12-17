@@ -124,7 +124,8 @@ def _bank_labels(question, slots, known_ids, *, shorten):
                   for raw, text in choices.items()] for key, choices in displayed.items()}
 
 
-def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt=None, known_ids=None, more=None):
+def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt=None, known_ids=None, more=None,
+             reveal=None):
     """Persist before display; callbacks are inert after leaving or submitting.
 
     Visible Android sentences own their slot controls. Other surfaces, including
@@ -229,9 +230,10 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
     if inline:
         context["reset"] = u.button("重置", reset, compact=True, flex=1, font_size=13, height=52, multiline=True)
         context["submit"] = u.button("提交", submit, primary=True, flex=2, multiline=True, font_size=16)
-        actions = u.row(*([more] if more is not None else []), context["reset"], context["submit"])
+        shortcut = (reveal,) if reveal is not None else ()
+        actions = u.row(*([more] if more is not None else []), context["reset"], *shortcut, context["submit"])
         if more is not None:
-            actions._native_answer = {"children": (context["reset"], more, context["submit"])}
+            actions._native_answer = {"children": (context["reset"], more, *shortcut, context["submit"])}
         holder.add(status, choices_box)
         prompt._native_answer = {"layout": "flow", "key": "cloze.sentence"}
         choices_box._native_answer_dock = True
