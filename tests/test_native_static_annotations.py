@@ -9,6 +9,7 @@ import toga
 from kanamemory import native_widget_controls as projection, ui_components as ui
 from kanamemory import sentence_annotation_ui, text_layout
 from kanamemory import app as app_module
+from kanamemory.lesson_diagram_scene import build_scene
 from kanamemory.native_study_pages import StudyPage
 from kanamemory.pitch_display import build_pitch_block
 
@@ -18,6 +19,19 @@ def find(item, kind):
         yield item
     for child in item.get("children", ()):
         yield from find(child, kind)
+
+
+def test_detail_diagram_passes_scene_dimensions_and_caption_to_android():
+    canvas = toga.Canvas()
+    diagram = dict(kind="scale", label="年龄", nodes=[dict(text="妹妹"), dict(text="自己")],
+                   axis=["年幼", "年长"], caption="比较年龄")
+    for width in (320, 480):
+        scene = canvas._diagram_scene = build_scene(diagram, width=width)
+        spec = projection.widget_part(StudyPage(), canvas, "learning_detail")
+        assert spec["kind"] == "answer_vector"
+        assert spec["width"] == width and spec["height"] == scene["height"] > 0
+        words = [element["text"] for element in spec["elements"] if element["kind"] == "text"]
+        assert {"妹妹", "自己", "比较年龄"} <= set(words)
 
 
 def linked_label(widget, spans, callback):

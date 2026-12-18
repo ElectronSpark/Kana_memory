@@ -165,6 +165,15 @@ internal object NativeAnswerLayout {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var elements = JSONArray()
         private val drawing = object : View(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // HorizontalScrollView can pass UNSPECIFIED with size zero even
+                // for a fixed-width child. Use the bound scene's pixel dimensions.
+                setMeasuredDimension(
+                    resolveSize(layoutParams.width, widthMeasureSpec),
+                    resolveSize(layoutParams.height, heightMeasureSpec)
+                )
+            }
+
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
                 val save = canvas.save()
@@ -202,6 +211,7 @@ internal object NativeAnswerLayout {
             paint.pathEffect = if (item.optBoolean("dashed")) DashPathEffect(floatArrayOf(5f, 4f), 0f) else null
             when (kind) {
                 "line" -> {
+                    paint.style = Paint.Style.STROKE
                     paint.color = Color.parseColor(item.getString("color"))
                     paint.strokeWidth = number("weight", 1.0)
                     canvas.drawLine(number("x1"), number("y1"), number("x2"), number("y2"), paint)
@@ -215,16 +225,35 @@ internal object NativeAnswerLayout {
                     val baseline = number("baseline_y", (y + paint.textSize).toDouble())
                     canvas.drawText(item.getString("text"), x, baseline, paint)
                 }
-                "rect", "ellipse" -> {
+                "rect", "ellipse", "polygon" -> {
+                    val path = if (kind == "polygon") {
+                        val points = item.optJSONArray("points") ?: return
+                        if (points.length() < 3) return
+                        Path().apply {
+                            val first = points.getJSONArray(0)
+                            moveTo(first.getDouble(0).toFloat(), first.getDouble(1).toFloat())
+                            for (index in 1 until points.length()) {
+                                val point = points.getJSONArray(index)
+                                lineTo(point.getDouble(0).toFloat(), point.getDouble(1).toFloat())
+                            }
+                            close()
+                        }
+                    } else null
                     fun shape() {
-                        if (kind == "rect") canvas.drawRect(x, y, x + number("w"), y + number("h"), paint)
-                        else canvas.drawOval(x - number("rx"), y - number("ry"),
-                            x + number("rx"), y + number("ry"), paint)
+                        when (kind) {
+                            "rect" -> {
+                                val radius = number("radius")
+                                canvas.drawRoundRect(x, y, x + number("w"), y + number("h"), radius, radius, paint)
+                            }
+                            "ellipse" -> canvas.drawOval(x - number("rx"), y - number("ry"),
+                                x + number("rx"), y + number("ry"), paint)
+                            "polygon" -> canvas.drawPath(requireNotNull(path), paint)
+                        }
                     }
                     paint.style = Paint.Style.FILL
                     paint.color = Color.parseColor(item.getString("fill"))
                     shape()
-                    if (item.has("stroke")) {
+                    if (!item.isNull("stroke")) {
                         paint.style = Paint.Style.STROKE
                         paint.strokeWidth = 1.5f
                         paint.color = Color.parseColor(item.getString("stroke"))

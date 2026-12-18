@@ -5,10 +5,11 @@ larger system fonts increase the diagram's height instead of being cropped.
 No network, scripts, images or external SVG references are emitted.
 """
 from html import escape
+from importlib import import_module
 import math
 import unicodedata
 
-from .lesson_diagrams import validate_diagram, accessible_description
+from .lesson_diagrams import accessible_description, diagram_illustration, illustration_description, validate_diagram
 
 INK = '#193D37'
 GREEN = '#176A59'
@@ -17,6 +18,13 @@ ORANGE = '#9A510F'
 MUTED = '#58716C'
 PALE = '#E4F2EB'
 WHITE = '#FFFFFF'
+_STANDARD_RENDERERS = {
+    'beats': 'lesson_art_series', 'pitch': 'lesson_art_series',
+    'scale': 'lesson_art_series', 'contrast': 'lesson_art_series',
+    'space': 'lesson_art_relations', 'roles': 'lesson_art_relations',
+    'route': 'lesson_art_relations', 'branch': 'lesson_art_relations',
+    'timeline': 'lesson_art_sequences', 'flow': 'lesson_art_sequences', 'composition': 'lesson_art_sequences',
+}
 
 
 def estimated_width(text, size):
@@ -45,7 +53,7 @@ class Scene:
         self.node_indices = {}
         self.edge = None
 
-    def line(self, x1, y1, x2, y2, color=GREEN, weight=2, dashed=False, arrow=False):
+    def line(self, x1, y1, x2, y2, color=GREEN, weight=2, dashed=False, arrow=False, *, arrow_size=8):
         element = dict(kind='line', x1=x1, y1=y1, x2=x2, y2=y2,
                        color=color, weight=weight, dashed=dashed, arrow_tip=arrow)
         if self.edge is not None:
@@ -54,15 +62,32 @@ class Scene:
         if arrow:
             angle = math.atan2(y2-y1, x2-x1)
             for turn in (-.52, .52):
-                self.line(x2, y2, x2-8*math.cos(angle+turn), y2-8*math.sin(angle+turn), color, weight)
+                self.line(x2, y2, x2-arrow_size*math.cos(angle+turn),
+                          y2-arrow_size*math.sin(angle+turn), color, weight)
 
-    def rect(self, x, y, w, h, fill=PALE, stroke=GREEN, dashed=False):
-        element=dict(kind='rect', x=x, y=y, w=w, h=h, fill=fill, stroke=stroke, dashed=dashed)
+    def rect(self, x, y, w, h, fill=PALE, stroke=GREEN, dashed=False, *, radius=None):
+        element = dict(kind='rect', x=x, y=y, w=w, h=h, fill=fill, dashed=dashed)
+        if stroke is not None:
+            element['stroke'] = stroke
+        if radius is not None:
+            element['radius'] = max(0, min(radius, w/2, h/2))
+        self.elements.append(element)
+        return element
+
+    def ellipse(self, x, y, rx, ry, fill, stroke=None):
+        element = dict(kind='ellipse', x=x, y=y, rx=rx, ry=ry, fill=fill)
+        if stroke is not None:
+            element['stroke'] = stroke
         self.elements.append(element)
         return element
 
     def dot(self, x, y, r=4, fill=GREEN):
-        element = dict(kind='ellipse', x=x, y=y, rx=r, ry=r, fill=fill, stroke=fill)
+        return self.ellipse(x, y, r, r, fill, fill)
+
+    def polygon(self, points, fill, stroke=None):
+        element = dict(kind='polygon', points=points, fill=fill)
+        if stroke is not None:
+            element['stroke'] = stroke
         self.elements.append(element)
         return element
 
@@ -89,8 +114,54 @@ class Scene:
         return height
 
 
+def _standard_renderer(kind):
+    module = _STANDARD_RENDERERS.get(kind)
+    if module is None:
+        return None
+    name = f'{__package__}.{module}'
+    try:
+        return import_module(name).render
+    except ModuleNotFoundError as error:
+        if error.name != name:
+            raise
+        return None
+
+
+def _illustrated_scene(diagram, width, font_scale, measure):
+    from .lesson_art import Art
+
+    illustration = diagram_illustration(diagram)
+    if illustration is None and 'illustration' in diagram:
+        return None
+    standard = _standard_renderer(diagram['kind']) if illustration is None else None
+    if illustration is None and standard is None:
+        return None
+    art = Art(Scene(width, font_scale, measure))
+    art.scene.node_indices = {id(node): i for i, node in enumerate(diagram['nodes'])}
+    try:
+        if illustration:
+            value, render = illustration
+            drawn = render(art, value['template'], value['fields'])
+        else:
+            drawn = standard(art, diagram)
+        if not drawn or not art.scene.elements:
+            return None
+        if caption := diagram.get('caption'):
+            art.y += 6
+            art.label(caption, size=12.6)
+    except ValueError:
+        return None
+    description = (illustration_description(diagram, omitted_subject=art.has_omitted_subject) if illustration else
+                   accessible_description(diagram, include_illustration=False))
+    return {'width': art.w, 'height': math.ceil(art.y+8), 'elements': art.scene.elements,
+            'description': description, 'kind': diagram['kind'],
+            'edges': [dict(edge) for edge in diagram.get('edges', [])]}
+
+
 def build_scene(diagram, width=360, font_scale=1, measure=None):
     validate_diagram(diagram)
+    if scene := _illustrated_scene(diagram, width, font_scale, measure):
+        return scene
     s = Scene(width, font_scale, measure)
     w, fs, nodes = s.width, s.size, diagram['nodes']
     s.node_indices={id(node):i for i,node in enumerate(nodes)}
@@ -399,7 +470,7 @@ def build_scene(diagram, width=360, font_scale=1, measure=None):
     if diagram.get('caption'):
         y += 10+s.text(diagram['caption'], 12, y+10, w-24, size=fs*.9, color=MUTED)
     return {'width':w,'height':math.ceil(y+12),'elements':s.elements,
-            'description':accessible_description(diagram), 'kind':kind,
+            'description':accessible_description(diagram, include_illustration=False), 'kind':kind,
             'edges':[dict(edge) for edge in diagram.get('edges',[])]}
 
 
@@ -408,13 +479,19 @@ def svg_for_scene(scene):
            '<title id="title">学习图解</title><desc id="desc">'+escape(scene['description'])+'</desc>']
     for e in scene['elements']:
         dash = ' stroke-dasharray="5 4"' if e.get('dashed') else ''
+        stroke = f' stroke="{e["stroke"]}"' if e.get('stroke') else ''
         if e['kind']=='line':
             out.append(f'<line x1="{e["x1"]}" y1="{e["y1"]}" x2="{e["x2"]}" y2="{e["y2"]}" stroke="{e["color"]}" stroke-width="{e["weight"]}"{dash}/>')
         elif e['kind']=='rect':
-            out.append(f'<rect x="{e["x"]}" y="{e["y"]}" width="{e["w"]}" height="{e["h"]}" rx="6" fill="{e["fill"]}" stroke="{e["stroke"]}"{dash}/>')
+            out.append(f'<rect x="{e["x"]}" y="{e["y"]}" width="{e["w"]}" height="{e["h"]}" rx="{e.get("radius", 6)}" fill="{e["fill"]}"{stroke}{dash}/>')
         elif e['kind']=='ellipse':
-            out.append(f'<ellipse cx="{e["x"]}" cy="{e["y"]}" rx="{e["rx"]}" ry="{e["ry"]}" fill="{e["fill"]}"/>')
-        else:
+            outline = f'{stroke} stroke-width="1.5"' if stroke and e['stroke'] != e['fill'] else ''
+            out.append(f'<ellipse cx="{e["x"]}" cy="{e["y"]}" rx="{e["rx"]}" ry="{e["ry"]}" fill="{e["fill"]}"{outline}/>')
+        elif e['kind']=='polygon':
+            points = ' '.join(f'{x},{y}' for x, y in e['points'])
+            out.append(f'<polygon points="{points}" fill="{e["fill"]}"{stroke}/>')
+        elif e['kind']=='text':
             weight = '600' if e['bold'] else '400'
-            out.append(f'<text x="{e["x"]}" y="{e["y"]+e["size"]}" font-family="{e["family"]}" font-size="{e["size"]}" font-weight="{weight}" fill="{e["color"]}">{escape(e["text"])}</text>')
+            baseline = e.get('baseline_y', e['y']+e['size'])
+            out.append(f'<text x="{e["x"]}" y="{baseline}" font-family="{e["family"]}" font-size="{e["size"]}" font-weight="{weight}" fill="{e["color"]}">{escape(e["text"])}</text>')
     return ''.join(out)+'</svg>'

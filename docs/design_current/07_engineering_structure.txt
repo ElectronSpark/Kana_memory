@@ -144,6 +144,9 @@ domain.py仍混合类型、规划和存储，不冒称已整体拆成纯领域�
 - ui_theme.py：六个主题常量。ui_components.py：八个无状态控件构造及组合器命名空间。
   App/页面统一模块属性查找，handler由调用方提供；基础组件不持有会话、不揭晓、不写进度。
   answer_hint属于答题协调层；lesson_diagram_ui自己拥有画布。App旧控件别名只供历史维护工具。
+  lesson_diagrams 校验可选 illustration，lesson_diagram_scene 生成各端共用的图元。
+  lesson_art 负责画板、助词和注音排版。lesson_art_places 与 lesson_art_events
+  各自登记模板和字段校验器。课程分片只提供数据。详见 docs/lesson_diagrams.txt。
 - StudyPathSelection/NodeSelectionStatus为纯选择模型；study_path_ui离屏构造树。
   选择计算与绘制分离，提交复核最新数据，不把展示快照当写权限。
 - StudyStore.queries与LearningStore.queries提供具名StudyQueries读投影；TeachingQueries

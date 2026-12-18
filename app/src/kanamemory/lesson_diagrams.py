@@ -2,6 +2,7 @@
 from copy import deepcopy
 from functools import lru_cache
 import math
+import re
 
 from .content_caches import content_cache
 
@@ -10,9 +11,43 @@ VERSION = 1
 KINDS = {'timeline', 'space', 'route', 'flow', 'contrast', 'roles', 'scale',
          'composition', 'beats', 'pitch', 'branch'}
 RELATIONS = {'inside', 'outside', 'above', 'below', 'beside', 'between', 'near', 'at', 'deixis'}
+_TEMPLATE_NAME = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 
 
-def validate_diagram(value):
+def validate_illustration(value):
+    """Validate one illustration and return its registered render function."""
+    from .lesson_art import safe_text
+
+    if not isinstance(value, dict) or value.keys() != {'template', 'fields', 'description'}:
+        raise ValueError('Illustration requires a template, fields, and description')
+    template, fields, description = value['template'], value['fields'], value['description']
+    if not isinstance(template, str) or not _TEMPLATE_NAME.fullmatch(template):
+        raise ValueError('Invalid illustration template name')
+    if not isinstance(fields, dict):
+        raise ValueError('Illustration fields must be an object')
+    if not safe_text(description) or not description.strip() or len(description) > 600:
+        raise ValueError('Illustration needs a bounded accessibility description')
+    from . import lesson_art_events, lesson_art_places
+
+    for module in (lesson_art_events, lesson_art_places):
+        if template in module.TEMPLATES:
+            module.validate_fields(template, fields)
+            return module.render
+    raise ValueError('Unknown illustration template')
+
+
+def diagram_illustration(diagram):
+    """Resolve optional illustration data for display, allowing legacy fallback."""
+    value = diagram.get('illustration')
+    if value is not None:
+        try:
+            return value, validate_illustration(value)
+        except ValueError:
+            pass
+    return None
+
+
+def validate_diagram(value, *, strict_illustration=False):
     def text(v):
         if not isinstance(v, str) or not v.strip() or len(v) > 200:
             raise ValueError('Diagram text must be a short nonempty string')
@@ -75,6 +110,8 @@ def validate_diagram(value):
             raise ValueError('Pitch number must be within the word, excluding particles')
     if any(type(i) is not int or not 0 <= i < len(nodes) for i in value.get('highlight', [])):
         raise ValueError('Highlight outside mora sequence')
+    if strict_illustration and 'illustration' in value:
+        validate_illustration(value['illustration'])
 
 
 @content_cache
@@ -100,8 +137,34 @@ def diagram_for(identity):
     return {**deepcopy(value), 'format': FORMAT, 'version': VERSION} if value else None
 
 
-def accessible_description(diagram):
+_OMITTED_SUBJECT_DESCRIPTION = '句首小符号表示省略了话题或主语，朗读时跳过该标记。'
+
+
+def _has_omitted_subject(value):
+    if isinstance(value, dict):
+        return any(_has_omitted_subject(child) for child in value.values())
+    if isinstance(value, list) and value:
+        first = value[0]
+        return ((isinstance(first, dict) and first.get('omitted_subject') is True) or
+                any(_has_omitted_subject(child) for child in value))
+    return False
+
+
+def illustration_description(diagram, *, omitted_subject=None):
+    description = diagram['illustration']['description']
+    if (caption := diagram.get('caption')) and caption.strip() not in description:
+        description += '\n'+caption
+    if omitted_subject is None:
+        omitted_subject = _has_omitted_subject(diagram['illustration']['fields'])
+    if omitted_subject and _OMITTED_SUBJECT_DESCRIPTION not in description:
+        description += '\n'+_OMITTED_SUBJECT_DESCRIPTION
+    return description
+
+
+def accessible_description(diagram, *, include_illustration=True):
     """Include relationships, not just disconnected labels, for screen readers."""
+    if include_illustration and diagram_illustration(diagram) is not None:
+        return illustration_description(diagram)
     nodes = diagram['nodes']
     parts = [diagram['label']]
     if diagram['kind'] == 'timeline':

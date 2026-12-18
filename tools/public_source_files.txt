@@ -318,6 +318,12 @@ app/src/kanamemory/pitch_practice_canvas.py
 app/src/kanamemory/pitch_sequence.py
 app/src/kanamemory/pitch_alignment.py
 app/src/kanamemory/pitch_alignment_canvas.py
+app/src/kanamemory/lesson_art.py
+app/src/kanamemory/lesson_art_events.py
+app/src/kanamemory/lesson_art_places.py
+app/src/kanamemory/lesson_art_relations.py
+app/src/kanamemory/lesson_art_sequences.py
+app/src/kanamemory/lesson_art_series.py
 app/src/kanamemory/lesson_diagram_scene.py
 app/src/kanamemory/lesson_diagram_ui.py
 app/src/kanamemory/lesson_diagrams.py
@@ -1469,6 +1475,10 @@ app/src/kanamemory/native_ui.py
 app/src/kanamemory/native_widget_controls.py
 tests/test_native_answer_ui.py
 tests/test_native_form_recovery.py
+tests/test_lesson_art.py
+tests/test_lesson_art_relations.py
+tests/test_lesson_art_sequences.py
+tests/test_lesson_series.py
 tests/test_native_static_annotations.py
 tests/test_native_study_pages.py
 tests/test_native_ui_bridge.py
