@@ -2,7 +2,7 @@
 
 2026-12-17  图解渲染与兼容性
 
-核心库共 751 张图，另有 1,360 项保留文字。首两批 48 张使用显式插画，
+核心库共 772 张图，另有 1,339 项保留文字。其中 69 张使用显式插画，
 其余标准图用现有的结构字段现场排版。两条路径都适用于小型教学包。
 
 lesson_diagram_scene 按 kind 选择绘制器。lesson_art_relations 处理
@@ -22,7 +22,7 @@ illustration 仅含三个字段。template 是已注册的模板名，fields 存
 该模板的语义字段，description 用完整短句说明关系、方向或时间。
 图注仍取原 caption。屏幕阅读器与 SVG 都使用绘制结果对应的说明。
 
-新增模板时在 lesson_art_places 或 lesson_art_events 中登记模板，
+新增模板时在 lesson_diagrams.validate_illustration 中注册绘制模块，
 并一同实现 validate_fields 和 render。使用 Art.panel 的 340 单位
 画板定位图形和锚点标签。图内标签按图形等比缩放，图外例句、注音及
 图注按可用宽度与字号重排。例句按词组提供字符串或标记对象，例如
@@ -47,6 +47,18 @@ illustration 仅含三个字段。template 是已注册的模板名，fields 存
 检查 build_scene 的说明与实际图形一致。使用小屏与大字号复核方向、
 遮挡和换行。图内标记的指向以课程例句为准。回归用例见
 tests/test_lesson_art.py 和 tests/test_lesson_series.py。
+
+词语情境插画
+
+21 个词义从 TEXT_ONLY 移至 DIAGRAMS，保留原例句与搭配。画面侧重
+中文同译词、同音异义词和动作参与者。温度图使用日常场景表达感受，
+不指定温度阈值。时间、人数和金额都是例子。
+
+word-scene 仅接受 scene 和 sentence 两个字段。lesson_art_context
+处理时间、数量与例句，并按需调用 lesson_art_senses（冷热、厚度与
+穿脱）、lesson_art_streets（方位、排队、摆放与寄存）。绘制模块导出
+SCENES 和 draw(art, scene)。新增场景应验证内容来源、整句还原、
+图中文字边界和旧布局回退，见 tests/test_lesson_word_scenes.py。
 
 以下为 2026-10-28 的初版设计与当时覆盖统计。
 

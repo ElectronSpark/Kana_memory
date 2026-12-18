@@ -319,6 +319,9 @@ app/src/kanamemory/pitch_sequence.py
 app/src/kanamemory/pitch_alignment.py
 app/src/kanamemory/pitch_alignment_canvas.py
 app/src/kanamemory/lesson_art.py
+app/src/kanamemory/lesson_art_context.py
+app/src/kanamemory/lesson_art_senses.py
+app/src/kanamemory/lesson_art_streets.py
 app/src/kanamemory/lesson_art_events.py
 app/src/kanamemory/lesson_art_places.py
 app/src/kanamemory/lesson_art_relations.py
@@ -1479,6 +1482,7 @@ tests/test_lesson_art.py
 tests/test_lesson_art_relations.py
 tests/test_lesson_art_sequences.py
 tests/test_lesson_series.py
+tests/test_lesson_word_scenes.py
 tests/test_native_static_annotations.py
 tests/test_native_study_pages.py
 tests/test_native_ui_bridge.py
