@@ -80,7 +80,7 @@ class KindGrader:
     normalizer names a normal form owned by the grader ("text" or "reading").
     visible_answer(question, normal) -> result | None runs before the accepted
     set: the stimulus may already show the answer. match(question, value,
-    normal, accepted) -> (result | None, accepted) runs after the personal
+    normal, accepted, reviewed=...) -> (result | None, accepted) runs after the personal
     rubric and may refine the accepted set of the generic exact match.
     incorrect_fields extend a strict or known-wrong incorrect result.
     """

@@ -1619,6 +1619,8 @@ def _response_description(question, presentation, *, reading_focus=None):
         if kind == "grammar_meaning" and text == "文の意味":
             return "选句意", "ui", "choose_meaning"
         if kind == "vocab_reading_choice" and text == READING_CUE and has_public_prompt(question):
+            if prompt == "分" and question.get("target_id") == "word:jmdict:1502840:ふん:jmdict:1502840:sense:1":
+                return "选读音 · 五分（五分钟）里的「分」", "ui", "choose_reading"
             return "选读音", "ui", "choose_reading"
         if question.get("audio_text"):
             if kind == "vocab_audio_word" and text in {"", "聞いて、単語を選ぶ"}:

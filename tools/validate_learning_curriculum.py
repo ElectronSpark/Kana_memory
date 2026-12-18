@@ -146,7 +146,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-reading-bindings", action="store_true",
                         help="Check active reading spans against their template fields. Write JSON to stdout only.")
-    if parser.parse_args().check_reading_bindings:
+    parser.add_argument("--check-alignment", action="store_true",
+                        help="Check active stems, grader, answers and feedback. Write JSON to stdout only.")
+    args = parser.parse_args()
+    if args.check_alignment:
+        if __package__:
+            from .check_question_alignment import inspect_alignment
+        else:
+            from check_question_alignment import inspect_alignment
+        report = inspect_alignment(can_compose)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if report["passed"] else 1)
+    if args.check_reading_bindings:
         report = inspect_reading_bindings()
         print(json.dumps(report, ensure_ascii=False, indent=2))
         raise SystemExit(0 if report["passed"] else 1)

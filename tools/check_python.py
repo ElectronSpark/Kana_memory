@@ -41,6 +41,7 @@ SMOKE_TESTS = (
     "tests/test_draft_debounce.py::test_requeue_keeps_a_failed_timer_write_for_the_next_forced_flush",
     "tests/test_draft_debounce.py::test_requeue_never_replaces_a_newer_pending_draft",
     "tests/test_question_bank_inventory.py::test_legacy_no_table_falls_back_but_retired_template_stays_retired",
+    "tests/test_question_alignment.py",
     "tests/test_web_m1_loop.py::test_card_manager_reads_kana_before_and_after_store_reopen",
     "tests/test_web_m1_loop.py::test_practice_setup_start_answer_rate_and_anti_spoiler",
     "tests/test_learning_removal.py::test_mixed_path_failure_preserves_all_progress",

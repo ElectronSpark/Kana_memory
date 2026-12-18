@@ -613,6 +613,9 @@ tests/test_practice_expansion281_presentation.py
 tests/test_practice_modes_backup.py
 tests/test_practice_rotation.py
 tests/test_question_bank_inventory.py
+tests/test_question_alignment.py
+tests/test_curriculum_alignment.py
+tools/check_question_alignment.py
 tests/test_question_expansion_typography.py
 tests/test_retention_dictionary_ui.py
 tests/test_retention_request_errors.py

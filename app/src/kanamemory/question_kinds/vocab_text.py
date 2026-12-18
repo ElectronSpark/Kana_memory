@@ -65,12 +65,16 @@ def _visible_reading(question, normal):
     return None
 
 
-def _reading_match(question, value, normal, accepted):
+def _reading_match(question, value, normal, accepted, *, reviewed=()):
     target = normal(question["answer"])
     permitted = {normal(x) for x in allowed_word_spellings(question["answer"])}
     if value in permitted:
         return ({"status": "correct", "correct": True, "message": question.get("feedback", "正确。"),
                  "scorable": True, "accepted_spelling": value != target}, accepted)
+    if (value in accepted and any(normal(x) == value for x in reviewed)
+            and not any(normal(x) == value for x in question.get("known_wrong", ()))):
+        return ({"status": "correct", "correct": True, "scorable": True,
+                 "message": question.get("feedback", "正确。")}, accepted)
     if same_kana_sound(target, value, fold_script=True):
         # This ability tracks recalling the reading. A same-sound letter
         # error does not establish forgetting that reading; preserve its
@@ -95,7 +99,7 @@ def _script_fold(text):
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
 
 
-def written_form_match(question, value, normal, accepted):
+def written_form_match(question, value, normal, accepted, *, reviewed=()):
     """Modern-kana spellings of a kana word; never another same-sound word.
 
     A form the question lists as accepted (``accepted``: its effective accepted answers, normalised) that

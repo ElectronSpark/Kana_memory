@@ -2640,7 +2640,10 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         from .personal_question import grade
         return grade(question, value, normal)
     if grader is not None and grader.match is not None:
-        matched, accepted = grader.match(question, value, normal, accepted)
+        # Only the installed, fingerprint-bound row can authorize another
+        # reading. Historical snapshots also listed dictionary alternatives.
+        reviewed = policy.row.get("accepted", ()) if policy and policy.row else ()
+        matched, accepted = grader.match(question, value, normal, accepted, reviewed=reviewed)
         if matched is not None:
             return matched
     known_wrong = {normal(x) for x in question.get("known_wrong", [])}
