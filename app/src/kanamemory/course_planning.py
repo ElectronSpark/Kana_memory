@@ -402,6 +402,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
                         unavailable_ids: Iterable[str] = (),
                         avoid_templates: dict | None = None,
                         refresh_templates: dict | None = None,
+                        refresh_history=None, refresh_current=None,
                         facts: PassFacts | None = None) -> Iterator[CourseQuestionPlan]:
     """Read missing ability candidates; existing snapshots remain owners.
 
@@ -469,6 +470,13 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             policy_state["enrolled_revision"] = item["_enrolled_revision"]
         if refresh_templates is not None:
             policy_state["refresh_template"] = refresh_templates[ability]
+        if refresh_history or refresh_current:
+            recent = (refresh_history or {}).get((item["id"], ability), ())
+            old = (refresh_current or {}).get(ability)
+            if old:
+                policy_state["refresh_prompt"] = (old.get("prompt"), old.get("answer"))
+            if recent:
+                policy_state["refresh_recent"] = recent
         policy_state["system_japanese_input"] = system_japanese_input
         policy_state["non_typing_only"] = _non_typing(learning_store, facts)
         # The dependency gate (design 11 section 5, D3) always receives the

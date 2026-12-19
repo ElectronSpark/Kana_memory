@@ -236,6 +236,21 @@ def test_practice_counts_matches_home_overview_and_skips_unqueued_kana_in_sealed
     unqueued_spy.assert_called_once()
 
 
+def test_deferred_header_uses_home_filter_after_dispatch(monkeypatch):
+    from types import SimpleNamespace
+    from kanamemory.home_runtime import _header_filter
+    from kanamemory.arrangement.services.review_filter import serving
+    from kanamemory.study_path_runtime import StudyPathRuntimeMixin
+
+    paused, override = object(), object()
+    app = SimpleNamespace(store=SimpleNamespace())
+    arrangement = SimpleNamespace(review_filter=SimpleNamespace(current=lambda now: paused))
+    monkeypatch.setattr(StudyPathRuntimeMixin, "study_arrangement", lambda app: arrangement)
+    with serving(app.store, override):
+        assert _header_filter(app) is override
+    assert _header_filter(app) is paused
+
+
 class _NullRead:
     def __enter__(self):
         return self

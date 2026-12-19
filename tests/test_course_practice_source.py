@@ -31,6 +31,21 @@ def editions(monkeypatch):
     return old, fresh
 
 
+def test_retirement_checks_the_verified_question_edition(editions, monkeypatch):
+    old, fresh = editions
+    q = questions.build_learning_question(fresh, "grammar_cloze", variant=0)
+    q["enrolled_revision"] = old["revision"]
+    # Simulate a hash on the historical retirement list, with a reviewed
+    # exercise in the current edition. Only a verified contract can keep it.
+    key = questions._template_fingerprint(fresh["question_templates"]["grammar_cloze"][0])
+    monkeypatch.setattr(questions, "_retired_template_hashes", lambda *args: {key})
+    monkeypatch.setattr(questions, "retired_practice_variants", lambda *args: frozenset())
+    q["practice_source"] = dict(q.get("practice_source") or {}, template_sha256=key,
+                                item_fingerprint=item_fingerprint(fresh))
+    assert not questions.retired_queued_question(old, q)
+    assert questions.retired_queued_question(old, dict(q, enrolled_revision="other"))
+
+
 def complete(learning, old):
     learning.enroll(old, now=START)
     now = ready(learning, CID)

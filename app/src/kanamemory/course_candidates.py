@@ -195,13 +195,14 @@ def _rank_inputs(learning, enabled, tables, batch):
     return learning.course_row_builder(proposals, batch, tables)
 
 
-def _produce(content, progress, *, allocated, enabled, publish):
+def _produce(content, progress, *, allocated, enabled, publish, refresh_history=None):
     from .course_line.queue import CourseQueueService, QueuePass
     from .learning_store import LearningStore
     from .material_qualification import bind_resources
     from .practice_worker import prepare_course_queue
     if not progress.begin_course_snapshot():
-        return prepare_course_queue(content, progress, allocated=allocated, enabled=enabled)
+        return prepare_course_queue(content, progress, allocated=allocated, enabled=enabled,
+                                    refresh_history=refresh_history)
     bind_resources(progress, repo=content)
     progress._practice_round_question_ids = allocated
     learning = LearningStore.reader(progress)
@@ -228,7 +229,7 @@ def _produce(content, progress, *, allocated, enabled, publish):
                 _word_pool()
             facts = QueuePass(learning.queries)
             def plans(item, view):
-                return service.question_plans(item, enabled_kinds=enabled, facts=view)
+                return service.question_plans(item, enabled_kinds=enabled, facts=view, refresh_history=refresh_history)
             remaining = dict.fromkeys(batch.lessons)
             filling = False
             background = iter(())

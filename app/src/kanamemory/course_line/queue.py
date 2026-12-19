@@ -54,6 +54,7 @@ class CourseQueueService:
         *,
         enabled_kinds: Sequence[str],
         facts: Any = None,
+        refresh_history=None,
     ) -> Any:
         units = item.get("units") if isinstance(facts, QueuePass) else None
         return course_planning.iter_question_plans(
@@ -64,7 +65,7 @@ class CourseQueueService:
             system_japanese_input=(facts.system_input(self._store) if isinstance(facts, QueuePass)
                                    else answer_input.system_japanese_enabled(self._store)),
             unit_states={unit["ability"]: unit for unit in units} if units is not None else None,
-            facts=facts,
+            facts=facts, refresh_history=refresh_history,
         )
 
     def queue_questions(

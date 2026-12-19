@@ -1398,6 +1398,23 @@ def typed_gap_instruction(question, view):
     """Put known inflection requirements on the native course cue and retain any separate hint."""
     text, role, hint, folded = view
     task = question.get("task")
+    # Only these reviewed bedtime exchanges have the missing scene supplied
+    # here. The answer constraint stays visible and the translation is optional.
+    if (question.get("target_id") == "word:jmdict:1001780:おやすみなさい:jmdict:1001780:sense:1"
+            and question.get("kind") == "vocab_usage" and has_public_prompt(question)
+            and question.get("prompt") in (
+                "ありがとうございます。（　）。", "A：（　）。\nB：はい、また明日。", "先生、（　）。",
+                "A：私の家、ここです。ありがとうございます。\nB：いえいえ。（　）。",
+                "A：大丈夫ですか。\nB：はい、大丈夫です。（　）。",
+                "A：もう行きます。（　）。\nB：はい！", "A：先生、失礼します。（　）。\nB：はい。",
+                "A：では、失礼します。\nB：はい、（　）。", "A：私はまだ本を読みます。\nB：そうですか。では、（　）。",
+                "（　）。明日の朝ご飯はパンです。", "（　）。今夜は寒いです。", "もう遅いですから、（　）。",
+            )
+            and task in ("用本课表示“晚安（礼貌的说法）”的单词补全，用假名作答。",
+                         "用本课表示“晚安”的单词补全，用假名作答。")
+            and _reviewed_completion(question, task)):
+        scene = "夜の別れ" if any(word in question["prompt"] for word in ("失礼", "行きます", "私の家")) else "もうねます。"
+        return f"22:00　{scene} · 假名", "ui", "晚安（礼貌的说法）", True
     if explicit := _explicit_gap_requirement(question, view):
         return explicit
     if (question.get("kind") == "vocab_usage" and text == "补一处" and not folded and hint == task

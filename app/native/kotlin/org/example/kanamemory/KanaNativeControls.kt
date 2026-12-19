@@ -865,6 +865,8 @@ internal class KanaNativeControls(
         private var updating = false
         private var lastEdit: PendingEdit? = null
         private var pendingEdit: PendingEdit? = null
+        private var deferredAnswer = false
+        private var answerField = false
         private var sensitive = false
         private var editable = false
         private var connectionGeneration = 0
@@ -903,6 +905,7 @@ internal class KanaNativeControls(
                 val multiline = spec.optBoolean("multiline")
                 val inline = spec.optBoolean("inline")
                 val answer = spec.optBoolean("answer")
+                answerField = answer
                 val wasSensitive = sensitive
                 sensitive = spec.optBoolean("sensitive") || spec.optBoolean("password")
                 val variation = when {
@@ -940,9 +943,19 @@ internal class KanaNativeControls(
                     lastEdit = null
                     connectionGeneration++
                 }
+                // A render for the preceding edit can run between a keystroke
+                // and its posted snapshot. Never overwrite that newer buffer or
+                // move its caret. The next acknowledged bind must still apply
+                // even when its converted value equals the skipped frame.
+                if (answer && editable && before != null && pendingEdit?.scope == scope()) {
+                    deferredAnswer = true
+                    return
+                }
+                val reconcile = deferredAnswer
+                deferredAnswer = false
                 preview?.let { text?.removeSpan(it) }
                 preview = null
-                if (forceText || reset || before == null || before.nativeString("text") != value ||
+                if (forceText || reset || reconcile || before == null || before.nativeString("text") != value ||
                     before.has("romajiSource")) {
                     val activeText = text
                     if (activeText != null) {
@@ -1018,7 +1031,10 @@ internal class KanaNativeControls(
             pendingEdit = snapshot
             pendingFields.add(this)
             removeCallbacks(edited)
-            post(edited)
+            // Keep a burst of Latin keys in the same Editable until typing
+            // pauses. A single frame can split a syllable on high-refresh
+            // displays. Submit and navigation still flush synchronously.
+            if (answerField && !afterBlur) postDelayed(edited, 64L) else post(edited)
         }
 
         private fun drainEdit() {

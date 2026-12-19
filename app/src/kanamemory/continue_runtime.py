@@ -62,6 +62,23 @@ class ContinueState:
     course_task: object = None
     warm: object = None
     committed_page: object = None
+    refresh_memory: tuple | None = None
+
+
+def begin_course_session(app):
+    """Carry only the previous prompts across the cold-start queue rebuild."""
+    from .course_line.refresh import slot, stimulus
+    from .practice_archive import archive_previous_rounds
+    from .practice_round import enable
+
+    retired = {}
+
+    def capture(question):
+        retired[slot(question)] = (stimulus(question),)
+
+    archive_previous_rounds(app.store, keep_route_kana=True, checkpoint_dispatch=True, on_retire=capture)
+    continue_state(app).refresh_memory = (app.store, retired)
+    enable(app.store)
 
 
 def continue_state(app) -> ContinueState:
@@ -458,7 +475,7 @@ def _start_refresh(app):
 
 
 async def _finish_refresh(app, ticket, store, repo):
-    from .course_line.refresh import prepare_refresh, apply_refresh
+    from .course_line.refresh import prepare_refresh, apply_refresh, remember
     from .domain import _utc
     from .practice_round import begin, restart
     from .course_candidates import abandon
@@ -468,6 +485,9 @@ async def _finish_refresh(app, ticket, store, repo):
                 and getattr(store, "practice_lane", "main") == "main")
 
     try:
+        state = continue_state(app)
+        memory = state.refresh_memory
+        history = memory[1] if memory and memory[0] is store else {}
         # A previous round may still be publishing its tail. Re-read once if it did.
         for _ in range(2):
             if not current():
@@ -478,7 +498,8 @@ async def _finish_refresh(app, ticket, store, repo):
             enabled = tuple(app.learning_preferences()["enabled"])
             revision = store.read_revision()
             changes = await run_in_background(repo, store, prepare_refresh,
-                                              dict(enabled=enabled, serve=serve, now=now))
+                                              dict(enabled=enabled, serve=serve, now=now,
+                                                   history=history.copy()))
             if not current():
                 return
             if (enabled == tuple(app.learning_preferences()["enabled"])
@@ -489,7 +510,10 @@ async def _finish_refresh(app, ticket, store, repo):
             raise ValueError("学习记录已变化，请回到今日重新刷新。")
         _path.cancel_continue_wait(app)
         old = begin(store)
-        restart(store, lane="main")
+        plan = restart(store, lane="main")
+        remember(history, changes)
+        state.refresh_memory = (store, history)
+        plan.refresh_history = history.copy()
         if getattr(old, "candidates", None) is not None:
             abandon(store, old, old.candidates)
         app.continue_study_path(_checkpoint_saved=True)
@@ -541,6 +565,8 @@ async def _finish_queue_wait(app, ticket, plan, allocated, enabled, rearranged, 
     result = None
     try:
         options = dict(allocated=allocated.copy(), enabled=enabled)
+        if getattr(plan, "refresh_history", None):
+            options["refresh_history"] = plan.refresh_history
         if warm is not None:
             from .domain import _utc
             if warm.task.done() and not warm.task.cancelled():

@@ -529,7 +529,7 @@ async def _load_practice_header(app, token, store, serve):
             value, checks = await run_in_background(app.repo, store, _practice_header_worker, options)
             if not current():
                 return
-            if plan.current(store):
+            if plan.current(store) and options["enabled"] == tuple(app.learning_preferences()["enabled"]):
                 if checks:
                     store._pending_input_checks = checks
                 caption = practice_progress_text(value)
@@ -545,6 +545,18 @@ async def _load_practice_header(app, token, store, serve):
         refresh(app)
 
 
+def _header_filter(app):
+    """A deferred render may occur after the dispatch filter context has closed."""
+    from .arrangement.services.review_filter import serving_filter
+    from .domain import _utc
+    from .study_path_runtime import StudyPathRuntimeMixin
+
+    active = serving_filter(app.store)
+    if active is not None:
+        return active
+    return StudyPathRuntimeMixin.study_arrangement(app).review_filter.current(_utc(None))
+
+
 def course_progress_subtitle(app):
     """Do not hold the next Android card behind the full queue recount."""
     if (getattr(app, "_native_ui", None) is not None and getattr(app, "_background_assembly", False)
@@ -552,7 +564,6 @@ def course_progress_subtitle(app):
         import asyncio
         from .practice_round import sealed
         from .material_qualification import bound_resources
-        from .arrangement.services.review_filter import serving_filter
         if sealed(app.store) and bound_resources(app.store)[1] is None and not app.store.in_transaction:
             try:
                 loop = asyncio.get_running_loop()
@@ -563,7 +574,7 @@ def course_progress_subtitle(app):
                 if previous is not None and not previous.done():
                     previous.cancel()
                 app._practice_header_task = loop.create_task(_load_practice_header(
-                    app, app._page_token + 1, app.store, serving_filter(app.store)))
+                    app, app._page_token + 1, app.store, _header_filter(app)))
                 return "正在统计本轮进度…"
     return practice_progress_subtitle(app)
 

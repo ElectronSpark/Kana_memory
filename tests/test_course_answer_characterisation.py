@@ -395,6 +395,11 @@ def test_native_typed_gap_shares_the_inline_editor_and_compact_help(app, native_
                                     dumps({"text": text, "start": start, "end": end}))
         return visible_field()
 
+    # Full-buffer bursts and incremental native edits must converge.
+    for prefix in ("oy", "oyasu", "oyasumina", "oyasuminasai"):
+        burst = edit(prefix, len(prefix), len(prefix))
+    assert burst["text"] == "おやすみなさい"
+    assert port.press("清空")
     assert edit("ku", 2, 2)["text"] == "く"
     converted = edit("くru", 3, 3)
     assert (converted["text"], converted["selectionStart"], converted["selectionEnd"]) == ("くる", 2, 2)

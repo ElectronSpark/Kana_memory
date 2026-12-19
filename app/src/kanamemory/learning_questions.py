@@ -1465,6 +1465,12 @@ def retired_queued_question(item, question):
     practice_source = question.get("practice_source")
     source_sha = practice_source.get("template_sha256") if isinstance(practice_source, dict) else None
     retired_hashes = _retired_template_hashes(cid, kind)
+    if retired_hashes and question.get("enrolled_revision") and item.get("revision") != question.get("revision"):
+        # A retired historical template can have a valid reviewed twin in the
+        # current edition. Verify the binding and contract before comparing
+        # fingerprints, just as when grading a queued cross-edition exercise.
+        from .course_practice_source import for_assessment
+        item = for_assessment(item, question)
 
     if isinstance(source_sha, str) and source_sha:
         templates = practice_templates(item)

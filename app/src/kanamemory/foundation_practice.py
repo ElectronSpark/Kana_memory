@@ -61,6 +61,41 @@ def self_contained(content_id, candidate, template):
     return bool(policy and policy.get("fold"))
 
 
+def _independent(candidate):
+    return not any(candidate.get(flag) for flag in ("relaxed", "early_rules", "stem_gloss", "fallback"))
+
+
+def opening_word_tasks(candidates):
+    """Use a short single slot before whole-sentence assembly if tapping is unavailable."""
+    def heavy(c):
+        return c["input_mode"] == "multi_cloze" or c["family"] == "translation_wordbank"
+
+    if not any(heavy(c) for c in candidates):
+        return candidates
+    light = [c for c in candidates if _independent(c) and not heavy(c) and c["load_band"] < 2
+             and (c["stage"] < 2 or (c["kind"] == "vocab_usage" and c.get("single_gap")))]
+    return light or candidates
+
+
+def fluent_reading(candidates, streak):
+    """A run of independent, confident readings can sustain short unaided recall."""
+    if len(streak) < 3 or any(r.get("rating") not in (3, 4) or r.get("audio_used")
+                              or r.get("reading_uncertain") for r in streak[-3:]):
+        return []
+    return [c for c in candidates if c["kind"] == "vocab_reading" and c["stage"] == 2
+            and c["input_mode"] in ("text", "free_text", "typing") and _independent(c)
+            and c["load_band"] < 2]
+
+
+def japanese_scenes(candidates):
+    """Keep usage judgements available when there is no comparable Japanese scene."""
+    scenes = [c for c in candidates if c["kind"] == "grammar_meaning" and _independent(c)
+              and c["family"] == "grammar_in_context" and c["load_band"] < 2]
+    if not scenes:
+        return candidates
+    return [c for c in candidates if c["family"] != "usage_judgment" or not c.get("long_scenario")]
+
+
 def rank(candidate, successes, *, support=False):
     """Light start, one change of scene, then independent use and ordinary rotation."""
     if successes >= 3:

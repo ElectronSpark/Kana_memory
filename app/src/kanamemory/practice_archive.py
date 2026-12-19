@@ -507,7 +507,8 @@ def retire_for_refresh(db, question_id, question, stamp):
         raise ValueError("已有答题进度，请继续作答。")
 
 
-def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoint_dispatch=False):
+def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoint_dispatch=False,
+                            on_retire=None):
     """One idempotent commit ending local plans, preserving every observation.
 
     Retention reservations, handoffs, source guards and AI-owned course work
@@ -559,6 +560,8 @@ def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoin
                 unowned.append(row)
             untouched = untouched_course_questions(db, unowned)
             for row in unowned:
+                if on_retire is not None:
+                    on_retire(_load(row["snapshot_json"]))
                 if row['question_id'] in untouched:
                     db.execute("DELETE FROM learning_question WHERE question_id=? AND status='pending'",
                                (row['question_id'],))

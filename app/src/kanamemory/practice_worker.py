@@ -73,7 +73,7 @@ async def run_in_background(repository, store, work, options=None):
         cancelled.set()
 
 
-def prepare_course_queue(content, progress, *, allocated, enabled, prepared=None):
+def prepare_course_queue(content, progress, *, allocated, enabled, prepared=None, refresh_history=None):
     """Plan on a private connection, retaining only immutable rows and ID assignments."""
     from .course_line.queue import CourseQueueService
     from .learning_store import LearningStore
@@ -84,7 +84,7 @@ def prepare_course_queue(content, progress, *, allocated, enabled, prepared=None
     queue = CourseQueueService(progress, learning)
 
     def plans(item, facts):
-        return queue.question_plans(item, enabled_kinds=enabled, facts=facts)
+        return queue.question_plans(item, enabled_kinds=enabled, facts=facts, refresh_history=refresh_history)
 
     def collect(item, tables, *, facts):
         progress._build_cancel_check()

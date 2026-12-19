@@ -25,6 +25,7 @@ class AppRunPlan:
     native_orders: dict = field(default_factory=dict)
     native_positions: dict = field(default_factory=dict)
     question_ids: dict = field(default_factory=dict)
+    refresh_history: dict | None = None
     # The entry promote() moved to the front last: ('course', question_id) or
     # ('kana', session_id, native_key); "one block at a time" (design 12 B3).
     promoted: tuple | None = None

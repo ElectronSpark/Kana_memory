@@ -258,10 +258,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         except Exception as error:
             from .diagnostic_events import record_error
             record_error("content_library", "sync", error)
-        from .practice_archive import archive_previous_rounds
-        from .practice_round import enable
-        archive_previous_rounds(self.store, keep_route_kana=True, checkpoint_dispatch=True)
-        enable(self.store)
+        from .continue_runtime import begin_course_session
+        begin_course_session(self)
         # Only the real app assembles the kana queue on a worker connection;
         # fixtures and tools keep the inline path (_plan_kana_queue_in_background).
         self._background_assembly = True

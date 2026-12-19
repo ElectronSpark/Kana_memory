@@ -85,6 +85,21 @@ def test_future_disabled_excluded_or_rated_work_is_not_refreshed(stores):
     assert not plan_refresh(learning, KINDS, now=later)
 
 
+def test_repeated_refresh_uses_three_prompts_and_never_bounces(stores):
+    from kanamemory.course_line.refresh import remember
+    store, learning = stores
+    now = queued(learning)
+    history = {}
+    prompts = [learning.get_question("before")["prompt"]]
+    for _ in range(4):
+        changes = plan_refresh(learning, KINDS, now=now, history=history)
+        assert len(changes) == 1
+        assert apply_refresh(learning, changes, expected_revision=store.read_revision(), now=now)
+        remember(history, changes)
+        prompts.append(changes[0].question["prompt"])
+        assert prompts[-1] not in prompts[-3:-1]
+
+
 def test_no_alternative_retains_original_id(stores):
     store, learning = stores
     now = queued(learning, single=True)

@@ -18,17 +18,37 @@ class Exchange:
     original_id: str
     floor: str | None
     question: dict
+    previous: tuple = ()
 
 
-def prepare_refresh(content, progress, *, enabled, serve, now):
+def stimulus(q):
+    """A menu reordering or different distractors alone do not change the prompt."""
+    return (q.get("kind"), q.get("variant", 0), q.get("prompt"), q.get("answer"))
+
+
+def slot(q):
+    # Compare only visible content across editions. Template indexes are
+    # meaningful within one edition and are never carried across versions.
+    return q.get("target_id"), q.get("ability")
+
+
+def remember(history, changes):
+    for exchange in changes:
+        if exchange.previous:
+            key = slot(exchange.question)
+            history[key] = (exchange.previous,)
+
+
+def prepare_refresh(content, progress, *, enabled, serve, now, history=None):
     """Run on a private reader. No changes are made until the UI accepts this plan."""
     bind_resources(progress, repo=content)
     learning = LearningStore.reader(progress)
     with learning.read_operation(now=now):
-        return plan_refresh(learning, enabled, serve=serve, now=now)
+        return plan_refresh(learning, enabled, serve=serve, now=now, history=history)
 
 
-def plan_refresh(learning, enabled, *, serve=None, now=None):
+def plan_refresh(learning, enabled, *, serve=None, now=None, history=None):
+    history = history or {}
     progress = learning.store
     rows = learning.ready_queue_rows(enabled, _utc(now), serve=serve)
     by_lesson = defaultdict(dict)
@@ -55,7 +75,8 @@ def plan_refresh(learning, enabled, *, serve=None, now=None):
                 item, enabled_kinds=enabled, queries=learning.queries, learning_store=learning,
                 system_japanese_input=facts.system_input(progress), facts=facts,
                 unit_states={unit["ability"]: unit for unit in item["units"]},
-                refresh_templates=templates,
+                refresh_templates=templates, refresh_history=history,
+                refresh_current=old,
             )
 
         queue.queue_questions(item, plans_fn=plans, facts=facts)
@@ -67,9 +88,16 @@ def plan_refresh(learning, enabled, *, serve=None, now=None):
                     "revision", "kind", "variant", "prompt", "answer", "task", "feedback", "question_template_revision",
                     "support", "input_mode", "accepted_answers")):
                 continue
+            # With only two suitable forms hold the second one until practice
+            # advances. Never keep an obsolete edition for the sake of variety.
+            same = previous.get("revision") == question.get("revision")
+            past = history.get(slot(previous), ())
+            if same and any(stimulus(question)[2:] == seen[2:] for seen in past):
+                continue
             row = slots[ability]
             question["id"] = question["question_id"] = uuid4().hex
-            changes.append(Exchange(row["question_id"], row["not_before_utc"], question))
+            changes.append(Exchange(row["question_id"], row["not_before_utc"], question,
+                                    stimulus(previous) if same else ()))
         facts.questions.clear()
     return changes
 

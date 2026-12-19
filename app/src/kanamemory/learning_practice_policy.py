@@ -422,6 +422,8 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
                  "reviewed_practice": meta is not None, "fallback": not declared}
         if foundation:
             entry["load_band"] = foundation_practice.load_band(raw, entry)
+            entry["single_gap"] = raw["prompt"].count("（　）") == 1
+            entry["long_scenario"] = len(raw["prompt"]) >= 20 and "「" in raw["prompt"]
             entry["self_contained"] = foundation_practice.self_contained(item["id"], entry, template)
         if sentence_aware:
             entry["sentence_source"] = raw  # pass-local only, never returned in the selected plan
@@ -1097,6 +1099,14 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     # cued typing its own step when the selected ability has it. Two clean
     # successes keep the established free-recall check even without that step.
     recent_successes = assessed[-min(successes, 4):] if successes else []
+    if foundation and avoid is None:
+        if ability == "reading" and item.get("family") == "word" and not state.get("non_typing_only"):
+            candidates = foundation_practice.fluent_reading(candidates, recent_successes) or candidates
+        elif (ability == "use" and item.get("family") == "word" and not assessed
+              and not review_count(state) and not state.get("non_typing_only")):
+            candidates = foundation_practice.opening_word_tasks(candidates)
+        elif ability == "understanding" and item.get("domain") == "expression":
+            candidates = foundation_practice.japanese_scenes(candidates)
     recalled = any(r["stage"] == 2 for r in recent_successes)
     cued = [c for c in candidates if c["cued_text"]]
     recovering = successes == 1 and len(assessed) > 1 and latest["stage"] < 2
@@ -1252,6 +1262,17 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     shared_parts = set()
     other_form = set()
     refresh = state.get("refresh_template")
+    previous_prompts = {s[2:] for s in state.get("refresh_recent", ())}
+    current_prompt = state.get("refresh_prompt")
+
+    def refresh_cost(candidate):
+        if not previous_prompts and not current_prompt:
+            return 0
+        raw = candidate.get("sentence_source") or {}
+        visible = raw.get("prompt"), raw.get("answer")
+        if visible in previous_prompts:
+            return 2
+        return int(visible == current_prompt)
 
     def key(candidate, index, *, compare_words=True, compare_segment=True, compare_context=True,
             compare_background=True):
@@ -1281,7 +1302,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 bool(bridge and candidate["stage"] == 2),
                 # An explicit refresh can vary the exercise within the learner's
                 # current step. Keep recovery, prerequisites and coverage first.
-                stage_gap if refresh else 0,
+                stage_gap if refresh or previous_prompts else 0,
+                refresh_cost(candidate),
                 bool(refresh and (candidate["kind"], candidate["variant"]) == refresh),
                 foundation_practice.rank(candidate, successes, support=support)
                 if foundation and not coverage else (0, 0, 0),
