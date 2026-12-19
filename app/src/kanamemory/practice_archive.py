@@ -561,7 +561,9 @@ def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoin
             untouched = untouched_course_questions(db, unowned)
             for row in unowned:
                 if on_retire is not None:
-                    on_retire(_load(row["snapshot_json"]))
+                    question = _load(row["snapshot_json"])
+                    question["_was_presented"] = bool((_load(row["draft_json"]) or {}).get("presented"))
+                    on_retire(question)
                 if row['question_id'] in untouched:
                     db.execute("DELETE FROM learning_question WHERE question_id=? AND status='pending'",
                                (row['question_id'],))

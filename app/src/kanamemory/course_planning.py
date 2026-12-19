@@ -242,8 +242,9 @@ class _LessonSentences:
     def _met(self, ability):
         from .learning_practice_policy import met_sentences
         if self._base is None:
-            seen = [row.get("question") for other in self._admitted for row in self.history(other) or ()
-                    if isinstance(row, dict)]
+            from .practice_rotation import recent_scene_rows
+            rows = [row for other in self._admitted for row in self.history(other) or () if isinstance(row, dict)]
+            seen = [row.get("question") for row in recent_scene_rows(rows)]
             read = getattr(self._store, "queued_questions", None)
             rows = read(self._id) if self._queued_abilities and callable(read) else ()
             queued = [(row[0], met_sentences([row[1]])) for row in rows if isinstance(row, tuple) and len(row) == 2] \
@@ -474,7 +475,9 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             recent = (refresh_history or {}).get((item["id"], ability), ())
             old = (refresh_current or {}).get(ability)
             if old:
-                policy_state["refresh_prompt"] = (old.get("prompt"), old.get("answer"))
+                from .practice_rotation import visible
+                policy_state["refresh_prompt"] = visible(old)
+                policy_state["refresh_presented"] = bool(old.get("_was_presented"))
             if recent:
                 policy_state["refresh_recent"] = recent
         policy_state["system_japanese_input"] = system_japanese_input
@@ -533,6 +536,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             policy_state["alternate_meaning"] = True
             policy_state["explain_selection"] = True
         policy_state["met_sentences"] = sentences.reader(ability)
+        policy_state["practice_rotation"] = avoid_templates is None
         if "listening_comprehension" in kinds and avoid_templates is None:
             policy_state["listening_background"] = getattr(background, "listening_background", None)
             policy_state["unavailable_background"] = unavailable_ids

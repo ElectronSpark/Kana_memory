@@ -1495,3 +1495,5 @@ app/src/kanamemory/course_line/refresh.py
 app/src/kanamemory/course_practice_source.py
 tests/test_course_practice_source.py
 tests/test_course_refresh.py
+app/src/kanamemory/practice_rotation.py
+tests/test_practice_rotation_evidence.py

@@ -23,7 +23,8 @@ class Exchange:
 
 def stimulus(q):
     """A menu reordering or different distractors alone do not change the prompt."""
-    return (q.get("kind"), q.get("variant", 0), q.get("prompt"), q.get("answer"))
+    from ..practice_rotation import visible
+    return (q.get("kind"), q.get("variant", 0), *visible(q), bool(q.get("_was_presented")))
 
 
 def slot(q):
@@ -66,6 +67,9 @@ def plan_refresh(learning, enabled, *, serve=None, now=None, history=None):
             continue
         old = {ability: json.loads(row["snapshot_json"]) for ability, row in slots.items()}
 
+        for ability, snapshot in old.items():
+            snapshot["_was_presented"] = bool((json.loads(slots[ability]["draft_json"]) or {}).get("presented"))
+
         def plans(item, facts, old=old):
             # An index from the old edition can mean a different exercise now.
             templates = {ability: ((q["kind"], q.get("variant", 0))
@@ -92,7 +96,7 @@ def plan_refresh(learning, enabled, *, serve=None, now=None, history=None):
             # advances. Never keep an obsolete edition for the sake of variety.
             same = previous.get("revision") == question.get("revision")
             past = history.get(slot(previous), ())
-            if same and any(stimulus(question)[2:] == seen[2:] for seen in past):
+            if same and any(stimulus(question)[2:4] == seen[2:4] for seen in past):
                 continue
             row = slots[ability]
             question["id"] = question["question_id"] = uuid4().hex

@@ -13,7 +13,7 @@ from hashlib import sha256
 import json
 import unicodedata
 
-from . import foundation_practice
+from . import foundation_practice, practice_rotation
 
 HISTORY_LIMIT = 24
 SCAFFOLDS = ("recognition", "cued", "retrieval")
@@ -1107,6 +1107,12 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             candidates = foundation_practice.opening_word_tasks(candidates)
         elif ability == "understanding" and item.get("domain") == "expression":
             candidates = foundation_practice.japanese_scenes(candidates)
+    # A single recognition win after missing a written reading does not
+    # establish recovery. Keep one more low-effort check when available.
+    if (state.get("practice_rotation") and foundation and ability == "reading" and successes == 1
+            and latest["stage"] == 0 and len(assessed) >= 2 and not can_advance(assessed[-2])):
+        checks = [c for c in candidates if c["kind"] == "vocab_reading_choice"]
+        candidates = checks or candidates
     recalled = any(r["stage"] == 2 for r in recent_successes)
     cued = [c for c in candidates if c["cued_text"]]
     recovering = successes == 1 and len(assessed) > 1 and latest["stage"] < 2
@@ -1186,6 +1192,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     # Japanese context. Never defer the independent check after two successes.
     bridge = (foundation and successes == 1 and latest["stage"] == 0 and not coverage
               and not any(c["stage"] == 1 for c in candidates))
+    contrast = (practice_rotation.recent_miss(assessed) if state.get("practice_rotation")
+                and ability in ("application", "use") and avoid is None else None)
     targeted = count % 4 == 1
     errors = {r["family"] for r in assessed[-4:] if r["outcome"] == "incorrect" and not r.get("assisted")}
 
@@ -1262,14 +1270,26 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     shared_parts = set()
     other_form = set()
     refresh = state.get("refresh_template")
-    previous_prompts = {s[2:] for s in state.get("refresh_recent", ())}
+    previous_prompts = {s[2:4] for s in state.get("refresh_recent", ())}
     current_prompt = state.get("refresh_prompt")
+
+    # A refresh must not force the last successful audio task back just to
+    # avoid an unheard queue entry. Among checks of the same recording, vary
+    # the operation before the queue tie-breaker. Leave recovery untouched.
+    last_audio = (practice_rotation.visible(latest["question"])
+                  if (state.get("practice_rotation") and ability == "listening"
+                      and (previous_prompts or current_prompt) and latest and can_advance(latest)
+                      and latest.get("rating") in (3, 4)
+                      and latest["question"].get("kind") in ("vocab_audio_word", "vocab_audio_meaning"))
+                  else None)
 
     def refresh_cost(candidate):
         if not previous_prompts and not current_prompt:
             return 0
         raw = candidate.get("sentence_source") or {}
-        visible = raw.get("prompt"), raw.get("answer")
+        visible = practice_rotation.visible(raw)
+        if last_audio and visible == last_audio:
+            return 3
         if visible in previous_prompts:
             return 2
         return int(visible == current_prompt)
@@ -1289,6 +1309,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 compare_segment and segment is not None and
                 (candidate["kind"], candidate["variant"]) != ("vocab_usage", segment),
                 bool(retry_kind and candidate["kind"] != retry_kind),
+                bool(contrast and practice_rotation.ending(candidate.get("sentence_source") or {}) != contrast),
                 family_count if coverage else 0,
                 candidate["context"] in recent_contexts,
                 candidate["fingerprint"] == last_cue,
@@ -1348,7 +1369,8 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         if kana_recovery is not None:
             index, chosen = kana_recovery, candidates[kana_recovery]
     switched = switch_reason = None
-    if (avoid is None and len(observations) - transfer_start >= 2 and ability in ("reading", "use", "understanding", "application")
+    if (not contrast and avoid is None and len(observations) - transfer_start >= 2
+            and ability in ("reading", "use", "understanding", "application")
             and item.get("family") in ("word", "grammar") and not item.get("personal_revision")
             and not item.get("ai_generated") and not transfer and not transfer_contexts
             and not retry_kind and segment is None and kana_recovery is None and not awaiting_cue
@@ -1432,6 +1454,22 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         if other_form:
             peers = (pair for pair in pool if pair[0] == index or pair[0] in other_form)
             index, chosen = min(peers, key=lambda pair: key(pair[1], pair[0]))
+    # Reconcile competing rotation preferences once, after the specialist
+    # rules. Only formal course questions within the chosen step can move.
+    if (state.get("practice_rotation") and len(pool) > 1 and avoid is None
+            and not item.get("personal_revision") and not item.get("ai_generated")
+            and not (transfer or transfer_contexts or retry_kind or segment is not None
+                     or kana_recovery is not None or uncertain or waiting or awaiting_cue
+                     or changed_grammar or changed_listening or changed_part)):
+        new_index, peer = practice_rotation.vary(
+            pool, index, chosen, assessed=assessed, state=state, ability=ability,
+            recent={i for i, c in pool if c["fingerprint"] in recent_fingerprints or i in repeated},
+            seen=sentence_met, protected=exposed | shared_parts, desired=desired,
+            support=support, rank=key)
+        if new_index != index:
+            # Do not attach a selection explanation that belonged to a different task.
+            return {name: peer[name] for name in ("kind", "variant", "input_mode")}
+
     plan = {name: chosen[name] for name in ("kind", "variant", "input_mode")}
     if state.get("explain_selection") is True:
         def changed_without(**criteria):

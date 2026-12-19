@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-VERSION = 1
+VERSION = 2
 
 
 def _encode(value):
@@ -162,6 +162,7 @@ def recent_rows(db: sqlite3.Connection, unit_id, limit):
         ) e JOIN learning_question q ON q.question_id=e.question_id
         LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
         ORDER BY e.sequence_number""", (unit_id, limit)).fetchall()
+    from .practice_rotation import missed_ending
     result = []
     # Everything learning_practice_policy._fingerprint reads: a heard task is told apart
     # by its audio text, a generated sound task by its options.
@@ -172,11 +173,13 @@ def recent_rows(db: sqlite3.Connection, unit_id, limit):
         snapshot, event = json.loads(row["snapshot_json"]), json.loads(row["result_json"])
         answer = event.get("answer") or {}
         presentation = answer.get("presentation")
+        focus = missed_ending(snapshot, answer.get("answered_text")) if row["outcome"] == "incorrect" else None
         result.append({"event_id": row["event_id"], "question_id": row["question_id"],
             "occurred_at_utc": row["occurred_at_utc"], "role": row["role"],
             "outcome": row["outcome"], "correct": answer.get("correct"),
             "assisted": bool(row["assisted"]), "rating": row["rating"],
             "scheduled": bool(event.get("scheduled")),
+            **({"missed_ending": focus} if focus else {}),
             **({"retracted": True} if row["evidence_retracted"] else {}),
             **({"translation_opened": True} if isinstance(presentation, dict)
                and presentation.get("translation_opened") is True else {}),
