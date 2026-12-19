@@ -15,6 +15,32 @@ def reading():
                 accepted_answers=['あした', 'あす'], feedback='明天', strict=True)
 
 
+@pytest.mark.parametrize('kind,family,prompt,answer,issue', [
+    ('vocab_recall', 'expression_recall', '七（也读 しち）', '七', 'copyable_word'),
+    ('vocab_usage', 'vocab_usage', 'A：こんにちは。\nB：（　）。', 'こんにちは', 'echoed_recall'),
+    ('grammar_cloze', 'polite_ending_completion', 'A：行きますか。\nB：はい、行き（　）。', 'ます', 'echoed_recall'),
+])
+def test_copyable_responses_are_reviewed_only_for_independent_recall(kind, family, prompt, answer, issue):
+    q = dict(kind=kind, input_mode='text', prompt=prompt, answer=answer,
+             practice=dict(task_family=family, scaffold='retrieval'))
+    assert list(editorial_flags(q, [answer], [], '')) == [issue]
+    q['practice']['scaffold'] = 'cued'
+    assert not list(editorial_flags(q, [answer], [], ''))
+
+
+def test_kana_for_a_shared_written_form_and_attached_separators_are_safe():
+    q = dict(kind='vocab_meaning', input_mode='choice', answer='日本', choices=['日本', '中国'],
+             practice=dict(target_spans=[dict(quote='日本')]))
+    assert list(editorial_flags(q, [], [], '')) == ['identical_written_gloss']
+    q['practice']['target_spans'] = [dict(quote='にほん')]
+    assert not list(editorial_flags(q, [], [], ''))
+    q = dict(kind='grammar_reorder', input_mode='reorder', choices=['なる', '　', 'する'],
+             practice=dict(task_family='verb_group_order'))
+    assert list(editorial_flags(q, [], [], '')) == ['separator_as_verb']
+    q['choices'] = ['なる　', 'する']
+    assert not list(editorial_flags(q, [], [], ''))
+
+
 def test_only_bound_readings_are_scorable():
     q = reading()
     old = effective(q)

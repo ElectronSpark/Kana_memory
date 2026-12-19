@@ -915,6 +915,14 @@ def _subject_reply_gap(question, task):
     prompt = question["prompt"]
     if len(_ONE_GAP.findall(prompt)) != 1 or "（　）" not in prompt:
         return False
+    # The location is already printed before the blank in B, but follows
+    # the topic in the source. Only open an editor for an exact match.
+    if "何が…" in task:
+        subject = re.fullmatch(
+            r"根据 A 的提问「何が…」，把原句中的「([^「」\n]+は)」改写后填入（　）（只填改后的主语＋助词）。", task)
+        place = re.fullmatch(
+            r"A：([^\n]+に)何が(あります|います)か。\nB：\1（　）\2。\n（原句：([^\n]+は)\1\2。）", prompt)
+        return bool(subject and place and subject[1] == place[3])
     reply = _subject_reply_parts(prompt.partition("（　）"))
     if not reply:
         return False
@@ -1680,6 +1688,9 @@ def _response_description(question, presentation, *, reading_focus=None):
         if isinstance(slots, list) and 2 <= len(slots) <= 6:
             return f"选填空 · {len(slots)} 处", "ui", "multi_cloze"
     if mode in {"text", "typing", "free_text"} and kind in {"vocab_reading", "vocab_usage"} and head == READING_CUE:
+        # An alternative pronunciation belongs in feedback, not in the question.
+        if kind == "vocab_reading" and detail:
+            detail = re.sub(r"（也读\s*[ぁ-ゖァ-ヺー]+）$", "", detail)
         if presentation["target_spans"]:
             if reading_focus == "":
                 return question.get("task") or text, "ui", "word_reading"

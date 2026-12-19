@@ -22,9 +22,17 @@ def _compact(text):
 
 
 def editorial_flags(q, accepted, retired, cue):
-    """Only compare retired options for the same prompt, kind and key."""
+    """Review what is on screen, distinguishing independent recall from a model."""
     p, a, t, f = (q.get(k) or '' for k in ('prompt', 'answer', 'task', 'feedback'))
+    practice = q.get('practice') or {}
+    if (q['input_mode'] == 'reorder' and practice.get('task_family') == 'verb_group_order'
+            and any(block.isspace() for block in q['choices'])):
+        yield 'separator_as_verb'
     if q['input_mode'] == 'choice':
+        if q['kind'] == 'vocab_meaning' and any(
+                span.get('quote') == a.partition('（')[0] and re.fullmatch('[一-龥]+', span['quote'])
+                for span in practice.get('target_spans', ())):
+            yield 'identical_written_gloss'
         quotes = set(re.findall('[「“]([^」”]+)[」”]', f))
         removed = quotes.difference(q['choices'])
         if any(len(removed.intersection(old)) >= 2 for old in retired):
@@ -40,6 +48,14 @@ def editorial_flags(q, accepted, retired, cue):
                 yield 'feedback_completes_distractor'
     if q['input_mode'] != 'text':
         return
+    if practice.get('scaffold') == 'retrieval':
+        if (q['kind'] == 'vocab_recall' and practice.get('task_family') == 'expression_recall'
+                and any(x and x == p.split('（')[0].partition('\n')[0] for x in accepted)):
+            yield 'copyable_word'
+        if (p.count('（　）') == 1 and a and a in p
+                and (practice.get('task_family') == 'polite_ending_completion'
+                     or (q['kind'] == 'vocab_usage' and len(a) >= 3 and '\n' in p))):
+            yield 'echoed_recall'
     if re.search('用[平片]?假名', t) and '汉字' not in t and re.search('[一-龥]', a):
         yield 'kana_required'
     if any((re.search(r'非过去|ます形|([做去来吃喝看听])不\1', t) and x.endswith('ました') and not a.endswith('ました'))

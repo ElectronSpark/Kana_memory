@@ -9,6 +9,29 @@ from kanamemory.question_presentation import (prominent_instruction, question_pr
                                               typed_gap_instruction, typed_gap_parts)
 
 
+def test_what_subject_in_a_location_keeps_the_location_outside_the_editor():
+    prompt = "A：店の前に何がありますか。\nB：店の前に（　）あります。\n（原句：野菜は店の前にあります。）"
+    start = prompt.index("（　）")
+    q = dict(kind="grammar_transform", input_mode="text", prompt=prompt,
+             task="根据 A 的提问「何が…」，把原句中的「野菜は」改写后填入（　）（只填改后的主语＋助词）。",
+             practice=dict(schema_version=1, reviewed=True, task_family="form_transformation",
+                           scaffold="retrieval", target_spans=[dict(start=start, end=start+3, quote="（　）")]))
+    assert typed_gap_parts(q) == prompt.partition("（　）")
+    assert "主语和助词" in instruction_view(q)[0]
+    for invalid in (prompt.replace("B：店", "B：駅"), prompt.replace("野菜は", "花は"),
+                    prompt.replace("あります。", "ありません。", 1), prompt + "（　）"):
+        assert typed_gap_parts(dict(q, prompt=invalid)) is None
+    assert typed_gap_parts(dict(q, task="请重写完整对话。")) is None
+
+
+@pytest.mark.parametrize(("word", "reading"), [("七", "しち"), ("九", "く")])
+def test_a_reading_prompt_hides_the_alternate_reading(word, reading):
+    q = dict(kind="vocab_reading", input_mode="text", prompt=word,
+             task=f"本课义项：{word}（也读 {reading}）。写出本课所学的假名读法。")
+    cue = instruction_view(q)[0]
+    assert "读音" in cue and word in cue and reading not in cue
+
+
 @pytest.mark.parametrize(("scope", "example"), [
     ("只写地点和助词", "再接上助词"), ("只写动词到句尾", "从改后的动词"),
     ("写出整个名词短语", "中心名词"), ("只写句末动词", "整个动词"),

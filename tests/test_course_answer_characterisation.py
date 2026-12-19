@@ -1506,8 +1506,11 @@ def test_native_single_gap_cue_preserves_the_prompt_and_local_answer(app, system
     ("将「花」替换为「本」，改写并输入完整日语句子。", "本です。", "输入「○◇□」"),
 ])
 def test_rewrite_help_keeps_original_and_input_without_giving_away_the_answer(app, task, answer, example):
+    # The whole-sentence example also needs an accepted kana spelling.
+    # Otherwise this exercises the unavailable-input screen instead of help.
+    spellings = [answer, "ほんです。"] if answer == "本です。" else [answer]
     q = course(app, "rewrite-help", "grammar_transform", input_mode="text", prompt="花です。",
-               task=task, choices=[], answer=answer)
+               task=task, choices=[], answer=answer, accepted_answers=spellings)
     ask(app, "grammar_transform")
     field = course_line.answer_field(app)
     course_line.type_into(field, "de")
