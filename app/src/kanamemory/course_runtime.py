@@ -307,6 +307,9 @@ def perform_course(app, step):
         app.show_learning_instruction(step.content)
         return None
     if isinstance(step, Ask):
+        from .study_goal import open_card
+        if getattr(getattr(app, "store", None), "_start_study_goal", False):
+            open_card(app, step.current["question"])
         if sample is not None:
             head = step.current
             trial = bool(head.get("operation_group_anchor_id"))
@@ -378,6 +381,10 @@ def perform_course(app, step):
             mounted = practice_page_guard(app, model.page, body)
         return None
     if isinstance(step, Done):
+        from . import study_goal
+        goal = study_goal.current(getattr(app, "store", None))
+        if goal and goal.seen:
+            return study_goal.pause(app, goal)
         from .home_runtime import round_end_review_line
         due = round_end_review_line(app)
         next_content = app.learning_next_content_controls()
@@ -402,6 +409,10 @@ def perform_course(app, step):
             wait_current = practice_page_guard(app, model.page, body)
             app.arm_learning_wait(step.due)
             return None
+        from . import study_goal
+        goal = study_goal.current(getattr(app, "store", None))
+        if goal and goal.seen:
+            return study_goal.pause(app, goal, step.due)
         if short_wait(step.due):
             # Design 12 N11: a wait shorter than the exposure guard shows the question when it is ready.
             model = display.wait_model(app._learning_due_label(step.due), short=True)

@@ -395,6 +395,7 @@ class RoundSnapshot:
     token: tuple
     promoted: tuple | None = None
     candidates: object | None = None
+    goal: object | None = None
 
     @classmethod
     def capture(cls, store):
@@ -405,11 +406,12 @@ class RoundSnapshot:
         return cls(_lane(store), plan.run_id, plan.course_order, deepcopy(plan.priorities),
                    deepcopy(plan.native_orders), deepcopy(plan.native_positions),
                    tuple(store.read_revision()), course_order_token(store), plan.promoted,
-                   plan.candidates.subset(plan.candidates.rows) if plan.candidates else None)
+                   plan.candidates.subset(plan.candidates.rows) if plan.candidates else None,
+                   deepcopy(getattr(store, '_study_goal', None)))
 
     def _state(self):
         return (self.lane, self.run_id, self.course_order, self.priorities, self.native_orders,
-                self.native_positions, self.token, self.promoted)
+                self.native_positions, self.token, self.promoted, self.goal)
 
     def current(self, store) -> bool:
         """The UI plan is still this sealed plan, unchanged (order, priorities, lane)."""
@@ -423,6 +425,7 @@ class RoundSnapshot:
                           native_orders=deepcopy(self.native_orders),
                           native_positions=deepcopy(self.native_positions), promoted=self.promoted,
                           candidates=self.candidates)
+        store._study_goal = self.goal
         store.practice_lane = self.lane
         store._practice_run_plans = {self.lane: plan}
         enable(store)

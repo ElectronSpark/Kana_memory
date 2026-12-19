@@ -537,6 +537,11 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             policy_state["explain_selection"] = True
         policy_state["met_sentences"] = sentences.reader(ability)
         policy_state["practice_rotation"] = avoid_templates is None
+        if (ability == "use" and history and avoid_templates is None and item.get("family") == "word"
+                and "reading" in item.get("abilities", ()) and not item.get("personal_revision")
+                and not item.get("ai_generated")):
+            from .learning_practice_policy import stable_evidence
+            policy_state["stable_reading"] = stable_evidence(sentences.history("reading"))
         if "listening_comprehension" in kinds and avoid_templates is None:
             policy_state["listening_background"] = getattr(background, "listening_background", None)
             policy_state["unavailable_background"] = unavailable_ids

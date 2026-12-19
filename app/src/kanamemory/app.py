@@ -1464,6 +1464,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 not getattr(self, "_returning_home", False)):
             KanaMemory.request_practice_exit(self)
             return
+        from .study_goal import disarm
+        disarm(self)
         if (getattr(self, "page", None) == "study_path"
                 and not getattr(self, "_returning_home", False)
                 and KanaMemory._has_pending_study_removals(self)):

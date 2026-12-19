@@ -1302,9 +1302,13 @@ def typed_gap_parts(question):
     # These authored cloze tasks name the missing inflection explicitly.
     task = question.get("task")
     inflection = question.get("kind") == "grammar_cloze" and isinstance(task, str) and task in _INFLECTION_GAP_CUES
-    if not inflection and response_operation(question) != "fill_gap":
-        return None
     gap = gaps[0]
+    spans = (question.get("practice") or {}).get("target_spans")
+    exact = (question.get("kind") == "vocab_usage" and isinstance(task, str)
+             and "假名" in task and not any(w in task for w in ("整句", "全文", "不要填", "改错", "訂正"))
+             and spans == [{"start": gap.start(), "end": gap.end(), "quote": gap.group()}])
+    if not exact and not inflection and response_operation(question) != "fill_gap":
+        return None
     if "\n" in gap.group() or "\r" in gap.group():
         return None
     before, after = prompt[:gap.start()], prompt[gap.end():]
@@ -1398,6 +1402,15 @@ def typed_gap_instruction(question, view):
     """Put known inflection requirements on the native course cue and retain any separate hint."""
     text, role, hint, folded = view
     task = question.get("task")
+    if has_public_prompt(question) and isinstance(task, str):
+        cue = {
+            "补全句子：恭喜（礼貌）": ("礼貌祝贺", "恭喜您！"),
+            "补全句子：谢谢您了（刚下课，礼貌过去）": ("下课致谢 · 礼貌过去", "谢谢您了"),
+            "补全句子（大学离两人都很远，用礼貌体）。": ("我・你　←── 远 ──→　大学 · 礼貌体", "大学离双方都很远"),
+            "用本课表示“做（礼貌非过去）”的单词补全，用假名作答。": ("する → 礼貌非过去 · 假名", "做"),
+        }.get(task)
+        if cue:
+            return cue[0], "ui", cue[1], True
     # Only these reviewed bedtime exchanges have the missing scene supplied
     # here. The answer constraint stays visible and the translation is optional.
     if (question.get("target_id") == "word:jmdict:1001780:おやすみなさい:jmdict:1001780:sense:1"

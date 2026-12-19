@@ -284,6 +284,7 @@ internal class KanaNativeControls(
             before.optJSONArray("links")?.toString() != links?.toString()) {
             val styled = formatted(text, spec.optJSONArray("highlight"), links, spec.optBoolean("teachingHighlight"))
             label.text = if (resolvedReadings == null) styled else KanaRubySpan.restoreReadings(styled, resolvedReadings)
+            if (spec.optBoolean("cueRuby") && resolvedReadings == null) KanaRubySpan.apply(label)
         }
         val movement = when {
             selectable && hasLinks -> (label.movementMethod as? SelectableLinks) ?: SelectableLinks()
@@ -461,6 +462,7 @@ internal class KanaNativeControls(
             view.setCompoundDrawables(null, icon, null, null)
         }
         view.text = text
+        if (spec.optBoolean("choiceRuby")) KanaRubySpan.apply(view)
         val defaultSize = when {
             back -> 28.0
             style == "primary" -> 18.0

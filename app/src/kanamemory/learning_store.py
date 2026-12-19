@@ -3320,6 +3320,11 @@ class LearningStore:
             frozen = tuple(key for key in frozen if possible(key))
         ordered = (self._frozen_rows(frozen, enabled_kinds, projection) if stream
                    else freeze_course_rows(self.store, rows, service_priority))
+        from .study_goal import current as sitting
+        goal = sitting(self.store)
+        if (goal and not first_checks and not teaching_only and not only_recent and not course_operation
+                and not include_unassessed and not focus_scope and not getattr(serve, "learned_only", False)):
+            ordered = goal.order(ordered, lambda r: dispatch_priority(r)[0])
         if first_checks:
             # Restrict an already collected round. Never pull a question past a gate
             # or rewrite its frozen priority when the reservation finds no work.
@@ -3377,6 +3382,13 @@ class LearningStore:
                 continue
             # Legacy guides bridge directly to practice. Their archived input
             # mode must not block the current formal question.
+            if (goal and not teaching_only and not first_checks and row["result_json"] is None
+                    and row["draft_json"] in ("{}", None) and not getattr(serve, "learned_only", False)
+                    and ((row["content_id"], row["ability"]) in goal.completed
+                         or (row["content_id"], row["ability"]) not in goal.targets)):
+                # New arrivals belong to the next sitting. They must not
+                # supply a spurious wait deadline either.
+                continue
             if gate_closed(row):
                 # 四之二: a later ability of a batch item is not yet open.
                 continue
@@ -3467,6 +3479,8 @@ class LearningStore:
                 result.update(protected_unassessed_ability=True, service_reason="first_ability_check",
                               new_dispatch_continue=False)
             head = {**result, "type": "question", "stage": "check"}
+            if goal and q.get("input_mode") == "choice":
+                head["display_attempt"] = row["review_count"]
             if q["result"] is None and not available(q, system_japanese=system_input):
                 if input_recovery is None:
                     input_recovery = {**head, "input_recovery": True}
@@ -3559,7 +3573,7 @@ class LearningStore:
         self._counts(enabled_kinds, now, serve=serve, ready_rows=rows)
         return rows
 
-    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False, ready_rows=None):
+    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False, ready_rows=None, for_goal=False):
         from .learning_dependencies import independent_ready_ids, prerequisite_status
         from functools import lru_cache
         from types import SimpleNamespace
@@ -3719,7 +3733,7 @@ class LearningStore:
                         feedback += 1
                     elif row["review_count"]:
                         review_times.append(due)
-        if ready_rows is not None:
+        if ready_rows is not None and not for_goal:
             from .practice_archive import refreshable_course_rows
             ready_rows[:] = refreshable_course_rows(db, ready_rows)
         if backlog:

@@ -581,6 +581,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         keys.style.height = height
         keyboard.add(table)
 
+    compact_tools = None
+
     def select(group):
         if active() and field.enabled:
             changed_group = state["group"] != group
@@ -589,6 +591,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
                 if getattr(field, "_native_answer_preview", None) is not None:
                     clear_native_editor_composition(field)
                 render()
+                if compact_tools and not field.readonly:
+                    compact_tools()
             if field.readonly:
                 dismiss_keyboard(field)  # It would cover the keys just opened.
             else:
@@ -623,6 +627,31 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         toolbars.append(toolbar(backspace, clear))
     else:
         toolbars = [toolbar(*tabs), toolbar(*extra)]
+    if inline and native_rows and not spec:
+        # Keep a single full row above the system IME. The kana palette
+        # remains available, including the explicit return to Latin input.
+        palette = u.col()
+        full = toolbars
+
+        def tools(widget=None):
+            if not active():
+                return
+            palette.clear()
+            for row in full:
+                palette.add(row)
+            select("清音")
+
+        def compact_tools():
+            palette.clear()
+            palette.add(toolbar(script, key_button("假名键", tools, compact=True, flex=1),
+                                backspace, clear))
+
+        if state["group"] in {"ABC", "罗马音"}:
+            compact_tools()
+        else:
+            for row in full:
+                palette.add(row)
+        toolbars = [palette]
     if u.current_platform == "android":
         mark(typed, key="conversion-preview")
         mark(key_slot, key="kana-keys")

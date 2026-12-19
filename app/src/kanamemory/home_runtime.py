@@ -533,6 +533,8 @@ async def _load_practice_header(app, token, store, serve):
                 if checks:
                     store._pending_input_checks = checks
                 caption = practice_progress_text(value)
+                if getattr(store, "_start_study_goal", False) and value.course_due:
+                    caption = f"本轮已完成 0 / {value.course_due} 项"
                 break
     except Exception:
         # The final question may require a route-specific unqueued preview.
@@ -559,6 +561,10 @@ def _header_filter(app):
 
 def course_progress_subtitle(app):
     """Do not hold the next Android card behind the full queue recount."""
+    from .study_goal import current
+    goal = current(getattr(app, "store", None))
+    if goal is not None:
+        return goal.caption()
     if (getattr(app, "_native_ui", None) is not None and getattr(app, "_background_assembly", False)
             and getattr(app.store, "practice_lane", "main") == "main"):
         import asyncio

@@ -124,6 +124,20 @@ def build_spelling_comparison(app, expected, actual, *, correct=False, assisted=
     return mark(col(*children, margin_bottom=8), layout="flow", layout_args={"weight": 1})
 
 
+def correction_credit(question, target, actual):
+    """Credit only an exact match outside the mistyped ending."""
+    if (target.endswith("ました") and "が" in target and "誰が" in question.get("prompt", "")
+            and target[:-1] == actual[:-1] and target != actual):
+        return "「が」用对了。礼貌过去式以「た」结尾。"
+    if len(target) == len(actual):
+        for i in range(1, len(target)):
+            if (target[i - 1] == "ん" and target[i] in "あいうえお"
+                    and actual[i] == "なにぬねの"["あいうえお".index(target[i])]
+                    and target[:i] == actual[:i] and target[i+1:] == actual[i+1:]):
+                return "用罗马音输入时，「ん」后接元音可用 n' 分开。"
+    return None
+
+
 def near_miss_block(app, question, result, *, text_role="study", comparison=True):
     """A wrong typed kana answer one or two kana from an accepted answer, on a result page (design 03).
 
@@ -153,5 +167,7 @@ def near_miss_block(app, question, result, *, text_role="study", comparison=True
                             build_spelling_comparison(app, found.target, found.answer, text_role=text_role,
                                                       reserved_width=width),
                             align_items="start", margin_bottom=0))
+    if credit := correction_credit(question, found.target, found.answer):
+        children.append(label(credit, size=14))
     children.extend(label(line, size=13, color=MUTED, margin_bottom=0) for line in found.lines)
     return col(*children, margin_bottom=8)

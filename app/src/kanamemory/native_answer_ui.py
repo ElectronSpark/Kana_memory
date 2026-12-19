@@ -295,12 +295,14 @@ class _AnswerPage:
             options, role, _ = choices
             identity = self._id(widget)
             buttons = []
+            ruby = any("（" in label or "(" in label for label, _ in options)
             for index, (label, callback) in enumerate(options):
                 key = f"{identity}.choice.{index}"
                 self.actions[key] = callback
                 buttons.append(self.node("button", key, text=label, enabled=True, style="secondary",
                                          selected=False, description="", size=18 if role == "study" else 16,
                                          study=role == "study",
+                                         **({"choiceRuby": True, "height": 60} if ruby else {}),
                                          weight=1, repeatable=False))
             return self.node("grid", identity, columns=2, children=buttons), []
         kind = next((base.__name__ for base in type(widget).__mro__ if base.__name__ in _CONTROLS), None)
@@ -432,7 +434,9 @@ class _AnswerPage:
         if (self.name in RESULTS or self.name == "learning_feedback_detail") and ("（" in text or "(" in text):
             from toga.platform import current_platform
             resolved = resolved_readings(widget, text, current_platform)
+        cue_ruby = self.name == "learning_question" and "（" in text and not links and not highlight
         return self.node("text", self._id(widget), text=text, style=style, bold=bold,
+                         **({"cueRuby": True} if cue_ruby else {}),
                          study=getattr(widget, "_text_role", "ui") == "study", highlight=highlight, links=links,
                          weight=meta.get("weight", 1), size=size, description=_description(widget),
                          **({"resolvedReadings": resolved} if resolved else {}),

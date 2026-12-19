@@ -2197,7 +2197,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     children.append(action_group)
                     targets = (bank, action_group)
         elif mode == "choice":
-            choices = q.get("choices", [])
+            from .study_goal import displayed_choices
+            choices = displayed_choices(q, current.get("display_attempt", 0))
             if audio_choice:
                 children.append(status_label)
                 options = [(value, labels.get(value, value)) for value in choices]
@@ -2364,7 +2365,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .extra_practice_runtime import course_header
         from .home_runtime import course_progress_subtitle
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
-        self.screen("learning_question", course_header(self, q, KIND_LABELS.get(q["kind"], "练习")), *children,
+        from .study_goal import reading_recall
+        title = "看词写读音" if reading_recall(q) else KIND_LABELS.get(q["kind"], "练习")
+        if q["kind"] == "grammar_meaning" and "长音拼写" in q.get("task", ""):
+            title = "长音写法"
+        self.screen("learning_question", course_header(self, q, title), *children,
                     subtitle=course_progress_subtitle(self), answer_id=q["id"])
         # The learner has seen the question once its page is drawn (never before).
         answering.presented(answer_session(self))
@@ -2896,6 +2901,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if model.answer_kind == ANSWER_PITCH:
             return answer_diagram(self, q, reveal=True)
         native = getattr(self, "_native_ui", None) is not None
+        if native:
+            from .question_presentation import typed_gap_parts
+            from .course_line.ui.answer_pages import _apply_highlights
+            gap = typed_gap_parts(q)
+            if gap and gap[0].endswith("どういたし") and q["answer"] == "まして":
+                line = u.label("どういたしまして", size=22, bold=True, text_role="study", wrap=False)
+                _apply_highlights(line, [{"start": 5, "end": 8, "quote": "まして"}])
+                return line
         return answer_furigana_block(self, q, size=22 if native else 20, bold=native,
                                      flex=1 if speaker else 0,
                                      reserved_width=60 if speaker else 0,

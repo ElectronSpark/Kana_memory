@@ -1497,3 +1497,6 @@ tests/test_course_practice_source.py
 tests/test_course_refresh.py
 app/src/kanamemory/practice_rotation.py
 tests/test_practice_rotation_evidence.py
+app/src/kanamemory/study_goal_ui.py
+app/src/kanamemory/study_goal.py
+tests/test_study_goal.py

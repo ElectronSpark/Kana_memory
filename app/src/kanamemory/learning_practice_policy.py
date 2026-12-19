@@ -1018,6 +1018,20 @@ def _waiting_word_task(assessed):
     return None
 
 
+def stable_evidence(history):
+    clean = 0
+    for row in reversed(history):
+        if row.get("role") != "primary" or not row.get("scheduled"):
+            continue
+        if (row.get("outcome") != "correct" or row.get("assisted") or row.get("retracted")
+                or row.get("rating") not in (3, 4) or row.get("reading_uncertain")):
+            return False
+        clean += 1
+        if clean == 2:
+            return True
+    return False
+
+
 def select_practice_plan(item, ability, kinds, state, history, *, templates=None, shared=False, avoid=None):
     """Choose one enabled, background-safe task, or None when none is available.
 
@@ -1114,6 +1128,15 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         checks = [c for c in candidates if c["kind"] == "vocab_reading_choice"]
         candidates = checks or candidates
     recalled = any(r["stage"] == 2 for r in recent_successes)
+    # A coverage slot can otherwise insist on another reading test even
+    # when both dimensions already have independent, confident successes.
+    if (ability == "use" and state.get("stable_reading") and successes >= 2
+            and stable_evidence(assessed) and avoid is None
+            and any(c["family"] == "kana_reading_recall" for c in candidates)):
+        contexts = [c for c in candidates if c["kind"] == "vocab_usage" and c["stage"] >= 1
+                    and not (c.get("early_rules") or c.get("relaxed") or c.get("stem_gloss"))]
+        if contexts:
+            candidates = contexts
     cued = [c for c in candidates if c["cued_text"]]
     recovering = successes == 1 and len(assessed) > 1 and latest["stage"] < 2
     passed_cue = any(r["cued_text"] for r in recent_successes) and not recovering
@@ -1304,8 +1327,13 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
         # Otherwise prefer a fresh task before repeating the same stimulus.
         needs_higher = candidate["stage"] > desired
         first = (needs_higher, recent, stage_gap) if support_first else (False, recent, 0 if coverage else stage_gap)
+        # A stable reading is not evidence of productive recall. Prefer a
+        # different task in the same step without weakening recovery checks.
+        redundant_reading = (state.get("practice_rotation") and ability == "use"
+                             and successes >= 2 and not (support or retry_kind or coverage)
+                             and candidate["family"] == "kana_reading_recall")
         return (bool(compare_context and transfer_contexts and index not in transfer_contexts),
-                prefer_direct and not direct_tap(candidate), *first, index in repeated,
+                prefer_direct and not direct_tap(candidate), *first, bool(redundant_reading), index in repeated,
                 compare_segment and segment is not None and
                 (candidate["kind"], candidate["variant"]) != ("vocab_usage", segment),
                 bool(retry_kind and candidate["kind"] != retry_kind),

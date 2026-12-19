@@ -169,6 +169,9 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
         from .extra_practice_runtime import manages_round
         if not manages_round(app):
             return _start_refresh(app)
+    if not checkpoint_saved and getattr(app, "page", None) == "home":
+        from .study_goal import arm
+        arm(app)
     _renew_round_after_break(app)
     from .practice_round import begin, sealed
     begin(app.store, restart_finished=not checkpoint_saved)
@@ -514,6 +517,8 @@ async def _finish_refresh(app, ticket, store, repo):
         remember(history, changes)
         state.refresh_memory = (store, history)
         plan.refresh_history = history.copy()
+        from .study_goal import arm
+        arm(app)
         if getattr(old, "candidates", None) is not None:
             abandon(store, old, old.candidates)
         app.continue_study_path(_checkpoint_saved=True)
@@ -1269,6 +1274,14 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
     if lane == "kana":
         return KanaItem(preserve_audio=True, prepared=token, hold_notice=hold)
     if lane == "course":
+        # Breadth can explicitly select the course lane. A check in that
+        # lane preserves this decision. Protected heads already returned.
+        if (course_priority and course_priority[0] == 3 and not scope
+                and getattr(app.store, "_study_goal", None)):
+            from .study_goal import check_peer
+            peer = check_peer(app, current, now, read, _path.skipped_teaching_ids(app))
+            if peer is not None:
+                return CourseItem(selected_current=peer, hold_notice=hold)
         first_use = (intake is not None and course_priority and course_priority[0] == 4 and course_priority[1] >= 0
                      and current.get("type") == "question" and current["content"]["family"] == "word"
                      and current["question"].get("ability") == "use" and not course_started)
@@ -1526,6 +1539,10 @@ def perform(app, step, *, K=None, read=None) -> bool:
     def on_action(action, widget=None):
         return run_end_action(app, action, widget)
     if isinstance(step, RoundEnd):
+        from . import study_goal
+        goal = study_goal.current(getattr(app, "store", None))
+        if goal and goal.seen:
+            return study_goal.pause(app, goal)
         from .extra_practice_runtime import extra_button_rows
         from .home_runtime import round_end_review_line
         from .next_step.display import round_end_model
