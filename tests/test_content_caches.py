@@ -34,6 +34,7 @@ CACHES = {
     "question_readings.py::course_words": REGISTERED,
     "question_readings.py::_lesson_forms": REGISTERED,
     "detail_enrichment.py::_detail_sources": REGISTERED,
+    "foundation_practice.py::foundation_ids": REGISTERED,
     "route_mix/index.py::changed_inputs": REGISTERED,
     "question_readings.py::_ENTRY_MEMO": REGISTERED,  # its key does not name the lesson it was located in
     "read_only_lessons.py::_MEMO": REGISTERED,  # per connection; dropped with the catalogue it compared against

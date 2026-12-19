@@ -1489,3 +1489,5 @@ tests/test_lesson_word_scenes.py
 tests/test_native_static_annotations.py
 tests/test_native_study_pages.py
 tests/test_native_ui_bridge.py
+app/src/kanamemory/foundation_practice.py
+tests/test_foundation_practice.py

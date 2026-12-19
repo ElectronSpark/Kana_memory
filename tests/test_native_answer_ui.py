@@ -133,6 +133,38 @@ def test_instruction_panel_defers_compat_and_keeps_expanded_help_and_hint():
     assert action(source(), "怎么答")
 
 
+def test_short_gap_keeps_optional_translation_inline_and_records_only_a_successful_open():
+    from kanamemory.native_answer_ui import InstructionUI
+    from kanamemory.question_instruction_ui import instruction_layout, SHOW_HINT, HIDE_HINT
+
+    controls = widgets()
+    controls.INK = "#222"
+    ui = InstructionUI(controls)
+    attempts = []
+
+    def record():
+        attempts.append(True)
+        return len(attempts) > 1
+
+    panel = ui.panel(*instruction_layout(
+        ui, ("补一处 · 假名", "ui", "不去。", True), active=lambda: True, operation_help="操作说明",
+        typed_gap=True, on_hint=record))
+    source = answer_page(SimpleNamespace(), "learning_question", [panel], answer_id="ending")
+    frame = source()
+    assert "不去。" not in {n.get("text") for n in read(frame.body)}
+    assert any({"怎么答", SHOW_HINT} <= {c.get("text") for c in node.get("children", ())}
+               for node in read(frame.body))
+    frame.actions[action(frame, SHOW_HINT)]()
+    frame = source()
+    assert "不去。" not in {n.get("text") for n in read(frame.body)}
+    frame.actions[action(frame, SHOW_HINT)]()
+    frame = source()
+    assert "不去。" in {n.get("text") for n in read(frame.body)}
+    frame.actions[action(frame, HIDE_HINT)]()
+    assert "不去。" not in {n.get("text") for n in read(source().body)}
+    assert len(attempts) == 2
+
+
 def test_native_submit_bar_preserves_pinned_order_and_actions_after_refresh():
     from kanamemory.native_answer_ui import DeferredButton, button_row
     pressed = []

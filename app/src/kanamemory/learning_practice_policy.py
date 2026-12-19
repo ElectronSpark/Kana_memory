@@ -13,6 +13,8 @@ from hashlib import sha256
 import json
 import unicodedata
 
+from . import foundation_practice
+
 HISTORY_LIMIT = 24
 SCAFFOLDS = ("recognition", "cued", "retrieval")
 _TEXT_MODES = {"text", "typing", "free_text"}
@@ -224,7 +226,8 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
                       historical_matches=None):
     """The templates of item x ability that _candidate_questions considers, in its order, lazily.
 
-    (kind, variant, raw template with its kind, requires, stem_only, practice metadata view) of every template
+    (kind, variant, raw template with its kind, requires, stem_only, practice metadata view, stored template)
+    of every template
     of an allowed, enabled kind that is not retired, that is a template (a dict; a legacy lesson's built
     question), whose answer mode is available, whose practice metadata is valid and that is released for the
     unit's reviews (Q5). Shared by _candidate_questions and has_practice_candidate.
@@ -302,7 +305,7 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
             if _reserved_sentence(kind, meta) and (requires is None or requires - known
                     or not requires.isdisjoint(state.get("unavailable_background", ()))):
                 continue
-            yield kind, variant, raw, requires, stem_only, meta
+            yield kind, variant, raw, requires, stem_only, meta, template
 
 
 def has_practice_candidate(item, ability, kinds, state, *, templates=None, shared=False):
@@ -322,7 +325,7 @@ def has_practice_candidate(item, ability, kinds, state, *, templates=None, share
 
 
 def _candidate_questions(item, ability, kinds, state, admit=None, templates=None, shared=False, *,
-                         include_historical=False):
+                         include_historical=False, foundation=False):
     """Enabled, available, dependency-safe descriptors for one item x ability.
 
     Dependency gate (design 11 section 5, D3/D4): a template whose declared
@@ -404,7 +407,7 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
     opening = state.get("early_opening") if type(state.get("early_opening")) is bool else None
     enrolled = _enrolled_reader(state)
     sentence_aware = callable(state.get("met_sentences"))
-    for kind, variant, raw, requires, stem_only, meta in _usable_templates(
+    for kind, variant, raw, requires, stem_only, meta, template in _usable_templates(
             item, ability, kinds, state, known, templates=templates, shared=shared, retired_kinds=retired_kinds,
             historical_matches=historical_matches):
         unmet = requires - known if requires is not None else frozenset()
@@ -417,6 +420,9 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
         entry = {**descriptor, "kind": kind, "variant": variant,
                  "input_mode": raw.get("input_mode", "choice"),
                  "reviewed_practice": meta is not None, "fallback": not declared}
+        if foundation:
+            entry["load_band"] = foundation_practice.load_band(raw, entry)
+            entry["self_contained"] = foundation_practice.self_contained(item["id"], entry, template)
         if sentence_aware:
             entry["sentence_source"] = raw  # pass-local only, never returned in the selected plan
         if callable(state.get("word_answers")) and declared:
@@ -482,7 +488,7 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
         # A newer lesson can reintroduce an unchanged template. Keep it
         # available when no other eligible task survived the usual gates.
         yield from _candidate_questions(item, ability, kinds, state, admit=admit, templates=templates,
-                                        shared=shared, include_historical=True)
+                                        shared=shared, include_historical=True, foundation=foundation)
         return
     if missing and not met_any:
         from .content_gaps import record_gap
@@ -1032,7 +1038,10 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     The candidates are ordered, never filtered.
     """
     state = state or {}
-    candidates = list(_candidate_questions(item, ability, kinds, state, templates=templates, shared=shared))
+    foundation = (ability in ("application", "use", "understanding", "reading")
+                  and foundation_practice.applies(item))
+    candidates = list(_candidate_questions(item, ability, kinds, state, templates=templates, shared=shared,
+                                            foundation=foundation))
     if not candidates:
         return None
     bank_size = len(candidates)
@@ -1160,6 +1169,10 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     count = state.get("attempt_count", len(observations))
     count = count if type(count) is int and count >= 0 else len(observations)
     coverage = count % 4 == 3 and not support_first and not require_retrieval
+    # Without a partial step, bridge a first recognition success with a new
+    # Japanese context. Never defer the independent check after two successes.
+    bridge = (foundation and successes == 1 and latest["stage"] == 0 and not coverage
+              and not any(c["stage"] == 1 for c in candidates))
     targeted = count % 4 == 1
     errors = {r["family"] for r in assessed[-4:] if r["outcome"] == "incorrect" and not r.get("assisted")}
 
@@ -1259,6 +1272,11 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 background.get(index, unknown_cost) if compare_background else unknown_cost,
                 index in sentence_met, index in exposed, index in shared_parts,
                 bool(other_form and index not in other_form),
+                bool(foundation and successes < 3 and not coverage
+                     and (candidate.get("early_rules") or candidate.get("stem_gloss"))),
+                bool(bridge and candidate["stage"] == 2),
+                foundation_practice.rank(candidate, successes, support=support)
+                if foundation and not coverage else (0, 0, 0),
                 family_count, min(4, contexts[candidate["context"]]),
                 min(4, fingerprints[candidate["fingerprint"]]),
                 # All else equal, a task without a not yet taught rule (design 11, D8) or a glossed
@@ -1594,20 +1612,24 @@ def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_jap
     """Two reviewed examples for one introduction, not two scheduled reviews."""
     from .learning_questions import KIND_ABILITIES, LISTENING_KINDS, build_learning_question
     choices = []
+    foundation = foundation_practice.applies(item)
     for ability in item.get("abilities", ()):
         allowed = [kind for kind in kinds if isinstance(kind, str)
                    and KIND_ABILITIES.get(kind) == ability and kind not in LISTENING_KINDS]
         for candidate in _candidate_questions(item, ability, allowed,
                                                {"known_background_ids": known_background_ids,
                                                 "non_typing_only": non_typing_only,
-                                                "system_japanese_input": system_japanese is True}):
+                                                "system_japanese_input": system_japanese is True},
+                                               foundation=foundation):
             # Guided exposure never shows unmet material (relaxed is for
             # formal selection only; design 11 section 5, D4) and keeps its
             # order without the formal top-up of a thin gated pass. Its state
             # sets neither allowance, so no early or stem-gloss task comes here.
             if candidate["reviewed_practice"] and not candidate.get("relaxed") and not candidate.get("top_up"):
                 choices.append(candidate)
-    choices.sort(key=lambda candidate: (candidate["stage"], candidate["variant"]))
+    choices.sort(key=lambda candidate: (
+        candidate["stage"], foundation_practice.rank(candidate, 0) if foundation else (),
+        candidate["variant"]))
     if not choices:
         return []
     first = choices[0]
@@ -1617,6 +1639,8 @@ def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_jap
     # Prefer a changed operation with less help, using another actual context.
     second = min(remaining, key=lambda candidate: (
         candidate["stage"] <= first["stage"],
+        candidate["stage"] if foundation else 0,
+        foundation_practice.rank(candidate, 1) if foundation else (),
         candidate["family"] == first["family"], candidate["stage"], candidate["variant"]))
     return [build_learning_question(item, candidate["kind"], variant=candidate["variant"], guided=True)
             for candidate in (first, second)]

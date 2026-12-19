@@ -41,6 +41,26 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
         text, format_cue, hint = hint, text, ""
         role = "ui"
     children = []
+    hint_button = None
+    if hint and folded:
+        holder = ui.col()
+        line = ui.label(hint, size=13, color=ui.MUTED)
+
+        def toggle(widget=None, **kwargs):
+            if active and not active():
+                return
+            if line in holder.children:
+                holder.remove(line)
+                widget.text = SHOW_HINT
+            elif on_hint is None or on_hint():
+                holder.add(line)
+                widget.text = HIDE_HINT
+
+        hint_style = dict(width=88, height=48, multiline=True) if android else {}
+        hint_button = ui.button(SHOW_HINT, toggle, compact=True, font_size=12, **hint_style)
+        if android:
+            from .ui_components import mark_native_answer
+            mark_native_answer(hint_button, style="answer_help", size=12)
     if text or (compact_gap and operation_help and active):
         if target_cue:
             cue_style = dict(size=18 if len(text) > 14 else 20, bold=True, color=ui.INK)
@@ -73,6 +93,9 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
             if android:
                 from .ui_components import mark_native_answer
                 mark_native_answer(button, style="answer_help", size=12)
+                if hint_button is not None and role == "ui" and len(text) <= 7:
+                    cue.append(hint_button)
+                    hint_button = None
             children.append(ui.row(*cue, button))
             if format_cue:
                 children.append(ui.label(format_cue, size=13, color=ui.MUTED, text_role=role))
@@ -84,19 +107,9 @@ def instruction_layout(ui, view, *, operation_help=None, active=None, on_hint=No
     if hint and not folded:
         children.append(ui.label(hint, size=13, color=ui.MUTED))
     elif hint:
-        holder = ui.col()
-        line = ui.label(hint, size=13, color=ui.MUTED)
-
-        def toggle(widget=None, **kwargs):
-            if active and not active():
-                return
-            if line in holder.children:
-                holder.remove(line)
-                widget.text = SHOW_HINT
-            elif on_hint is None or on_hint():
-                holder.add(line)
-                widget.text = HIDE_HINT
-        children.extend((ui.button(SHOW_HINT, toggle, compact=True, font_size=12), holder))
+        if hint_button is not None:
+            children.append(hint_button)
+        children.append(holder)
     return children
 
 
