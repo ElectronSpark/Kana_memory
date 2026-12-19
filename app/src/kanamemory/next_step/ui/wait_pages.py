@@ -10,10 +10,10 @@ from typing import Any
 import kanamemory.ui_components as u
 
 
-def build_continue_wait_page(*, on_home: Callable[[Any], Any]) -> tuple[tuple[Any, ...], Any]:
+def build_continue_wait_page(*, on_home: Callable[[Any], Any], refreshing=False) -> tuple[tuple[Any, ...], Any]:
     late = u.col()
     children = (
-        u.label("正在准备题目…", size=17, color=u.MUTED),
+        u.label("正在刷新可答题目…" if refreshing else "正在准备题目…", size=17, color=u.MUTED),
         late,
         u.button("回到今日", on_home),
     )

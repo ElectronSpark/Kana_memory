@@ -2153,16 +2153,38 @@ class LearningStore:
             LIMIT ?)""", (since, limit - course)).fetchone()[0]
         return course + kana
 
-    def append_questions(self, questions, now=None, *, exposure_tables=None, _prepared=None):
+    def refresh_questions(self, changes, *, expected_revision, now=None):
+        """Atomically reselect ready slots under the same writer guard as a prepared append."""
+        if expected_revision is None:
+            raise ValueError("刷新队列需要先读取当前进度。")
+        return self.append_questions(None, now=now, _prepared=(None, expected_revision), _refresh=changes)
+
+    def append_questions(self, questions, now=None, *, exposure_tables=None, _prepared=None, _refresh=None):
         """``exposure_tables``: exposure_tables() of the queue pass this append belongs to."""
-        with self._db:
+        with self._db as db:
             self._transaction()
             if _prepared is not None:
                 rows, expected_revision = _prepared
                 if expected_revision is not None and self.store.read_revision() != expected_revision:
                     return None
+                if _refresh is not None:
+                    rows = self._refresh_rows_in_transaction(db, _refresh, _utc(now))
                 return self._append_questions_in_transaction(None, _rows=rows)
             return self._append_questions_in_transaction(questions, now=now, exposure_tables=exposure_tables)
+
+    def _refresh_rows_in_transaction(self, db, changes, now):
+        from .practice_archive import retire_for_refresh
+        if not changes:
+            return []
+        for exchange in changes:
+            retire_for_refresh(db, exchange.original_id, exchange.question, now.isoformat())
+        questions = [exchange.question for exchange in changes]
+        rows = self.prepare_question_rows(questions, exposure_tables=self.exposure_tables(now=now), now=now)
+        if [row[0] for row in rows] != [q["id"] for q in questions]:
+            raise ValueError("新题未能全部入队，原题已保留。")
+        # Keep the previous minimum time even when the next template changes mode.
+        return [(*row[:8], _latest_due(row[8], exchange.floor), row[9])
+                for row, exchange in zip(rows, changes)]
 
     def _append_questions_in_transaction(self, questions, now=None, *, exposure_tables=None, _rows=None):
         """One active snapshot per ability; additions cannot replace a draft."""
@@ -2316,12 +2338,16 @@ class LearningStore:
                 content = self.queries.queue_lesson(cid) if batch is None else batch.lessons.get(cid)
                 lesson = _load(content["content_json"])
                 last_content_id = cid
-            if "revision" in q and str(q["revision"]) != content["revision"]:
+            from .course_practice_source import for_assessment
+            material = for_assessment(lesson, q)
+            required_revision = content["revision"] if material is lesson else material["revision"]
+            if ("revision" in q and str(q["revision"]) != required_revision
+                    or "enrolled_revision" in q and q["enrolled_revision"] != content["revision"]):
                 raise ValueError("Question revision differs from the saved learning content")
             from .assessment_contract import for_question as assessment_contract
             from .assessment_policy import assessment_decision
             q["assessment_contract"] = assessment_contract(q)
-            q["assessment"] = assessment_decision(lesson, q, store=self.store)
+            q["assessment"] = assessment_decision(material, q, store=self.store)
             due = self.question_not_before(unit, q) if exposure_tables is None else self.question_not_before(
                 unit, q, tables=exposure_tables)
             units.add(unit_id)
@@ -2595,7 +2621,9 @@ class LearningStore:
         if result["result"] is None:
             from .assessment_policy import assessment_decision
             content = self._db.execute("SELECT content_json FROM learning_content WHERE content_id=?", (result["target_id"],)).fetchone()
-            result["assessment"] = assessment_decision(_load(content[0]), result, store=self.store)
+            from .course_practice_source import for_assessment
+            result["assessment"] = assessment_decision(for_assessment(_load(content[0]), result), result,
+                                                       store=self.store)
         return result
 
     def guided_question(self, item, kind, *, variant=1):
@@ -3525,7 +3553,13 @@ class LearningStore:
         return max(2, review_priority(row, due=due, now=now, day_start=review_day,
                                       reviewed_today=daily_counts.get(row["unit_id"], 0))[0])
 
-    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False):
+    def ready_queue_rows(self, enabled_kinds, now, *, serve=None):
+        """Ready slots eligible for refresh, after the home gates and ownership checks."""
+        rows = []
+        self._counts(enabled_kinds, now, serve=serve, ready_rows=rows)
+        return rows
+
+    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False, ready_rows=None):
         from .learning_dependencies import independent_ready_ids, prerequisite_status
         from functools import lru_cache
         from types import SimpleNamespace
@@ -3565,7 +3599,8 @@ class LearningStore:
                   "unavailable_content": sum(cid not in library_unavailable for cid in unfinished_without_pending)}
         visible = {row["question_id"]: row for row in
                    self._pending(enabled_kinds, projection=projection, counts=counts)}
-        counts["pending"] = self._db.execute("SELECT COUNT(*) FROM learning_question WHERE status='pending'").fetchone()[0]
+        db = self._db
+        counts["pending"] = db.execute("SELECT COUNT(*) FROM learning_question WHERE status='pending'").fetchone()[0]
         reserved = hidden = retired = 0
         for content_id, ability, is_reserved in self._db.execute("""SELECT u.content_id,u.ability,
                 EXISTS (SELECT 1 FROM app_setting a WHERE a.key='retention_reservation_v1:' || q.unit_id)
@@ -3677,11 +3712,16 @@ class LearningStore:
                     counts["next_due_at_utc"] = due
             else:
                 counts["ready"] += 1
+                if ready_rows is not None and row["result_json"] is None:
+                    ready_rows.append(row)
                 if backlog:
                     if row["result_json"] is not None:
                         feedback += 1
                     elif row["review_count"]:
                         review_times.append(due)
+        if ready_rows is not None:
+            from .practice_archive import refreshable_course_rows
+            ready_rows[:] = refreshable_course_rows(db, ready_rows)
         if backlog:
             counts.update(review_times=tuple(review_times), feedback=feedback)
         for cid, _ in self.read_only_unread(projection=projection):
@@ -3908,7 +3948,9 @@ class LearningStore:
                 # just like a pretest for a not-yet-enrolled candidate.
                 result['scheduled'] = False
         else:
-            material = assessment_item(self.store, snapshot) if source_guard else _load(content["content_json"])
+            from .course_practice_source import for_assessment
+            material = (assessment_item(self.store, snapshot) if source_guard
+                        else for_assessment(_load(content["content_json"]), snapshot))
             decision = assessment_decision(material, snapshot, store=self.store)
         if transferred:
             decision = {**decision, 'settlement_channel': 'observation', 'reason': 'diagnostic_observation'}
@@ -4007,6 +4049,9 @@ class LearningStore:
         source_guard = guarded(self.store, question_id)
         if diagnostic or source_guard:
             material = assessment_item(self.store, snapshot)
+        else:
+            from .course_practice_source import for_assessment
+            material = for_assessment(material, snapshot)
         decision = settlement_decision(material, snapshot, answer.get("assessment"), formal_check=formal_check, store=self.store)
         if transferred or diagnostic and not formal_check:
             decision['settlement_channel'] = 'observation'

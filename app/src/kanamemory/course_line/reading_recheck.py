@@ -291,7 +291,8 @@ def _source(store, learning, source_id):
     reason = reason_for(source, result)
     if not reason:
         return None
-    item = learning.get_item(source["target_id"])
+    from ..course_practice_source import for_assessment
+    item = for_assessment(learning.get_item(source["target_id"]), source)
     if not item or is_kana_written_word(item):
         return None
     if source.get("kind") == "vocab_recall":

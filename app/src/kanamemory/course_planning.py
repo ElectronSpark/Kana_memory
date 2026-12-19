@@ -184,7 +184,8 @@ def preview_question_plans(cache: dict | None, content_id: str, load_item, *, en
     to be planned.
     """
     def plans():
-        return list(iter_question_plans(load_item(), enabled_kinds=enabled_kinds,
+        from .course_practice_source import for_planning
+        return list(iter_question_plans(for_planning(load_item()), enabled_kinds=enabled_kinds,
                                         system_japanese_input=system_japanese_input,
                                         unavailable_ids=unavailable_ids, **reader))
     if cache is None:
@@ -400,6 +401,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
                         unit_states: dict | None = None,
                         unavailable_ids: Iterable[str] = (),
                         avoid_templates: dict | None = None,
+                        refresh_templates: dict | None = None,
                         facts: PassFacts | None = None) -> Iterator[CourseQuestionPlan]:
     """Read missing ability candidates; existing snapshots remain owners.
 
@@ -420,6 +422,11 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     enabled = set(enabled_kinds)
     pending = queries.pending_abilities(item["id"])
     admitted = item.get("enrolled_abilities", item.get("abilities", []))
+    if refresh_templates is not None:
+        # A refresh is scoped to replaceable pending units. Other pending units
+        # still supply sentence history, and ordinary gaps are filled on continue.
+        admitted = [a for a in admitted if a in pending and a in refresh_templates]
+        pending = pending.difference(admitted)
     if set(admitted) <= pending:
         return
     # No enabled kind tests any of the missing abilities (a listening direction while the heard-word kind is
@@ -445,7 +452,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     background = facts if facts is not None else PassFacts(queries)
     enrolled = enrolled_ids_reader(queries) if facts is None else facts.enrolled_reader()
     # One sentence per lesson: what the learner met in this lesson's questions, read once for the pass.
-    sentences = _LessonSentences(item, admitted, pending, learning_store)
+    sentences = _LessonSentences(item, item.get("enrolled_abilities", admitted), pending, learning_store)
     for ability in admitted:
         if ability in pending:
             continue
@@ -458,6 +465,10 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             continue
         count = int(state.get("attempt_count", 0))
         policy_state = dict(state)
+        if "_enrolled_revision" in item:
+            policy_state["enrolled_revision"] = item["_enrolled_revision"]
+        if refresh_templates is not None:
+            policy_state["refresh_template"] = refresh_templates[ability]
         policy_state["system_japanese_input"] = system_japanese_input
         policy_state["non_typing_only"] = _non_typing(learning_store, facts)
         # The dependency gate (design 11 section 5, D3) always receives the

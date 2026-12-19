@@ -244,6 +244,12 @@ def home_page(app, showing):
     primary = p.button("home.primary", resume or model.primary.caption, app.continue_study_path,
                        style="primary") if reopen else action("home.primary", model.primary.caption,
                                                               model.primary.action, style="primary")
+    then = model.primary.action.then
+    if ready and not reopen and then and then.kind is HomeActionKind.CONTINUE:
+        refresh_queue = p.button("home.refresh", "刷新并开始",
+                                 partial(app.continue_study_path, _refresh_queue=True),
+                                 description="刷新本轮可答的课程题并开始，保留作答进度和复习时间")
+        return p.page(body, dock=[row({**refresh_queue, "weight": 2}, {**primary, "weight": 3})])
     return p.page(body, dock=[primary])
 
 

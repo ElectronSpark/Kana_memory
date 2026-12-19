@@ -118,7 +118,8 @@ class CourseAnswering:
 
     def hint_item(self, session: AnswerSession):
         """The lesson of the question on the page, for its teaching reference."""
-        return self.learning_store.get_item(session.question["target_id"])
+        from ..course_practice_source import for_assessment
+        return for_assessment(self.learning_store.get_item(session.question["target_id"]), session.question)
 
     # --- what a question being answered writes ----------------------------------------------------------------
 
@@ -442,7 +443,8 @@ class CourseAnswering:
         from .feedback_practice import correction_for, with_rechecks
         question = session.question
         cid = question["target_id"]
-        item = self.item(cid)
+        from ..course_practice_source import for_assessment
+        item = for_assessment(self.item(cid), question)
         day0 = bool(result.get("day0_practice") or is_day0_question(question))
         decision = settlement_decision(item, question, result.get("assessment"), store=self.store)
         case = FeedbackCase.settle(question, result, decision, day0=day0)

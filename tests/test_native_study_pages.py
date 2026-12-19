@@ -244,6 +244,19 @@ def test_fresh_home_shows_section_name_in_hero_and_keeps_start_in_dock():
     ]
 
 
+def test_ready_home_keeps_continue_on_right_and_can_refresh_without_adding_lessons():
+    app = TestApp()
+    page = build_home(app, home_model(ready=83))
+    buttons = page.dock[0]["children"]
+    assert [(b["id"], b["text"]) for b in buttons] == [
+        ("home.refresh", "刷新并开始"), ("home.primary", "继续学习")]
+    assert buttons[1]["weight"] > buttons[0]["weight"]
+    page.actions["home.refresh"]()
+    assert app.calls == [("continue_study_path", (), {"_refresh_queue": True})]
+    assert "home.refresh" not in build_home(app, home_model(ready=0)).actions
+    assert "home.refresh" not in build_home(app, replace(home_model(ready=1), resume_label="完成上次评价")).actions
+
+
 def test_home_resuming_unrated_result_does_not_open_fresh_round_prompt():
     app = TestApp()
     page = build_home(app, replace(home_model(), resume_label="完成上次评价"))

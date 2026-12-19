@@ -365,7 +365,7 @@ _HEX_QUESTION_ID = re.compile(r'[0-9a-f]{32}')
 _JSON_HEX_QUESTION_ID = re.compile(r'"(?<!\\.)(?:[0-9a-f]{32})"')
 
 
-def untouched_course_questions(db, rows) -> set[str]:
+def untouched_course_questions(db, rows, *, allow_presented=False) -> set[str]:
     """The ids among ``rows`` that the learner never met; the one definition of "untouched".
 
     ``rows``: pending learning_question rows that no independent protocol owns
@@ -389,7 +389,9 @@ def untouched_course_questions(db, rows) -> set[str]:
         are left out: each owns only a completed row, never a pending one.
     Anything that fails a test is archived as before. The test is read-only.
     """
-    rows = [row for row in rows if row['result_json'] is None and _load(row['draft_json']) == {}
+    # Only an explicit refresh can ask for opened rows. Those still require a receipt.
+    drafts = ({}, {"presented": True}) if allow_presented else ({},)
+    rows = [row for row in rows if row['result_json'] is None and _load(row['draft_json']) in drafts
             and 'replacement_of' not in _load(row['snapshot_json'])]
     if not rows:
         return set()
@@ -460,6 +462,51 @@ def _keep_route_kana_checkpoint(store, db, row, head):
     return not answered(db, row['session_id'], row['question_index'])
 
 
+def refreshable_course_rows(db, rows):
+    """Only ordinary, unreferenced queue work. Opening alone is safe to archive."""
+    candidates = []
+    for row in rows:
+        if (row["result_json"] is not None or _load(row["draft_json"]) not in ({}, {"presented": True})
+                or _owned_course(db, row)):
+            continue
+        candidates.append(row)
+    # Apply the same reference checks to both. A shown row is always archived,
+    # even if nothing else refers to it.
+    allowed = untouched_course_questions(db, candidates, allow_presented=True)
+    return [row for row in candidates if row["question_id"] in allowed]
+
+
+def _archive_course_row(db, row, stamp):
+    before = dict(row)
+    value = {'version': 1, 'kind': 'course', 'archived_at_utc': stamp,
+             'before': before, 'before_sha256': _sha(before),
+             'after_sha256': _sha({**before, 'status': 'completed'}),
+             'evidence': _evidence(before)}
+    key = _course_key(row['question_id'])
+    db.execute('INSERT INTO app_setting VALUES (?,?)', (key, _dump(value)))
+    db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (row['question_id'],))
+    return key
+
+
+def retire_for_refresh(db, question_id, question, stamp):
+    """Release one verified slot inside the revision-checked replacement transaction."""
+    row = db.execute("SELECT * FROM learning_question WHERE question_id=? AND status='pending'",
+                     (question_id,)).fetchone()
+    if not db.in_transaction or not row or row["result_json"] is not None or _owned_course(db, row):
+        raise ValueError("队列已变化，请重新刷新。")
+    previous = _load(row["snapshot_json"])
+    if (previous.get("target_id") != question.get("target_id") or previous.get("ability") != question.get("ability")
+            or "replacement_of" in previous or question["id"] == question_id):
+        raise ValueError("刷新题目与原学习项不匹配。")
+    draft = _load(row["draft_json"])
+    if draft == {"presented": True}:
+        _validate_written(db, [_archive_course_row(db, row, stamp)])
+    elif draft == {}:
+        db.execute("DELETE FROM learning_question WHERE question_id=?", (question_id,))
+    else:
+        raise ValueError("已有答题进度，请继续作答。")
+
+
 def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoint_dispatch=False):
     """One idempotent commit ending local plans, preserving every observation.
 
@@ -516,15 +563,7 @@ def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoin
                     db.execute("DELETE FROM learning_question WHERE question_id=? AND status='pending'",
                                (row['question_id'],))
                     continue
-                before = dict(row)
-                value = {'version': 1, 'kind': 'course', 'archived_at_utc': stamp,
-                         'before': before, 'before_sha256': _sha(before),
-                         'after_sha256': _sha({**before, 'status': 'completed'}),
-                         'evidence': _evidence(before)}
-                key = _course_key(row['question_id'])
-                db.execute('INSERT INTO app_setting VALUES (?,?)', (key, _dump(value)))
-                db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (row['question_id'],))
-                written.append(key)
+                written.append(_archive_course_row(db, row, stamp))
                 summary['course'] += 1
         _validate_written(db, written)
         # Only app startup requests maintenance. Archival on its own owns

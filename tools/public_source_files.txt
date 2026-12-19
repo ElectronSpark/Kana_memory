@@ -1491,3 +1491,7 @@ tests/test_native_study_pages.py
 tests/test_native_ui_bridge.py
 app/src/kanamemory/foundation_practice.py
 tests/test_foundation_practice.py
+app/src/kanamemory/course_line/refresh.py
+app/src/kanamemory/course_practice_source.py
+tests/test_course_practice_source.py
+tests/test_course_refresh.py

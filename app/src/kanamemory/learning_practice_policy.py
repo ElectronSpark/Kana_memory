@@ -1048,13 +1048,16 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     observations = []
     transfer_start = 0
     assessment_start = 0
+    revisions = {str(item["revision"])}
+    if state.get("enrolled_revision"):
+        revisions.add(str(state["enrolled_revision"]))
     for row in list(history or ())[-HISTORY_LIMIT:]:
         if not isinstance(row, dict) or not isinstance(row.get("question"), dict):
             transfer_start = len(observations)
             continue
         q = row["question"]
         if (q.get("target_id") != item["id"] or q.get("ability") != ability
-                or str(q.get("revision")) != str(item["revision"])):
+                or str(q.get("revision")) not in revisions):
             transfer_start = len(observations)
             continue
         # An opened translation counts as support for future task selection.
@@ -1248,6 +1251,7 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
     exposed = set()
     shared_parts = set()
     other_form = set()
+    refresh = state.get("refresh_template")
 
     def key(candidate, index, *, compare_words=True, compare_segment=True, compare_context=True,
             compare_background=True):
@@ -1275,6 +1279,10 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                 bool(foundation and successes < 3 and not coverage
                      and (candidate.get("early_rules") or candidate.get("stem_gloss"))),
                 bool(bridge and candidate["stage"] == 2),
+                # An explicit refresh can vary the exercise within the learner's
+                # current step. Keep recovery, prerequisites and coverage first.
+                stage_gap if refresh else 0,
+                bool(refresh and (candidate["kind"], candidate["variant"]) == refresh),
                 foundation_practice.rank(candidate, successes, support=support)
                 if foundation and not coverage else (0, 0, 0),
                 family_count, min(4, contexts[candidate["context"]]),

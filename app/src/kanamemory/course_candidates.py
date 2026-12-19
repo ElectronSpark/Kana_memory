@@ -341,8 +341,9 @@ def _publish(learning, plan, batch, prefix=None):
     for key, (cid, uid) in keys.items():
         candidate = batch.result(key)
         unit = units.get(uid)
+        snapshot = json.loads(candidate[3]) if candidate is not None else {}
         if (candidate is None or unit is None or unit["queue_reservation"]
-                or str(json.loads(candidate[3]).get("revision")) != unit["queue_revision"]):
+                or str(snapshot.get("enrolled_revision", snapshot.get("revision"))) != unit["queue_revision"]):
             absent.add(key)
             continue
         rows.append(candidate)

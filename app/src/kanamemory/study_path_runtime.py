@@ -27,7 +27,7 @@ def skipped_teaching_ids(app):
     return frozenset(getattr(app, "_guide_skipped_ids", None) or ())
 
 
-def show_continue_wait(app, page, loop):
+def show_continue_wait(app, page, loop, *, refreshing=False):
     """The short "正在准备题目…" page; after CONTINUE_WAIT_SECONDS it offers retry.
 
     The page itself (and so a late worker result) stays valid; only controls
@@ -36,7 +36,7 @@ def show_continue_wait(app, page, loop):
     from .continue_runtime import continue_state
     from .next_step.ui.wait_pages import build_continue_wait_page, populate_continue_wait_overdue
 
-    children, late = build_continue_wait_page(on_home=app.leave_learning)
+    children, late = build_continue_wait_page(on_home=app.leave_learning, refreshing=refreshing)
     app.screen(page, "继续学习", *children)
     if app.page != page:
         return False
@@ -47,7 +47,9 @@ def show_continue_wait(app, page, loop):
     def overdue():
         if getattr(app, "page", None) != page or app._page_token != token or late.children:
             return
-        populate_continue_wait_overdue(late, on_retry=app.continue_study_path)
+        from functools import partial
+        retry = partial(app.continue_study_path, _refresh_queue=True) if refreshing else app.continue_study_path
+        populate_continue_wait_overdue(late, on_retry=retry)
         from .native_answer_ui import refresh
         refresh(app)
     cancel_continue_wait(app)

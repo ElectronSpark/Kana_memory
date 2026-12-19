@@ -148,6 +148,10 @@ def _continue_action_served(app, K, widget=None, *, checkpoint_saved=False, **kw
     # Design 12 E1: an early batch of extra practice left by an earlier launch ends before anything is served.
     from .extra_practice_runtime import end_left_early_batch
     end_left_early_batch(app)
+    if kwargs.get("_refresh_queue") and not checkpoint_saved:
+        from .extra_practice_runtime import manages_round
+        if not manages_round(app):
+            return _start_refresh(app)
     _renew_round_after_break(app)
     from .practice_round import begin, sealed
     begin(app.store, restart_finished=not checkpoint_saved)
@@ -435,6 +439,63 @@ def _take_warm_queue(app):
             return warm
         warm.task.cancel()
     return None
+
+
+def _start_refresh(app):
+    """Explicit home action. Stay on the ordinary wait screen while the reader plans."""
+    import asyncio
+    from .draft_debounce import create_task_awake
+    from .next_step.display import KANA_ASSEMBLY_PAGE
+    loop = getattr(app, "loop", None) or asyncio.get_running_loop()
+    if not _path.show_continue_wait(app, KANA_ASSEMBLY_PAGE, loop, refreshing=True):
+        return
+    state = continue_state(app)
+    if state.warm is not None:
+        state.warm.task.cancel()
+        state.warm = None
+    ticket = BackgroundTicket.capture(app.page, app._page_token, app.store)
+    state.course_task = create_task_awake(loop, _finish_refresh(app, ticket, app.store, app.repo))
+
+
+async def _finish_refresh(app, ticket, store, repo):
+    from .course_line.refresh import prepare_refresh, apply_refresh
+    from .domain import _utc
+    from .practice_round import begin, restart
+    from .course_candidates import abandon
+
+    def current():
+        return (ticket.page_current(app.page, app._page_token) and app.store is store and app.repo is repo
+                and getattr(store, "practice_lane", "main") == "main")
+
+    try:
+        # A previous round may still be publishing its tail. Re-read once if it did.
+        for _ in range(2):
+            if not current():
+                return
+            now = _utc(None)
+            arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+            serve = arrangement.serve_filter(now)
+            enabled = tuple(app.learning_preferences()["enabled"])
+            revision = store.read_revision()
+            changes = await run_in_background(repo, store, prepare_refresh,
+                                              dict(enabled=enabled, serve=serve, now=now))
+            if not current():
+                return
+            if (enabled == tuple(app.learning_preferences()["enabled"])
+                    and serve == arrangement.serve_filter(_utc(None))
+                    and apply_refresh(app.learning_store, changes, expected_revision=revision)):
+                break
+        else:
+            raise ValueError("学习记录已变化，请回到今日重新刷新。")
+        _path.cancel_continue_wait(app)
+        old = begin(store)
+        restart(store, lane="main")
+        if getattr(old, "candidates", None) is not None:
+            abandon(store, old, old.candidates)
+        app.continue_study_path(_checkpoint_saved=True)
+    except Exception as exc:
+        if current():
+            continue_failed(app, exc, source="course_queue_refresh")
 
 
 def _start_queue_wait(app, kwargs, warm):

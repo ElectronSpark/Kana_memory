@@ -80,6 +80,8 @@ class CourseQueueService:
         inside = practice_round.sealed(self._store)
         if inside and early_ability is None:
             return
+        from ..course_practice_source import for_planning
+        item = for_planning(item)
         builder = build_question or learning_questions.build_learning_question
         templates = None
         plans = plans_fn(item) if facts is None else plans_fn(item, facts)
@@ -98,6 +100,8 @@ class CourseQueueService:
                 q = builder(item, plan["kind"], variant=plan["variant"], templates=templates, **options)
                 q["id"] = plan["id"]
                 course_planning.carry_selection_reason(plan, q)
+            if "_enrolled_revision" in item:
+                q = dict(q, enrolled_revision=item["_enrolled_revision"])
             if isinstance(facts, QueuePass):
                 facts.questions.append(q)
             elif exposure_tables is None:
