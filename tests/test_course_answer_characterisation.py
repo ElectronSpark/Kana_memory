@@ -446,6 +446,61 @@ def test_native_typed_gap_shares_the_inline_editor_and_compact_help(app, native_
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
+@pytest.mark.parametrize("action", ["提交", "done", "固定假名"])
+def test_native_transform_uses_complete_romaji_while_keyboard_is_composing(app, native_course_screen, action):
+    from json import dumps
+
+    port = native_course_screen
+    q = course(app, "ime-transform", "grammar_transform", input_mode="text", prompt="もう食べる。",
+               task="只把「食べる」改为礼貌非过去，写出动词即可。", choices=[],
+               answer="食べます", accepted_answers=["食べます", "たべます"])
+    ask(app, q["kind"])
+    token = port.screen["token"]
+
+    def editor():
+        return next(node for node in port.controls() if node["kind"] == "field")
+
+    field = editor()
+    assert not field["inline"] and not field["readonly"]
+
+    def compose(text, first=0, **changes):
+        end = len(text)
+        event = dict(text=text, start=end, end=end, composing_start=first, composing_end=end)
+        event.update(changes)
+        assert port.bridge.dispatch(token, field["id"], "edit", dumps(event))
+        port.bridge.refresh()
+
+    # A full word can still be selected for a candidate. A change of selection
+    # without a change of spelling must invalidate the previous preview.
+    compose("tabemasu")
+    for text, changes in [("tabemasu", {"start": 0}), ("tabemasu", {"composing_end": -1}),
+                          ("たべます", {}), ("食べmasu", {}), ("tabemas", {}), ("tabemsj", {})]:
+        compose(text, **changes)
+        assert port.press("提交")
+        assert app.learning_store.get_question(q["id"])["result"] is None
+        assert stored_draft(app, q["id"])["answer"] == text
+
+    compose("tabemasu")
+    assert editor()["text"] == "tabemasu"
+    assert any(node.get("text") == "たべます" for node in port.controls())
+    if action == "固定假名":
+        course_line.answer_field(app)._impl = SimpleNamespace(native=Mock())
+        assert port.press("固定假名")
+        assert editor()["text"] == "たべます" and editor()["forceText"]
+        assert app.learning_store.get_question(q["id"])["result"] is None
+        assert port.press("提交")
+    elif action == "done":
+        assert port.bridge.dispatch(token, field["submit"], "click", "")
+    else:
+        assert port.press("提交")
+
+    assert app.page == "learning_feedback"
+    result = app.learning_store.get_question(q["id"])["result"]
+    assert result["correct"] and result["answered_text"] == "たべます"
+    assert not port.bridge.dispatch(token, field["id"], "edit", dumps({"text": "tabemasu"}))
+    assert not port.bridge.dispatch(token, field["submit"], "click", "")
+
+
 @pytest.mark.parametrize("surface", ["kana", "practice_deck"])
 @pytest.mark.parametrize("use_done", [False, True])
 def test_native_romaji_runs_the_judge_only_after_ime_commit(app, native_course_screen, monkeypatch, surface, use_done):

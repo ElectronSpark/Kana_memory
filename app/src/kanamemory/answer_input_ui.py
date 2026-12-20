@@ -55,15 +55,26 @@ def _check_partial_correction(question, prepared, status, field, *, revealed):
     return True
 
 
+def _complete_kana(result):
+    return bool(result and result["complete"] and 0 < len(result["text"]) <= 10000
+                and not has_latin(result["text"]))
+
+
 def prepare_submission(question, answer, status, *, revealed=False, field=None):
     """Resolve current UI input only; never reinterpret stored past answers.
 
     `field` is the answer_controls input, whose script choice matches its preview.
     A kana keypad field (`kana_only`) refuses Latin letters it cannot convert.
     """
-    if not revealed and defer_composing_submission(field, status):
-        return False, answer
     script = getattr(field, "kana_script", None) or "hiragana"
+    result = None if revealed else reading_input_conversion(question, answer, script=script)
+    # Some keyboards keep the entire Latin word composing even on Done.
+    # Accept only this editor's latest complete reading, never an IME candidate.
+    ready_preview = (getattr(field, "_composing_romaji", None) == answer
+                     and getattr(field, "kana_question", None) is question
+                     and _complete_kana(result) and field.value == answer)
+    if not revealed and not ready_preview and defer_composing_submission(field, status):
+        return False, answer
     composer = getattr(field, "inline_kana", None)
     if (not revealed and getattr(field, "kana_question", None) is question
             and composer is not None and answer == composer.text and next(composer.errors(), None)):
@@ -71,7 +82,6 @@ def prepare_submission(question, answer, status, *, revealed=False, field=None):
         # up and do not count a malformed composition as a learning attempt.
         keep_above_keyboard(field)
         return False, answer
-    result = None if revealed else reading_input_conversion(question, answer, script=script)
     if result is None:
         # Only this question's own kana keypad field (answer_controls) can
         # refuse: a pitch/choice question submits through other controls, and
@@ -304,6 +314,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
                     offset = gap_ui._units(value[:composer.caret])
                     field._native_answer_selection = (offset, offset)
             else:
+                # Explicit keypad edits (including 固定假名) replace the IME buffer too.
+                clear_native_editor_composition(field)
                 field.value = value
         finally:
             state["editing"] = False
@@ -317,8 +329,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         if not active() or not field.enabled or not widget.enabled or preview_row not in typed.children:
             return
         current = reading_input_conversion(question, field.value, script=state["script"])
-        if (not current or not current["complete"] or current["text"] != preview.text
-                or not 0 < len(current["text"]) <= 10000 or has_latin(current["text"])):
+        if not _complete_kana(current) or current["text"] != preview.text:
             return
         edit(current["text"])
         if active() and (not native or not field.readonly):
@@ -358,8 +369,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             # An empty label still takes a line; keep Submit close to the keyboard.
             show_preview = (state["group"] == "罗马音" or can_fix) if native else romaji
             if can_fix:
-                fix.enabled = bool(result and result["complete"] and 0 < len(result["text"]) <= 10000
-                                   and not has_latin(result["text"]))
+                fix.enabled = _complete_kana(result)
             wanted = []
             if show_preview and preview.text:
                 wanted.append(preview_row)
@@ -465,6 +475,21 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
                 field.spelling_refresh()
 
         field._native_answer_edit = native_edit
+    elif romaji and u.current_platform == "android":
+        from .inline_gap_ui import composing_romaji
+
+        def plain_edit(event):
+            if not active() or not field.enabled or field.readonly:
+                return
+            raw = event["text"]
+            # Recheck on selection-only events too. The field keeps the raw draft
+            # for editing and undo, while the separate preview shows the kana.
+            field._composing_romaji = (raw if state["group"] == "罗马音" and len(raw) <= 10000
+                                       and composing_romaji(raw, event) else None)
+            if field.value != raw:
+                field.value = raw[:10000]
+
+        field._native_answer_edit = plain_edit
     if on_submit is not None:
         bind_enter_submit(field, on_submit, active=active)
 
