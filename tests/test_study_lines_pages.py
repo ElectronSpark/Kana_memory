@@ -98,7 +98,7 @@ class LinePaths:
         sections = [s for stage in stages for unit in stage["units"] for s in unit["sections"]]
         return {"stages": stages, "next_section": next((s for s in sections if s["new_count"]), None)}
 
-    def preview_entries(self, ids, route_id=None):
+    def preview_entries(self, ids, route_id=None, *, removing=()):
         selected = [eid for eid in ids if self.states[eid] == "new"]
         return {"selected_entry_ids": selected, "prerequisite_entry_ids": [], "entry_ids": selected,
                 "selected_count": len(selected), "prerequisite_count": 0, "total_count": len(selected),
@@ -135,6 +135,111 @@ def service_of(paths, *, breadth=False, monkeypatch):
     service = StoreAdmission.for_store(object(), object(), paths=lambda: paths).service
     service._breadth = lambda: breadth
     return service
+
+
+def test_native_branch_shares_both_columns_without_committing_enrollment(fake_ui, monkeypatch):
+    from kanamemory import native_route_pages as native
+    from kanamemory.study_path_views import display
+    from kanamemory.study_path_views.ui import pages
+
+    paths = LinePaths()
+    paths.enroll("e0")
+    service = service_of(paths, monkeypatch=monkeypatch)
+    paused, opened = set(), []
+
+    def pause(members, value):
+        (paused.update if value else paused.difference_update)(members)
+        return paused
+
+    service._paused_members = lambda: paused
+    service._set_review_paused = pause
+    session, _ = service.open()
+    root = native.RoutePage(None, None, session, shown=CORE_ROUTE_ID, start_after_submit=False)
+    app = SimpleNamespace(_native_ui=SimpleNamespace(source=root), study_admission=lambda: SimpleNamespace(service=service),
+                          show_study_path_add=lambda **kw: opened.append(kw))
+
+    def project(p, widget, key):
+        if widget.on_press:
+            return p.button(key + widget.text, widget.text, lambda: widget.on_press(widget))
+        if widget.children:
+            return native.row(*(native.caption(child.text) for child in widget.children))
+        return native.caption(widget.text)
+
+    def last_row(page):
+        rows = [part for part in page.body[0]["children"] if part["kind"] == "study_outline"]
+        return rows[-1]["children"]
+
+    monkeypatch.setattr(native, "widget_part", project)
+    unit = paths.overview()["stages"][0]["units"][0]
+    stage_rows = pages.build_stage_page("", focus_widgets=[], unit_rows=display.build_unit_rows([unit]),
+                                       on_open_unit=opened.append)
+    stage = native.RouteDetail(app, stage_rows, "stage:a", "单元", None)
+    page = stage()
+    row = page.body[0]["children"][-1]
+    assert row["columns"] == ["选课", "复习"] and not page.dock
+    add, review, title = row["children"]
+    assert add["mixed"] and not add["checked"] and review["checked"]
+    page.actions[title["id"]]()
+    assert opened == ["u"] and not session.selection.selected_count
+    app._native_ui.source = stage
+    unit_rows = pages.build_unit_page("", focus_widgets=[], has_remaining=True,
+                                      section_rows=display.build_section_rows(unit["sections"]),
+                                      on_open_unit_add=opened.append, on_open_section=opened.append)
+    branch = native.RouteDetail(app, unit_rows, "unit:u", "小节", None)
+    page = branch()
+    assert sum("columns" in part for part in page.body[0]["children"]) == 1
+    page.actions["route.detail.section.s1.selected"]()
+    assert root.select and session.selection.selected_entry_ids == ["e1"]
+    app._native_ui.source = branch
+    model = display.build_section_page_model("s0", unit["sections"][0], external_lines=[], following_section_id=None)
+    rows = pages.build_section_page(model, focus_widgets=[], on_continue=opened.append, on_add_following=opened.append,
+                                    on_open_section_add=opened.append, on_open_kana_detail=opened.append,
+                                    on_mark_read=opened.append)
+    leaf = native.RouteDetail(app, rows, "section:s0", "本节内容", None)
+    app._native_ui.source = leaf
+    leaf().actions["route.detail.entry.e0b.selected"]()
+    assert last_row(stage())[0]["checked"]
+    leaf().actions["route.detail.entry.e0.review"]()
+    assert paused == {"word:e0"} and session.selection.selected_entry_ids == ["e0b", "e1"]
+    assert last_row(stage())[1]["mixed"]
+    leaf().actions["route.detail.entry.e0.selected"]()
+    assert session.selection.removed_entry_ids == ["e0"] and paths.states["e0"] == "added"
+    preview = leaf()
+    assert "待加入 2" in preview.dock[0]["text"] and "待移出 1" in preview.dock[0]["text"]
+    preview.actions["route.detail.preview"]()
+    current = native.RouteDetail.current(app, **opened[-1])
+    assert current.session is session and not current.start_after_submit
+    assert native.RouteDetail.current(app, "other") is None
+    assert current.preview(service, None).plan.removal.active
+    assert service.submit(session, expanded=()).outcome == "rejected"
+    assert paths.states["e0"] == "added"
+    assert "待移出 1" in leaf().dock[0]["text"]
+    current.preview(service, ("section", "s0"))
+    assert session.selection.selected_entry_ids == ["e0b", "e1"] and not session.selection.removed_count
+    paths.enroll("e0b", "e1")
+    restored = leaf()
+    assert not restored.dock and not session.selection.selected_count
+    assert last_row(restored)[-1]["children"][-1]["text"] == "已加入"
+    assert last_row(stage())[0]["checked"]
+
+
+def test_native_direct_detail_scopes_to_active_filter_and_disables_unavailable_review(monkeypatch):
+    from kanamemory import native_route_pages as native
+
+    paths = LinePaths()
+    service = service_of(paths, monkeypatch=monkeypatch)
+    service._paused_members = None
+    app = SimpleNamespace(study_admission=lambda: SimpleNamespace(service=service), show_study_path_add=lambda: None)
+    monkeypatch.setattr(native, "widget_part", lambda *args: native.caption("内容"))
+    detail = native.RouteDetail(app, [SimpleNamespace(_study_node=("unit", "u")),
+                                      SimpleNamespace(_study_node=("section", "s1"))], "stage:a", "单元", None)
+    detail()
+    detail.session.line_filter = WORD
+    page = detail()
+    assert "route.detail.section.s1.selected" not in page.actions
+    assert "route.detail.unit.u.review" not in page.actions
+    page.actions["route.detail.unit.u.selected"]()
+    assert detail.session.selection.selected_entry_ids == ["e0", "e0b"]
 
 
 def test_home_refresh_and_delayed_read_use_the_same_device_kinds():

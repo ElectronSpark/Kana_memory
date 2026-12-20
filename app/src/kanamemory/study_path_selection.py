@@ -292,6 +292,10 @@ class StudyPathSelection:
     def entry_title(self, entry_id: str) -> str | None:
         return self._nodes.get(("entry", entry_id), {}).get("title")
 
+    def entry_state(self, entry_id: str) -> str | None:
+        """Persisted state from the latest overview, independent of pending checkmarks."""
+        return self._nodes.get(("entry", entry_id), {}).get("state")
+
     def related_keys(self, entry_ids) -> tuple[NodeKey, ...]:
         keys = {key for eid in entry_ids for key in self._related.get(eid, ())}
         return tuple(sorted(keys, key=self._node_rank.__getitem__))

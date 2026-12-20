@@ -341,7 +341,7 @@ class StudyPathUIMixin:
                               start_after_submit=True):
         """Unified 学习路线 page: route management, next-step shortcuts, focus/pause, selection tree, and notes."""
         from .admission.service import AddOperations
-        from .native_route_pages import RoutePage
+        from .native_route_pages import RouteDetail, RoutePage
         from .native_study_pages import native_args
 
         service = self.study_path_service()
@@ -351,7 +351,13 @@ class StudyPathUIMixin:
             options["expected_recommendation"] = expected_recommendation
         if additional_sections:
             options["additional_sections"] = additional_sections
-        session, model = admission.open(route_id=route_id, selection_key=selection_key, path_service=service, **options)
+        detail = RouteDetail.current(self, route_id) if (select or selection_key) and not options else None
+        if detail is not None and detail.session is not None:
+            session = detail.session
+            model = detail.preview(admission, selection_key)
+            start_after_submit = detail.start_after_submit
+        else:
+            session, model = admission.open(route_id=route_id, selection_key=selection_key, path_service=service, **options)
         shown = session.route_id or CORE_ROUTE_ID
         notice = _view_rt.take_notice(self)
         route_list_widgets, header_widgets = self._study_path_header_widgets(
@@ -385,7 +391,7 @@ class StudyPathUIMixin:
         native = RoutePage(self, page, session, shown=shown,
                            select=select or selection_key is not None or recommendation_id is not None,
                            start_after_submit=start_after_submit)
-        self.screen("study_path", add_text.PAGE_TITLE, *page.widgets(), **native_args(native.page))
+        self.screen("study_path", add_text.PAGE_TITLE, *page.widgets(), **native_args(native))
         self._read_add_readiness(showing)
 
     @page_view()
@@ -416,10 +422,10 @@ class StudyPathUIMixin:
             unit_rows=_display.build_unit_rows(stage.get("units", [])),
             on_open_unit=lambda uid: self.show_study_unit(uid, identity, **route),
         )
-        from .native_route_pages import route_detail
+        from .native_route_pages import RouteDetail
         from .native_study_pages import native_args
         self.screen("study_stage", stage["title"], *children,
-                    **native_args(lambda: route_detail(children, f"stage:{identity}", heading="单元")))
+                    **native_args(RouteDetail(self, children, f"stage:{identity}", "单元", route_id)))
 
     @page_view(detail=True)
     def show_study_unit(self, unit_id, stage_id, route_id=None):
@@ -448,10 +454,10 @@ class StudyPathUIMixin:
             ),
             on_open_section=lambda identity: self.show_study_section(identity, **route),
         )
-        from .native_route_pages import route_detail
+        from .native_route_pages import RouteDetail
         from .native_study_pages import native_args
         self.screen("study_unit", unit["title"], *children,
-                    **native_args(lambda: route_detail(children, f"unit:{unit_id}", heading="小节")))
+                    **native_args(RouteDetail(self, children, f"unit:{unit_id}", "小节", route_id)))
 
     @page_view(detail=True)
     def show_study_section(self, identity, route_id=None):
@@ -484,10 +490,10 @@ class StudyPathUIMixin:
             on_open_kana_detail=lambda content_id: self.show_kana_detail(content_id),
             on_mark_read=lambda _w: self.mark_study_reference_read(identity, **route),
         )
-        from .native_route_pages import route_detail
+        from .native_route_pages import RouteDetail
         from .native_study_pages import native_args
         self.screen("study_section", model.title, *children,
-                    **native_args(lambda: route_detail(children, f"section:{identity}", heading="本节内容")))
+                    **native_args(RouteDetail(self, children, f"section:{identity}", "本节内容", route_id)))
 
     def mark_study_reference_read(self, identity, route_id=None):
         route = route_kwargs(route_id)

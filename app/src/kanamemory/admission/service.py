@@ -256,6 +256,17 @@ class AddContentService:
                                      line_filter=session.line_filter, recommendation=session.recommendation,
                                      recommendation_notice=recommendation_notice)
 
+    def resume(self, session: AddSession, selection_key: NodeKey | None = None) -> AddPageModel:
+        """Open the normal confirmation page without discarding edits made in a branch."""
+        expanded = _choose(session.selection, session.selection.overview, selection_key,
+                           line_filter=session.line_filter)
+        return self.refresh(session, expanded=expanded)
+
+    def sync_review(self, session: AddSession) -> None:
+        """Refresh after changing the whole scope's pause setting in a detail view."""
+        if session.review is not None and self._paused_members is not None:
+            session.review.set_paused(self._paused_members())
+
     def refresh(self, session: AddSession, *, expanded: Collection[NodeKey], preview_text: str | None = None,
                 prerequisites_open: bool = False, window=None) -> AddPageModel:
         """Rebase on what is enrolled now (after Back, around 加入并继续): re-read the route, keep the choices that
@@ -865,12 +876,12 @@ class AddOperations:
         return self._service.save_route(self.session, title)
 
 
-def _choose(selection: StudyPathSelection, overview, key: NodeKey | None) -> set[NodeKey]:
+def _choose(selection: StudyPathSelection, overview, key: NodeKey | None, *, line_filter=None) -> set[NodeKey]:
     """Select ``key`` and return the expanded set that reveals it in ``overview``: its ancestors and itself."""
     expanded: set[NodeKey] = set()
     if not key:
         return expanded
-    selection.select(key)
+    selection.select(key, line_filter=line_filter)
     # Reveal the selected branch while leaving unrelated groups compact.
     for stage in overview["stages"]:
         for unit in stage["units"]:

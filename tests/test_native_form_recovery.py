@@ -94,7 +94,8 @@ def test_form_enter_action_and_selectable_readonly_result():
     assert not page.inputs and not page.actions
 
 
-def test_route_copies_mixed_selection_and_review_without_using_boolean_as_the_state():
+@pytest.mark.parametrize("select", [False, True])
+def test_route_copies_mixed_selection_and_review_without_using_boolean_as_the_state(select):
     key = ("unit", "sample")
     item = NodeModel(key, 1, "示例", NodeSelectionStatus(2, 2, 1), "", {})
     selection = SimpleNamespace(value=False, _study_selection_state="partial")
@@ -103,7 +104,9 @@ def test_route_copies_mixed_selection_and_review_without_using_boolean_as_the_st
                               review_controls={key: review}, expand=Mock(), open_node_detail=Mock(), tick=Mock(),
                               tick_review=Mock())
     page = StudyPage()
-    projection = RoutePage(None, builder, None, shown="core", select=True)._tree(page)
+    route = RoutePage(None, builder, None, shown="core", select=select)
+    projection = route._tree(page)
+    assert projection[0]["columns"] == ["选课", "复习"]
     checks = [child for child in projection[0]["children"] if child["kind"] == "checkbox"]
     assert len(checks) == 2
     for control in checks:
@@ -111,6 +114,7 @@ def test_route_copies_mixed_selection_and_review_without_using_boolean_as_the_st
         page.actions[control["id"]]()
     builder.tick.assert_called_once_with(key)
     builder.tick_review.assert_called_once_with(key)
+    assert route.select
 
 
 class ServiceFormApp(ai_service_ui.AIServiceUIMixin):

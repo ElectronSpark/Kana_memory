@@ -262,6 +262,7 @@ def build_section_page_model(
                     text_role=role,
                     index=index,
                     feedback_fragment=feedback_fragment("study_path_entry", entry),
+                    entry_id=entry.get("id"),
                 )
             )
     mark_read_label = None

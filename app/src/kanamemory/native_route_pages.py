@@ -6,9 +6,15 @@ from functools import partial
 from . import native_ui
 from .admission import display as labels
 from .native_study_pages import StudyPage, caption, entry, form, node, row, section
-from .native_widget_controls import UnsupportedWidget, widget_parts
-from .study_path_display import active_route, route_key, route_kwargs, route_title
+from .native_widget_controls import UnsupportedWidget, widget_part, widget_parts
+from .study_path_display import SECTION_STATES, active_route, route_key, route_kwargs, route_title
+from .study_routes import CORE_ROUTE_ID
 from .study_path_views.display import ROUTE_DELETE_HINT, build_route_list_model
+
+
+def _outline(children, *, depth=0, header=False):
+    return node("study_outline", depth=depth, children=children,
+                **({"columns": ["选课", "复习"]} if header else {}))
 
 
 class RoutePage:
@@ -111,6 +117,12 @@ class RoutePage:
         ]
         return p.page(body, dock=dock)
 
+    __call__ = page
+
+    def _tick(self, key):
+        self.select = True
+        self.add.tick(key)
+
     def _route_scope(self, p):
         from .arrangement.model import FocusScope
         from .study_path_runtime import StudyPathRuntimeMixin
@@ -175,6 +187,7 @@ class RoutePage:
         if not items:
             return [caption(labels.FILTER_EMPTY)]
         result = []
+        header = True
         for item in items:
             if not isinstance(item, NodeModel):
                 parent, shown, total, _depth = item
@@ -191,28 +204,117 @@ class RoutePage:
                 actions.append(p.button(key + ".detail", "详情", partial(self.add.open_node_detail, item.key),
                                         style="quiet"))
             contents = [entry(primary, *actions), caption(item.readable_status())]
-            if self.select:
+            selectable = self.select or item.depth > 0
+            if selectable:
                 check, _, _, _ = self.add.node_controls[item.key]
                 controls = [p.check(key + ".selected", f"选择{item.title}", check.value,
-                                    partial(self.add.tick, item.key), enabled=item.enabled,
+                                    partial(self._tick, item.key), enabled=item.enabled,
                                     mixed=getattr(check, "_study_selection_state", None) == "partial")]
                 review = self.add.review_controls.get(item.key)
                 if review is not None:
                     controls.append(p.check(key + ".review", f"复习{item.title}", review.value,
                                             partial(self.add.tick_review, item.key), enabled=review.enabled,
                                             mixed=getattr(review, "_study_review_state", None) == "partial"))
-                contents += controls
-            result.append(node("study_outline", depth=item.depth, children=contents))
+                contents = controls + contents
+            result.append(_outline(contents, depth=item.depth, header=selectable and header))
+            if selectable:
+                header = False
         return result
 
 
-def route_detail(children, key, *, heading):
-    p = StudyPage(key)
-    try:
-        parts = widget_parts(p, children, key)
-    except UnsupportedWidget:
+class RouteDetail:
+    """Keep one admission draft along the open route branch, including across Back."""
+
+    @staticmethod
+    def current(app, route_id):
+        source = getattr(getattr(app, "_native_ui", None), "source", None)
+        if isinstance(source, RouteDetail) and route_key(source.shown) == route_key(route_id):
+            return source
         return None
-    return p.page([form(heading, *parts)])
+
+    def __init__(self, app, children, key, heading, route_id):
+        self.app, self.children, self.key, self.heading = app, children, key, heading
+        self.shown = route_id or CORE_ROUTE_ID
+        parent = getattr(getattr(app, "_native_ui", None), "source", None)
+        if not isinstance(parent, (RoutePage, RouteDetail)) or parent.shown != self.shown:
+            parent = None
+        self.root = parent.root if isinstance(parent, RouteDetail) else parent
+        self.session = parent.session if parent else None
+        self.start_after_submit = parent.start_after_submit if parent else True
+        self._sync_pauses = self.session is not None
+        self._return_from_preview = False
+
+    def preview(self, service, selection_key):
+        model = service.resume(self.session, selection_key)
+        self._return_from_preview = True
+        return model
+
+    def _toggle(self, key, *, review=False):
+        service = self.app.study_admission().service
+        if review:
+            result = service.toggle_review(self.session, key)
+        else:
+            result = service.toggle(self.session, key)
+            if self.root is not None:
+                self.root.select = True
+        if result.rejection or result.notice:
+            self.app.alert(result.rejection or result.notice)
+
+    def _checks(self, p, key, title):
+        session = self.session
+        tag = f"route.detail.{key[0]}.{key[1]}"
+        status = session.selection.node_status(key, line_filter=session.line_filter)
+        review = session.review.node_status(key, line_filter=session.line_filter) if session.review else None
+        return [
+            p.check(tag + ".selected", f"选课，{title}", status.enabled and status.checked_count == status.total_count,
+                    partial(self._toggle, key), enabled=status.enabled, mixed=0 < status.checked_count < status.total_count),
+            p.check(tag + ".review", f"复习，{title}", review is not None and review.state == "all",
+                    partial(self._toggle, key, review=True), enabled=review is not None and review.enabled,
+                    mixed=review is not None and review.state == "partial"),
+        ]
+
+    def __call__(self):
+        p = StudyPage(self.key)
+        service = self.app.study_admission().service
+        if self.session is None:
+            self.session, _ = service.open(route_id=self.shown)
+        elif self._return_from_preview:
+            # Add-only submission normally opens learning without refreshing the saved route.
+            # Rebase once on return, retaining only choices that are still pending.
+            service.refresh(self.session, expanded=())
+            self._return_from_preview = False
+        elif self._sync_pauses:
+            service.sync_review(self.session)
+        self._sync_pauses = False
+        selection = self.session.selection
+        parts, dock = [], []
+        header = True
+        try:
+            for child in self.children:
+                part = widget_part(p, child, self.key)
+                if part is None:
+                    continue
+                key = getattr(child, "_study_node", None)
+                if key and selection.has_line(key) and route_key(self.shown) == self.session.route_id:
+                    if header and self.session.line_filter:
+                        parts.append(caption("仅操作" + dict(labels.LINE_FILTER_OPTIONS)[self.session.line_filter]))
+                    title = part.get("text") or selection.entry_title(key[1]) or "学习内容"
+                    if key[0] == "entry" and part["kind"] == "row":
+                        # The retained status label can predate a submission. Keep the study
+                        # text and its readings, with the current status on a quieter line.
+                        state = SECTION_STATES.get(selection.entry_state(key[1]), "未加入")
+                        part = node("column", children=[part["children"][0], caption(state)])
+                    part = _outline([*self._checks(p, key, title), part], header=header)
+                    header = False
+                parts.append(part)
+        except UnsupportedWidget:
+            return None
+        pending = [f"{label} {count}" for label, count in (("待加入", selection.selected_count),
+                                                          ("待移出", selection.removed_count)) if count]
+        if pending:
+            dock.append(p.button("route.detail.preview", "查看选择 · " + " · ".join(pending),
+                                 partial(self.app.show_study_path_add, route_id=self.shown), style="primary"))
+        return p.page([form(self.heading, *parts)], dock=dock)
 
 
 def orientation_view(app, children, model):

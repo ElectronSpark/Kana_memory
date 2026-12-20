@@ -235,6 +235,7 @@ def build_stage_page(
             multiline=True,
             margin_bottom=2,
         )
+        entry._study_node = ("unit", unit.unit_id)
         children.append(_with_fragment(entry, unit.feedback_fragment))
     return tuple(children)
 
@@ -263,6 +264,7 @@ def build_unit_page(
             multiline=True,
             margin_bottom=2,
         )
+        entry._study_node = ("section", section.section_id)
         children.append(_with_fragment(entry, section.feedback_fragment))
     return tuple(children)
 
@@ -317,6 +319,8 @@ def build_section_page(
                 margin_bottom=2,
                 background_color=u.ENTRY_BACKGROUNDS[entry.index % len(u.ENTRY_BACKGROUNDS)],
             )
+            if entry.entry_id:
+                item._study_node = ("entry", entry.entry_id)
             children.append(_with_fragment(item, entry.feedback_fragment))
 
     if model.mark_read_label:

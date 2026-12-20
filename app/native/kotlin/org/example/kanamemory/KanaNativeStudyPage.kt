@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.SpannableString
@@ -25,6 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.CheckedTextView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -179,10 +181,43 @@ object KanaNativeStudyPage {
     }
 
     private fun outline(context: Context, spec: JSONObject, render: (JSONObject) -> View): View {
-        val box = column(context)
-        box.setPaddingRelative(dp(context, 6 * spec.optInt("depth").coerceIn(0, 3)), 0, 0, 0)
-        for (child in children(spec)) add(box, render(child), 4)
-        return box
+        val (checks, items) = children(spec).partition { it.optString("kind") == "checkbox" }
+        val content = column(context)
+        content.setPaddingRelative(dp(context, 6 * spec.optInt("depth").coerceIn(0, 3)), 0, 0, 0)
+        for (child in items) {
+            val view = render(child)
+            if (view is Button) view.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            add(content, view, 4)
+        }
+        if (checks.isEmpty()) return content
+
+        val size = dp(context, 48)
+        val line = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (child in checks) {
+            val check = render(child) as CheckBox
+            check.contentDescription = child.optString("text")
+            check.text = ""
+            // CompoundButton places its drawable at the leading edge regardless of text gravity.
+            check.buttonDrawable?.let { mark ->
+                val inset = ((size - mark.intrinsicWidth) / 2).coerceAtLeast(0)
+                check.buttonDrawable = InsetDrawable(mark, inset, 0, inset, 0)
+            }
+            line.addView(check, LinearLayout.LayoutParams(size, size))
+        }
+        line.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
+        val labels = spec.optJSONArray("columns") ?: return line
+        val header = LinearLayout(context)
+        for (i in checks.indices) {
+            val label = caption(context, labels.optString(i)).apply { gravity = Gravity.CENTER }
+            header.addView(label, LinearLayout.LayoutParams(size, -2))
+        }
+        return column(context).apply {
+            add(this, header, 0)
+            add(this, line, 0)
+        }
     }
 
     private fun choices(context: Context, spec: JSONObject, render: (JSONObject) -> View): View {

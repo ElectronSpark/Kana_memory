@@ -95,6 +95,7 @@ class SectionEntryRowModel:
     text_role: str
     index: int
     feedback_fragment: dict[str, Any]
+    entry_id: str | None = None
 
 
 @dataclass(frozen=True)
