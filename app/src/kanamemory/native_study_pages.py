@@ -271,6 +271,7 @@ def practice_hub(app):
                        icon="↺", subtitle="也可以只练未到期的题"),
                 trailing=(p.button("practice.orientation", "学习安排", app.show_study_orientation, style="quiet"),)),
         compact(caption("专项练习", "title")),
+        group("", p.link("practice.verbs", "动词活用", lambda: app.show_verb_drill(), icon="動")),
         node("grid", columns=2, children=[
             p.link("practice.kana", "假名专项", app.show_practice_setup, icon="あ", tile=True),
             p.link("practice.spelling", "单词拼写", app.show_word_drill_setup, icon="✎", tile=True),

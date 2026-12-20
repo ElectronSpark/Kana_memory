@@ -1,0 +1,250 @@
+"""Android verb drill controller. It owns no course bindings or practice lanes."""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import asdict, replace
+from random import Random
+
+from .. import ui_components as u
+from ..furigana_ui import furigana_block
+from ..ui_components import mark_native_answer as mark
+from . import runtime, session
+from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Options, installed_bank
+from .forms import GROUPS, LABELS, ruby
+
+
+def button(text, fn, *, primary=False, selected=False, quiet=False, enabled=True):
+    b = u.button(text, lambda w, **kw: fn(), primary=primary, selected=selected, flex=1, multiline=True)
+    b.enabled = enabled
+    style = "primary" if primary else "quiet" if quiet else "secondary"
+    return mark(b, style=style, selected=selected, size=15)
+
+
+def pinned(control):
+    control._native_answer_dock = control._native_answer_pin = True
+    return control
+
+
+def word(app, text, kana="", size=25, *, target=""):
+    segments = ruby(text, kana)
+    if target:
+        # A native ruby flow fills the entire row. Keep its target inside it.
+        segments.append({"surface": "  → " + target})
+    return furigana_block(app, segments, bold=True, size=size)[0]
+
+
+def row_buttons(items, cols=3):
+    return [u.row(*items[i:i+cols]) for i in range(0, len(items), cols)]
+
+
+class Drill:
+    def __init__(self, app, state, mode):
+        self.app = app
+        self.bank = installed_bank()
+        self.state = state
+        self.mode = mode
+        self.index = {}
+        self.options = Options(**self.state["options"])
+        self.view = None
+        self.rng = Random()
+
+    def save(self, state):
+        try:
+            runtime.persist(self.app, state)
+        except Exception:
+            self.app.alert("专项进度未保存，请重试。")
+            return False
+        self.state = state
+        return True
+
+    def update(self, **values):
+        return self.save({**self.state, "round": {**self.state["round"], **values}})
+
+    def screen(self, name, *widgets, subtitle="", identity=None, title="动词活用"):
+        self.view = object()
+        self.app.screen(name, title, *widgets, subtitle=subtitle, answer_id=identity)
+
+    def choose(self, key, value):
+        opts = replace(self.options, **{key: value})
+        if self.save({**self.state, "options": asdict(opts)}):
+            self.options = opts
+            self.setup()
+
+    def options_page(self, key):
+        labels = GROUPS if key == "groups" else LABELS
+        selected = getattr(self.options, key)
+        title = dict(groups="动词组别", sources="给出的形态", targets="目标形态")[key]
+
+        def toggle(value):
+            values = tuple(k for k in labels if (k in selected) != (k == value))
+            if not values:
+                return self.app.alert("至少选择一项。")
+            opts = replace(self.options, **{key: values})
+            if self.save({**self.state, "options": asdict(opts)}):
+                self.options = opts
+                self.options_page(key)
+
+        keys = [button(("✓ " if k in selected else "") + v, lambda k=k: toggle(k),
+                       selected=k in selected) for k, v in labels.items()]
+        self.screen("verb_options", *row_buttons(keys, 2),
+                    pinned(button("完成", self.setup, primary=True)), title=title, subtitle="可多选")
+
+    def setup(self, *, preview=False):
+        opts = self.options
+        pool = list(self.bank.cards(opts))
+        count = min(opts.count, len({session.signature(c) for c in pool}))
+        controls = []
+        r = self.state["round"]
+        pending = r and r["pos"] < len(r["keys"])
+        if pending:
+            controls.append(button(f"继续上次练习 · {r['pos']+1}/{len(r['keys'])}", self.resume, primary=True))
+        if pool:
+            c = pool[0]
+            left = "听音" if c.script == "audio" else c.prompt
+            cue = word(self.app, left, c.given.kana if c.script == "ruby" else "", 21, target=c.label)
+            sample = c.left + "［　］" + c.right
+            if preview:
+                sample = c.result.written
+            controls.append(cue)
+            sample_buttons = [button(sample, lambda: self.setup(preview=not preview))]
+            if c.script == "audio":
+                sample_buttons.append(button("试听", lambda: self.app.speak_text(c.given.kana), quiet=True))
+            controls.append(u.row(*sample_buttons, button("隐藏答案" if preview else "看答案",
+                                                         lambda: self.setup(preview=not preview), quiet=True)))
+        else:
+            controls.append(u.label("没有可练的组合。请更换来源或目标形态，或选择整个词。"))
+            controls.append(button("恢复默认组合", self.defaults))
+
+        def picker(key, labels, unavailable=()):
+            return u.row(*(button(("✓ " if getattr(opts, key) == k else "") + label,
+                                  lambda k=k: self.choose(key, k), selected=getattr(opts, key) == k,
+                                  enabled=k not in unavailable) for k, label in labels.items()))
+
+        def multi(title, key, labels):
+            values = getattr(opts, key)
+            text = " · ".join(labels[v] for v in values[:3])
+            if len(values) > 3:
+                text += f" 等 {len(values)} 种"
+            return button(f"{title}　{text}  ›", lambda: self.options_page(key))
+
+        head = opts.cue == "head"
+        controls.append(picker("medium", MEDIA, ("audio", "mixed") if head else ()))
+        if opts.medium != "audio":
+            controls.append(picker("script", SCRIPTS, ("kana",) if head else ()))
+        conflict = opts.medium != "text" or opts.script == "kana"
+        controls.append(picker("cue", CUES, ("head",) if conflict else ()))
+        if conflict or head:
+            controls.append(u.label("只给汉字限文字题，需选原写法或带注音。", size=13))
+        if not head:
+            controls.append(multi("从", "sources", LABELS))
+        controls.extend((multi("变成", "targets", LABELS), picker("blank", BLANKS),
+                         button("更多设置 · 组别、提示与题数", self.more_setup, quiet=True)))
+        missing = [GROUPS[g] for g in opts.groups if not any(c.verb.group == g for c in pool)]
+        if missing:
+            controls.append(u.label("当前组合不含" + "、".join(missing) + "动词", size=13))
+        if opts.medium == "mixed" and pool and not any(c.script == "audio" for c in pool):
+            controls.append(u.label("这些条件下仅有文字题。", size=13))
+        start = "重新开始" if pending else "开始练习"
+        controls.append(pinned(button(f"{start} · {count} 题", lambda: self.begin(pool, pending),
+                                      enabled=bool(count), primary=True)))
+        self.screen("verb_setup", *controls)
+
+    def defaults(self):
+        if self.save({**self.state, "options": asdict(Options())}):
+            self.options = Options()
+            self.setup()
+
+    def more_setup(self):
+        o = self.options
+
+        def update(**changes):
+            opts = replace(o, **changes)
+            if self.save({**self.state, "options": asdict(opts)}):
+                self.options = opts
+                self.more_setup()
+
+        self.screen("verb_options", u.label("本组题数", bold=True),
+                    *row_buttons([button(str(n), lambda n=n: update(count=n), selected=o.count == n)
+                                  for n in (5, 10, 12, 20, 30, 60)]),
+                    button("动词组别 · " + " / ".join(GROUPS[g] for g in o.groups),
+                           lambda: self.options_page("groups")),
+                    button("提示五段／一段 · " + ("开" if o.hints else "关"), lambda: update(hints=not o.hints)),
+                    u.label("开启后可练仅凭词尾难以识别类别的动词。", size=13),
+                    pinned(button("完成", self.setup, primary=True)), title="更多设置")
+
+    def begin(self, pool, pending):
+        if pending:
+            self.screen("verb_options", u.label("重新开始会替换未完成的专项练习，已记录的结果会保留。"),
+                        button("继续上次练习", self.resume), button("返回设置", self.setup),
+                        pinned(button("确认重开", lambda: self.begin(pool, False), primary=True)))
+            return
+        cards = session.choices(pool, self.options.count, self.rng)
+        if len(cards) > 1 and cards[0].verb == pool[0].verb and cards[-1].verb != cards[0].verb:
+            cards.append(cards.pop(0))
+        if self.save(session.start(self.state, cards, self.mode)):
+            self.index = {c.key: c for c in pool}
+            self.show()
+
+    def resume(self):
+        opts = Options(**self.state["round"]["options"])
+        self.index = {c.key: c for c in self.bank.cards(opts)}
+        try:
+            session.resolve(self.state["round"], self.index)
+        except ValueError as err:
+            return self.app.alert(str(err))
+        self.show()
+
+    def show(self, *, autoplay=True):
+        from . import question_ui
+        r = self.state["round"]
+        if r["pos"] == len(r["keys"]):
+            return self.done()
+        card = self.index[r["keys"][r["pos"]]]
+        identity = f"{r['id']}.{r['pos']}"
+        subtitle = f"{r['pos']+1} / {len(r['keys'])}"
+        if len(r["results"]) > r["pos"]:
+            question_ui.result(self, card, identity, subtitle)
+        elif card.script == "audio" and not r["heard"] and not r["text"]:
+            self.screen("verb_question", u.label("→ " + card.label, size=23, bold=True),
+                        button("播放动词", self.listen, primary=True),
+                        pinned(u.row(button("改看文字", self.as_text), button("跳过", self.skip))),
+                        subtitle=subtitle, identity=identity)
+            if autoplay:
+                self.listen()
+        else:
+            question_ui.ask(self, card, identity, subtitle)
+
+    def listen(self):
+        runtime.listen(self)
+
+    def as_text(self):
+        if self.update(text=True):
+            self.show()
+
+    def skip(self):
+        if self.save(session.submit(self.state, self.index, "", skip=True)):
+            self.show()
+
+    def next_card(self):
+        if self.save(session.advance(self.state)):
+            self.show()
+
+    def done(self):
+        r = self.state["round"]
+        totals = Counter(r["results"])
+        missed = Counter(self.index[k].reason for k, result in zip(r["keys"], r["results"])
+                         if result in {"wrong", "unknown", "stem"})
+        controls = [u.label(f"正确 {totals['correct']} / {len(r['keys']) - totals['skip']}", size=24, bold=True),
+                    u.label(f"不知道 {totals['unknown']}　跳过 {totals['skip']}")]
+        if missed:
+            controls.append(u.label("再练一下", bold=True))
+            controls.extend(u.label(rule, size=20, text_role="study") for rule, _ in missed.most_common(2))
+
+        def retry():
+            new = session.retry(self.state, self.index)
+            if new and self.save(new):
+                self.show()
+
+        actions = [button("再练错项", retry)] if missed else []
+        actions.append(button("新一组", self.setup, primary=True))
+        self.screen("verb_done", *controls, pinned(u.row(*actions)), title="本组完成")

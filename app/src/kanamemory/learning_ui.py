@@ -483,7 +483,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_ai_center=self.show_ai_center,
             on_learning_settings=self.show_learning_settings,
         )
+        children = (*children[:2], u.button("动词活用", self.show_verb_drill), *children[2:])
         self.screen("practice_hub", "练习", *children, **native_args(lambda: practice_hub(self)))
+
+    @page_view()
+    def show_verb_drill(self, widget=None, **kwargs):
+        from .verb_drill.runtime import open_drill
+        open_drill(self)
 
     @page_view()
     def show_romaji_input_tool(self, widget=None, **kwargs):

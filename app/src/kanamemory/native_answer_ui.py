@@ -12,12 +12,14 @@ from .native_selection import selection_options
 
 
 QUESTIONS = frozenset({
+    "verb_question",
     "learning_question", "learning_guide", "learning_batch_quiz", "question", "word_question",
     "practice_deck", "retention_question", "diagnostic_question", "tutor_question", "ai_question", "ink_question",
 })
-RESULTS = frozenset({"learning_feedback", "feedback", "retention_feedback", "diagnostic_feedback",
+RESULTS = frozenset({"verb_result", "learning_feedback", "feedback", "retention_feedback", "diagnostic_feedback",
                      "tutor_feedback", "ai_feedback"})
 SUPPORT = frozenset({
+    "verb_setup", "verb_options", "verb_done",
     "learning_intro", "learning_card", "learning_prerequisite", "learning_dependencies", "learning_wait",
     "learning_done", "kana_queue_assembly", "free_ink", "learning_familiarity", "study_reference", "tutor_wait",
     "kana_detail", "kana_readings", "learning_sources",

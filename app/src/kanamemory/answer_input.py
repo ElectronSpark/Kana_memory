@@ -50,7 +50,17 @@ def needs_text(question):
     return question.get("input_mode", question.get("response", "choice")) in TEXT_MODES
 
 
+class JapaneseBlank(dict):
+    """Ephemeral one-slot editor contract. Never serialized as a course question."""
+
+    def __init__(self, identity, visible, kana_choices):
+        super().__init__(id=identity, prompt=visible, input_mode="text")
+        self.kana_choices = kana_choices
+
+
 def japanese_text(question):
+    if isinstance(question, JapaneseBlank):
+        return True
     if not needs_text(question):
         return False
     from .question_support import learning_text_role
@@ -63,6 +73,8 @@ def _romaji_style(question):
     Each kind's style is its registered input_mode_policy (question_kinds/
     vocab_text, grammar_cloze, grammar_production); no policy means no romaji.
     """
+    if isinstance(question, JapaneseBlank):
+        return "runs"
     spec = REGISTRY.get(question.get("kind"))
     if spec is not None and spec.input_mode_policy is not None:
         return spec.input_mode_policy(question)

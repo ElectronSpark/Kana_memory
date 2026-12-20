@@ -1,5 +1,5 @@
 """One answer composer for course, guides, tutoring and retention checks."""
-from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana, public_characters, japanese_text
+from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, JapaneseBlank, katakana, public_characters, japanese_text
 from .answer_input import (TEXT_MODES, has_latin, invalid_romaji_submission, mixed_script_input, prepare_invalid_romaji_text,
                            reading_input_conversion, romaji_reading_input)
 from .question_kinds.grammar_production import PARTIAL_CORRECTION_REFUSAL, correction_slot
@@ -222,10 +222,13 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     spec = None
     if spelling is not None and (gap is None or live) and u.current_platform == "android":
         from .spelling_input import course_readings
-        paths = course_readings(question, inline=live)
+        paths = (question.kana_choices if isinstance(question, JapaneseBlank)
+                 else course_readings(question, inline=live))
         if paths:
             spec = (*spelling, paths, question.get("id") or id(question))
-    compact_gap = not inline and gap is not None and learning_text_role(question, "prompt") == "study" and _short_gap(gap)
+    standalone = isinstance(question, JapaneseBlank)
+    prompt_role = ("study" if standalone else learning_text_role(question, "prompt")) if gap else None
+    compact_gap = not inline and gap is not None and prompt_role == "study" and _short_gap(gap)
     field_layout = {"flex": 1} if compact_gap else {}
     script_saved = saved_script in ("hiragana", "katakana")
     state = {"script": saved_script if script_saved and (native or romaji) else "hiragana",
@@ -250,7 +253,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
 
     field = configure_text_role(u.toga.TextInput(value=value, readonly=native and group != "罗马音",
         placeholder=placeholder(group),
-        style=u.text_style(font_size=18, margin_bottom=0 if inline else 4, **field_layout)), learning_text_role(question, "input"))
+        style=u.text_style(font_size=18, margin_bottom=0 if inline else 4, **field_layout)),
+        "study" if standalone else learning_text_role(question, "input"))
     field.kana_script = state["script"]
     field.kana_only = native
     field.kana_question = question  # prepare_submission refuses only for this question
@@ -271,7 +275,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         from .inline_gap_ui import inline_gap
         from .text_layout import configure_text
         configure_text(field, minimum_height=48, editor=True)
-        sentence, resize_gap = inline_gap(u, field, gap, learning_text_role(question, "prompt"))
+        sentence, resize_gap = inline_gap(u, field, gap, prompt_role)
         answer_widgets = [sentence]
     elif gap is not None:
         (before, _, after), prompt = gap

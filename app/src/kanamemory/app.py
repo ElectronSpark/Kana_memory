@@ -110,6 +110,8 @@ PAGE_SUBTITLES = {KANA_ASSEMBLY_PAGE: "", "content_libraries": "内容库与路�
 # Practice setup's way to the orientation screen's "假名练到哪一步" (design 12 D2).
 KANA_DEPTH_BUTTON = "假名练到哪一步"
 FOCUSED_PAGES = FOCUSED_PAGES | {KANA_ASSEMBLY_PAGE}
+VERB_PAGES = {"verb_question", "verb_result", "verb_done", "verb_setup", "verb_options"}
+DETAIL_PAGES = DETAIL_PAGES | VERB_PAGES
 from .practice_preferences import (
     PRACTICE_KINDS, MIXED_PRACTICE_KINDS, ALL_MIXED_KINDS, DEFAULT_MIXED_KINDS, KANA_WORD_PRACTICE_KINDS, WORD_PRACTICE_KINDS, WORD_SETUP_KINDS, LISTENING_PRACTICE_KINDS, HANDWRITING_PRACTICE_KINDS, PRACTICE_SCRIPTS, WORD_DRILL_SCRIPTS, WORD_TABLES, PRACTICE_WORD_COLLECTIONS, PRACTICE_SCOPES, DEFAULT_PRACTICE_SCOPES, PRACTICE_COUNTS, PRACTICE_BATCHES, PRACTICE_SCHEDULES,
     practice_number, clean_preferences, enabled_preference_kinds,
@@ -616,7 +618,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return
         focused = self.page in FOCUSED_PAGES
         detail = self.page in DETAIL_PAGES | REPORT_PAGES
-        hide_navigation = focused or self.page in {"report_editor", "report_detail", "feedback_analysis", "feedback_batch"} or getattr(self, "_practice_context", False)
+        hide_navigation = focused or self.page in VERB_PAGES or self.page in {"report_editor", "report_detail", "feedback_analysis", "feedback_batch"} or getattr(self, "_practice_context", False)
         attached = self.navigation in self.root.children
         if hide_navigation and attached:
             self.root.remove(self.navigation)
@@ -724,6 +726,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                     self.alert(KanaMemory._unsaved_notice(self))
 
     def _go_back_navigate(self):
+        if self.page in VERB_PAGES and self.page != "verb_setup":
+            self._verb_drill.setup()
+            return True
         if self.page in DIAGNOSTIC_PAGES:
             return self.diagnostic_back()
         if self.page == "ai_service":
@@ -1651,7 +1656,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return
         if getattr(self, "page", "") in REPORT_PAGES:
             return
-        if getattr(self, "page", None) in LEARNING_PAGES | {"learning_feedback_detail"}:
+        if getattr(self, "page", None) in LEARNING_PAGES | VERB_PAGES | {"learning_feedback_detail"}:
             return
         result = _kana_rt.save_checkpoint(self, lazy=KanaMemory._lazy_practice_questions(self))
         if not result.ok:

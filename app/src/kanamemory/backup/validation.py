@@ -293,6 +293,9 @@ def _retention_checks(key: str, setting: object) -> None:
 
 
 def _practice(key: str, setting: object) -> None:
+    if key == "verb_drill_v1":
+        from ..verb_drill.session import validate
+        validate(setting)
     if key == "ai_practice_v1":
         from ..ai_practice_store import validate_ai_practice_value
         validate_ai_practice_value(setting)
