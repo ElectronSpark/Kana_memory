@@ -256,10 +256,21 @@ def matches_current_clip(item, question):
     identity = question.get('id')
     if not clip or not isinstance(identity, str):
         return False
-    attempt = identity.rsplit('/', 1)[-1]
+    from .course_planning import review_id
+    # Archived queue slots may be reissued with a fresh round suffix. The
+    # clip's own key and revision still determine its material and shuffle.
+    base, sep, suffix = identity.rpartition(':round:')
+    if not sep:
+        base = identity
+    elif len(suffix) != 32 or any(c not in '0123456789abcdef' for c in suffix):
+        return False
+    attempt = base.rsplit(':', 1)[-1].rsplit('/', 1)[-1]
     if not (attempt.isascii() and attempt.isdigit() and len(attempt) <= 19):
         return False
     expected = build(item, clip, int(attempt))
+    if base not in (expected['id'], review_id(item['id'], clip['ability'], int(attempt))):
+        return False
+    expected['id'] = expected['question_id'] = identity
     return all(question.get(k) == v for k, v in expected.items())
 
 

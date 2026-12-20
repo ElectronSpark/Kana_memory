@@ -636,6 +636,14 @@ def test_reviewed_audio_requires_exact_live_snapshot(monkeypatch, clip):
     monkeypatch.setattr(learning_content, 'get_learning_item', lambda cid: item)
     q = tasks.build(item, clip, 3)
     assert reviewed_question(q)
+    from kanamemory.course_planning import review_id
+    slot = review_id(TARGET, clip['ability'], 3)
+    for identity in (slot, slot + ':round:' + 'd' * 32):
+        stored = dict(q, id=identity, question_id=identity)
+        assert reviewed_question(stored)
+        assert not reviewed_question(dict(stored, audio_text='changed'))
+    for identity in (slot + ':round:xyz', slot + ':round:', 'other:understanding:review:3'):
+        assert not reviewed_question(dict(q, id=identity, question_id=identity))
     for key, value in dict(id='forged', answer='違います', accepted_answers=['wrong'], guided=True,
                            audio_text='changed', bridge_revision='stale', bridge_key='unknown',
                            ai_generated=True, learning_conditions={}, bridge_facet='other').items():
@@ -700,3 +708,29 @@ def test_audio_context_requires_matching_edition_and_unambiguous_stem(monkeypatc
     assert readings.listening_line_spans(q, q["audio_text"], readings.listening_words(q)) == [
         (0, 1, "えき"), (2, 3, "よ")]
     assert not readings.listening_line_spans(q, "駅前", {"駅": "えき", "前": "まえ"})
+
+
+@pytest.mark.parametrize("clip", [CHOICE, CLIP])
+def test_worker_resolves_ranked_listening_slot(stores, monkeypatch, clip):
+    from kanamemory.course_candidates import Candidates, _rank_inputs
+    from kanamemory.course_line.queue import CourseQueueService, QueuePass
+    store, learning = stores
+    lesson = item(TARGET, abilities=['understanding'])
+    learning.enroll(lesson, now=START)
+    ready(learning, TARGET)
+    extension = dict(profiles=[], listening=[clip])
+    monkeypatch.setattr(tasks, 'for_pass', lambda *args: (extension, True))
+    kinds = ['grammar_meaning', 'grammar_audio_meaning']
+    batch = Candidates()
+    render = _rank_inputs(learning, kinds, learning.exposure_tables(), batch)
+    service = CourseQueueService(store, learning)
+    facts = QueuePass(store.queries)
+    service.queue_questions(learning.get_item(TARGET), facts=facts,
+                            plans_fn=lambda it, f: service.question_plans(it, enabled_kinds=kinds, facts=f))
+    proposal, = batch.rows
+    batch.lessons[TARGET].set_result({row[0]: row for row in render(facts.questions)})
+    row = batch.result(proposal)
+    assert row and row[2] == 'grammar_audio_meaning'
+    learning.append_prepared_rows([row])
+    q = learning.current(kinds, now=START + timedelta(days=1))['question']
+    assert q['id'] == proposal and q['bridge_key'] == 'bridge1/' + clip['id']

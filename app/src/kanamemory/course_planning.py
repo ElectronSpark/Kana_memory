@@ -6,6 +6,11 @@ from .learning_questions import KIND_ABILITIES, question_kinds, build_learning_q
 from .intro_batch import ROUTE, ROUTE_KEY
 from .question_delta import disabled_slots
 
+def review_id(content_id, ability, attempt):
+    """Shared queue slot, known before the worker selects a concrete exercise."""
+    return f"{content_id}:{ability}:review:{attempt}"
+
+
 class CourseQuestionPlan(NamedTuple):
     unit: dict | None
     question: dict
@@ -593,6 +598,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         if selected is None:
             if clip:
                 q = bridge_tasks.build(item, clip, count)
+                q["id"] = q["question_id"] = review_id(item["id"], ability, count)
                 sentences.chosen(q)
                 yield CourseQuestionPlan(state, q)
             continue
@@ -617,5 +623,5 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         if meta:
             q.update(bridge_tasks.tags(meta))
         carry_selection_reason(selected, q)
-        q["id"] = f"{item['id']}:{ability}:review:{count}"
+        q["id"] = review_id(item["id"], ability, count)
         yield CourseQuestionPlan(state, q)

@@ -199,6 +199,7 @@ def commit_heads(learning):
 
 
 def _rank_inputs(learning, enabled, tables, batch):
+    from .course_planning import review_id
     from .learning_questions import KIND_ABILITIES
     kinds = {KIND_ABILITIES[k]: k for k in enabled if k in KIND_ABILITIES}
     unavailable = learning.availability().unavailable_ids
@@ -208,7 +209,7 @@ def _rank_inputs(learning, enabled, tables, batch):
         if ability not in kinds or cid in unavailable or retired_ability(cid, ability):
             continue
         proposals.append(dict(target_id=cid, ability=ability, kind=kinds[ability],
-                              id=f"{cid}:{ability}:review:{row['attempt_count']}"))
+                              id=review_id(cid, ability, row["attempt_count"])))
     return learning.course_row_builder(proposals, batch, tables)
 
 
