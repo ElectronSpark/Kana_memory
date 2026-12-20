@@ -112,8 +112,7 @@ def compile_index(path, abilities, card, *, retired=(), existing=None, legacy=No
 
 
 def rebuild(path, documents, resources, *, retired=(), existing=None, ledger=None, proposal=None):
-    from kanamemory import content_pack, learning_questions as questions
-    from kanamemory.learning_content import learning_items
+    from kanamemory import content_pack
     from build_teaching_content import build
     db = resources / 'teaching_content.sqlite3'
     if not path.exists():
@@ -126,6 +125,11 @@ def rebuild(path, documents, resources, *, retired=(), existing=None, ledger=Non
             require(ledger.read_bytes() == canonical(registry) + b'\n', 'unapproved id changes')
         retired, existing = set(registry['retired']), registry['active']
     with content_pack.bundled_resources(resources), content_pack.shard_reads():
+        # Both imports initialize the catalogue. A clean checkout has no bundled lessons
+        # until the newly assembled teaching database is in scope.
+        from kanamemory import learning_questions as questions
+        from kanamemory.learning_content import learning_items
+
         catalogue = {it['id']: it for it in learning_items()}
 
         def card(target, kind, variant):

@@ -5,9 +5,17 @@ import pytest
 
 import check_question_alignment as audit
 from check_question_alignment import editorial_flags, grade_errors
+from kanamemory import material_review
 from kanamemory.answer_policy.overlay import effective
 from kanamemory.learning_questions import grade_learning_answer
 from validate_learning_curriculum import can_compose
+
+
+@pytest.fixture(autouse=True)
+def synthetic_review(monkeypatch):
+    """The synthetic questions have no editorial corrections or installed content pack."""
+    data = {"format": "kanamemory-material-review", "version": 1, "questions": []}
+    monkeypatch.setattr(material_review, "review_data", lambda: data)
 
 
 def reading():

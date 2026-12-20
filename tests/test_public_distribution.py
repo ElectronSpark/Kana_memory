@@ -192,6 +192,37 @@ def test_public_tests_and_tools_import_only_public_support_modules():
     assert _support_modules(sample) == {"x_support", "y"}
 
 
+def test_bridge_build_reads_the_assembled_catalogue_in_a_clean_process(tmp_path):
+    build_demo(tmp_path / "assembled")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (ROOT / "app/src", ROOT / "tools"))))
+    env.pop("KANAMEMORY_TEACHING_PACK", None)
+    script = r'''
+from pathlib import Path
+from unittest.mock import patch
+import compile_bridge
+from kanamemory import content_pack
+
+# Stop before writing an index. The real catalogue and question builder must both
+# use the supplied resources, even when the checkout itself has no teaching pack.
+class Checked(Exception):
+    pass
+
+def inspect(path, abilities, card, **kwargs):
+    assert list(abilities) == ["grammar:demo:polite_noun"]
+    assert card("grammar:demo:polite_noun", "grammar_cloze", 0)["answer"]
+    raise Checked
+
+with content_pack.bundled_resources(Path("empty")), patch.object(compile_bridge, "compile_index", inspect):
+    try:
+        compile_bridge.rebuild(Path("."), Path("."), Path("assembled"))
+    except Checked:
+        pass
+    else:
+        raise AssertionError("catalogue verification never ran")
+'''
+    subprocess.run([sys.executable, "-X", "utf8", "-c", script], cwd=tmp_path, env=env, check=True)
+
+
 def test_exported_demo_loads_lessons_queries_words_and_builds_questions(tmp_path):
     clean = tmp_path / "independent"
     export_source(clean)
