@@ -413,6 +413,16 @@ _DEEP_ONLY_CHECKS = frozenset({LOANWORD_ORIGINS, EXAMPLE_DEPENDENCIES})
 
 def _validate_shard_value(name, key, value, *, deep=True):
     """Namespace-specific checks of one decoded shard (deep validation and builds)."""
+    if name in {"verb_tutorial", "predicate_tutorial"}:
+        from .verb_drill.tutorial import validate
+        if key != WHOLE_KEY:
+            raise ContentPackError("Expected one complete tutorial")
+        if name == "predicate_tutorial":
+            from .predicate_drill.forms import CHAPTERS
+            _reviewed_check(lambda data: validate(data, CHAPTERS), "predicate tutorial")(value)
+        else:
+            _reviewed_check(validate, "verb tutorial")(value)
+        return
     if name not in _SHARD_CHECKS or (name in _DEEP_ONLY_CHECKS and not deep):
         return
     whole, item, label = _SHARD_CHECKS[name]

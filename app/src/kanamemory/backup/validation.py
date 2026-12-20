@@ -293,6 +293,14 @@ def _retention_checks(key: str, setting: object) -> None:
 
 
 def _practice(key: str, setting: object) -> None:
+    if key == "forms_section_v1" and setting not in ("verb", "adjective", "noun"):
+        fail("未知的专项练习。")
+    if key in ("adjective_track_v1", "noun_predicate_track_v1", "adjective_drill_v1", "noun_predicate_drill_v1"):
+        from ..predicate_drill.progress import validate
+        validate(key, setting)
+    if key == "verb_track_v1":
+        from ..verb_drill.track import validate
+        validate(setting)
     if key == "verb_drill_v1":
         from ..verb_drill.session import validate
         validate(setting)

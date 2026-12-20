@@ -19,7 +19,7 @@ QUESTIONS = frozenset({
 RESULTS = frozenset({"verb_result", "learning_feedback", "feedback", "retention_feedback", "diagnostic_feedback",
                      "tutor_feedback", "ai_feedback"})
 SUPPORT = frozenset({
-    "verb_setup", "verb_options", "verb_done",
+    "verb_setup", "verb_options", "verb_done", "verb_track", "verb_chapter", "verb_read",
     "learning_intro", "learning_card", "learning_prerequisite", "learning_dependencies", "learning_wait",
     "learning_done", "kana_queue_assembly", "free_ink", "learning_familiarity", "study_reference", "tutor_wait",
     "kana_detail", "kana_readings", "learning_sources",

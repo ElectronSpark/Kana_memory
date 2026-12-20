@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-LABELS = dict(base="辞書形", masu="ます形", masen="ません形", mashita="ました形",
+LABELS = dict(base="辞书形", masu="ます形", masen="ません形", mashita="ました形",
               masendeshita="ませんでした形", nai="ない形", nakatta="なかった形",
               te="て形", ta="た形", vol="意向形", ba="ば形（假定）", potential="可能形",
               imperative="命令形", prohibition="禁止形", passive="被动形",

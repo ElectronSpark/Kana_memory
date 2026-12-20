@@ -1,0 +1,172 @@
+"""Round trips, ambiguity and role boundaries for the word-only practice module."""
+from dataclasses import replace
+import json
+from random import Random
+from unittest.mock import Mock
+
+import pytest
+
+from kanamemory import ui_components as u
+from kanamemory.backup.validation import validate_setting
+from kanamemory.predicate_drill import progress, ui
+from kanamemory.predicate_drill.bank import Bank, Options, ZERO
+from kanamemory.predicate_drill.forms import GROUPS, RULES, TERMS, Term, variants
+from kanamemory.spelling_input import KEYBOARD
+from kanamemory.verb_drill import runtime, session, track
+from support.app_fixtures import question_app, setup_app  # noqa: F401
+from support.fake_ui import View, descendants
+from support.learning_fixtures import learning_app  # noqa: F401
+
+BANK = Bank(TERMS)
+WORDS = {t.word: t for t in TERMS}
+
+
+def card(word, target, **kw):
+    opts = Options(groups=tuple(GROUPS), targets=(target,), **kw)
+    return next(c for c in BANK.cards(opts) if c.verb.word == word)
+
+
+def test_good_and_role_dependent_readings():
+    for target, correct, wrong in (("past", "良かった", "いかった"), ("look", "よさそうだ", "いいそうだ"),
+                                   ("report", "よいそうだ", "よさそうだ")):
+        c = card("いい", target)
+        assert c.grade(correct) == "correct" and c.grade(wrong) == "wrong"
+    assert card("学生", "before").grade("学生な") == "wrong"
+    assert card("きれい", "before").grade("きれいな") == "correct"
+    assert card("嫌い", "you").hint
+    assert card("嫌い", "you").grade("嫌いなようだ") == "correct"
+    assert not variants(WORDS["学生"], "look")
+    assert not variants(WORDS["かわいい"], "look")
+    assert not list(Bank([WORDS["いい"]]).cards(Options(targets=("past",), blank="tail")))
+
+
+@pytest.mark.parametrize("blank", ("whole", "tail", "change"))
+def test_variants_agree_with_frame(blank):
+    c = card("静か", "neg", blank=blank)
+    for prefix in ("じゃ", "では"):
+        for base in ("静か", "しずか"):
+            assert c.grade(base + prefix + "ない") == "correct"
+        assert c.grade(prefix + ("ない" if blank != "change" else "")) == (
+            "wrong" if blank == "whole" else "correct")
+    polite = card("静か", "pol_past_neg")
+    for t in ("じゃなかったです", "ではなかったです", "ではありませんでした", "じゃありませんでした"):
+        assert polite.grade("静か" + t) == "correct"
+        assert polite.submitted_form("しずか" + t).written == "静か" + t
+    assert polite.grade("静かじゃないでした") == "wrong"
+
+
+def test_zero_is_an_explicit_choice_without_a_hint_from_the_options():
+    a, b = (card(w, "nara", blank="change") for w in ("静か", "高い"))
+    assert a.connector_choices == b.connector_choices
+    assert a.grade(ZERO) == b.grade("い") == "correct"
+    assert a.grade("") == b.grade(ZERO) == "wrong"
+    assert not list(BANK.cards(Options(targets=("sugiru", "look"), blank="change")))
+
+
+def test_filter_cannot_hide_conflicting_sounds():
+    reading = card("暑い", "past", medium="audio")
+    assert reading.shared and not reading.prompt
+    for text in ("あつかった", "アツカッタ", "暑かった", "熱かった", "厚かった"):
+        assert reading.grade(text) == "correct"
+    assert card("暑い", "past").grade("厚かった") == "wrong"
+    bank = Bank((WORDS["高い"], Term("宝", "たかい", "n")))
+    o = Options(groups=("i",), sources=("base",), targets=("past",), medium="audio")
+    assert not list(bank.cards(o))
+    assert next(bank.cards(replace(o, hints=True))).hint
+
+
+@pytest.mark.parametrize("section,size", (("adjective", 19), ("noun", 17)))
+def test_all_units_are_passable_and_survive_restore(section, size):
+    lessons = progress.lessons(section)
+    assert len(lessons) == size
+    data = {"current": "01", "lessons": {}}
+    rng = Random(1)
+    for key, required in lessons.items():
+        item = progress.entry(data, key, section)
+        for _ in range(4):
+            state = item["practice"]
+            opts = Options(**state["options"])
+            pool = list(BANK.cards(opts))
+            cards = progress.select(pool, 5, rng, item["credits"])
+            assert len(cards) == 5
+            state = session.start(state, cards, KEYBOARD)
+            item = progress.record(item, state, {})
+            index = BANK.resume_index(state["round"])
+            assert session.resolve(state["round"], index) == cards
+            for c in cards:
+                result = session.submit(state, index, c.answer)
+                assert session.submit(result, index, "x") is result
+                item = progress.record(item, result, index)
+                state = session.advance(result)
+                item = progress.record(item, state, index)
+            if progress.summary(item, required)[1]:
+                break
+        assert progress.summary(item, required)[1], key
+        data = track.put(data, key, item)
+    setting = progress.key_for(section, "track")
+    validate_setting(setting, json.loads(json.dumps(data)))
+    item["credits"]["na|fake|formal"] = 1
+    with pytest.raises(ValueError):
+        validate_setting(setting, data)
+
+
+def test_every_slot_can_be_entered_and_every_direction_exists():
+    found = set()
+    for blank in ("whole", "tail", "change"):
+        opts = Options(groups=tuple(GROUPS), targets=tuple(RULES), blank=blank)
+        for c in BANK.cards(opts):
+            found.add(c.target)
+            assert c.given.kana != c.result.kana
+            for slot in c.slots:
+                assert c.grade(slot) == "correct"
+                if c.connector_choices:
+                    assert slot in c.connector_choices
+                text = c.left + ("" if slot == ZERO else slot) + c.right
+                assert c.grade(text) == "correct"
+    assert found == RULES.keys()
+
+
+def test_audio_fallback_does_not_grant_credit():
+    data = {"current": "01", "lessons": {}}
+    item = progress.entry(data, "01", "noun")
+    o = Options(groups=("n",), targets=("plain",), medium="audio", count=5)
+    c = next(BANK.cards(o))
+    state = session.start(progress.empty(o), [c], KEYBOARD)
+    with pytest.raises(ValueError):
+        session.submit(state, {c.key: c}, c.answer)
+    state["round"]["text"] = True
+    result = session.submit(state, {c.key: c}, c.answer)
+    assert not progress.record(dict(item, practice=state), result, {c.key: c})["credits"]
+    validate_setting("noun_predicate_drill_v1", result)
+    result["round"]["keys"][0] = "X|" + c.key.split("|", 1)[1]
+    with pytest.raises(ValueError):
+        validate_setting("noun_predicate_drill_v1", result)
+
+
+def test_switch_and_submit_with_optional_tutorial_missing(learning_app, monkeypatch):
+    app = learning_app
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    monkeypatch.setattr(ui, "installed_bank", lambda: BANK)
+    monkeypatch.setattr(ui.content_pack, "load_core_namespace", lambda k: None)
+
+    def click(label):
+        b = next(w for w in descendants(app.body) if w.text == label)
+        b.on_press(b)
+
+    runtime.open_drill(app, "adjective")
+    click("名词谓语")
+    owner = app._verb_drill
+    owner.choose("targets", ("nara",))
+    owner.choose("blank", "change")
+    owner.begin(list(BANK.cards(owner.options)), False)
+    click(ZERO)
+    click("提交")
+    assert owner.state["round"]["results"] == ["correct"]
+    runtime.open_drill(app)
+    click("名词谓语支线 · 分课学习与进度")
+    app._verb_drill.enter("07")
+    assert app.page == "verb_chapter"
+    assert app.store.get_setting("noun_predicate_track_v1")["current"] == "07"
+    assert app.store.get_setting("noun_predicate_drill_v1")["round"]["results"] == ["correct"]
+    assert app.store.get_setting(session.KEY, None) is None

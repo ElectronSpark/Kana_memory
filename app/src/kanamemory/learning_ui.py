@@ -483,7 +483,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_ai_center=self.show_ai_center,
             on_learning_settings=self.show_learning_settings,
         )
-        children = (*children[:2], u.button("动词活用", self.show_verb_drill), *children[2:])
+        children = (*children[:2], u.button("形式与变化", self.show_verb_drill), *children[2:])
         self.screen("practice_hub", "练习", *children, **native_args(lambda: practice_hub(self)))
 
     @page_view()

@@ -1511,6 +1511,11 @@ app/src/kanamemory/question_delta.py
 app/src/kanamemory/browse_bank/edits.py
 app/src/kanamemory/browse_bank/ui/edits.py
 tests/test_question_delta.py
+app/src/kanamemory/predicate_drill/__init__.py
+app/src/kanamemory/predicate_drill/bank.py
+app/src/kanamemory/predicate_drill/forms.py
+app/src/kanamemory/predicate_drill/progress.py
+app/src/kanamemory/predicate_drill/ui.py
 app/src/kanamemory/verb_drill/__init__.py
 app/src/kanamemory/verb_drill/bank.py
 app/src/kanamemory/verb_drill/forms.py
@@ -1519,4 +1524,9 @@ app/src/kanamemory/verb_drill/question_ui.py
 app/src/kanamemory/verb_drill/runtime.py
 app/src/kanamemory/verb_drill/session.py
 app/src/kanamemory/verb_drill/ui.py
+app/src/kanamemory/verb_drill/track.py
+app/src/kanamemory/verb_drill/track_ui.py
+app/src/kanamemory/verb_drill/tutorial.py
+tests/test_predicate_drill.py
 tests/test_verb_drill.py
+tests/test_verb_track.py

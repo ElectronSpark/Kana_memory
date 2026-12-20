@@ -71,6 +71,36 @@ def cards(name, source="base", target="masu", **options):
     return list(Bank([VERBS[name]]).cards(Options(sources=(source,), targets=(target,), **options)))
 
 
+def test_ruby_disambiguates_both_prompt_and_deduplication():
+    for source, target, words in (("masu", "base", ("降る", "降りる")),
+                                  ("causative", "base", ("出す", "出る")),
+                                  ("base", "masu", ("入れる",))):
+        bank = Bank([VERBS[name] for name in words])
+        opts = Options(sources=(source,), targets=(target,), hints=True, blank="whole")
+        assert {c.verb.word for c in bank.cards(opts)} == set(words)
+        assert not list(bank.cards(replace(opts, script="plain")))
+
+
+@pytest.mark.parametrize("word", ["焼く", "休む", "立つ", "切る", "取る", "着く"])
+def test_lexical_verb_blocks_reverse_potential_but_preserves_saved_round(word):
+    opts = Options(sources=("potential",), targets=("base",), blank="whole")
+    bank = Bank([VERBS[word]])
+    assert not list(bank.cards(opts))
+    card, = Bank(bank.verbs, legacy=True).cards(opts)
+    saved = session.start(session.empty(), [card], "tap", opts)["round"]
+    saved["draft"] = "よ"
+    assert session.resolve(saved, bank.resume_index(saved)) == [card]
+    assert saved["draft"] == "よ"
+
+
+def test_spoken_competitors_are_not_added_to_written_practice():
+    assert not cards("送る", "potential", "base", medium="audio", blank="whole")
+    assert cards("送る", "potential", "base", blank="whole")
+    assert not cards("死ぬ", target="imperative")
+    assert not cards("知る", target="imperative", hints=True)
+    assert not cards("寝る", "base", "ta", script="kana", hints=True)
+
+
 @pytest.mark.parametrize("medium,script", [("audio", "plain"), ("text", "kana")])
 def test_ambiguity_survives_filtering(medium, script):
     cfg = dict(medium=medium, script=script, hints=True, blank="whole")

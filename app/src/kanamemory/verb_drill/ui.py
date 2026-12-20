@@ -9,7 +9,7 @@ from .. import ui_components as u
 from ..furigana_ui import furigana_block
 from ..ui_components import mark_native_answer as mark
 from . import runtime, session
-from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Bank, Options, installed_bank
+from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Options, installed_bank
 from .forms import GROUPS, LABELS, ruby
 
 
@@ -38,31 +38,48 @@ def row_buttons(items, cols=3):
 
 
 class Drill:
-    def __init__(self, app, state, mode):
+    title = "动词活用"
+    section = "verb"
+    play_label = "播放动词"
+    settings_key = session.KEY
+
+    def __init__(self, app, state, mode, *, bank=None, option_type=Options):
         self.app = app
-        self.bank = installed_bank()
+        self.bank = installed_bank() if bank is None else bank
         self.state = state
         self.mode = mode
         self.index = {}
-        self.options = Options(**self.state["options"])
+        self.options = option_type(**self.state["options"])
         self.view = None
         self.rng = Random()
 
     def save(self, state):
         try:
-            runtime.persist(self.app, state)
+            runtime.persist(self.app, state, self.settings_key)
         except Exception:
             self.app.alert("专项进度未保存，请重试。")
             return False
         self.state = state
         return True
 
+    def back(self):
+        self.setup()
+
+    def open_track(self):
+        from .track_ui import open_track
+        open_track(self)
+
     def update(self, **values):
         return self.save({**self.state, "round": {**self.state["round"], **values}})
 
-    def screen(self, name, *widgets, subtitle="", identity=None, title="动词活用"):
+    def screen(self, name, *widgets, subtitle="", identity=None, title=None):
         self.view = object()
-        self.app.screen(name, title, *widgets, subtitle=subtitle, answer_id=identity)
+        self.app.screen(name, title or self.title, *widgets, subtitle=subtitle, answer_id=identity)
+
+    def tabs(self):
+        return u.row(*(button(label, lambda k=k: runtime.open_drill(self.app, k),
+                             selected=self.section == k, enabled=self.section != k)
+                       for k, label in runtime.SECTIONS.items()))
 
     def choose(self, key, value):
         opts = replace(self.options, **{key: value})
@@ -93,7 +110,7 @@ class Drill:
         opts = self.options
         pool = list(self.bank.cards(opts))
         count = min(opts.count, len({session.signature(c) for c in pool}))
-        controls = []
+        controls = [self.tabs(), button("活用支线 · 分课学习与进度", self.open_track)]
         r = self.state["round"]
         pending = r and r["pos"] < len(r["keys"])
         if pending:
@@ -181,19 +198,20 @@ class Drill:
                         button("继续上次练习", self.resume), button("返回设置", self.setup),
                         pinned(button("确认重开", lambda: self.begin(pool, False), primary=True)))
             return
-        cards = session.choices(pool, self.options.count, self.rng)
-        if len(cards) > 1 and cards[0].verb == pool[0].verb and cards[-1].verb != cards[0].verb:
+        cards = self.select(pool)
+        if (self.section == "verb" and len(cards) > 1 and cards[0].verb == pool[0].verb
+                and cards[-1].verb != cards[0].verb):
             cards.append(cards.pop(0))
         if self.save(session.start(self.state, cards, self.mode)):
             self.index = {c.key: c for c in pool}
             self.show()
 
+    def select(self, pool):
+        return session.choices(pool, self.options.count, self.rng)
+
     def resume(self):
         r = self.state["round"]
-        opts = Options(**r["options"])
-        # Preserve saved keys whose source became ambiguous with the new paradigms.
-        bank = Bank(self.bank.verbs, original=True) if r["version"] == 1 else self.bank
-        self.index = {c.key: c for c in bank.cards(opts)}
+        self.index = self.bank.resume_index(r)
         try:
             session.resolve(self.state["round"], self.index)
         except ValueError as err:
@@ -212,7 +230,7 @@ class Drill:
             question_ui.result(self, card, identity, subtitle)
         elif card.script == "audio" and not r["heard"] and not r["text"]:
             self.screen("verb_question", u.label("→ " + card.label, size=23, bold=True),
-                        button("播放动词", self.listen, primary=True),
+                        button(self.play_label, self.listen, primary=True),
                         pinned(u.row(button("改看文字", self.as_text), button("跳过", self.skip))),
                         subtitle=subtitle, identity=identity)
             if autoplay:
@@ -252,5 +270,8 @@ class Drill:
                 self.show()
 
         actions = [button("再练错项", retry)] if missed else []
-        actions.append(button("新一组", self.setup, primary=True))
+        actions.append(self.finish_button())
         self.screen("verb_done", *controls, pinned(u.row(*actions)), title="本组完成")
+
+    def finish_button(self):
+        return button("新一组", self.setup, primary=True)

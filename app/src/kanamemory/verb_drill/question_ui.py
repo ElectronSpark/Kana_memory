@@ -7,7 +7,7 @@ from ..spelling_display import build_spelling_comparison
 from ..ui_components import mark_native_answer as mark
 from . import session
 from .forms import ruby
-from .ui import button, pinned, word
+from .ui import button, pinned, row_buttons, word
 
 
 def gap_for(card):
@@ -40,7 +40,9 @@ def ask(drill, card, identity, subtitle):
         body.append(word(app, card.verb.word, card.verb.kana, 19))
     gap = gap_for(card)
     visible = cue + "".join(gap[0])
-    question = JapaneseBlank(identity, visible, (list(card.slots), []))
+    choices = getattr(card, "connector_choices", ())
+    question = JapaneseBlank(identity, visible, (list(card.slots), [])) if not choices else None
+    field = None
     view = None
 
     def active():
@@ -55,8 +57,8 @@ def ask(drill, card, identity, subtitle):
     def submit(*args, reveal=False, **kwargs):
         if not active():
             return
-        value = field.value or ""
-        if not reveal:
+        value = (field.value if field is not None else r["draft"]) or ""
+        if not reveal and field is not None:
             ok, value = prepare_submission(question, value, status, field=field)
             if not ok:
                 return
@@ -69,7 +71,8 @@ def ask(drill, card, identity, subtitle):
             status.text = str(err)
             return
         if drill.save(new):
-            u.dismiss_keyboard(field)
+            if field is not None:
+                u.dismiss_keyboard(field)
             drill.show()
 
     tools = u.col()
@@ -89,6 +92,18 @@ def ask(drill, card, identity, subtitle):
     actions = u.row(mark(button("更多", toggle, quiet=True), advance="more"),
                     mark(button("不知道", lambda: submit(reveal=True)), advance="reveal"),
                     mark(button("提交", submit, primary=True), advance="submit", weight=2))
+    if choices:
+        def pick(value):
+            if active() and drill.update(draft=value if value != r["draft"] else ""):
+                drill.show()
+        body.append(word(app, card.left + "［" + (r["draft"] or "　") + "］" + card.right))
+        body.extend((tools, status))
+        keys = [button(k, lambda k=k: pick(k), selected=k == r["draft"]) for k in choices]
+        body.extend(pinned(row) for row in row_buttons(keys))
+        body.append(pinned(actions))
+        drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
+        view = drill.view
+        return
     field, controls = answer_controls(
         u, question, r["draft"], save_field, active, gap=gap, spelling=(r["mode"], r["mode"]),
         saved_script=r["script"], on_script_change=save_field, on_submit=submit,
@@ -121,7 +136,8 @@ def result(drill, card, identity, subtitle):
         body.append(build_spelling_comparison(app, expected, r["entered"], size=21))
         if outcome == "stem":
             body.append(u.label("词尾正确，请核对前面的部分。", size=14))
-    body.append(u.label(card.reason, size=18, text_role="study"))
+    reason = card.reason if answer == card.result else card.given.kana + " → " + answer.kana
+    body.append(u.label(reason, size=18, text_role="study"))
     actions = [button("听正确词形", lambda: app.speak_text(answer.kana))]
     if card.source != "head":
         actions.insert(0, button("听原题", lambda: app.speak_text(card.given.kana)))

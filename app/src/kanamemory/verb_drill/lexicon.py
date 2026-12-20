@@ -40,7 +40,19 @@ _GROUPS = {
 
 # A single kanji often names several verbs (e.g. 開, 上, 見, 食).
 # A missing competing lesson is not proof of uniqueness.
-HEADS = frozenset("読 飲 泳 急 歩 休 待 貸 返 話 飛 遊 呼 磨 習 歌 洗 笑 座 眠 勉強 旅行 練習 運動 料理 電話".split())
+HEADS = frozenset("読 飲 泳 急 歩 休 待 貸 返 話 飛 遊 呼 磨 習 歌 洗 笑 座 勉強 旅行 練習 運動 料理 電話".split())
+
+# Competitors only, never extra drills. Include lexical verbs identical to a
+# potential/causative form, even if that sense is absent from this installation.
+def ambiguity_witnesses():
+    for kind, pairs in (
+        ("ichidan", "焼ける/やける 休める/やすめる 立てる/たてる 着ける/つける 切れる/きれる "
+         "取れる/とれる 届ける/とどける 遅れる/おくれる 疲れる/つかれる 合わせる/あわせる "
+         "現れる/あらわれる 暮れる/くれる 別れる/わかれる"),
+        ("godan", "動かす/うごかす 練る/ねる 飼う/かう 付く/つく 効く/きく 建つ/たつ 鳴る/なる"),
+    ):
+        for pair in pairs.split():
+            yield Verb(*pair.split("/"), kind)
 
 # Without a sentence these senses don't give a reliable agent or interpretation.
 # They still participate in collision checks even if excluded from practice.
@@ -48,7 +60,9 @@ _CONTEXTUAL = frozenset("ある できる 分かる 見える 降る 始まる �
 _VOICE = frozenset(("passive", "causative", "causative_passive"))
 
 
-def suitable(v, target):
+def suitable(v, target, *, legacy=False):
+    if not legacy and target == "imperative" and v.word in {"知る", "死ぬ"}:
+        return False
     if target in _VOICE or target in {"potential", "imperative", "prohibition"}:
         if v.word in _CONTEXTUAL:
             return False

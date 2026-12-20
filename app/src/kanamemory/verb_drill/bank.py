@@ -7,7 +7,7 @@ from functools import lru_cache
 import unicodedata
 
 from .forms import GROUPS, KANJI, LABELS, ORIGINAL, Form, Verb, variants
-from .lexicon import HEADS, paradigms, suitable
+from .lexicon import HEADS, ambiguity_witnesses, paradigms, suitable
 
 MEDIA = {"text": "文字", "audio": "声音", "mixed": "混合"}
 SCRIPTS = {"plain": "原写法", "ruby": "带注音", "kana": "仅假名"}
@@ -75,7 +75,7 @@ class Card:
     def label(self):
         # The irregular negative of ある would otherwise be printed in the question.
         if self.answer == LABELS[self.target].removesuffix("形"):
-            return {"nai": "普通否定", "nakatta": "普通過去否定"}[self.target]
+            return {"nai": "普通否定", "nakatta": "普通过去否定"}[self.target]
         return LABELS[self.target]
 
     @property
@@ -118,8 +118,9 @@ class Card:
 
 
 class Bank:
-    def __init__(self, verbs, *, original=False):
+    def __init__(self, verbs, *, original=False, legacy=False):
         self.verbs = tuple(verbs)
+        self.legacy = original or legacy
         # Non-selected words and known homophones remain ambiguity witnesses.
         universe = dict.fromkeys((*paradigms(), *self.verbs, Verb("要る", "いる", "godan"),
                                   Verb("済む", "すむ", "godan"), Verb("居る", "いる", "ichidan"),
@@ -129,20 +130,24 @@ class Bank:
         if not original:
             for word, kana in (("掛ける", "かける"), ("生ける", "いける")):
                 universe[Verb(word, kana, "ichidan")] = None
+        if not self.legacy:
+            universe.update(dict.fromkeys(ambiguity_witnesses()))
         labels = ORIGINAL if original else LABELS
         self.forms = {v: {t: variants(v, t) for t in labels} for v in universe}
         self.sounds = defaultdict(set)
         self.words = defaultdict(set)
+        self.annotated = defaultdict(set)
         for v, forms in self.forms.items():
             for target, readings in forms.items():
-                if not suitable(v, target):
+                if not suitable(v, target, legacy=self.legacy):
                     continue
                 for f in readings:
                     self.sounds[f.kana].add(v)
                     self.words[f.written].add(v)
+                    self.annotated[f.written, f.kana].add(v)
 
     def _card(self, v, source, target, script, options):
-        if not suitable(v, source) or not suitable(v, target):
+        if not suitable(v, source, legacy=self.legacy) or not suitable(v, target, legacy=self.legacy):
             return None
         given = self.forms[v][source][0]
         answers = self.forms[v][target]
@@ -162,13 +167,18 @@ class Bank:
         else:
             if any(f.kana == given.kana for f in answers):
                 return None
-            peers = (self.sounds[given.kana] if spoken else self.words[given.written])
+            if spoken:
+                peers = self.sounds[given.kana]
+            elif script == "ruby" and not self.legacy:
+                peers = self.annotated[given.written, given.kana]
+            else:
+                peers = self.words[given.written]
         shared = len(peers) > 1
         if shared:
             # A hidden group filter must never decide which homophone the user heard.
             sounds = {f.kana for f in answers}
             for other in peers:
-                if not suitable(other, target) or {f.kana for f in self.forms[other][target]} != sounds:
+                if not suitable(other, target, legacy=self.legacy) or {f.kana for f in self.forms[other][target]} != sounds:
                     return None
         hint = ""
         if v.needs_class and source == "base":
@@ -222,10 +232,22 @@ class Bank:
                         card = self._card(v, source, target, script, options)
                         if card is None:
                             continue
-                        identity = (script, card.prompt or card.given.kana, target)
+                        reading = card.given.kana if script == "ruby" else ""
+                        identity = (script, card.prompt or card.given.kana, reading, target)
                         if identity not in seen:
                             seen.add(identity)
                             yield card
+
+    def resume_index(self, saved):
+        opts = Options(**saved["options"])
+        bank = Bank(self.verbs, original=True) if saved["version"] == 1 else self
+        index = {c.key: c for c in bank.cards(opts)}
+        # A previous v2 draft may contain a now-excluded ambiguous prompt.
+        # Restore only those persisted keys, never add them to new practice.
+        missing = set(saved["keys"]) - index.keys()
+        if missing and saved["version"] == 2:
+            index.update((c.key, c) for c in Bank(self.verbs, legacy=True).cards(opts) if c.key in missing)
+        return index
 
 
 @lru_cache(maxsize=1)

@@ -19,19 +19,19 @@ def empty():
     return {"options": asdict(Options()), "round": None, "counts": {}}
 
 
-def validate(s):
+def validate(s, option_type=Options):
     """Check backup structure without loading the device's current teaching pack."""
     try:
         if not isinstance(s, dict) or set(s) != FIELDS or not isinstance(s["counts"], dict):
             raise ValueError
-        Options(**s["options"])
+        option_type(**s["options"])
         if len(s["counts"]) > 10000 or any(
                 len(k) > 140 or type(n) is not int or n < 0 for k, n in s["counts"].items()):
             raise ValueError
         r = s["round"]
         if r is None:
             return
-        opts = Options(**r["options"])
+        opts = option_type(**r["options"])
         if r["version"] == 1 and not ORIGINAL.issuperset(opts.sources + opts.targets):
             raise ValueError
         if set(r) != {"id", "version", "options", "keys", "pos", "results", "draft", "mode",
@@ -50,7 +50,7 @@ def validate(s):
                 or any(not isinstance(r[k], str) or len(r[k]) > 10000 for k in ("entered", "draft"))):
             raise ValueError
     except (ValueError, TypeError, KeyError):
-        raise ValueError("动词活用练习记录无效。") from None
+        raise ValueError("活用练习记录无效。") from None
 
 
 def choices(pool, count, rng):
@@ -92,10 +92,10 @@ def signature(c):
 
 
 def start(state, cards, mode, options=None):
-    options = options or Options(**state["options"])
+    values = asdict(options) if options is not None else state["options"]
     if not cards:
         raise ValueError("没有可用题目")
-    return {**state, "round": dict(id=token_hex(8), version=REVISION, options=asdict(options),
+    return {**state, "round": dict(id=token_hex(8), version=REVISION, options=values,
                                   keys=[c.key for c in cards], pos=0, results=[], draft="", entered="",
                                   mode=mode, script="hiragana", heard=False, hint=False, replays=0, text=False)}
 
@@ -113,7 +113,7 @@ def submit(state, index, value, *, reveal=False, skip=False):
         return state
     card = index[r["keys"][i]]
     if not skip and card.script == "audio" and not (r["heard"] or r["text"]):
-        raise ValueError("请先播放动词")
+        raise ValueError("请先播放原题")
     if not skip and not reveal and not value.strip():
         raise ValueError("请先填写，或点「不知道」")
     outcome = "skip" if skip else "unknown" if reveal else card.grade(value)
@@ -177,6 +177,7 @@ def retry(state, index):
               if result in {"wrong", "stem", "unknown"}]
     if not missed:
         return None
-    result = start(state, missed, r["mode"], Options(**r["options"]))
+    result = start(state, missed, r["mode"])
+    result["round"]["options"] = r["options"]
     result["round"]["version"] = r["version"]
     return result

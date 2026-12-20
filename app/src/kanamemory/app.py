@@ -110,7 +110,8 @@ PAGE_SUBTITLES = {KANA_ASSEMBLY_PAGE: "", "content_libraries": "内容库与路�
 # Practice setup's way to the orientation screen's "假名练到哪一步" (design 12 D2).
 KANA_DEPTH_BUTTON = "假名练到哪一步"
 FOCUSED_PAGES = FOCUSED_PAGES | {KANA_ASSEMBLY_PAGE}
-VERB_PAGES = {"verb_question", "verb_result", "verb_done", "verb_setup", "verb_options"}
+VERB_PAGES = {"verb_question", "verb_result", "verb_done", "verb_setup", "verb_options",
+              "verb_track", "verb_chapter", "verb_read"}
 DETAIL_PAGES = DETAIL_PAGES | VERB_PAGES
 from .practice_preferences import (
     PRACTICE_KINDS, MIXED_PRACTICE_KINDS, ALL_MIXED_KINDS, DEFAULT_MIXED_KINDS, KANA_WORD_PRACTICE_KINDS, WORD_PRACTICE_KINDS, WORD_SETUP_KINDS, LISTENING_PRACTICE_KINDS, HANDWRITING_PRACTICE_KINDS, PRACTICE_SCRIPTS, WORD_DRILL_SCRIPTS, WORD_TABLES, PRACTICE_WORD_COLLECTIONS, PRACTICE_SCOPES, DEFAULT_PRACTICE_SCOPES, PRACTICE_COUNTS, PRACTICE_BATCHES, PRACTICE_SCHEDULES,
@@ -727,7 +728,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def _go_back_navigate(self):
         if self.page in VERB_PAGES and self.page != "verb_setup":
-            self._verb_drill.setup()
+            self._verb_drill.back()
             return True
         if self.page in DIAGNOSTIC_PAGES:
             return self.diagnostic_back()
