@@ -12,7 +12,7 @@ import pickle
 from threading import Lock
 from typing import Any
 
-from .. import learning_content, learning_questions, question_support
+from .. import learning_content, learning_questions, question_support, question_delta
 from ..answer_policy import source as overlay_source
 from ..answer_result_ui import answer_text
 from ..card_management import CardManager
@@ -623,6 +623,7 @@ class QuestionBankService:
         offset: int = 0,
         limit: int = QUESTIONS_PAGE_SIZE,
         lesson_ids: Sequence[str] = (),
+        deltas=None,
     ) -> tuple[QuestionBankItemModel, tuple[dict[str, Any], ...]]:
         item = self.get_item(content_id)
         if item is None:
@@ -649,6 +650,18 @@ class QuestionBankService:
                     personal_sha = _personal_question_sha(made)
                     if personal_sha:
                         preview = made
+            note = ""
+            change = (deltas or {}).get((kind, variant))
+            if change:
+                try:
+                    original = learning_questions.build_learning_question(item, kind, variant=variant)
+                    if question_delta.matches(original, change):
+                        preview = question_delta.project(original, change)
+                        note = "已停用" if change["disabled"] else "已修改"
+                    else:
+                        note = "待核对"
+                except (KeyError, ValueError, TypeError):
+                    note = "待核对"
             prompt_text = str(preview.get("prompt") or "")
             task_text = str(preview.get("task") or "")
             hint_text = str(preview.get("hint") or "")
@@ -667,6 +680,7 @@ class QuestionBankService:
                     "variant": variant,
                     "source_sha": learning_questions.template_fingerprint(raw),
                     "personal_sha": personal_sha,
+                    "edit_note": note,
                     "prompt_preview": prompt_text or (f"🔊 {audio_text}" if audio_text else ""),
                     "cue_preview": hint_text or task_text,
                     "audio_text": audio_text,
@@ -698,6 +712,7 @@ class QuestionBankService:
         content_id: str,
         entries: Sequence[Mapping[str, Any]],
         index: int,
+        *, deltas=None,
     ) -> QuestionBankDetailModel:
         item = self.get_item(content_id)
         if item is None:
@@ -708,6 +723,14 @@ class QuestionBankService:
         entry = entries[clamped]
         kind = str(entry["kind"])
         question = _bank_question(item, entry)
+        change = (deltas or {}).get((kind, entry["variant"]))
+        note = ""
+        if change:
+            if question_delta.matches(question, change):
+                question = question_delta.project(question, change)
+                note = "已停用" if change["disabled"] else "已修改"
+            else:
+                note = "待核对"
         pres = question_presentation(question)
         cue_idx = reorder_cue_index(question) if question.get("input_mode") == "reorder" else None
         raw_choices = list(question.get("choices") or ())
@@ -742,7 +765,7 @@ class QuestionBankService:
             "kind_label": _kind_label(kind),
             "input_mode": question.get("input_mode", "choice"),
             "ability": question.get("ability", ""),
-            "personal_note": (question.get("assessment_blocked_reason")
+            "personal_note": (note or question.get("assessment_blocked_reason")
                               or ("个人修订" if question.get("personal_rubric") else "")),
             "strict": bool(question.get("strict")),
             "sha": entry["source_sha"],

@@ -4,6 +4,7 @@ from collections.abc import Iterable, Iterator
 from typing import NamedTuple, Protocol
 from .learning_questions import KIND_ABILITIES, question_kinds, build_learning_question, variant_template
 from .intro_batch import ROUTE, ROUTE_KEY
+from .question_delta import disabled_slots
 
 class CourseQuestionPlan(NamedTuple):
     unit: dict | None
@@ -297,7 +298,8 @@ def plannable_abilities(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     legacy builders), a lesson of the batch route (its gate) and an asked unit without a rating (its plan may
     be an open probe). Read only.
     """
-    if item["id"] in frozenset(unavailable_ids):
+    unavailable_ids = frozenset(unavailable_ids)
+    if item["id"] in unavailable_ids:
         return {}
     enabled = set(enabled_kinds)
     pending = queries.pending_abilities(item["id"])
@@ -309,6 +311,16 @@ def plannable_abilities(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         return {}
     if (item.get("checkpoint") or {}).get(ROUTE_KEY) == ROUTE:
         return None
+    from . import bridge_tasks
+    background = facts if facts is not None else PassFacts(queries)
+    extension, active = bridge_tasks.for_pass(background, getattr(learning_store, "store", None), item)
+    if extension and (active or extension["profiles"]):
+        # Variant eligibility can depend on listening evidence and material exposure.
+        wanted = set(abilities)
+        return {q["ability"]: PlannableUnit(unit, (q["kind"],))
+                for unit, q in iter_question_plans(item, enabled_kinds=enabled, queries=queries,
+                    learning_store=learning_store, system_japanese_input=system_japanese_input,
+                    unavailable_ids=unavailable_ids, facts=background) if q["ability"] in wanted}
     from .learning_practice_policy import has_practice_candidate
     from .learning_questions import practice_templates
     templates = practice_templates(item)
@@ -316,6 +328,7 @@ def plannable_abilities(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         return None
     available = question_kinds(item, templates=templates)
     wanted, found, known = set(abilities), {}, None
+    disabled = disabled_slots(learning_store, item, templates, background)
     enrolled = enrolled_ids_reader(queries) if facts is None else facts.enrolled_reader()
     for ability in admitted:
         if ability in pending or ability not in wanted:
@@ -328,11 +341,11 @@ def plannable_abilities(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             continue
         if not state.get("review_count"):
             return None
-        policy_state = dict(state)
+        policy_state = dict(state, disabled_slots=disabled)
         policy_state["system_japanese_input"] = system_japanese_input
         policy_state["non_typing_only"] = _non_typing(learning_store, facts)
         if known is None:
-            known = (known_ids(queries) if facts is None else facts.known()) | {item["id"]}
+            known = (background.known() - unavailable_ids) | {item["id"]}
         policy_state["known_background_ids"] = known
         if facts is not None:
             policy_state["early_opening"] = facts.opening(item["id"])
@@ -368,7 +381,7 @@ def selectable_kinds(item: dict, ability: str, *, enabled_kinds: Iterable[str], 
         learning_store.get_unit(item["id"], ability) if learning_store is not None else None)
     if (state is None and learning_store is not None) or (state is not None and state.get("suspended")):
         return frozenset()
-    policy_state = dict(state or {})
+    policy_state = dict(state or {}, disabled_slots=disabled_slots(learning_store, item, templates, facts))
     policy_state["system_japanese_input"] = system_japanese_input
     policy_state["non_typing_only"] = _non_typing(learning_store, facts)
     known = (known_ids(queries) if facts is None else facts.known()) | {item["id"]}
@@ -387,7 +400,7 @@ def selectable_kinds(item: dict, ability: str, *, enabled_kinds: Iterable[str], 
 def carry_selection_reason(plan, question):
     """Carry display provenance only, never a learner's answers or an evidence marker."""
     reason = plan.get("selection_reason")
-    if reason in ("grammar_transfer", "segment_followup", "kana_recovery", "cued_step", "after_cue", "context_retrieval",
+    if reason in ("low_load", "grammar_transfer", "segment_followup", "kana_recovery", "cued_step", "after_cue", "context_retrieval",
                   "meaning_in_context", "meaning_alone", "word_sentence_change", "requested_again",
                   "reading_in_context", "reading_alone", "reading_context_return", "reading_uncertain",
                   "reading_before_choices", "change_after_misses", "check_another_form",
@@ -455,18 +468,26 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
     enrolled = enrolled_ids_reader(queries) if facts is None else facts.enrolled_reader()
     # One sentence per lesson: what the learner met in this lesson's questions, read once for the pass.
     sentences = _LessonSentences(item, item.get("enrolled_abilities", admitted), pending, learning_store)
+    from . import bridge_tasks
+    extension, active = bridge_tasks.for_pass(background, getattr(learning_store, "store", None), item)
+    disabled = disabled_slots(learning_store, item, templates, background)
+    seen = bridge_tasks.exposure_check(background, item, templates) if extension else None
+    audio_kind = bridge_tasks.KINDS.get(item.get("family"))
+    clips = (extension["listening"] if extension and active and avoid_templates is None
+             and audio_kind in enabled and audio_kind not in closed_kinds else ())
     for ability in admitted:
         if ability in pending:
             continue
         kinds = [k for k in available if KIND_ABILITIES[k] == ability and k in enabled and k not in closed_kinds]
-        if not kinds:
+        audio = [row for row in clips if row["ability"] == ability]
+        if not kinds and not audio:
             continue
         state = (learning_store.get_unit(item["id"], ability) if unit_states is None
                  else unit_states.get(ability))
         if state is None or state.get("suspended"):
             continue
         count = int(state.get("attempt_count", 0))
-        policy_state = dict(state)
+        policy_state = dict(state, disabled_slots=disabled)
         if "_enrolled_revision" in item:
             policy_state["enrolled_revision"] = item["_enrolled_revision"]
         if refresh_templates is not None:
@@ -487,7 +508,7 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         # and this item. Read once per planned item; it does not manufacture
         # mastery or alter those items' review dates.
         if known is None:
-            known = background.known() | {item["id"]}
+            known = (background.known() - unavailable_ids) | {item["id"]}
         policy_state["known_background_ids"] = known
         if (not count and not state.get("review_count") and item.get("family") == "grammar"
                 and item.get("domain") not in {"pronunciation", "expression"}):
@@ -507,6 +528,21 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             policy_state["gloss_allowance"] = True
             policy_state["enrolled_ids"] = enrolled
         history = sentences.history(ability)
+        bridge_history = bridge_tasks.current_history(history, extension)
+        clip = bridge_tasks.select(audio, known, bridge_history, item["revision"], count, seen=seen) if audio else None
+        # Rotate with a usable original task. A listed kind can still have
+        # no legal variant after prerequisites, holdouts and input filtering.
+        prefer_clip = clip and (not kinds or not history or not (history[-1].get("question") or {}).get("bridge_key"))
+        if not kinds and not clip:
+            continue
+        policy_state["bridge_active"] = active and avoid_templates is None
+        if policy_state["bridge_active"]:
+            policy_state["bridge_timings"] = getattr(getattr(learning_store, "store", None), "_bridge_timings", {})
+        policy_state["bridge_profiles"] = {
+            (r["kind"], r["variant"]): r for r in (extension["profiles"] if extension else ())}
+        if policy_state["bridge_profiles"]:
+            policy_state["bridge_history"] = bridge_history
+            policy_state["bridge_seen"] = seen
         if (history and ability == "understanding" and item.get("family") == "grammar"
                 and item.get("domain") not in {"pronunciation", "expression"}
                 and "grammar_meaning" in kinds and avoid_templates is None):
@@ -551,10 +587,14 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
             if avoid_templates is None:
                 policy_state["explain_selection"] = True
         # avoid_templates ({ability: (kind, variant)}): only the consolidation deck passes it (design 12 N5).
-        selected = select_practice_plan(item, ability, kinds, policy_state, history,
-                                        templates=templates, shared=True,
-                                        avoid=(avoid_templates or {}).get(ability))
+        selected = None if prefer_clip else select_practice_plan(
+            item, ability, kinds, policy_state, history, templates=templates,
+            shared=True, avoid=(avoid_templates or {}).get(ability))
         if selected is None:
+            if clip:
+                q = bridge_tasks.build(item, clip, count)
+                sentences.chosen(q)
+                yield CourseQuestionPlan(state, q)
             continue
         kind, variant = selected["kind"], selected["variant"]
         if templates is not None:
@@ -573,6 +613,9 @@ def iter_question_plans(item: dict, *, enabled_kinds: Iterable[str], queries: Co
         else:
             q = build_learning_question(item, kind, variant=variant)
             sentences.chosen(q)
+        meta = policy_state.get("bridge_profiles", {}).get((kind, variant))
+        if meta:
+            q.update(bridge_tasks.tags(meta))
         carry_selection_reason(selected, q)
         q["id"] = f"{item['id']}:{ability}:review:{count}"
         yield CourseQuestionPlan(state, q)

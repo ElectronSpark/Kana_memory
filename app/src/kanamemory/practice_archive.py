@@ -354,6 +354,11 @@ def _owned_course(db, row):
     if db.execute('SELECT 1 FROM app_setting WHERE key IN (?,?,?)', keys).fetchone():
         return 'retention'
     question = _load(row['snapshot_json'])
+    # Playback and block positions belong to this exact stimulus. Replanning
+    # an opened task at cold start would lose work or expose its answer.
+    focused_dialogue = question.get('kind') == 'grammar_audio_meaning' and 'heard_turn' in question
+    if (focused_dialogue or question.get('bridge_revision')) and (row['result_json'] or _load(row['draft_json'])):
+        return 'bridge_resume'
     if (question.get('ai_generated') or question.get('tutor_practice')
             or str(question.get('target_id', '')).startswith(('local:ai:', 'material-candidate:'))):
         return 'ai'
@@ -574,9 +579,7 @@ def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoin
         # Only app startup requests maintenance. Archival on its own owns
         # receipts and queue rows, never a scheduling projection.
         if checkpoint_dispatch and _table(db, 'dispatch_meta'):
-            from .adaptive_checkpoint import checkpoint
-            from .dispatch_state import refresh_missing
-            refresh_missing(db)
+            from .dispatch_state import checkpoint
             checkpoint(db)
     if _table(db, 'learning_content'):
         from .learning_store import LearningStore

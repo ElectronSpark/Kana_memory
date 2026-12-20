@@ -483,7 +483,10 @@ internal class KanaNativeControls(
         view.minimumHeight = context.dp(maxOf(spec.optInt("height"), minimumHeight))
         view.minimumWidth = context.dp(48)
         if (back || compactHelp || spec.optBoolean("compact")) view.minWidth = context.dp(48)
-        view.setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
+        // Keep short actions readable in a crowded row without shrinking the type or hit area.
+        val config = context.resources.configuration
+        val inset = context.dp(if (text.length <= 5 && config.screenWidthDp < 360 && config.fontScale > 1.2f) 3 else 8)
+        view.setPadding(inset, context.dp(6), inset, context.dp(6))
         view.setTextColor(enabledColors(foreground, NativePalette.muted))
         view.isSelected = selected
         view.setTypeface(null, if (back || selected || rating || style == "primary") Typeface.BOLD else Typeface.NORMAL)

@@ -1,4 +1,4 @@
-"""Pure C4 widget builders for read-only question bank & learning records pages.
+"""Question bank and read-only learning records pages.
 
 Strictly read-only UI: no enroll, pause, resume, bury, reset, or rating buttons.
 Zero store access, zero app state, zero private storage access.
@@ -117,6 +117,7 @@ def build_question_bank_lessons_page(
     on_filter: Callable[[str, str], Any],
     on_open_lesson: Callable[[str], Any],
     on_page_move: Callable[[int], Any],
+    on_manage=None,
 ) -> QuestionBankFilterHandles:
     children: list[Any] = [u.label(model.notice, size=12, color=u.MUTED)]
 
@@ -160,7 +161,9 @@ def build_question_bank_lessons_page(
     children.extend(
         [
             query_input,
-            u.button("搜索题库", trigger, compact=True),
+            (u.row(u.button("搜索题库", trigger, compact=True, flex=1, margin_right=6),
+                   u.button("我的修改", lambda _w: on_manage(), compact=True, flex=1))
+             if on_manage else u.button("搜索题库", trigger, compact=True)),
             kind_picker,
             count_status,
             cancel_slot,
@@ -275,6 +278,7 @@ def build_question_bank_detail_page(
     *,
     on_move_question: Callable[[int], Any],
     on_back_to_list: Callable[[], Any],
+    on_edit=None,
     on_speak: Callable[[str], Any] | None = None,
 ) -> tuple[Any, ...]:
     children: list[Any] = [
@@ -287,7 +291,7 @@ def build_question_bank_detail_page(
     if model.audio_text and on_speak is not None:
         children.append(
             u.button(
-                "🔊 试听题目日语（只读）",
+                "🔊 试听题目日语",
                 lambda _w, text=model.audio_text: on_speak(text),
                 compact=True,
             )
@@ -350,7 +354,11 @@ def build_question_bank_detail_page(
     prev_btn.enabled = model.has_previous
     next_btn.enabled = model.has_next
     children.append(u.row(prev_btn, next_btn))
-    children.append(u.button("返回题目列表", lambda _w: on_back_to_list()))
+    if on_edit:
+        children.append(u.row(u.button("返回题目列表", lambda _w: on_back_to_list(), flex=1, margin_right=6),
+                              u.button("修改本题", lambda _w: on_edit(), flex=1)))
+    else:
+        children.append(u.button("返回题目列表", lambda _w: on_back_to_list()))
     return tuple(children)
 
 
@@ -885,7 +893,7 @@ def build_records_browse_item_detail_page(
     if model.has_question_bank and on_open_question_bank is not None:
         children.append(
             u.button(
-                "查看本课题库（只读）",
+                "查看本课题库",
                 lambda _w, cid=model.content_id: on_open_question_bank(cid),
                 compact=True,
             )

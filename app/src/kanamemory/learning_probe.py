@@ -223,7 +223,9 @@ def plan_probe(learning, source, ability: str, *, enabled_kinds, known, system_j
     kinds = [kind for kind in probe_rules.probe_kinds(track, ability) if kind in enabled and kind in available]
     if not kinds:
         return None
-    state = {"known_background_ids": frozenset(known), "system_japanese_input": system_japanese}
+    from .question_delta import disabled_slots
+    state = {"known_background_ids": frozenset(known), "system_japanese_input": system_japanese,
+             "disabled_slots": disabled_slots(learning, source)}
     for candidate in _candidate_questions(source, ability, kinds, state):
         try:
             question = build_learning_question(source, candidate["kind"], variant=candidate["variant"])
@@ -252,7 +254,8 @@ def probe_by_form(learning, source, ability: str, *, enabled_kinds, system_japan
     if not kinds:
         return False
     templates = practice_templates(source)
-    retired = retired_practice_variants(source, templates)
+    from .question_delta import disabled_slots
+    retired = retired_practice_variants(source, templates) | disabled_slots(learning, source, templates)
     for kind in kinds:
         variants = templates.get(kind) if isinstance(templates, dict) else None
         for variant in range(len(variants) if isinstance(variants, list) else 4):

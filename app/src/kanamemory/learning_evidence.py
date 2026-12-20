@@ -173,6 +173,11 @@ def reviewed_question(question):
         item = get_learning_item(question.get("target_id"))
         if item is None or item.get("ai_generated") or str(item["revision"]) != str(question.get("revision")):
             return False
+        if "bridge_key" in question:
+            from .bridge_tasks import matches_current_clip
+            extra = ("learning_conditions", "learning_condition_source", "learning_condition_revision",
+                     "personal_rubric", "pitch_practice", "multi_cloze", "practice")
+            return not any(k in question for k in extra) and matches_current_clip(item, question)
         canonical = build_learning_question(item, question["kind"], variant=question.get("variant", 0),
                                             _defer_assessment=True)
         from .multi_cloze import validate_snapshot as validate_cloze_snapshot
@@ -715,6 +720,11 @@ class LearningEvidenceStore:
                    (reason, now.isoformat(), event_id))
         affected = db.execute("SELECT * FROM learning_aux_adjustment WHERE event_id=? AND retracted=0", (event_id,)).fetchall()
         db.execute("UPDATE learning_aux_adjustment SET retracted=1 WHERE event_id=?", (event_id,))
+        if getattr(self.store, "_bridge_timings", None):
+            self.store._bridge_timings = {}
+        goal = getattr(self.store, "_study_goal", None)
+        if goal and getattr(goal, "window", None):
+            goal.window.reset()
         for adjustment in affected:
             _replay_adjustments(db, adjustment, now, event_id)
         _update_pattern(db, row, rebuild=True)

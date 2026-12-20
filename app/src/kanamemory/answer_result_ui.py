@@ -140,3 +140,21 @@ def entered_answer_row(u, text, *, text_role):
         u.mark_native_answer(heading, style="caption", size=14, weight=0)
         u.mark_native_answer(value, style="body", size=16)
     return u.row(heading, value)
+
+
+def listening_evidence(app, ui, question):
+    """Readings on the spoken Japanese, not on a translated answer option."""
+    from .answer_furigana import furigana_cells
+    from .result_readings import listening_line_spans, listening_words
+    from .furigana_ui import cells_widget
+    rows = []
+    if question["input_mode"] == "choice":
+        rows.append(ui.label(question["answer"], size=21, bold=True))
+    pairs = listening_words(question)
+    for i, line in enumerate(question["audio_text"].split("\n")):
+        focus = i == question["bridge_focus"]
+        if focus:
+            rows.append(ui.label("听音依据", size=13, color=ui.MUTED))
+        cells = furigana_cells(line, listening_line_spans(question, line, pairs))
+        rows.append(cells_widget(app, cells, size=20 if focus else 16, bold=focus, text_role="study"))
+    return ui.col(*rows)

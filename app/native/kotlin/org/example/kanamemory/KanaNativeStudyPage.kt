@@ -56,7 +56,12 @@ object KanaNativeStudyPage {
         box.setPadding(inset, inset, inset, inset)
         box.background = if (hero) Ridge(dp(context, 16).toFloat()) else surface(context)
         val hdr = children(spec, "header")
-        if (hdr.isNotEmpty()) add(box, compact(context, hdr, render, hero), 0)
+        if (!hero && hdr.size == 3 && hdr[1].optString("kind") == "text" && !wide(context)) {
+            add(box, compact(context, listOf(hdr.first(), hdr.last()), render), 0)
+            add(box, render(hdr[1]), 0)
+        } else if (hdr.isNotEmpty()) {
+            add(box, compact(context, hdr, render, hero), 0)
+        }
         val title = spec.optString("title")
         val subtitle = spec.optString("subtitle")
         if (title.isNotBlank()) add(box, heading(context, title, if (hero) 23f else 17f), if (hdr.isEmpty()) 0 else 8)

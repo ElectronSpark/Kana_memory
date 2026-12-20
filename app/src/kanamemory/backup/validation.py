@@ -26,6 +26,9 @@ def validate_setting(key: str, setting: object) -> None:
 
 def _learning(key: str, setting: object) -> None:
     from ..arrangement.services import preferences as arrangement_preferences
+    from .. import question_delta
+    if key.startswith(question_delta.PREFIX):
+        question_delta.validate(key, setting)
     if key == "history_compaction_v1":
         from ..record_management import validate_compaction_setting
         validate_compaction_setting(setting)

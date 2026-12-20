@@ -817,10 +817,8 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
         merge_after_restore(db, retained_budgets)
         from .semantic_errors import rebuild
         rebuild(db)
-        from .dispatch_state import install, refresh_missing
+        from .dispatch_state import checkpoint, install
         install(db)
-        refresh_missing(db)
-        from .adaptive_checkpoint import checkpoint
         checkpoint(db)
         check()
     # Other connections in this process may also have cached the replaced enrolment.

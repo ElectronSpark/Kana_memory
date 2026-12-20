@@ -277,6 +277,8 @@ def _apply_template_hint(question, result, task):
 
 
 def _finish(result, question):
+    if "task" in (question.get("local_edit") or {}).get("fields", ()):
+        result["instruction"] = question["task"]
     result["instruction_role"] = "study" if result["instruction"] in _JAPANESE_CUES else "ui"
     if question.get("input_mode") == "multi_cloze" and result["folded_hint"].strip() in {"填空", "填空。"}:
         result["folded_hint"] = ""
@@ -1591,6 +1593,11 @@ def _response_description(question, presentation, *, reading_focus=None):
         return text, role, None
     mode = question.get("input_mode", question.get("response", "choice"))
     kind = question.get("kind")
+    if kind == "grammar_audio_meaning" and (cue := grammar_audio_meaning.turn_cue(question)):
+        scene, marker, _ = text.partition("听录音，")
+        if marker and scene.endswith("。") and grammar_audio_meaning.shown_before_answer(question, scene):
+            cue += " · " + scene
+        return cue, "ui", "listen_choice"
     head, _, detail = text.partition(" · ")
     if kind == "vocab_recall":
         recall = recall_input_cue(question)

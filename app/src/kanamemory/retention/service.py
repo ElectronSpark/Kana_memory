@@ -141,6 +141,8 @@ class RetentionService:
         availability = self.learning_store.availability()
         enrolled = {item["id"] for item in self.learning_store.list_items()}
         recent = self.checks().recent_targets()
+        from ..question_delta import disabled_slots, for_store
+        overrides = for_store(self.store)
         targets: list[str] = []
         for item in available_items:
             if (
@@ -160,7 +162,7 @@ class RetentionService:
                 known_background_ids=known,
                 system_japanese=system_japanese,
                 availability=availability,
-                admit=not_relaxed,
+                admit=not_relaxed, disabled_slots=disabled_slots(self.learning_store, local, index=overrides),
             ):
                 q = build_learning_question(local, candidate["kind"], variant=candidate["variant"])
                 if q.get("input_mode", "choice") in ("choice", "text", "typing", "free_text") and not q.get(

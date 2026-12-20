@@ -135,7 +135,8 @@ class CourseDeckLane:
         question = plan.question
         if "answer" not in question:
             question = build_learning_question(item, question["kind"], variant=question["variant"])
-        return question
+        from ...question_delta import for_practice, for_store
+        return for_practice(question, for_store(self._store))
 
     @staticmethod
     def mode(ref: StateRef, question: Mapping[str, object]) -> DeckAnswerMode:

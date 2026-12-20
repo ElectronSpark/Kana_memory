@@ -107,6 +107,7 @@ _add(CONTEXT_CHOICE, "读句选词", "word", "use", practice_only=True,
 _add(grammar_audio_meaning.KIND, "听句辨义", "grammar", "understanding", added_at_version=3,
      template_source="derived", derived_from=grammar_audio_meaning.SOURCE_KIND,
      template_provider=grammar_audio_meaning.templates, presenter=grammar_meaning.PRESENTATION,
+     snapshot_finisher=grammar_audio_meaning.finish,
      **_OPT_IN_LISTENING)
 # Experimental kinds: named only, never issued, no ability or label yet.
 # Families are descriptive; no derived table includes experimental kinds.

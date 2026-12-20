@@ -10,6 +10,13 @@ from datetime import datetime
 
 def _grade(snapshot, answered_text, outcome, correct, assisted):
     spelling_diagnosis = {}
+    from ..learning_questions import scoring_changed
+    if (snapshot.get("bridge_key") or scoring_changed(snapshot)) and outcome in {"correct", "incorrect", "unresolved"}:
+        from ..learning_questions import grade_learning_answer
+        result = grade_learning_answer(snapshot, answered_text)
+        if result["status"] in ("empty", "invalid"):
+            raise ValueError(result["message"])
+        return result["status"], result["correct"], {}
     from ..multi_cloze import is_cloze_question, grade_answer as grade_cloze_answer
     if is_cloze_question(snapshot) and outcome not in {'revealed', 'cancelled', 'device_failure'}:
         judgement = grade_cloze_answer(snapshot, answered_text)
@@ -48,6 +55,15 @@ def _presentation(snapshot, draft, outcome, correct, presentation):
     """Only persisted audio, option order, translation and reply marks count."""
     if snapshot.get("audio_text"):
         heard = draft.get("audio_ok") is True
+        if snapshot.get("bridge_key") or "bridge_plays" in draft:
+            count = draft.get("bridge_plays")
+            presentation = dict(presentation or {}, audio_used=heard,
+                                bridge_plays=count if type(count) is int and count > 0 else 0)
+            if snapshot.get("input_mode") == "choice":
+                presentation["options_before_audio"] = draft.get("options_before_audio")
+        elif isinstance(presentation, dict) and "bridge_plays" in presentation:
+            presentation = dict(presentation)
+            presentation.pop("bridge_plays")
         if not heard and outcome != "cancelled":
             # An explicit reveal can still expose the answer, but a failed
             # or unplayed mandatory stimulus never proves forgetting.

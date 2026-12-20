@@ -433,7 +433,8 @@ class DiagnosticStore:
         # enrolled content keeps R1's relaxed tier, unlike a new-content check.
         kinds = [kind for kind in question_kinds(cid, item=item)
                  if kind not in PRACTICE_ONLY_KINDS and enabled_question(self.store, {'kind': kind}, enabled)]
-        descriptors = list(practice_candidates(item, kinds,
+        from .question_delta import disabled_slots
+        descriptors = list(practice_candidates(item, kinds, disabled_slots=disabled_slots(self.learning, item),
             known_background_ids=independent_ready_ids(self.learning),
             system_japanese=system_japanese_enabled(self.store),
             availability=None if material_id else availability))

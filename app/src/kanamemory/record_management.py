@@ -1166,6 +1166,9 @@ def clean_history(
 
         # 5. Verify referential and course/evidence invariants before committing!
         check()
+        if _table_exists(db, "dispatch_meta"):
+            from .dispatch_state import checkpoint
+            checkpoint(db)
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ValueError("清理校验失败：外键关系不一致，已自动回滚。")
         if _table_exists(db, "learning_meta"):

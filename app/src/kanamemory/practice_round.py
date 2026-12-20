@@ -676,3 +676,20 @@ def next_question_id(store, proposed_id, *, retired=None):
         previous = base + suffix
         allocated[proposed_id] = previous
     return previous
+
+
+def after_question_edit(store, original, replaced):
+    """Keep frozen order for unrelated work. Ignore stale results for the edited question."""
+    plans = getattr(store, "_practice_run_plans", None)
+    for plan in (plans.values() if plans else [_plan(store)]):
+        if not plan:
+            continue
+        if replaced and plan.course_order:
+            old, new = replaced
+            plan.course_order = tuple(new if qid == old else qid for qid in plan.course_order if qid != old or new)
+            for lane in ("course", "cross-course"):
+                prior = plan.priorities.pop((lane, old), None)
+                if prior is not None and new:
+                    plan.priorities[lane, new] = prior
+        if plan.candidates:
+            plan.candidates.invalidate_question(original)

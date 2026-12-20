@@ -379,6 +379,10 @@ class StudyQueries:
     def _sentence_payloads(self):
         yield from self._connection.execute("SELECT payload FROM dispatch_seen")
 
+    def bridge_reader(self):
+        from .bridge_exposure import reader
+        return reader(self._connection, self._sentence_deltas())
+
     def _sentence_deltas(self):
         yield from self._connection.execute("""
             SELECT 'question' AS source,u.content_id,q.snapshot_json,q.draft_json,q.result_json
@@ -542,6 +546,10 @@ class StudyQueries:
             marks = ",".join("?" for _ in chunk)
             yield from (row[0] for row in self._connection.execute(
                 f"SELECT question_id FROM learning_question WHERE question_id IN ({marks})", chunk))
+
+    def question_deltas(self, prefix):
+        """Fetch the local question namespace by indexed prefix, without scanning attempts."""
+        return self._connection.execute("SELECT key,value_json FROM app_setting WHERE key GLOB ?", (prefix + "*",))
 
     def existing_setting_keys(self, keys):
         keys = tuple(dict.fromkeys(keys))

@@ -97,6 +97,7 @@ DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references"
                 "lexical_example_detail", "lexical_example_sources", "lexical_example_library",
                 "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
                 "question_bank_lessons", "question_bank_item", "question_bank_detail",
+                "question_changes", "question_editor",
                 "records_browse", "records_browse_item_detail", "records_browse_kana_detail",
                 "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_reader", "material_local", "material_share_inbox"}
 REPORT_PAGES = {"report_editor", "report_list", "report_detail", "feedback_analysis", "feedback_batch"}
@@ -791,11 +792,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         _ink_rt.clear_active_stroke(self)
         self.page, self._view_key = previous.name, previous.key
         from .page_restore import restore_bindings, restore_header, mount_retained_content, schedule_scroll_restore
+        bank_refresh = previous.bindings.pop("_bank_refresh", False)
         restore_bindings(self, previous.bindings)
         KanaMemory._refresh_draft_notice(self, getattr(self, "_draft_unsaved_back", False))
         if self.page == "learning_question":
             draft = getattr(self, "_learning_draft", None)
             LearningUIMixin._course_draft_notice(self, busy=bool(draft and draft.pending_count))
+        if bank_refresh:
+            from .browse_bank_runtime import refresh_bank_return
+            if refresh_bank_return(self, previous):
+                return True
         from .personal_content_refresh import refresh_return
         if refresh_return(self, previous): return True
         if self.page == "ai_center":

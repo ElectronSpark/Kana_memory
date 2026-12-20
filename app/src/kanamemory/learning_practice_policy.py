@@ -44,10 +44,10 @@ def practice_metadata_view(question):
 def question_scaffold(question):
     """Describe evidence from the actual control, with conservative legacy fallbacks."""
     mode = question.get("input_mode", question.get("response", "choice"))
-    return _question_scaffold(mode, practice_metadata_view(question))
+    return _question_scaffold(mode, practice_metadata_view(question), question.get("bridge_scaffold"))
 
 
-def _question_scaffold(mode, meta):
+def _question_scaffold(mode, meta, profile=None):
     if not isinstance(mode, str):
         return "cued"
     if mode == "choice":
@@ -55,6 +55,8 @@ def _question_scaffold(mode, meta):
     if mode in {"reorder", "multi_cloze"}:
         return "cued"
     if mode in _TEXT_MODES:
+        if profile in ("recognition", "cued"):
+            return profile
         if meta:
             if meta["task_family"] in _PARTIAL_TEXT_FAMILIES:
                 return "cued"
@@ -109,7 +111,7 @@ def _heard_stimulus_kinds():
 def _descriptor(question):
     meta = practice_metadata_view(question)
     mode = question.get("input_mode", question.get("response", "choice"))
-    scaffold = _question_scaffold(mode, meta)
+    scaffold = _question_scaffold(mode, meta, question.get("bridge_scaffold"))
     fingerprint = _fingerprint(question)
     return {"fingerprint": fingerprint, "stage": SCAFFOLDS.index(scaffold),
             "cued_text": scaffold == "cued" and isinstance(mode, str) and mode in _TEXT_MODES,
@@ -249,6 +251,10 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
     from .answer_input import available, needs_text
     non_typing = state.get("non_typing_only") is True
     system_japanese = state.get("system_japanese_input") is True
+    from .bridge_tasks import eligible, profiles_for
+    profiles = state.get("bridge_profiles")
+    if profiles is None:
+        profiles = profiles_for(item)
     input_checks = questions.table_fact(templates, ("input_checks", available, system_japanese), lambda _: {})
     for kind in enabled:
         variants = templates.get(kind, []) if isinstance(templates, dict) else None
@@ -260,6 +266,13 @@ def _usable_templates(item, ability, kinds, state, known, *, templates=None, sha
         numbers = (list(sound) if sound and (variants is None or variants)
                    else range(len(variants) if variants is not None else 4))
         for variant in numbers:
+            if (kind, variant if variants is not None else 0) in state.get("disabled_slots", ()):
+                continue
+            profile = profiles.get((kind, variant))
+            if profile and (not eligible(profile, known, state.get("bridge_history"), item["revision"],
+                                         state.get("bridge_seen"))
+                            or (profile["holdout"] and not state.get("bridge_active"))):
+                continue
             if (kind, variant) in retired:
                 if retired_kinds is not None:
                     retired_kinds.add(kind)
@@ -425,6 +438,9 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
             entry["single_gap"] = raw["prompt"].count("（　）") == 1
             entry["long_scenario"] = len(raw["prompt"]) >= 20 and "「" in raw["prompt"]
             entry["self_contained"] = foundation_practice.self_contained(item["id"], entry, template)
+        if state.get("bridge_active"):
+            profile = state["bridge_profiles"].get((kind, variant))
+            entry["load_unknown"] = min(2, len(unmet)) if declared or profile else 2
         if sentence_aware:
             entry["sentence_source"] = raw  # pass-local only, never returned in the selected plan
         if callable(state.get("word_answers")) and declared:
@@ -518,7 +534,7 @@ def _candidate_questions(item, ability, kinds, state, admit=None, templates=None
 
 
 def practice_candidates(item, kinds, *, known_background_ids=(), system_japanese=False, availability=None,
-                        admit=None, non_typing_only=False):
+                        admit=None, non_typing_only=False, disabled_slots=()):
     """Public read-only descriptors shared by course, tutor and retention paths.
 
     admit: the optional caller rule of _candidate_questions (for example
@@ -532,7 +548,7 @@ def practice_candidates(item, kinds, *, known_background_ids=(), system_japanese
             item["id"], {"dictionary_only": item.get("dictionary_only") is True}):
         return
     from .learning_questions import KIND_ABILITIES
-    state = {"known_background_ids": known_background_ids,
+    state = {"known_background_ids": known_background_ids, "disabled_slots": disabled_slots,
              "system_japanese_input": system_japanese, "non_typing_only": non_typing_only}
     for ability in dict.fromkeys(KIND_ABILITIES[k] for k in kinds if k in KIND_ABILITIES):
         yield from _candidate_questions(item, ability, kinds, state, **({} if admit is None else {"admit": admit}))
@@ -1058,6 +1074,10 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                   and foundation_practice.applies(item))
     candidates = list(_candidate_questions(item, ability, kinds, state, templates=templates, shared=shared,
                                             foundation=foundation))
+    if state.get("bridge_profiles"):
+        from .bridge_tasks import profile_candidates
+        candidates = profile_candidates(candidates, state["bridge_profiles"], state["known_background_ids"],
+                                        history, item["revision"], state["bridge_active"], state.get("bridge_seen"))
     if not candidates:
         return None
     bank_size = len(candidates)
@@ -1494,6 +1514,16 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
             recent={i for i, c in pool if c["fingerprint"] in recent_fingerprints or i in repeated},
             seen=sentence_met, protected=exposed | shared_parts, desired=desired,
             support=support, rank=key)
+        if (new_index == index and state.get("bridge_active") and not support and not coverage
+                and not state.get("refresh_template") and not other_form and not changed_grammar):
+            from .bridge_tasks import lighter_peer
+            from .bridge_evidence import settled_contexts
+            settled = settled_contexts(history, item, ability, state.get("bridge_profiles", {}))
+            new_index, peer = lighter_peer(pool, (index, chosen), state, recent_fingerprints,
+                                           sentence_met | exposed | shared_parts | repeated, settled)
+            if new_index != index:
+                return dict(kind=peer["kind"], variant=peer["variant"], input_mode=peer["input_mode"],
+                            selection_reason="low_load")
         if new_index != index:
             # Do not attach a selection explanation that belonged to a different task.
             return {name: peer[name] for name in ("kind", "variant", "input_mode")}
@@ -1704,7 +1734,8 @@ def validate_practice_guide(content_id, revision, checkpoint, *, item=None, vali
                 raise ValueError("Practice guide result disagrees with its answer")
 
 
-def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_japanese=False, non_typing_only=False):
+def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_japanese=False, non_typing_only=False,
+                             disabled_slots=()):
     """Two reviewed examples for one introduction, not two scheduled reviews."""
     from .learning_questions import KIND_ABILITIES, LISTENING_KINDS, build_learning_question
     choices = []
@@ -1714,6 +1745,7 @@ def guided_practice_sequence(item, kinds, *, known_background_ids=(), system_jap
                    and KIND_ABILITIES.get(kind) == ability and kind not in LISTENING_KINDS]
         for candidate in _candidate_questions(item, ability, allowed,
                                                {"known_background_ids": known_background_ids,
+                                                "disabled_slots": disabled_slots,
                                                 "non_typing_only": non_typing_only,
                                                 "system_japanese_input": system_japanese is True},
                                                foundation=foundation):

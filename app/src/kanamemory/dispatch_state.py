@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-VERSION = 2
+VERSION = 4
 
 
 def _encode(value):
@@ -38,6 +38,8 @@ def install(db):
     # make the same sentence novel while another retained question owns it.
     db.execute("""CREATE TABLE IF NOT EXISTS dispatch_seen(
         payload TEXT PRIMARY KEY, copies INTEGER NOT NULL)""")
+    from .bridge_exposure import install as install_bridge
+    install_bridge(db)
     for event in ("UPDATE", "DELETE"):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS dispatch_unsee_{event}
             AFTER {event} ON dispatch_sentence WHEN OLD.payload>''
@@ -108,6 +110,13 @@ def install(db):
     refresh_missing(db)
 
 
+def checkpoint(db):
+    """Finish a bulk write with both course and kana projections in sync."""
+    from .adaptive_checkpoint import checkpoint as checkpoint_kana
+    refresh_missing(db)
+    checkpoint_kana(db)
+
+
 def refresh_missing(db):
     """Batch repair after import or archival. Never replay unaffected units."""
     if not db.in_transaction:
@@ -131,6 +140,8 @@ def refresh_sentence(db, qid):
     keys, seen = course_exposures([row], segments=parts)
     payload = _encode([sorted(keys), sorted(seen), sorted(parts)]) if keys or seen or parts else ""
     db.execute("UPDATE dispatch_sentence SET payload=? WHERE question_id=?", (payload, qid))
+    from .bridge_exposure import tokens
+    db.executemany("INSERT INTO dispatch_bridge VALUES (?,?)", ((qid, t) for t in set(tokens([row]))))
 
 
 def refresh_unit(db, uid, count):
@@ -156,6 +167,14 @@ def recent(db, uid, limit):
 def recent_rows(db: sqlite3.Connection, unit_id, limit):
     """Source replay for repair, read-through and parity checks."""
     rows = db.execute("""SELECT e.*,q.snapshot_json,v.retracted AS evidence_retracted,
+        (v.eligible=1 AND v.retracted=0 AND v.content_revision=json_extract(q.snapshot_json,'$.revision')
+         AND NOT COALESCE(json_extract(q.draft_json,'$.hint_used'),0)
+         AND NOT COALESCE(json_extract(q.draft_json,'$.spelling_candidates_seen'),0)
+         AND NOT COALESCE(json_extract(q.draft_json,'$.answer_revealed'),0)) AS clean,
+        (COALESCE(json_extract(q.draft_json,'$.hint_used'),0)
+         OR COALESCE(json_extract(q.draft_json,'$.answer_revealed'),0)
+         OR COALESCE(json_extract(q.draft_json,'$.spelling_candidates_seen'),0)
+         OR COALESCE(json_extract(q.draft_json,'$.options_before_audio'),0)) AS hinted,
         json_type(q.draft_json,'$.transfer_disputed')='true' AS disputed FROM (
         SELECT rowid AS sequence_number,* FROM learning_event
         WHERE unit_id=? ORDER BY rowid DESC LIMIT ?
@@ -166,7 +185,7 @@ def recent_rows(db: sqlite3.Connection, unit_id, limit):
     result = []
     # Everything learning_practice_policy._fingerprint reads: a heard task is told apart
     # by its audio text, a generated sound task by its options.
-    fields = ("target_id", "revision", "ability", "kind", "variant", "input_mode",
+    fields = ("bridge_key", "bridge_revision", "bridge_scaffold", "bridge_facet", "bridge_holdout", "target_id", "revision", "ability", "kind", "variant", "input_mode",
               "prompt", "task", "answer", "practice", "audio_text", "choices", "guided", "requires_audio",
               "prompt_visible", "audio_only", "has_hidden_transcript", "strict", "ai_generated", "day0_practice")
     for row in rows:
@@ -179,12 +198,21 @@ def recent_rows(db: sqlite3.Connection, unit_id, limit):
             "outcome": row["outcome"], "correct": answer.get("correct"),
             "assisted": bool(row["assisted"]), "rating": row["rating"],
             "scheduled": bool(event.get("scheduled")),
+            **({"bridge_clean": True} if row["clean"] and isinstance(presentation, dict)
+               and not any(presentation.get(k) for k in ("prompt_furigana_visible", "audio_used", "translation_opened"))
+               and snapshot.get("input_mode") in ("text", "typing", "free_text") else {}),
             **({"missed_ending": focus} if focus else {}),
             **({"retracted": True} if row["evidence_retracted"] else {}),
             **({"translation_opened": True} if isinstance(presentation, dict)
                and presentation.get("translation_opened") is True else {}),
             **({"audio_used": True} if isinstance(presentation, dict)
                and presentation.get("audio_used") is True else {}),
+            **({"hinted": True} if row["hinted"] or (isinstance(presentation, dict) and
+               any(presentation.get(k) for k in ("prompt_furigana_visible", "options_before_audio"))) else {}),
+            **({"options_before_audio": presentation["options_before_audio"]} if isinstance(presentation, dict)
+               and "options_before_audio" in presentation else {}),
+            **({"bridge_plays": presentation["bridge_plays"]} if isinstance(presentation, dict)
+               and "bridge_plays" in presentation else {}),
             **({"transfer_disputed": True} if row["disputed"]
                and snapshot.get("selection_reason") == "grammar_transfer" else {}),
             "question": {**{key: snapshot[key] for key in fields if key in snapshot},

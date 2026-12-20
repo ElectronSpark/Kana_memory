@@ -115,10 +115,13 @@ class BatchIntroduction:
         """The frozen questions of every quiz item of ``state``: {content id: [question, ...]}."""
         enabled = self._enabled_kinds()
         known = self.known_ids() if known is None else known
+        from ..question_delta import disabled_slots, for_store
+        overrides = for_store(self.store)
         questions = {}
         for cid in intro_batch.quiz_items(state):
             item = self.learning_store.instruction_item(cid)
-            frozen = intro_quiz_questions(item, enabled, known_background_ids=known) if item else []
+            frozen = intro_quiz_questions(item, enabled, known_background_ids=known,
+                disabled_slots=disabled_slots(self.learning_store, item, index=overrides)) if item else []
             if not frozen:
                 raise ValueError(NO_QUIZ_KIND)
             questions[cid] = frozen

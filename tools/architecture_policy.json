@@ -848,6 +848,7 @@
     ],
     "app/src/kanamemory/study_queries.py": [
       ".ability_teaching",
+      ".bridge_exposure",
       ".content_history",
       ".learning_evidence",
       ".read_only_lessons",
@@ -4181,11 +4182,11 @@
     {
       "rule": "private_storage",
       "file": "app/src/kanamemory/learning_store.py",
-      "scope": "LearningStore.append_questions",
+      "scope": "LearningStore._queue_transaction",
       "shape": "self._db",
       "count": 1,
       "status": "retained",
-      "owner": "learning_store.LearningStore.append_questions",
+      "owner": "LearningStore queue append and single-slot edit transaction",
       "reason": "LearningStore owns course content, abilities, questions, drafts and atomic formal grading. Exact scope only; not permission for UI callers to access the connection.",
       "evidence": "docs/engineering_E3_20261103.txt; config/engineering_e3_dispositions.json",
       "exit_condition": "Retain while this scope owns persistence/transaction work; remove allowance when its access is removed. New scopes or occurrences must be reviewed."

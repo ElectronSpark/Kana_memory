@@ -1,0 +1,176 @@
+"""Temporary coordination of already admitted course directions. No persistence or grading."""
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from itertools import chain, islice
+
+SETTING = 'listen_read_order_v1'
+LIMIT = 24
+
+
+def mode(store):
+    value = getattr(store, 'get_setting', lambda *_: None)(SETTING, 'off')
+    return value if value in ('shadow', 'limited') else 'off'
+
+
+def recent_failures(events, now):
+    """Only clean, current, direct attempts count. Never bridge an uncertain boundary."""
+    if len(events) < 2:
+        return False
+    for e in events[:2]:
+        if (e['outcome'] != 'incorrect' or e['assisted'] or not e['eligible'] or e['retracted']
+                or not e['scheduled'] or e['translated'] or e['revision'] != e['content_revision']
+                or not e['independent'] or e['hinted']
+                or not timedelta() <= now - datetime.fromisoformat(e['occurred_at_utc']) <= timedelta(days=21)):
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class Direction:
+    key: tuple
+    due: datetime | None
+    weak: bool = False
+    pending: bool = False
+    similar: bool = False
+    alternate: bool = False
+
+
+def _choose(directions, recent, skipped, now):
+    """Return index and reason. Input order already includes FSRS, focus and tutor adjustments."""
+    forced = [i for i, d in enumerate(directions) if skipped.get(d.key, 0) >= 3]
+    representatives = {}
+    for i, d in enumerate(directions):
+        key = (not d.weak, d.due is None or d.due > now,
+               d.due.astimezone(timezone.utc).date().toordinal() if d.due else float('inf'),
+               not d.pending, i, d.key[1])
+        cid = d.key[0]
+        if cid not in representatives or key < representatives[cid][0]:
+            representatives[cid] = key, d
+
+    # Cooldown pauses waiting. A sibling's completion does not erase this
+    # direction's earlier waits. Count actual eligible opportunities only.
+    # Only one direction was offered per content. The others keep any
+    # previously earned waits, without being charged for a slot they did not contest.
+    offered = [d.key for _, d in representatives.values()]
+    peers = tuple([key for key in offered if key[0] not in recent] or offered)
+    if forced:
+        winner = min(forced, key=lambda i: (-skipped[directions[i].key], i))
+        return winner, 'wait', peers
+
+    # On an exhausted, unprotected tail, space the remaining siblings
+    # before they become the only possible targets. Only break true ties.
+    balance = (len(directions) < LIMIT and not any(d.weak or d.pending for d in directions))
+    counts = Counter(d.key[0] for d in directions) if balance else {}
+
+    def rank(cid):
+        key, d = representatives[cid]
+        # If every choice is recent, at least avoid the immediately
+        # preceding word whenever another content item can still serve.
+        return (cid in recent, bool(recent and recent[-1] == cid), *key[:3], d.similar,
+                key[3], -counts.get(cid, 0), not d.alternate, *key[4:], cid)
+
+    cid = min(representatives, key=rank)
+    key, d = representatives[cid]
+    reason = ('recent_exposure' if directions[0].key[0] in recent and cid not in recent
+              else 'weak' if d.weak else 'unseen_reading' if d.pending and d.key[1] == 'reading'
+              else 'unseen_listening' if d.pending else 'due')
+    return key[4], reason, peers
+
+
+def choose(directions, recent, skipped, now):
+    return _choose(directions, recent, skipped, now)[:2]
+
+
+@dataclass
+class Window:
+    policy: str
+    heard: set = field(default_factory=set)
+    skipped: dict = field(default_factory=dict)
+    offered: dict = field(default_factory=dict)
+    comparison: tuple = ()
+    evidence: dict = field(default_factory=dict)
+    reviewed: dict = field(default_factory=dict)
+    adjacent: frozenset = frozenset()
+    probes: dict = field(default_factory=dict)
+    editions: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_questions(cls, policy, questions):
+        from .bridge_evidence import reading_probe, reviewed_target
+        audio = {qid for qid, q in questions.items() if q.get('requires_audio')
+                 and q.get('input_mode') == 'choice' and not q.get('guided')}
+        return cls(policy, audio,
+                   reviewed={qid: cid for qid, q in questions.items() if (cid := reviewed_target(q))},
+                   probes={qid: q for qid, q in questions.items() if qid in audio or reading_probe(q)})
+
+    def shown(self, question):
+        from .bridge_evidence import neighbours, reviewed_target
+        self.adjacent = neighbours(reviewed_target(question))
+
+    def complete(self, key):
+        # Only actual committed comparable peers move the counter, never a preview.
+        for peer in self.offered.get(key, ()):
+            self.skipped[peer] = self.skipped.get(peer, 0) + 1
+        self.skipped.pop(key, None)
+        self.offered.clear()
+        self.evidence.pop(key, None)
+
+    def reset(self):
+        self.evidence.clear()
+        self.editions.clear()
+        self.skipped.clear()
+        self.adjacent = frozenset()
+        self.offered.clear()
+        self.comparison = ()
+
+    def order(self, goal, rows, tier, group, evidence, now):
+        stream = iter(rows)
+        window = list(islice(stream, LIMIT))
+        peers = []
+        for i, row in enumerate(window):
+            if row['result_json'] is not None or row['draft_json'] not in ('{}', None) or not row['instruction_ready']:
+                break
+            key = row['content_id'], row['ability']
+            if key in goal.completed or key not in goal.targets:
+                continue
+            if tier(row) != 3:
+                break
+            boundary = group(row)
+            if boundary is None or (peers and peers[0][3][0] != boundary[0]):
+                break
+            peers.append((i, key, row, boundary))
+        self.comparison = ()
+        if len(self.evidence) > LIMIT * 2:
+            self.evidence = {key: self.evidence[key] for _, key, _, _ in peers if key in self.evidence}
+        if len(peers) > 1:
+            missing = {r['unit_id']: k for _, k, r, _ in peers if k not in self.evidence}
+            if missing:
+                recent = {uid: [] for uid in missing}
+                for event in evidence(tuple(missing)):
+                    recent[event['unit_id']].append(event)
+                for uid, key in missing.items():
+                    self.evidence[key] = recent[uid]
+            from .bridge_evidence import verified
+            options = []
+            for _, key, r, (_, pace) in peers:
+                due = r['due_at_utc']
+                history = self.evidence[key]
+                weak = pace in ('weak', 'persistent', 'hard', 'support') or recent_failures(history, now)
+                qid = r['question_id']
+                probe = self.probes.get(qid)
+                pending = (probe is not None or qid in self.heard) and not verified(
+                    history, qid not in self.heard, probe, self.editions)
+                similar = self.reviewed.get(r['question_id']) == key[0] and key[0] in self.adjacent
+                operation = goal.modes.get(r['question_id'])
+                alternate = goal.streak >= 3 and operation is not None and operation != goal.last
+                options.append(Direction(key, datetime.fromisoformat(due) if due else None,
+                                         weak, pending, similar, alternate))
+            chosen, reason, competing = _choose(options, goal.recent, self.skipped, now)
+            pos, key, row, _ = peers[chosen]
+            self.comparison = (peers[0][1], key, reason)
+            if self.policy == 'limited':
+                self.offered[key] = tuple(k for k in competing if k[0] != key[0])
+                window.insert(peers[0][0], window.pop(pos))
+        result = chain(window, stream)
+        return goal.order(result, tier) if self.policy == 'shadow' else result

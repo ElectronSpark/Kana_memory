@@ -249,6 +249,15 @@ class LearningViewService:
             # Changing the preference ends the streak, not the unfinished answer.
             practice_round.interrupt_operations(self._store, keep_pending=True)
 
+    def listen_read_enabled(self) -> bool:
+        from ..bridge_dispatch import mode
+        return mode(self._store) == "limited"
+
+    def set_listen_read(self, enabled: bool) -> None:
+        from ..bridge_dispatch import SETTING
+        self._store.set_setting(SETTING, "limited" if enabled else "off")
+        practice_round.interrupt_operations(self._store)
+
     def grammar_first(self) -> bool:
         from ..arrangement.services.preferences import ArrangementPreferences
         return ArrangementPreferences(self._store).grammar_first()

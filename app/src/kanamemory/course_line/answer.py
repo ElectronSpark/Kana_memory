@@ -213,6 +213,8 @@ class CourseAnswering:
         raises and leaves the session as it was."""
         from ..day0_practice import is_day0_question
         marks = {"audio_ok": True}
+        if question.get("requires_audio") and (not session.audio_ok or "bridge_plays" in session.state):
+            marks["bridge_plays"] = session.state.get("bridge_plays", 0) + 1
         # Absence is unknown on older heard drafts. Replaying must not turn it
         # into evidence that the learner heard the stimulus before the choices.
         if (question.get("audio_text") and question.get("input_mode", "choice") == "choice"
@@ -345,7 +347,7 @@ class CourseAnswering:
         question = session.question
         if missing_listening_audio(question):
             return Refused("题目缺少录音，无法评分。")
-        if question.get("audio_text") and not session.audio_ok and not revealed:
+        if question.get("audio_text") and not session.audio_ok and (not revealed or question.get("bridge_key")):
             return Refused(NEED_AUDIO)
         if not str(answer).strip() and not revealed:
             return Refused(NEED_ANSWER)
@@ -354,7 +356,7 @@ class CourseAnswering:
             if partial_refusal:
                 return Refused(partial_refusal)
         result = grade_learning_answer(question, answer)
-        if is_pitch_question(question) and result.get("status") in {"empty", "invalid"} and not revealed:
+        if (is_pitch_question(question) or question.get("bridge_key")) and result.get("status") in {"empty", "invalid"} and not revealed:
             return Refused(result.get("message", NEED_COMPLETE))
         outcome = "revealed" if revealed else result["status"]
         if question.get("audio_text") and not session.audio_ok:
@@ -491,7 +493,9 @@ class CourseAnswering:
                        else ANSWER_PITCH if pitch else ANSWER_LABEL)
         # One text with every result page of a course question (result_explanations; the deck's too).
         explanation = course_explanation(question)
-        asked = None if pitch else asked_text(question, explanation)
+        from ..question_kinds.grammar_audio_meaning import turn_cue, turn_spans
+        # The explanation may be collapsed. Keep the spoken evidence in the result itself.
+        asked = None if pitch else asked_text(question, "" if turn_cue(question) else explanation)
         # After the answer every Japanese word shown here carries its kana (design 11 section 7, rule 9);
         # the comparisons keep using the plain strings.
         shown_entered = entered
@@ -572,7 +576,8 @@ class CourseAnswering:
             from ..result_readings import result_prompt_highlights, stimulus
             prompt_text = question.get("prompt")
             if isinstance(prompt_text, str) and stimulus(question) == prompt_text:
-                target_spans = question_presentation(question)["target_spans"]
+                target_spans = (turn_spans(question) if turn_cue(question)
+                                else question_presentation(question)["target_spans"])
                 if target_spans:
                     if asked:
                         asked_highlights = result_prompt_highlights(prompt_text, asked, target_spans)

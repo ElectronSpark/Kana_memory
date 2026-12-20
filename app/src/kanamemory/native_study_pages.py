@@ -249,7 +249,7 @@ def home_page(app, showing):
         refresh_queue = p.button("home.refresh", "刷新并开始",
                                  partial(app.continue_study_path, _refresh_queue=True),
                                  description="刷新本轮可答的课程题并开始，保留作答进度和复习时间")
-        return p.page(body, dock=[row({**refresh_queue, "weight": 2}, {**primary, "weight": 3})])
+        return p.page(body, dock=[row({**refresh_queue, "weight": 5}, {**primary, "weight": 6})])
     return p.page(body, dock=[primary])
 
 
@@ -364,7 +364,7 @@ class LibraryPage:
             ("阅读与听力", [("reader", "本地阅读与摘录", getattr(app, "show_local_reading", None)),
                        ("listen", "先听上次原稿", partial(self.saved_listening, None) if self.saved_listening else None),
                        ("shares", "分享收件箱", app.show_material_share_inbox)]),
-            ("只读数据与转换", [("bank", "学习题库", app.show_question_bank),
+            ("学习数据与转换", [("bank", "学习题库", app.show_question_bank),
                           ("records", "学习记录浏览", app.show_records_browse),
                           ("romaji", "罗马音转假名", app.show_romaji_input_tool)]),
         ]

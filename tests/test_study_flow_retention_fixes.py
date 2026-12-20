@@ -253,14 +253,16 @@ def test_breadth_round_opens_with_new_lesson_even_with_active_words(path_app, mo
     assert practice_round.sealed(app.store)
 
 
+@pytest.mark.parametrize("trial", ["off", "shadow", "limited"])
 @pytest.mark.parametrize("breadth", [False, True])
 @pytest.mark.parametrize("standalone", [False, True])
 @pytest.mark.parametrize("age", [timedelta(minutes=25), timedelta(days=3), timedelta(days=60)])
 def test_round_opening_uses_orientation_before_review_pressure(
-        path_app, monkeypatch, breadth, standalone, age):
+        path_app, monkeypatch, breadth, standalone, age, trial):
     from kanamemory.arrangement.model import Orientation
 
     app = _setup_path_app(path_app, monkeypatch)
+    app.store.set_setting("listen_read_order_v1", trial)
     old = _early_words(app, 1, first_at=NOW - age, prefix="opening-review")[0]
     fresh = _enroll_words(app, 1, prefix="opening-new")[0]
     app.study_arrangement().choose_orientation(Orientation.BREADTH if breadth else Orientation.THOROUGH)

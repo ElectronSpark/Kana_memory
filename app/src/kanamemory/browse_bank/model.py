@@ -69,7 +69,7 @@ STAGE_LABELS = {
 
 RATING_LABELS = {1: "再学一次", 2: "有些困难", 3: "记住了", 4: "很轻松"}
 
-READ_ONLY_BANK_NOTICE = "只读浏览。实际可练题目取决于题型设置、设备和学习进度。"
+READ_ONLY_BANK_NOTICE = "核心库只读，修改仅保存在本机。"
 READ_ONLY_RECORDS_NOTICE = "只读浏览：查看课程记录、假名卡片与作答历史，暂不支持在此修改学习进度。"
 
 

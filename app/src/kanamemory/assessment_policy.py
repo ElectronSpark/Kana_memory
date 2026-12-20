@@ -20,6 +20,8 @@ def contract_values(question):
     value = {key: question.get(key) for key in CONTRACT_FIELDS}
     # Do not change hashes of retained pre-multi-gap attempts. New tasks bind
     # every allowed combination and slot owner, not just the canonical answer.
+    if 'bridge_revision' in question:
+        value.update((k, v) for k, v in question.items() if k.startswith('bridge_'))
     if 'multi_cloze' in question:
         value['multi_cloze'] = question['multi_cloze']
     if 'prosody_cue' in question:

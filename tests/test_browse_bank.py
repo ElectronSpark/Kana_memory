@@ -4228,7 +4228,7 @@ def test_question_bank_and_records_ui_flows_never_mutate_progress(learning_app):
         app.show_learning_library()
         tools = _button_by_text(app.body, "工具")
         tools.on_press(tools)
-        bank_btn = _button_by_text(app.body, "学习题库（只读）")
+        bank_btn = _button_by_text(app.body, "学习题库")
         assert bank_btn is not None
         records_btn = _button_by_text(app.body, "学习记录浏览（只读）")
         assert records_btn is not None
@@ -4238,7 +4238,7 @@ def test_question_bank_and_records_ui_flows_never_mutate_progress(learning_app):
 
         bank_btn.on_press(bank_btn)
         assert app.page == "question_bank_lessons"
-        assert "只读浏览" in text_of(app.body)
+        assert "核心库只读" in text_of(app.body)
 
         # Open an UNENROLLED lesson's question bank directly and toggle answer visibility.
         app.show_question_bank_item(unenrolled_item["id"])

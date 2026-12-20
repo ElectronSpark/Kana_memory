@@ -1457,12 +1457,12 @@ class LearningStore:
         marked = {}
         gates = {}
 
-        def closed(row):
+        def closed(row, original=None):
             cid = row['content_id']
             if row['result_json'] is not None or has_started_answer(_load(row['draft_json'])):
                 return False
             if cid not in marked:
-                marked[cid] = self.is_batch_route(cid)
+                marked[cid] = self.is_batch_route(cid, original) if original is not None else self.is_batch_route(cid)
             if not marked[cid]:
                 return False
             if cid not in gates:
@@ -1475,11 +1475,13 @@ class LearningStore:
             return gates[cid] is not None and row['ability'] in gates[cid]['closed']
         return closed
 
-    def is_batch_route(self, content_id):
+    def is_batch_route(self, content_id, original=None):
         """The item was introduced by batch cards (marker on its original row)."""
         from . import intro_batch
-        row = self._db.execute('SELECT checkpoint_json FROM learning_content WHERE content_id=?',
-                               (content_id,)).fetchone()
+        row = original
+        if row is None:
+            row = self._db.execute('SELECT checkpoint_json FROM learning_content WHERE content_id=?',
+                                   (content_id,)).fetchone()
         return row is not None and _load(row['checkpoint_json']).get(intro_batch.ROUTE_KEY) == intro_batch.ROUTE
 
     def open_batch_ability(self, content_id, *, instruction_scope, expected_introduction_id, enabled_kinds=None,
@@ -2159,10 +2161,44 @@ class LearningStore:
             raise ValueError("刷新队列需要先读取当前进度。")
         return self.append_questions(None, now=now, _prepared=(None, expected_revision), _refresh=changes)
 
-    def append_questions(self, questions, now=None, *, exposure_tables=None, _prepared=None, _refresh=None):
-        """``exposure_tables``: exposure_tables() of the queue pass this append belongs to."""
+    @contextmanager
+    def _queue_transaction(self):
+        if self.store.in_transaction:
+            raise RuntimeError("Learning writes require their own transaction")
         with self._db as db:
             self._transaction()
+            yield db
+
+    def save_question_delta(self, name, previous, row, original):
+        """An optimistic single-slot upsert and any safe queue exchange commit together."""
+        from . import practice_round, question_delta
+        from .course_line.refresh import exchange_local_edit
+        if name != question_delta.key(previous or original):
+            raise ValueError("本题标识不一致。")
+        if row is not None:
+            question_delta.validate(name, row)
+            if not original or not question_delta.matches(original, row):
+                raise ValueError("原题已变化，请先核对。")
+            question_delta.project(original, row)
+        with self._queue_transaction() as db:
+            if self.store.get_setting(name) != previous:
+                raise ValueError("本题已在别处修改，请重新打开。")
+            if row == previous:
+                return "没有变化。"
+            if row is None:
+                db.execute("DELETE FROM app_setting WHERE key=?", (name,))
+            else:
+                db.execute("INSERT INTO app_setting VALUES (?,?) ON CONFLICT(key) DO UPDATE SET "
+                           "value_json=excluded.value_json", (name, _dump(row)))
+            if original is None:
+                return "已移除旧修改。"
+            message, replaced = exchange_local_edit(self, db, original, row)
+        practice_round.after_question_edit(self.store, original, replaced)
+        return message
+
+    def append_questions(self, questions, now=None, *, exposure_tables=None, _prepared=None, _refresh=None):
+        """``exposure_tables``: exposure_tables() of the queue pass this append belongs to."""
+        with self._queue_transaction() as db:
             if _prepared is not None:
                 rows, expected_revision = _prepared
                 if expected_revision is not None and self.store.read_revision() != expected_revision:
@@ -2273,6 +2309,8 @@ class LearningStore:
         available = None
         units, ids = set(), set()
         last_content_id = None
+        from . import question_delta
+        overrides = question_delta.for_store(self.store)
         for original in questions:
             q = dict(original)
             if (q.get("ai_generated") is True or q.get("tutor_practice") is True
@@ -2327,6 +2365,9 @@ class LearningStore:
             if q.get("guided") or q.get("stage") in {"intro", "guide"}:
                 raise ValueError("Guided questions cannot enter the independent review queue")
             q.update(id=qid, question_id=qid, target_id=cid, ability=ability)
+            q = question_delta.for_practice(q, overrides)
+            if q is None:
+                continue
             from .pitch_practice import validate_snapshot
             validate_snapshot(q)
             from .multi_cloze import validate_snapshot as validate_cloze_snapshot
@@ -2680,15 +2721,17 @@ class LearningStore:
             system_input = system_japanese_enabled(self.store)
             templates = practice_templates(target)
             variants = (templates or {}).get(kind, [])
-            is_retired = bool(variants and (kind, variant % len(variants)) in
-                              retired_practice_variants(target, templates))
+            from .question_delta import disabled_slots
+            disabled = disabled_slots(self, target, templates)
+            key = (kind, variant % len(variants) if variants else 0)
+            is_retired = key in disabled or bool(variants and key in retired_practice_variants(target, templates))
             from .answer_input import needs_text
             non_typing = self.non_typing_only()
             skip_text = non_typing and needs_text(question)
             if is_retired or skip_text or not available(question, system_japanese=system_input):
                 from .learning_practice_policy import practice_candidates
                 from .course_planning import known_ids
-                for candidate in practice_candidates(target, [kind],
+                for candidate in practice_candidates(target, [kind], disabled_slots=disabled,
                         known_background_ids=known_ids(self.store.queries),
                         system_japanese=system_input, non_typing_only=non_typing):
                     if candidate.get('relaxed') or candidate.get('top_up'):
@@ -2716,7 +2759,9 @@ class LearningStore:
         if any(key in checkpoint for key in ("guide_question", "guide_answer", "guide_draft")):
             return []
         from .answer_input import system_japanese_enabled
+        from .question_delta import disabled_slots
         return guided_practice_sequence(item, kinds, known_background_ids=known_background_ids,
+                                        disabled_slots=disabled_slots(self, item),
                                         system_japanese=system_japanese_enabled(self.store),
                                         non_typing_only=self.non_typing_only())
 
@@ -2808,6 +2853,8 @@ class LearningStore:
         if row["status"] == "pending" and row["result_json"] is None:
             saved = _load(row["draft_json"])
             old = {**saved, **state}
+            if "bridge_plays" in old:
+                old["bridge_plays"] = max(saved.get("bridge_plays", 0), old["bridge_plays"])
             old.pop("translation_opened", None)
             if saved.get("translation_opened") is True or translation_opened is True:
                 old["translation_opened"] = True
@@ -3324,7 +3371,33 @@ class LearningStore:
         goal = sitting(self.store)
         if (goal and not first_checks and not teaching_only and not only_recent and not course_operation
                 and not include_unassessed and not focus_scope and not getattr(serve, "learned_only", False)):
-            ordered = goal.order(ordered, lambda r: dispatch_priority(r)[0])
+            def tier(row):
+                return dispatch_priority(row)[0]
+
+            if getattr(goal, "window", None) is None:
+                ordered = goal.order(ordered, tier)
+            elif not only_contents and not getattr(batch, "defer_read", False):
+                def boundary(row):
+                    if _read_only_row(row) or gate_closed(row, content_rows[row["content_id"]]):
+                        return None
+                    cid = row["content_id"]
+                    if serve is not None and not serve.allows(cid) and not serve.serves(cid, 3, row["ability"]):
+                        return None
+                    if batch and not batch.contains(row):
+                        return None
+                    if probe_gate(row, content_row_for(row)) is not None:
+                        return None
+                    priority = dispatch_priority(row)
+                    if priority[1] > now.timestamp():
+                        return None
+                    pace = word_focus(row)
+                    protected = (recent_review(row, priority), now.timestamp() - priority[1] >= BACKLOG_SECONDS,
+                                 bool(pace))
+                    return protected, pace
+
+                ordered = goal.window.order(goal, ordered, tier, boundary, self.store.teaching_queries.review_window, now)
+            else:
+                ordered = goal.order(ordered, tier)
         if first_checks:
             # Restrict an already collected round. Never pull a question past a gate
             # or rewrite its frozen priority when the reservation finds no work.
@@ -3479,6 +3552,10 @@ class LearningStore:
                 result.update(protected_unassessed_ability=True, service_reason="first_ability_check",
                               new_dispatch_continue=False)
             head = {**result, "type": "question", "stage": "check"}
+            if goal and getattr(goal, "window", None) and goal.window.policy == "limited" and goal.window.comparison:
+                _, selected, reason = goal.window.comparison
+                if selected == (cid, row["ability"]):
+                    head["bridge_reason"] = reason
             if goal and q.get("input_mode") == "choice":
                 head["display_attempt"] = row["review_count"]
             if q["result"] is None and not available(q, system_japanese=system_input):

@@ -56,7 +56,7 @@ import sqlite3
 import sys
 import threading
 
-from . import content_caches
+from . import bridge_contract, content_caches
 from . import content_library_index as library_index
 from . import content_library_merge as library_merge
 from . import content_library_rules as library_rules
@@ -387,6 +387,8 @@ def _reviewed_check(check, label="reviewed audio or replies"):
 
 # namespace -> (whole-value check, per-item check, name used in errors).
 _SHARD_CHECKS = {
+    bridge_contract.NAMESPACE: (_reviewed_check(bridge_contract.validate_namespace, "bridge"),
+                                _reviewed_check(bridge_contract.validate_item, "bridge"), "bridge"),
     grammar_transfer.NAMESPACE: (_reviewed_check(grammar_transfer.validate_namespace, "grammar transfer"),
                                  _reviewed_check(grammar_transfer.validate_item, "grammar transfer"), "grammar transfer"),
     listening_replies.NAMESPACE: (_reviewed_check(listening_replies.validate_namespace),

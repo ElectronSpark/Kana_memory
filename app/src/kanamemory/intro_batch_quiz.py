@@ -67,7 +67,7 @@ def _retired(item):
     return retired_practice_variants(item, templates)
 
 
-def intro_quiz_question(item, enabled_kinds, *, ability=None, known_background_ids=None):
+def intro_quiz_question(item, enabled_kinds, *, ability=None, known_background_ids=None, disabled_slots=()):
     """One guided recognition question, else any enabled guided choice question.
 
     With known_background_ids a question is taken only when requirements_met:
@@ -86,10 +86,12 @@ def intro_quiz_question(item, enabled_kinds, *, ability=None, known_background_i
     preferred = [kind for kind in _RECOGNITION_KINDS.get(item.get("family"), ()) if kind in available]
     fallback = [kind for kind in available if kind not in preferred and kind not in LISTENING_KINDS]
     retired = _retired(item) if known_background_ids is not None else frozenset()
+    table = (practice_templates(item) or {}) if disabled_slots else {}
     for kind in (*preferred, *fallback):
         for variant in (_quiz_variants(item, kind, known_background_ids) if known_background_ids is not None
                         else (1,)):
-            if (kind, variant) in retired:
+            slot = variant % (len(table.get(kind, ())) or 1) if disabled_slots else variant
+            if (kind, variant) in retired or (kind, slot) in disabled_slots:
                 continue
             try:
                 question = build_learning_question(item, kind, variant=variant, guided=True)
@@ -102,7 +104,7 @@ def intro_quiz_question(item, enabled_kinds, *, ability=None, known_background_i
     return None
 
 
-def intro_quiz_questions(item, enabled_kinds, *, ability=None, known_background_ids=None):
+def intro_quiz_questions(item, enabled_kinds, *, ability=None, known_background_ids=None, disabled_slots=()):
     """The recognition question, plus a second one for a re-ask when possible.
 
     Like guided_practice_sequence, the second question uses another actual
@@ -110,14 +112,16 @@ def intro_quiz_questions(item, enabled_kinds, *, ability=None, known_background_
     of the same ability. Without such a question the item keeps only one.
     """
     from .learning_practice_policy import practice_candidates, question_context
-    first = intro_quiz_question(item, enabled_kinds, ability=ability, known_background_ids=known_background_ids)
+    first = intro_quiz_question(item, enabled_kinds, ability=ability, known_background_ids=known_background_ids,
+                                disabled_slots=disabled_slots)
     if first is None:
         return []
     kinds = [kind for kind in question_kinds(item) if kind in set(enabled_kinds)
              and KIND_ABILITIES.get(kind) == KIND_ABILITIES.get(first["kind"]) and kind not in LISTENING_KINDS]
     context = question_context(first)
     candidates = sorted((candidate for candidate in practice_candidates(
-                             item, kinds, known_background_ids=tuple(known_background_ids or ()))
+                             item, kinds, known_background_ids=tuple(known_background_ids or ()),
+                             disabled_slots=disabled_slots)
                          if candidate["input_mode"] == "choice" and not candidate.get("relaxed")
                          and not candidate.get("top_up")),
                         key=lambda candidate: (candidate["kind"] == first["kind"], candidate["stage"],

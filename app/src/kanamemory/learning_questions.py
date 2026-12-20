@@ -960,12 +960,20 @@ def reviewed_practice_context(question):
                                          if key not in _RESULT_ONLY_CONTEXT_KEYS}
 
 
+def scoring_changed(question):
+    """A locally replaced answer set supersedes the core variant's aliases and distractor notes."""
+    edit = question.get("local_edit")
+    return isinstance(edit, dict) and any(k in edit.get("fields", ()) for k in ("answer", "accepted_answers", "choices"))
+
+
 def reviewed_option_notes(question):
     """{option: note} for a choice question's result page: snapshot, reviewed context, derived source, or sound catalog.
 
     Result pages only (result_explanations); {} when absent or malformed.
     """
     if not isinstance(question, dict):
+        return {}
+    if scoring_changed(question):
         return {}
     choices = question.get("choices") or question.get("options") or ()
     if not isinstance(choices, (list, tuple)) or not choices:
@@ -1242,6 +1250,8 @@ def reviewed_answer_form(question):
     content by the content id, kind and template fingerprint of the stored question, never copied into the
     snapshot; {} when nothing is found (older content, a retired template, a generated question).
     """
+    if isinstance(question, dict) and scoring_changed(question):
+        return {}
     try:
         context = _reviewed_context(question)
     except (AttributeError, KeyError, TypeError):  # a malformed snapshot or template: no display form
@@ -2594,6 +2604,9 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
     """
     from .material_review import reviewed_question
     question = reviewed_question(question)
+    if question.get("bridge_key") and not question.get("assessment_blocked_reason"):
+        from .bridge_tasks import grade
+        return grade(question, answer)
     if multi_cloze.is_cloze_question(question):
         reason = question.get('assessment_blocked_reason')
         if isinstance(reason, str) and reason:
@@ -2606,7 +2619,8 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         return pitch_practice.grade_answer(question, answer)
     if isinstance(answer, (list, tuple)):
         answer = "".join(map(str, answer))
-    personal = question.get('personal_rubric', {}).get('method') == 'reviewed-exact-rubric-v1'
+    local = scoring_changed(question)
+    personal = question.get('personal_rubric', {}).get('method') == 'reviewed-exact-rubric-v1' or local
     # A reviewed personal rubric keeps its own exact answer set (personal_question): no overlay.
     policy = None if personal else policy if policy is not None else answer_source.policy_for(question)
     if policy is not None:
@@ -2640,6 +2654,8 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         accepted |= {normal(x[len(cue):]) for x in question.get("accepted_answers", [question["answer"]])
                      if isinstance(x, str) and x.startswith(cue) and x[len(cue):].strip()}
     if personal:
+        if local and value in accepted:
+            return {"status": "correct", "correct": True, "scorable": True, "message": question["feedback"]}
         # These are explicitly reviewed alternatives for this exact target and
         # context, separate from dictionary readings for another usage. The
         # store still rederives eligibility before granting scheduling credit.

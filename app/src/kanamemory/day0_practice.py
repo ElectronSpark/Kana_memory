@@ -167,6 +167,8 @@ def _build_reinforcement_question(
     if not kinds:
         return None
     templates = practice_templates(item)
+    from .question_delta import for_pass, for_practice
+    overrides = for_pass(store, pass_facts)
     retired = retired_practice_variants(item, templates)
     seen_kinds = [k for k, _ in recent_pairs]
     seen_pairs = set(recent_pairs)
@@ -184,7 +186,8 @@ def _build_reinforcement_question(
                 q = build_learning_question(item, kind, variant=variant, templates=templates)
             except (ValueError, KeyError, TypeError):
                 continue
-            if (not assessment_decision(item, q, store=store)["assessment_eligible"]
+            q = for_practice(q, overrides)
+            if (not q or not assessment_decision(item, q, store=store)["assessment_eligible"]
                     or not available(q, system_japanese=system_japanese)):
                 continue
             if (kind, variant) not in seen_pairs:

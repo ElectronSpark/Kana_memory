@@ -79,6 +79,9 @@ def listening_choice_cue(question):
         if text == "听句 · 选词义":
             return "现在选句中关键词的意思。"
     if question.get("kind") == "grammar_audio_meaning":
+        from .question_kinds.grammar_audio_meaning import turn_cue
+        if (cue := turn_cue(question)) and text.startswith(cue):
+            return cue
         if text == "听句 · 选读音":
             return "现在选听到的读音。"
         goal = heard_scene_goal(text)

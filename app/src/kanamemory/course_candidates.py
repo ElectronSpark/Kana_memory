@@ -33,6 +33,22 @@ class Candidates:
     quiet_until: list = field(default_factory=lambda: [0.0])
     defer_read: bool = False
     teaching_hint: str | None = None
+    invalidated: set = field(default_factory=set)
+
+    def invalidate_question(self, original):
+        """Only the lesson reader knows which variant won. Check even late results."""
+        from .question_delta import slot
+        self.invalidated.add(slot(original))
+        for qid, row in tuple(self.built.items()):
+            if self._outdated(row):
+                self.built.pop(qid)
+
+    def _outdated(self, row):
+        if not self.invalidated:
+            return False
+        from .question_delta import eligible, slot
+        question = json.loads(row[3])
+        return eligible(question) and slot(question) in self.invalidated
 
     def add(self, qid, unit, proposal):
         cid = unit["content_id"]
@@ -41,7 +57,7 @@ class Candidates:
 
     def subset(self, ids):
         return Candidates({qid: self.rows[qid] for qid in ids}, self.lessons, self.requests,
-                          quiet_until=self.quiet_until)
+                          quiet_until=self.quiet_until, invalidated=self.invalidated)
 
     def yield_to_input(self):
         # Only unsolicited work pauses. A requested lesson always wakes the reader.
@@ -59,7 +75,8 @@ class Candidates:
                 if hint and hint != cid and not self.lessons[hint].done():
                     self.requests.put(hint)
                 raise LessonPending(future)
-        return future.result().get(qid)
+        row = future.result().get(qid)
+        return None if row and self._outdated(row) else row
 
     def contains(self, row):
         key = row["question_id"]

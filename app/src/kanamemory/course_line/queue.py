@@ -100,6 +100,8 @@ class CourseQueueService:
                     isinstance(facts, QueuePass) and builder is learning_questions.build_learning_question) else {}
                 q = builder(item, plan["kind"], variant=plan["variant"], templates=templates, **options)
                 q["id"] = plan["id"]
+                if "bridge_revision" in plan:
+                    q.update((k, v) for k, v in plan.items() if k.startswith("bridge_"))
                 course_planning.carry_selection_reason(plan, q)
             if "_enrolled_revision" in item:
                 q = dict(q, enrolled_revision=item["_enrolled_revision"])

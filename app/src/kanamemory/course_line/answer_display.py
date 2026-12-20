@@ -21,6 +21,17 @@ TRANSFER_REASON = "两个练过的词出现了相似的变形错误。这次换�
 TRANSFER_DISPUTED = "已分开看待这两次错误。原评分和复习时间不变。"
 
 
+EXPLAIN = {
+    'wait': '这一项已让过几次，先回来练。',
+    'weak': '最近这项练习有些吃力，换个机会再试。',
+    'unseen_reading': '这次不看提示，试试能否自己读出这个词。',
+    'unseen_listening': '这次先听日语，确认能否听出意思。',
+    'recent_exposure': '和刚才的内容隔开几题再练。',
+    'low_load': '先用背景较熟悉的短句。',
+    'due': '这项已到复习时间。',
+}
+
+
 def practice_reason(current, *, day0=False, early=False, started=False):
     """Explain an observed dispatch decision without quoting content or diagnosing a weakness."""
     if day0:
@@ -28,7 +39,12 @@ def practice_reason(current, *, day0=False, early=False, started=False):
     if early:
         return "你开启了加练，这次在通常的复习时间前练习。"
     question = current.get("question") or {}
+    if current.get("bridge_reason") and not started:
+        if current["bridge_reason"] in EXPLAIN:
+            return EXPLAIN[current["bridge_reason"]]
     reason = question.get("selection_reason")
+    if reason == "low_load":
+        return EXPLAIN[reason]
     focus = current.get("word_focus")
     if focus in ("weak", "hard", "recovering", "support", "persistent") and not started and not reason:
         direction = {"understanding": "词义", "reading": "读音", "use": "用法",

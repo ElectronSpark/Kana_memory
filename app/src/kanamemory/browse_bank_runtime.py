@@ -1,4 +1,4 @@
-"""Shell runtime coordinator for read-only question bank & learning records browsing (Design 13 C4).
+"""Shell runtime coordinator for question bank & learning records browsing (Design 13 C4).
 
 No Toga or ui_components imports: keeps all store reads and app state outside UI pages.
 """
@@ -11,6 +11,9 @@ from threading import Event
 from typing import Any
 
 from .native_widget_controls import form_args as native_form_args
+from . import question_delta
+from .navigation import page_view
+from .browse_bank.edits import QuestionEdits
 from . import swipe_runtime as _swipe_rt
 from .browse_bank.model import (
     ALL_FAMILIES,
@@ -248,6 +251,7 @@ def _render_question_bank_lessons(app, model):
 
     handles = pages.build_question_bank_lessons_page(
         model,
+        on_manage=page.guard(lambda: show_question_changes(app)),
         on_select_family=lambda fam: update(family=fam, offset=0),
         on_filter=lambda q, kind: update(query=q, selected_kind=kind, offset=0),
         on_open_lesson=page.guard(
@@ -257,7 +261,7 @@ def _render_question_bank_lessons(app, model):
         ),
         on_page_move=lambda off: update(offset=off),
     )
-    if page.show("question_bank_lessons", "学习题库（只读）", *handles.children):
+    if page.show("question_bank_lessons", "学习题库", *handles.children):
         st.family, st.query, st.selected_kind = model.family, model.query, model.selected_kind
         st.offset, st.lesson_ids = model.offset, model.matched_ids
 
@@ -284,6 +288,7 @@ def show_question_bank_item(
             selected_kind=st.item_kind if same and selected_kind is None else (selected_kind or ALL_KINDS),
             offset=st.item_offset if same and offset is None else max(0, offset or 0),
             lesson_ids=lesson_ids,
+            deltas=question_delta.for_store(getattr(app, "store", None)).get(content_id),
         )
     except QuestionBankLessonUnavailable:
         _show_bank_after_lesson_unavailable(app)
@@ -362,7 +367,8 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
         if st.item_id != content_id or not entries:
             _, entries = svc.list_item_questions(content_id)
         target = max(0, min(index, max(0, len(entries) - 1)))
-        model = svc.question_detail(content_id, entries, target)
+        model = svc.question_detail(content_id, entries, target,
+                                    deltas=question_delta.for_store(getattr(app, "store", None)).get(content_id))
     except QuestionBankLessonUnavailable:
         _show_bank_after_lesson_unavailable(app)
         return
@@ -377,9 +383,10 @@ def show_question_bank_detail(app: Any, content_id: str, index: int) -> None:
         model,
         on_move_question=page.guard(lambda idx: show_question_bank_detail(app, content_id, idx)),
         on_back_to_list=page.guard(lambda: _return_to_bank_list(app, content_id)),
+        on_edit=page.guard(lambda: show_question_editor(app, content_id, entries[target])),
         on_speak=page.guard(speak) if callable(speak) else None,
     )
-    if not page.show("question_bank_detail", "题目详情（只读）", *children):
+    if not page.show("question_bank_detail", "题目详情", *children):
         return
     if st.item_id != content_id:
         st.item_query, st.item_kind, st.item_offset = "", ALL_KINDS, 0
@@ -564,3 +571,96 @@ def show_records_browse_kana_detail(app: Any, content_id: str) -> None:
     mounted = practice_page_guard(app, "records_browse_kana_detail", body)
     _swipe_rt.sync_inplace_view_key(app, "show_records_browse_kana_detail", content_id)
     _swipe_rt.bind(app, _make_id_stepper(model.previous_content_id, model.next_content_id, move_kana))
+
+
+@page_view()
+def show_question_changes(app, category=0, offset=0):
+    from .browse_bank.ui import edits
+    from .learning_questions import KIND_LABELS
+
+    service = QuestionEdits(question_bank_service(app), app.learning_store)
+    page = _BankPage(app)
+    rows = sorted((r for group in question_delta.for_store(app.store).values() for r in group.values()),
+                  key=question_delta.slot)
+    filtered = [r for r in rows if category == 0 or (r["changes"] if category == 1 else r["disabled"])]
+    limit = 12
+    offset = min(max(0, offset), max(0, (len(filtered) - 1) // limit * limit))
+    visible = []
+    for editor in service.page(filtered[offset:offset+limit]):
+        row = editor.saved
+        status = "待核对" if editor.stale else "已停用" if row["disabled"] else "已修改"
+        visible.append((editor, status, KIND_LABELS.get(row["kind"], row["kind"])))
+
+    async def export():
+        try:
+            data = question_delta.export_delta(app.store)
+            if await app.platform.export_backup(data, "KanaMemory-question-delta-v1.json"):
+                app.alert("题目增量已导出。")
+        except (OSError, ValueError, RuntimeError) as error:
+            app.alert(f"导出失败，修改已保留。{error}")
+        finally:
+            app._question_exporting = False
+
+    @page.guard
+    def start_export():
+        if not getattr(app, "_question_exporting", False):
+            app._question_exporting = True
+            app.loop.create_task(export())
+
+    children = edits.changes(visible, len(filtered), offset, limit, category,
+        page.guard(lambda i: show_question_changes(app, i)),
+        page.guard(lambda off: show_question_changes(app, category, off)),
+        page.guard(lambda row: show_question_editor(app, row["target_id"], saved=row)),
+        start_export if rows else None)
+    if page.show("question_changes", f"我的修改 · {len(rows)}", *children):
+        app._bank_filter = (category, offset)
+        _swipe_rt.bind(app, None)
+
+
+@page_view()
+def show_question_editor(app, cid, entry=None, *, saved=None):
+    from .browse_bank.ui import edits
+    service = QuestionEdits(question_bank_service(app), app.learning_store)
+    page = _BankPage(app)
+    try:
+        editor = service.existing(saved) if saved else service.open(cid, entry)
+    except (KeyError, ValueError) as exc:
+        app.alert(str(exc))
+        return
+
+    @page.guard
+    def commit(values=None, disabled=False):
+        try:
+            message = (service.restore(editor) if values is None
+                       else service.save(editor, values, disabled=disabled))
+        except (ValueError, KeyError, RuntimeError) as exc:
+            app.alert(str(exc))
+            return
+        for retained in app.back_stack.pages:
+            if retained.name in {"question_bank_item", "question_bank_detail", "question_changes"}:
+                retained.bindings["_bank_refresh"] = True
+        app.go_back()
+        app.alert(message)
+
+    async def confirm():
+        if await app.main_window.dialog(edits.restore_dialog()):
+            commit()
+
+    children = edits.editor_form(editor, commit, page.guard(lambda: app.loop.create_task(confirm())))
+    if page.show("question_editor", "修改本题", *children):
+        _swipe_rt.bind(app, None)
+
+
+def refresh_bank_return(app, previous):
+    from .page_restore import rebuild_return
+    state = bank_state(app)
+    if previous.name == "question_changes":
+        callback = lambda: show_question_changes(app, *app._bank_filter)
+    elif previous.name == "question_bank_detail":
+        callback = lambda: show_question_bank_detail(app, state.item_id, state.detail_index)
+    elif previous.name == "question_bank_item":
+        callback = lambda: show_question_bank_item(app, previous.key[1])
+    else:
+        return False
+    rebuild_return(app, previous, callback)
+    return True

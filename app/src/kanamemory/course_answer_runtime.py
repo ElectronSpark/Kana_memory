@@ -998,6 +998,8 @@ def rate(app, rating, *, pause_retry=False):
         qid = session.question["id"]
         view = session.feedback_view
         result = view[1] if view and view[0] == qid and not session.question.get("guided") else None
+        from .bridge_evidence import observe
+        observe(app.store, sample, session.question, result)
         sample.complete(qid, result=result, rating=RATING_NUMBERS.get(rating))
     grouping = operation_group(app.store)
     if grouping is not None:

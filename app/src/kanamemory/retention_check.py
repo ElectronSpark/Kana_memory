@@ -247,6 +247,8 @@ class RetentionCheckStore:
             known = self.store.queries.instruction_ready_ids()
             system_japanese = system_japanese_enabled(self.store)
             availability = self.store.library_availability()  # 08 section 8.2, read inside this transaction
+            from .question_delta import disabled_slots, for_store
+            overrides = for_store(self.store)
             for cid in target_ids:
                 item=get_learning_item(cid)
                 if item is None:
@@ -255,7 +257,7 @@ class RetentionCheckStore:
                 # A check never takes the relaxed tier (design 11 section 5, D4).
                 for candidate in practice_candidates(item, enabled_kinds,
                         known_background_ids=known, system_japanese=system_japanese, availability=availability,
-                        admit=not_relaxed):
+                        admit=not_relaxed, disabled_slots=disabled_slots(None, item, index=overrides)):
                     q=build_learning_question(item,candidate['kind'],variant=candidate['variant'])
                     if q.get('input_mode','choice') not in ('choice','text','typing','free_text') or q.get('audio_text'):
                         continue

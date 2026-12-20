@@ -118,6 +118,9 @@ def question_row(question):
     """The overlay row of the question's own template, or None; no template lookup without rows."""
     if not isinstance(question, Mapping):
         return None
+    from ..learning_questions import scoring_changed
+    if scoring_changed(question):
+        return None
     target_id, kind = question.get("target_id"), question.get("kind")
     if not isinstance(target_id, str) or not isinstance(kind, str) or _templates(target_id, kind) is None:
         return None

@@ -27,6 +27,48 @@ def skip(binding: answers.QuestionBinding) -> None:
         app.continue_added_learning()
 
 
+def task_label(question):
+    """A dialogue line can contain multiple sentences. Point to the complete turn."""
+    task = question["task"]
+    lines = question.get("audio_text", "").splitlines()
+    focus = question.get("bridge_focus")
+    if len(lines) < 2 or type(focus) is not int or not 0 <= focus < len(lines):
+        return task
+    speaker = "AB"[focus % 2]
+    turn = focus // 2 + 1
+    old = f"听 {speaker} 的第 {turn} 句，"
+    if not task.startswith(old):
+        return task
+    ordinal = f" 第 {turn} 次" if len(lines[focus % 2::2]) > 1 else " "
+    return f"听 {speaker}{ordinal}说的话，" + task[len(old):]
+
+
+def before_options(binding, current, ui):
+    """Do not even construct option nodes until successful playback is durable."""
+    app, q, status = binding.app, binding.question, binding.status
+    answers.set_status_label(app, status)
+    answers.assign(app, prompt_known=(q, None))
+
+    def played(question, *, failed=False, save_failed=False):
+        if question is not q or not binding.active():
+            return
+        if failed or save_failed:
+            status.text = LEARNING_AUDIO_SAVE_FAILED if save_failed else LEARNING_AUDIO_PLAY_FAILED
+            return
+        session = answers.answer_session(app)
+        if session.audio_ok:
+            answers.set_listening_options(app, None)
+            app.show_learning_question({**current, "draft": dict(session.state)})
+
+    answers.set_listening_options(app, played)
+    actions = ui.row(ui.button("跳过听力", lambda w: skip(binding), compact=True, flex=1),
+                     ui.button("播放题目", binding.guard(app.play_learning_audio), primary=True, flex=2))
+    # Autoplay can replace this panel while a finger is heading for Play. Keep
+    # the temporary controls clear of the later reveal and submit buttons.
+    app.screen("learning_question", q["label"], ui.label(task_label(q), size=18, bold=True),
+               actions, status, answer_id=q["id"])
+
+
 def mount(binding: answers.QuestionBinding, options, *, text_role, cue, replay=None):
     """Install the playback observer and return only the controls for this drawing."""
     from .course_line.ui.listening_pages import listening_panel

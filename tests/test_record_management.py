@@ -26,8 +26,12 @@ from support.ui_module_contract import assert_page_module_holds_no_app_store_or_
 
 
 def _table_rows(store: StudyStore) -> dict[str, list[tuple]]:
+    # Backups reconstruct derived rows by key. Compare every value in those
+    # tables, keeping row order significant for all authoritative data.
     return {
-        name: [tuple(row) for row in store._db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
+        name: [tuple(row) for row in store._db.execute(
+            f"SELECT * FROM {name} ORDER BY " + ("1,2" if name == "dispatch_bridge" else
+                "1" if name.startswith("dispatch_") else "rowid"))]
         for (name,) in store._db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         )
@@ -180,6 +184,11 @@ def _seed_rich_history(store: StudyStore, now: datetime) -> dict[str, str]:
         now=now - timedelta(hours=3),
     )
     store.save_session_progress(active_sid, 1, state={"romaji_answer": "draft-keep"})
+    # Complete the synthetic direct SQL inserts just as the normal archive writer does.
+    from kanamemory.dispatch_state import checkpoint
+    if not store._db.in_transaction:
+        store._db.execute("BEGIN IMMEDIATE")
+    checkpoint(store._db)
     store._db.commit()
     return {
         "item_id": item["id"],

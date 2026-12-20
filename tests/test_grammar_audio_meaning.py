@@ -456,3 +456,34 @@ def test_the_route_mix_reads_the_twins_and_gates_them_by_their_source_entries():
         rows = sources.read_readiness([item["id"]], {item["id"]: item}, load=load, kinds=kinds).abilities(item["id"])
         assert {sha for sha, _ in rows["understanding"]} == set(sources_sha)  # a twin is its source's question
         assert set(rows.get("on:understanding", ())) == {(sources_sha[n], (f"word:demo:w{n}",)) for n in heard}
+
+
+@pytest.mark.parametrize("prompt,task,position,label", [
+    ("A：おやすみ。\nB：はい。", "这句话里的本课表达是什么意思？", 0, "第 1 轮（A）"),
+    ("A：はい。\nB：おやすみ。", "这句话里的本课表达是什么意思？", 1, "第 2 轮（B）"),
+    ("A：聞いて。\nB：はい。\nA：おやすみ。", "A 最后说的表达是什么意思？", 2, "第 3 轮（A）"),
+    ("A：おやすみ。\nB：おやすみ。", "「おやすみ」是什么意思？", -1, "听整段"),
+    ("A：おやすみ。\nB：おやすみ。", "B 的「おやすみ」是什么意思？", 1, "第 2 轮（B）"),
+    ("A：おやすみ。\nB：はい。", "整段对话表达什么？", -1, "听整段"),
+    ("おやすみ。\nはい。", "句中「おやすみ」对应本课的什么作用？", 0, "第 1 轮"),
+    ("A：おやすみ。\nB：はい。\nA：おやすみ。", "第三轮在说什么？", 2, "第 3 轮（A）"),
+    ("A：おやすみ。\nB：はい。", "第 3 轮是什么意思？", -1, "听整段"),
+])
+def test_turns_bound_to_display_not_answer(prompt, task, position, label):
+    from kanamemory.question_control_help import instruction_view, listening_choice_cue
+    from kanamemory.bridge_contract import binding
+
+    it = lesson(prompts=(prompt,))
+    it["question_templates"][SOURCE][0]["task"] = task
+    q = lq.build_learning_question(it, KIND, variant=0, apply_review=False)
+    assert q["heard_turn"] == position
+    assert label in instruction_view(q)[0] and label in listening_choice_cue(q)
+    assert "おやすみ" not in instruction_view(q)[0]
+    assert instruction_view(q) == instruction_view(dict(q, answer="旁白", choices=[]))
+    assert binding(q) == binding({k: v for k, v in q.items() if not k.startswith("heard_")})
+    if position >= 0:
+        assert gam.turn_spans(q)[0]["quote"] == prompt.splitlines()[position]
+    else:
+        assert not gam.turn_spans(q)
+    assert not gam.turn_cue(dict(q, heard_turn=9))
+    assert not gam.turn_cue(dict(q, audio_text="不一致"))

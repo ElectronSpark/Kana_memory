@@ -37,6 +37,11 @@ app/src/kanamemory/admission_runtime.py
 app/src/kanamemory/ai_connection.py
 app/src/kanamemory/ai_credentials.py
 app/src/kanamemory/ai_materials.py
+app/src/kanamemory/bridge_contract.py
+app/src/kanamemory/bridge_dispatch.py
+app/src/kanamemory/bridge_evidence.py
+app/src/kanamemory/bridge_exposure.py
+app/src/kanamemory/bridge_tasks.py
 app/src/kanamemory/learning_probe.py
 app/src/kanamemory/material_workflow.py
 app/src/kanamemory/material_budget.py
@@ -68,6 +73,7 @@ app/src/kanamemory/ai_ui.py
 app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
+tests/test_bridge_v1.py
 tests/test_route_scope_migration.py
 tests/test_answer_speech.py
 tests/test_answer_furigana.py
@@ -457,6 +463,7 @@ environment/build_personal_app.ps1
 environment/requirements-public.txt
 environment/run_app.ps1
 tests/test_public_distribution.py
+tools/compile_bridge.py
 tools/derive_example_dependencies.py
 tools/app_build_identity.py
 tools/build_demo_content.py
@@ -1500,3 +1507,7 @@ tests/test_practice_rotation_evidence.py
 app/src/kanamemory/study_goal_ui.py
 app/src/kanamemory/study_goal.py
 tests/test_study_goal.py
+app/src/kanamemory/question_delta.py
+app/src/kanamemory/browse_bank/edits.py
+app/src/kanamemory/browse_bank/ui/edits.py
+tests/test_question_delta.py

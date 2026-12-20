@@ -175,6 +175,8 @@ def build_learning_settings_page(
     short_intake: bool | None = None,
     on_short_intake: Callable[[bool], bool] | None = None,
     on_toggle_grammar_first: Callable[[bool], Any] | None = None,
+    listen_read: bool = False,
+    on_listen_read: Callable[[bool], Any] | None = None,
     on_toggle_non_typing: Callable[[bool], Any] | None = None,
     exit_reason: str | None = None,
     on_exit_reason: Callable[[str | None], bool] | None = None,
@@ -270,6 +272,11 @@ def build_learning_settings_page(
                      on_change=lambda w: on_toggle_grammar_first(w.value is True)),
             u.label("优先推荐现在能练的语法。关闭后按原路线推荐，已选课程和复习比例保持不变。",
                     size=12, color=u.MUTED),
+        )
+    if on_listen_read is not None:
+        recommendation_controls += (
+            u.switch("听读调度（试用）", value=listen_read, on_change=lambda w: on_listen_read(w.value is True)),
+            u.label("下轮起分散同词练习，优先检查薄弱方向。保留原复习日期和进度。", size=12, color=u.MUTED),
         )
     intake_controls = ()
     if model.word_intake_picker is not None and on_change_word_intake is not None:

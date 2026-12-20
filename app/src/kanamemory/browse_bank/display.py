@@ -98,7 +98,7 @@ def build_lessons_model(
                 question_count=q_count,
             )
         )
-    count_line = f"共匹配 {total} 课（点击任意课程查看只读题库）"
+    count_line = f"共匹配 {total} 课"
     empty_text = "没有符合条件的课程。" if not rows else None
     return QuestionBankLessonsModel(
         notice=READ_ONLY_BANK_NOTICE,
@@ -141,6 +141,8 @@ def build_item_questions_model(
         prompt_preview = _compact_one_line(entry.get("prompt_preview") or entry.get("audio_text") or "（无题干）", 38)
         cue_preview = _compact_one_line(entry.get("cue_preview") or "", 34)
         header = f"#{idx + 1} · {kind_label}"
+        if entry.get("edit_note"):
+            header += f" · {entry['edit_note']}"
         lines = [header, prompt_preview]
         if cue_preview:
             lines.append(cue_preview)

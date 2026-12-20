@@ -203,3 +203,107 @@ def shown_before_answer(question: Mapping, *texts) -> bool:
 
 
 _JAPANESE_RUN = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]+")
+
+
+# Presentation metadata only. The original task, prompt and audio are binding
+# fields. Never consult the answer, option notes or a learner's choice.
+_SPEAKER = re.compile(r"^([AB])\s*[：:]")
+_GOALS = {"meaning": "选义", "role": "选作用", "reading": "选读音", "reaction": "选反应",
+          "mood": "选心情", "action": "选对方接下来的行动", "intent": "选意图", "ask": "选所问内容"}
+
+
+def _turn(lines, task, item, raw):
+    if any(s in task for s in ("整段", "双方", "两人都", "两处合看")):
+        return -1
+    speakers = [m[1] if (m := _SPEAKER.match(line)) else None for line in lines]
+    named = set(re.findall(r"(?<![A-Za-z])([AB])(?![A-Za-z])", _QUOTED.sub("", task)))
+    turns = [i for i, s in enumerate(speakers) if s in named] if len(named) == 1 else []
+    ordinal = re.search(r"第\s*([1-9一二三四五六七八九])\s*轮", task)
+    if ordinal:
+        index = "一二三四五六七八九".find(ordinal[1])
+        if index < 0:
+            index = int(ordinal[1]) - 1
+        return index if index < len(lines) and (not turns or index in turns) else -1
+    if len(turns) == 1:
+        return turns[0]
+    if turns and "最后" in task:
+        return turns[-1]
+    text = without_speaker_labels("\n".join(lines)).splitlines()
+    # Reviewed spans on the written twin are authoritative when unique.
+    # In an exchange both people may say the very same greeting.
+    meta = raw.get("practice")
+    if isinstance(meta, Mapping) and meta.get("reviewed") is True:
+        marked = set()
+        prompt = "\n".join(lines)
+        for span in meta.get("target_spans") or ():
+            if not isinstance(span, Mapping):
+                continue
+            start, end, quote = (span.get(k) for k in ("start", "end", "quote"))
+            if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(prompt)
+                    or prompt[start:end] != quote or "\n" in quote):
+                continue
+            match = prompt.count("\n", 0, start)
+            if sum(quote in line for line in text) == 1 and (not turns or match in turns):
+                if not (text[match].endswith(("か。", "か？"))
+                        and any(quote[-3:] in line for line in text[match + 1:])):
+                    marked.add(match)
+        if marked:
+            return next(iter(marked)) if len(marked) == 1 else -1
+    quotes = [s[1:-1] for s in _QUOTED.findall(task)]
+    for forms in (quotes, *(str(item.get(field) or "").split("／") for field in ("title", "reading"))):
+        tokens = [s.split("（")[0].strip("〜～") for s in forms]
+        found = [i for i in (turns or range(len(lines))) if any(t and t in text[i] for t in tokens)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            # A question repeats the expression used in a statement.
+            statements = [i for i in found if not re.search(r"(?:か[。?？]|[?？])$", text[i])]
+            if len(statements) == 1 and all(any(t and t + "か" in text[i] for t in tokens)
+                                            for i in found if i not in statements):
+                return statements[0]
+            return -1
+    return -1
+
+
+def finish(question, raw, item):
+    """Store a zero-based *turn*, never the transcript. -1 asks about the exchange."""
+    lines = (question.get("prompt") or "").splitlines()
+    if (len(lines) < 2 or len(lines) != len((question.get("audio_text") or "").splitlines())
+            or not all(without_speaker_labels(line).strip() for line in lines)):
+        return
+    task = str(raw.get(SOURCE_TASK_FIELD) or "")
+    question["heard_turn"] = _turn(lines, task, item, raw)
+    question["heard_goal"] = (
+        "reading" if tests_expression_reading(question) else "role" if "作用" in task
+        else "action" if "接下来" in task else "mood" if "心情" in task
+        else "reaction" if "说明" in task else "ask" if "想知道" in task
+        else "intent" if "想做" in task else "meaning")
+
+
+def turn_cue(question):
+    """A speaker label alone is ambiguous in audio with the labels stripped."""
+    if question.get("kind") != KIND or not question.get("requires_audio"):
+        return ""
+    lines = str(question.get("prompt") or "").splitlines()
+    index = question.get("heard_turn")
+    goal = question.get("heard_goal")
+    if (type(index) is not int or not -1 <= index < len(lines) or len(lines) < 2
+            or not isinstance(goal, str) or goal not in _GOALS
+            or len(lines) != len(str(question.get("audio_text") or "").splitlines())):
+        return ""
+    if index == -1:
+        target = "听整段"
+    else:
+        label = _SPEAKER.match(lines[index])
+        target = f"听第 {index + 1} 轮" + (f"（{label[1]}）" if label else "")
+    return target + " · " + _GOALS[goal]
+
+
+def turn_spans(question):
+    if not turn_cue(question) or question["heard_turn"] < 0:
+        return ()
+    lines = question["prompt"].splitlines(keepends=True)
+    index = question["heard_turn"]
+    start = sum(map(len, lines[:index]))
+    line = lines[index].rstrip("\r\n")
+    return (dict(start=start, end=start + len(line), quote=line),)

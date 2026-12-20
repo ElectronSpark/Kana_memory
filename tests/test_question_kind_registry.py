@@ -351,7 +351,7 @@ FROZEN_HOOKS = {
     "vocab_audio_word": {"template_provider", "presenter"},
     "vocab_reading_choice": {"template_provider", "presenter"},
     "vocab_context_choice": {"template_provider", "presenter"},
-    "grammar_audio_meaning": {"template_provider", "presenter"},
+    "grammar_audio_meaning": {"template_provider", "presenter", "snapshot_finisher"},
 }
 # Literal values of the former learning_questions / question_presentation /
 # answer_input tables (before WP4 round 3). Do not edit to follow a change.
@@ -417,7 +417,8 @@ def test_grammar_and_pronunciation_kinds_have_their_family_hooks():
             *grammar_audio_meaning.KINDS) == FROZEN_GRAMMAR_KINDS
     assert pronunciation.KINDS == FROZEN_PRONUNCIATION_KINDS
     heard = REGISTRY.get("grammar_audio_meaning")
-    assert (heard.builder, heard.grader, heard.input_mode_policy, heard.snapshot_finisher) == (None,) * 4
+    assert (heard.builder, heard.grader, heard.input_mode_policy) == (None,) * 3
+    assert heard.snapshot_finisher is grammar_audio_meaning.finish
     assert heard.presenter is grammar_meaning.PRESENTATION
     for kind in FROZEN_LEGACY_GRAMMAR_KINDS:
         spec = REGISTRY.get(kind)

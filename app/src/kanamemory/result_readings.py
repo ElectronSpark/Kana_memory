@@ -525,6 +525,45 @@ def sentence_line_spans(line, segments):
     return [span for index, span in enumerate(spans) if not index or spans[index - 1][1] <= span[0]]
 
 
+def listening_words(question):
+    """Readings of isolated kanji runs backed by this clip's own vocabulary."""
+    from .bridge_tasks import current_clip
+    clip = current_clip(question)
+    if not clip or question.get("audio_text") != "\n".join(clip["lines"]):
+        return {}
+    pairs = {}
+    for cid in clip["background"]:
+        if not cid.startswith("word:"):
+            continue
+        lesson = _lesson(cid)
+        title = lesson.get("title")
+        for start, end, kana in word_spans(title, lesson.get("reading")):
+            if start == 0 and not _KANJI.search(title[end:]):
+                pairs.setdefault(title[:end], set()).add(kana)
+    return {word: next(iter(values)) for word, values in pairs.items() if len(values) == 1}
+
+
+def listening_line_spans(question, line, pairs):
+    """Spoken Japanese on result pages only. Located readings outrank word matches."""
+    from .answer_furigana import explanation_line_segments
+    from .sentence_annotations import sentence_annotation_plan
+
+    exact = explanation_line_segments(question, line)
+    context = []
+    for match in _KANJI_RUN.finditer(line):
+        if match.group() in pairs:
+            a, b = match.span()
+            kana = _contextual_stem_reading(line, a, b, pairs[match.group()])
+            context.append((a, b, _display_stem(line, a, b, kana)))
+    words = _prefer_located(line, context, annotation_spans(question, line))
+    if exact:
+        return _prefer_located(line, words, sentence_line_spans(line, exact))
+    plan = sentence_annotation_plan(line)
+    if plan.get("status") == "fallback" and plan.get("text") == line:
+        return _prefer_located(line, sentence_line_spans(line, plan["segments"]), words)
+    return words
+
+
 def annotate_explanation(question, text, line_record=None):
     """The explanation under a result: kana only where a known word is visibly Japanese (module text).
 

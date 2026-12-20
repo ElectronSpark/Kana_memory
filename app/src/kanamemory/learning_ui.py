@@ -889,6 +889,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             exit_reason=last_exit[1] if last_exit else None,
             on_exit_reason=while_bound(lambda value: svc.set_exit_reason(last_exit[0], value)) if last_exit else None,
             on_toggle_grammar_first=while_bound(svc.set_grammar_first),
+            listen_read=svc.listen_read_enabled(),
+            on_listen_read=while_bound(svc.set_listen_read),
             on_toggle_non_typing=while_bound(svc.set_non_typing_only),
             on_change_word_intake=while_bound(lambda label: svc.set_word_intake_mode(
                 _learning_display.word_intake_code(label))),
@@ -1973,6 +1975,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         status_label, answer_id=q["id"])
             return
 
+        if q.get("bridge_key") and not answer_session(self).audio_ok:
+            course_listening_runtime.before_options(binding, current, u)
+            answering.presented(answer_session(self))
+            LearningUIMixin._autoplay_learning_prompt(self, q)
+            return
+
         shown = q
         batch_hints, batch_actions = self.intro_batch_question_help(current, active=current_page)
         reveal_answer = while_current(self.reveal_learning_answer)
@@ -2053,6 +2061,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if (not script and "answer" not in state and gap_view[0] == "补一处 · 片假名"
                     and not answering.system_japanese()):
                 script = "katakana"
+        elif q.get("bridge_key"):
+            task = [u.label(course_listening_runtime.task_label(q), size=16, bold=True)]
         elif compact_practice:
             from .question_instruction_ui import instruction_layout, instruction_view
             cue, role, hint, folded = instruction_view(shown)
@@ -2297,6 +2307,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     compact=True, flex=1, font_size=13, height=52, multiline=True)
                 self._draw_reorder_slots(context, state)
                 more = more_button("点词块填入最左空位，点已填词块放回原位。", context["undo"])
+                # Allocate space for all three glyphs at large print, keeping the two short actions at 48dp.
+                mark(reveal, weight=1.6)
+                mark(context["submit"], weight=1.8)
                 controls = u.row(more, context["reset"], reveal, context["submit"])
                 mark(controls, children=(context["reset"], more, reveal, context["submit"]))
                 action_group = u.answer_dock(controls)
@@ -2367,6 +2380,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # A question extra practice asks before its due says 加练 in its header; a due check keeps the kind's name.
         from .study_goal import reading_recall
         title = "看词写读音" if reading_recall(q) else KIND_LABELS.get(q["kind"], "练习")
+        if q.get("bridge_key"):
+            title = q["label"]
         if q["kind"] == "grammar_meaning" and "长音拼写" in q.get("task", ""):
             title = "长音写法"
         self.screen("learning_question", course_header(self, q, title), *children,
@@ -2377,7 +2392,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             u.focus_answer(answer_input, current_page)
         if current_page():
             course_answer_runtime.observe_question_time(self, q, "ready")
-        LearningUIMixin._autoplay_learning_prompt(self, q)
+        if not q.get("bridge_key"):
+            LearningUIMixin._autoplay_learning_prompt(self, q)
         if u.current_platform == "android" and current_page() and public_prompt:
             course_answer_runtime.observe_reading(self, q, shown=True)
 
@@ -2892,6 +2908,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             # The speaker is in the lower toolbar, so the answer gets the full line.
             speaker = None
         q = model.question
+        if q.get("bridge_key"):
+            from .answer_result_ui import listening_evidence
+            return listening_evidence(self, u, q)
         if model.answer_kind == ANSWER_COMPARISON:
             from .spelling_display import build_spelling_comparison
             return build_spelling_comparison(self, q["answer"], model.entered,

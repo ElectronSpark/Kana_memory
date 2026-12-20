@@ -544,7 +544,10 @@ class TeachingQueries:
             WHERE n<=2''', (json.dumps(list(unit_ids)),)))
 
     def word_review_evidence(self, unit_ids: Sequence[str]) -> Iterator[sqlite3.Row]:
-        """Newest six primary observations per requested word direction, including boundaries.
+        return self.review_window(unit_ids, words_only=True)
+
+    def review_window(self, unit_ids: Sequence[str], *, words_only=False) -> Iterator[sqlite3.Row]:
+        """Newest six primary observations per requested direction, including boundaries.
 
         The unit index bounds history reads. Keep withdrawn, assisted and older-revision
         rows so a successful streak cannot silently jump across one of them.
@@ -557,6 +560,28 @@ class TeachingQueries:
                    json_type(e.result_json,'$.answer.presentation.translation_opened')='true' AS translated,
                    json_type(e.result_json,'$.answer.presentation.audio_used')='true' AS heard,
                    v.eligible, v.retracted, v.content_revision,
+                   json_extract(q.snapshot_json,'$.input_mode') IN ('text','typing','free_text')
+                     AND COALESCE(json_extract(q.snapshot_json,'$.practice.scaffold'),'')='retrieval'
+                     AND COALESCE(json_extract(q.snapshot_json,'$.bridge_scaffold'),'retrieval')='retrieval'
+                     AS independent,
+                   (json_extract(q.snapshot_json,'$.requires_audio')=1
+                    AND json_extract(q.snapshot_json,'$.input_mode')='choice'
+                    AND json_type(e.result_json,'$.answer.presentation.bridge_plays')='integer'
+                    AND json_extract(e.result_json,'$.answer.presentation.bridge_plays')=1) AS listening,
+                   json_extract(q.snapshot_json,'$.bridge_key') AS bridge_key,
+                   json_extract(q.snapshot_json,'$.variant') AS variant,
+                   json_extract(q.snapshot_json,'$.bridge_facet') AS bridge_facet,
+                   json_extract(q.snapshot_json,'$.practice.reviewed') AS reviewed,
+                   json_extract(q.snapshot_json,'$.practice.task_family') AS task_family,
+                   json_extract(q.snapshot_json,'$.bridge_revision') AS bridge_revision,
+                   (COALESCE(json_extract(q.draft_json,'$.bridge_plays'),0)>1
+                    OR COALESCE(json_extract(q.draft_json,'$.spelling_candidates_seen'),0)
+                    OR COALESCE(json_extract(q.draft_json,'$.answer_revealed'),0)
+                    OR COALESCE(json_extract(q.draft_json,'$.hint_used'),0)
+                    OR COALESCE(json_extract(q.draft_json,'$.options_before_audio'),0)
+                    OR COALESCE(json_extract(q.snapshot_json,'$.guided'),0)
+                    OR COALESCE(json_extract(e.result_json,'$.answer.presentation.prompt_furigana_visible'),0)
+                    OR COALESCE(json_extract(e.result_json,'$.answer.presentation.options_before_audio'),0)) AS hinted,
                    json_type(e.result_json,'$.scheduled')='true' AS scheduled
             FROM json_each(?) ids JOIN learning_unit u ON u.unit_id=ids.value
             JOIN learning_content c ON c.content_id=u.content_id
@@ -565,9 +590,9 @@ class TeachingQueries:
                 ORDER BY h.rowid DESC LIMIT 6)
             JOIN learning_question q ON q.question_id=e.question_id
             LEFT JOIN learning_evidence v ON v.event_id='course:' || e.event_id
-            WHERE c.family='word'
+            WHERE (?=0 OR c.family='word')
             ORDER BY e.rowid DESC
-            """, (json.dumps(list(unit_ids)),))
+            """, (json.dumps(list(unit_ids)), int(words_only)))
 
     def course_earliest_answers(self, unit_ids: Sequence[str]) -> Iterator[sqlite3.Row]:
         """The earliest primary answer of each given course unit, by an index seek per unit.

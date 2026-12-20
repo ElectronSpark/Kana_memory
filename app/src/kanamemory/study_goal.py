@@ -20,7 +20,7 @@ def action(q):
 def displayed_choices(q, attempt):
     """Permute the visual buttons only. The option payload and grading stay immutable."""
     values = q.get("choices") or []
-    if (attempt and len(values) > 1 and q.get("kind") in {
+    if (attempt and not q.get("bridge_key") and len(values) > 1 and q.get("kind") in {
             "grammar_cloze", "vocab_audio_meaning", "vocab_listening", "vocab_meaning", "vocab_usage"}
             and not any(ch in str(q.get("task", "")) + str(q.get("prompt", "")) + str(q.get("feedback", ""))
                         for ch in ("①", "②", "选项A", "选项B", "第一项", "第二项", "以上"))):
@@ -45,11 +45,15 @@ class Goal:
     streak: int = 0
     last: str = ""
     recent: list = field(default_factory=list)
+    window: object = None
 
     def complete(self, q):
         if q.get("guided") or q["id"] in self.seen:
             return
         self.seen.add(q["id"])
+        if self.window is not None:
+            self.window.shown(q)
+            self.window.complete(slot(q))
         if slot(q) in self.targets:
             self.completed.add(slot(q))
         op = action(q)
@@ -171,9 +175,14 @@ def open_card(app, question):
                                serve=_header_filter(app), ready_rows=rows, for_goal=True)
     keys = {(r["content_id"], r["ability"]) for r in rows}
     keys.update(opening.values())
-    modes = {r["question_id"]: action(json.loads(r["snapshot_json"])) for r in rows}
+    questions = {r["question_id"]: json.loads(r["snapshot_json"]) for r in rows}
+    modes = {qid: action(q) for qid, q in questions.items()}
     fresh = {(r["content_id"], r["ability"]): r["unit_id"] for r in rows if not r["review_count"]}
     goal = Goal(frozenset(keys), modes, fresh)
+    from .bridge_dispatch import Window, mode
+    policy = mode(store)
+    if policy != "off":
+        goal.window = Window.from_questions(policy, questions)
     for qid, unit in opening.items():
         if qid != question["id"]:
             goal.completed.add(unit)

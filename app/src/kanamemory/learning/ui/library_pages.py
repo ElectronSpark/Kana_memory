@@ -119,7 +119,7 @@ def build_learning_library_page(
                     ("AI 学习助手", on_open_ai)]),
             ("阅读与听力", [("本地阅读与摘录", on_open_reader),
                        ("先听上次原稿", on_listen_saved if on_open_reader else None)]),
-            ("学习数据", [("学习题库（只读）", on_open_question_bank),
+            ("学习数据", [("学习题库", on_open_question_bank),
                       ("学习记录浏览（只读）", on_open_records_browse)]),
         ]
         rows = []

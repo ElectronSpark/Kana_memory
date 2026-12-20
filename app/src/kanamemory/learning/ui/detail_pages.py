@@ -64,7 +64,7 @@ def build_detail_page(
         if on_open_records is not None:
             children.append(u.button("本课学习记录", on_open_records, compact=True))
     if on_open_question_bank is not None:
-        children.append(u.button("查看本课题库（只读）", on_open_question_bank, compact=True))
+        children.append(u.button("查看本课题库", on_open_question_bank, compact=True))
     children.append(u.button("资料", on_open_references, compact=True))
     if on_move_item is not None and (
         model.previous_content_id is not None or model.next_content_id is not None

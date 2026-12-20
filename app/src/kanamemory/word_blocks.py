@@ -231,6 +231,8 @@ def requires_all_blocks(question) -> bool:
     Do not infer this from the answer length. Other layouts may include spare
     choices, separators, or an alternative that uses only some of the blocks.
     """
+    if isinstance(question, dict) and question.get("bridge_key") and question.get("input_mode") == "reorder":
+        return True
     if (not isinstance(question, dict) or question.get("input_mode") != "reorder"
             or question.get("prompt_visible") is False or question.get("personal_rubric")
             or any(question.get(key) for key in ("audio_only", "has_hidden_transcript", "audio_text",

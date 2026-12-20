@@ -550,7 +550,20 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if model.needs_teaching is not None:
         children.append(u.label(model.needs_teaching, size=14, color=u.MUTED))
     if model.entered_shown is not None and near_miss is None:
-        children.append(entered_answer_row(u, model.entered_shown, text_role=model.answer_role))
+        if model.question.get("bridge_key") and feedback_state(model.result) == "incorrect":
+            expected, actual = model.question["answer"], model.entered_shown
+            start = 0
+            end = len(actual)
+            if model.question["input_mode"] == "reorder":
+                while start < min(len(expected), end) and actual[start] == expected[start]:
+                    start += 1
+                while end > start and end > len(actual) - len(expected) and actual[end-1] == expected[end-len(actual)-1]:
+                    end -= 1
+            label = u.label(actual, size=17, text_role=model.answer_role)
+            _apply_highlights(label, [dict(start=start, end=end, quote=actual[start:end])])
+            children.extend((u.label("我的回答", size=13, color=u.MUTED), label))
+        else:
+            children.append(entered_answer_row(u, model.entered_shown, text_role=model.answer_role))
     if model.diagnosis is not None:
         children.append(u.label(model.diagnosis, size=13, color=u.MUTED))
     # A concrete correction already tells the learner where to look.
