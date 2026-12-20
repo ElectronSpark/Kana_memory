@@ -10,13 +10,38 @@ from kanamemory.backup.validation import validate_setting
 from kanamemory.spelling_input import SpellingDeck, beats
 from kanamemory.verb_drill import session
 from kanamemory.verb_drill.bank import Bank, Options
-from kanamemory.verb_drill.forms import LABELS, inflect, ruby
+from kanamemory.verb_drill.forms import LABELS, ORIGINAL, inflect, ruby, variants
 from kanamemory.verb_drill.lexicon import bind, paradigms
 from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.learning_fixtures import learning_app  # noqa: F401
 
 VERBS = {v.word: v for v in paradigms()}
 BANK = Bank(VERBS.values())
+NEW = ("ba", "potential", "imperative", "prohibition", "passive", "causative", "causative_passive")
+
+
+@pytest.mark.parametrize("verb,expected", [
+    ("読む", "読めば 読める 読め 読むな 読まれる 読ませる 読ませられる"),
+    ("話す", "話せば 話せる 話せ 話すな 話される 話させる 話させられる"),
+    ("書く", "書けば 書ける 書け 書くな 書かれる 書かせる 書かせられる"),
+    ("行く", "行けば 行ける 行け 行くな 行かれる 行かせる 行かせられる"),
+    ("泳ぐ", "泳げば 泳げる 泳げ 泳ぐな 泳がれる 泳がせる 泳がせられる"),
+    ("買う", "買えば 買える 買え 買うな 買われる 買わせる 買わせられる"),
+    ("待つ", "待てば 待てる 待て 待つな 待たれる 待たせる 待たせられる"),
+    ("遊ぶ", "遊べば 遊べる 遊べ 遊ぶな 遊ばれる 遊ばせる 遊ばせられる"),
+    ("取る", "取れば 取れる 取れ 取るな 取られる 取らせる 取らせられる"),
+    ("食べる", "食べれば 食べられる 食べろ 食べるな 食べられる 食べさせる 食べさせられる"),
+    ("する", "すれば できる しろ するな される させる させられる"),
+    ("勉強する", "勉強すれば 勉強できる 勉強しろ 勉強するな 勉強される 勉強させる 勉強させられる"),
+    ("来る", "来れば 来られる 来い 来るな 来られる 来させる 来させられる"),
+])
+def test_seven_new_forms(verb, expected):
+    assert set(LABELS) == ORIGINAL.union(NEW)
+    assert [inflect(VERBS[verb], k).written for k in NEW] == expected.split()
+    if verb == "来る":
+        assert [inflect(VERBS[verb], k).kana for k in NEW] == (
+            "くれば こられる こい くるな こられる こさせる こさせられる".split())
+    assert inflect(VERBS["死ぬ"], "ba").kana == "しねば"
 
 
 @pytest.mark.parametrize("verb,forms", [
@@ -77,6 +102,68 @@ def test_no_free_answers():
         Options(cue="head", medium="audio")
 
 
+@pytest.mark.parametrize("verb,target,yes,no", [
+    ("する", "imperative", "しろ せよ", "すれ しよ"),
+    ("くれる", "imperative", "くれ", "くれろ くれよ"),
+    ("来る", "imperative", "来い こい", "きろ くれ"),
+    ("勉強する", "potential", "勉強できる 勉強出来る べんきょうできる", "勉強せる 勉強される"),
+    ("する", "passive", "される", "しられる できる"),
+    ("見る", "imperative", "見ろ 見よ みろ みよ", "みれ"),
+    ("書く", "causative", "書かせる 書かす", "書かさせる"),
+    ("読む", "causative_passive", "読ませられる 読まされる ヨマサレル", "読まさせられる 読まれる"),
+    ("話す", "causative_passive", "話させられる", "話さされる"),
+    ("する", "causative_passive", "させられる", "さされる"),
+    ("来る", "potential", "来られる 来れる これる", "きれる"),
+    ("食べる", "passive", "食べられる", "食べれる"),
+    ("食べる", "potential", "食べられる 食べれる", "食べさせる"),
+])
+def test_variants_are_target_specific(verb, target, yes, no):
+    card, = cards(verb, target=target, blank="whole", hints=True)
+    for text in yes.split():
+        assert card.grade(text) == "correct"
+        assert card.submitted_form(text) in variants(card.verb, target)
+    for text in no.split():
+        assert card.grade(text) != "correct"
+
+
+def test_blank_boundaries_and_homophones():
+    assert not cards("ある", target="potential")
+    assert not cards("見える", target="potential", hints=True)
+    assert not cards("できる", target="causative", hints=True)
+    assert not cards("食べる", "passive", "potential", blank="whole")
+    assert not cards("来る", "potential", "passive", blank="whole")
+    assert not cards("書く", "potential", "base", medium="audio", groups=("godan",))
+    assert cards("書く", "potential", "base")[0].answer == "く"
+    assert not cards("する", "potential", "base", blank="whole")
+    assert not cards("読む", "base", "prohibition", blank="change")
+    assert cards("読む", "masu", "prohibition", blank="change")[0].answer == "む"
+    assert cards("する", target="imperative")[0].slots == ("しろ", "せよ")
+    short = cards("読む", target="causative_passive")[0]
+    assert short.slots == ("ませられる", "まされる")
+    assert short.submitted_form("まされる").written == "読まされる"
+    fixed = cards("読む", target="causative_passive", blank="change")[0]
+    assert (fixed.left, fixed.slots, fixed.right) == ("読", ("ま",), "せられる")
+    assert fixed.grade("まされる") == "wrong"
+    assert fixed.grade("読まされる") == "correct"
+    assert cards("食べる", target="potential", blank="change", hints=True)[0].slots == ("られ", "れ")
+
+
+def test_old_ambiguous_round_survives_retry():
+    opts = Options(sources=("base",), targets=("masu",), hints=True, blank="whole")
+    old = Bank([VERBS["できる"]], original=True)
+    card, = old.cards(opts)
+    assert not list(Bank([VERBS["できる"]]).cards(opts))
+    state = session.start(session.empty(), [card], "tap", opts)
+    state["round"].update(version=1, draft="でき")
+    restored = json.loads(json.dumps(state))
+    validate_setting(session.KEY, restored)
+    index = {c.key: c for c in old.cards(Options(**restored["round"]["options"]))}
+    assert session.resolve(restored["round"], index) == [card]
+    assert restored["round"]["draft"] == "でき"
+    result = session.submit(restored, index, "", reveal=True)
+    assert session.retry(result, index)["round"]["version"] == 1
+
+
 def test_editor_and_grading():
     c = cards("読む", target="te", blank="change")[0]
     assert (c.left, c.answer, c.right) == ("読", "ん", "で")
@@ -101,6 +188,12 @@ def test_all_legal_questions(blank):
         for card in BANK.cards(opts):
             assert card.answer and card.source != card.target and card.key not in seen
             assert card.grade(card.answer) == card.grade(card.result.written) == "correct"
+            assert card.slots[0] == card.answer and all(card.slots)
+            for slot in card.slots:
+                assert card.grade(slot) == "correct"
+                assert card.submitted_form(slot).slot(card.blank, card.right) == slot
+            for form in card.alternatives:
+                assert card.grade(form.written) == card.grade(form.kana) == "correct"
             assert card.answer != card.label.removesuffix("形")
             if card.verb.kind == "aru" and card.target == "nai":
                 assert card.label == "普通否定" and card.answer == "ない"

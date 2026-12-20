@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 import unicodedata
 
-from .forms import GROUPS, KANJI, LABELS, Form, Verb, inflect
-from .lexicon import HEADS, paradigms
+from .forms import GROUPS, KANJI, LABELS, ORIGINAL, Form, Verb, variants
+from .lexicon import HEADS, paradigms, suitable
 
 MEDIA = {"text": "文字", "audio": "声音", "mixed": "混合"}
 SCRIPTS = {"plain": "原写法", "ruby": "带注音", "kana": "仅假名"}
@@ -58,6 +58,8 @@ class Card:
     right: str
     answer: str
     accepted: tuple
+    slots: tuple
+    alternatives: tuple
     hint: str = ""
     shared: bool = False
 
@@ -92,19 +94,31 @@ class Card:
             return self.verb.family + " → " + self.result.tail
         return self.verb.kana + " → " + self.result.kana
 
-    def grade(self, text):
+    @staticmethod
+    def normalize(text):
         value = unicodedata.normalize("NFKC", text).strip()
-        value = "".join(chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c for c in value)
+        return "".join(chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c for c in value)
+
+    def submitted_form(self, text):
+        value = self.normalize(text)
+        for f in (self.result, *self.alternatives):
+            if value and value in (f.written, f.kana, f.slot(self.blank, self.right)):
+                return f
+        return self.result
+
+    def grade(self, text):
+        value = self.normalize(text)
         if value in self.accepted:
             return "correct"
         if (not self.shared and self.blank == "whole" and self.result.sound
-                and self.result.tail and value.endswith(self.result.tail) and len(value) > len(self.result.tail)):
+                and any(f.tail and value.endswith(f.tail) and len(value) > len(f.tail)
+                        for f in (self.result, *self.alternatives))):
             return "stem"
         return "wrong"
 
 
 class Bank:
-    def __init__(self, verbs):
+    def __init__(self, verbs, *, original=False):
         self.verbs = tuple(verbs)
         # Non-selected words and known homophones remain ambiguity witnesses.
         universe = dict.fromkeys((*paradigms(), *self.verbs, Verb("要る", "いる", "godan"),
@@ -112,16 +126,27 @@ class Bank:
                                   Verb("履く", "はく", "godan"), Verb("履ける", "はける", "ichidan"),
                                   Verb("買える", "かえる", "ichidan"), Verb("折る", "おる", "godan"),
                                   Verb("売れる", "うれる", "ichidan"), Verb("刈る", "かる", "godan")))
-        self.forms = {v: {t: inflect(v, t) for t in LABELS} for v in universe}
-        self.sounds = defaultdict(list)
-        self.words = defaultdict(list)
+        if not original:
+            for word, kana in (("掛ける", "かける"), ("生ける", "いける")):
+                universe[Verb(word, kana, "ichidan")] = None
+        labels = ORIGINAL if original else LABELS
+        self.forms = {v: {t: variants(v, t) for t in labels} for v in universe}
+        self.sounds = defaultdict(set)
+        self.words = defaultdict(set)
         for v, forms in self.forms.items():
-            for f in forms.values():
-                self.sounds[f.kana].append(v)
-                self.words[f.written].append(v)
+            for target, readings in forms.items():
+                if not suitable(v, target):
+                    continue
+                for f in readings:
+                    self.sounds[f.kana].add(v)
+                    self.words[f.written].add(v)
 
     def _card(self, v, source, target, script, options):
-        given, result = self.forms[v][source], self.forms[v][target]
+        if not suitable(v, source) or not suitable(v, target):
+            return None
+        given = self.forms[v][source][0]
+        answers = self.forms[v][target]
+        result = answers[0]
         spoken = script in ("audio", "kana")
         head = options.cue == "head"
         if head:
@@ -133,15 +158,18 @@ class Bank:
                 return None
             given = Form("", "", v.kana[:len(v.kana)-len(v.word)+len(root)], "", root)
             source = "head"
-            peers = [v]
+            peers = {v}
         else:
-            if given.kana == result.kana:
+            if any(f.kana == given.kana for f in answers):
                 return None
             peers = (self.sounds[given.kana] if spoken else self.words[given.written])
-        forms = {self.forms[other][target] for other in peers}
-        if any(f.kana != result.kana for f in forms):
-            return None
-        shared = len(set(peers)) > 1
+        shared = len(peers) > 1
+        if shared:
+            # A hidden group filter must never decide which homophone the user heard.
+            sounds = {f.kana for f in answers}
+            for other in peers:
+                if not suitable(other, target) or {f.kana for f in self.forms[other][target]} != sounds:
+                    return None
         hint = ""
         if v.needs_class and source == "base":
             if not options.hints:
@@ -156,20 +184,28 @@ class Bank:
             left = result.sound if spoken else result.fixed
             if head and left != given.written:
                 return None
-            if any((f.sound, f.tail) != (result.sound, result.tail) for f in forms):
+            if shared and any(self.forms[other][target][0].sound != result.sound for other in peers):
                 return None
             answer = result.tail
             if blank == "change":
-                if not result.ending:
+                if not result.ending or (target == "prohibition" and source == "base"):
                     return None
                 answer, right = result.change, result.ending
-                if any(f.change != answer for f in forms):
+                if shared and any(self.forms[other][target][0].change != answer for other in peers):
                     return None
             if not answer or answer == LABELS[target].removesuffix("形"):
                 return None
-        accepted = {answer, result.kana, *(f.written for f in forms)}
+        # Alternatives must fit the *visible* prefix/suffix. Keep complete valid words
+        # acceptable in a partial blank as in the regular course editor.
+        slots = tuple(dict.fromkeys(slot for f in answers if (slot := f.slot(blank, right))))
+        accepted = set(slots)
+        for other in peers:
+            for f in self.forms[other][target]:
+                accepted.update((f.written, f.kana))
+                if f.note == "汉字写法" and blank != "whole":
+                    accepted.add(f.written[len(f.fixed):len(f.written)-len(right)])
         return Card(v, source, target, script, blank, given, result, left, right, answer,
-                    tuple(sorted(accepted)), hint, shared)
+                    tuple(sorted(accepted)), slots, answers[1:], hint, shared)
 
     def cards(self, options):
         scripts = {"audio": ("audio",), "mixed": (options.script, "audio"),

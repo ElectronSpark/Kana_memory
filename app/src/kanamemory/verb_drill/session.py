@@ -6,12 +6,13 @@ from dataclasses import asdict
 from secrets import token_hex
 
 from .bank import Options
+from .forms import ORIGINAL
 from ..spelling_input import MODES
 
 KEY = "verb_drill_v1"
 FIELDS = {"options", "round", "counts"}
 RESULTS = {"correct", "wrong", "unknown", "stem", "skip"}
-REVISION = 1
+REVISION = 2
 
 
 def empty():
@@ -31,6 +32,8 @@ def validate(s):
         if r is None:
             return
         opts = Options(**r["options"])
+        if r["version"] == 1 and not ORIGINAL.issuperset(opts.sources + opts.targets):
+            raise ValueError
         if set(r) != {"id", "version", "options", "keys", "pos", "results", "draft", "mode",
                       "script", "heard", "hint", "replays", "text", "entered"}:
             raise ValueError
@@ -98,7 +101,7 @@ def start(state, cards, mode, options=None):
 
 
 def resolve(r, index):
-    if r["version"] != REVISION or any(k not in index for k in r["keys"]):
+    if r["version"] not in (1, REVISION) or any(k not in index for k in r["keys"]):
         raise ValueError("词形或题库已变化，请重新开始一组。")
     return [index[k] for k in r["keys"]]
 
@@ -174,4 +177,6 @@ def retry(state, index):
               if result in {"wrong", "stem", "unknown"}]
     if not missed:
         return None
-    return start(state, missed, r["mode"], Options(**r["options"]))
+    result = start(state, missed, r["mode"], Options(**r["options"]))
+    result["round"]["version"] = r["version"]
+    return result

@@ -9,7 +9,7 @@ from .. import ui_components as u
 from ..furigana_ui import furigana_block
 from ..ui_components import mark_native_answer as mark
 from . import runtime, session
-from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Options, installed_bank
+from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Bank, Options, installed_bank
 from .forms import GROUPS, LABELS, ruby
 
 
@@ -142,6 +142,9 @@ class Drill:
         missing = [GROUPS[g] for g in opts.groups if not any(c.verb.group == g for c in pool)]
         if missing:
             controls.append(u.label("当前组合不含" + "、".join(missing) + "动词", size=13))
+        unavailable = [LABELS[t] for t in opts.targets if not any(c.target == t for c in pool)]
+        if pool and unavailable:
+            controls.append(u.label("当前条件无法练习 " + "、".join(unavailable), size=13))
         if opts.medium == "mixed" and pool and not any(c.script == "audio" for c in pool):
             controls.append(u.label("这些条件下仅有文字题。", size=13))
         start = "重新开始" if pending else "开始练习"
@@ -186,8 +189,11 @@ class Drill:
             self.show()
 
     def resume(self):
-        opts = Options(**self.state["round"]["options"])
-        self.index = {c.key: c for c in self.bank.cards(opts)}
+        r = self.state["round"]
+        opts = Options(**r["options"])
+        # Preserve saved keys whose source became ambiguous with the new paradigms.
+        bank = Bank(self.bank.verbs, original=True) if r["version"] == 1 else self.bank
+        self.index = {c.key: c for c in bank.cards(opts)}
         try:
             session.resolve(self.state["round"], self.index)
         except ValueError as err:

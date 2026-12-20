@@ -42,6 +42,22 @@ _GROUPS = {
 # A missing competing lesson is not proof of uniqueness.
 HEADS = frozenset("読 飲 泳 急 歩 休 待 貸 返 話 飛 遊 呼 磨 習 歌 洗 笑 座 眠 勉強 旅行 練習 運動 料理 電話".split())
 
+# Without a sentence these senses don't give a reliable agent or interpretation.
+# They still participate in collision checks even if excluded from practice.
+_CONTEXTUAL = frozenset("ある できる 分かる 見える 降る 始まる 消える 落ちる 咲く 届く 合う 育つ なる 分かれる".split())
+_VOICE = frozenset(("passive", "causative", "causative_passive"))
+
+
+def suitable(v, target):
+    if target in _VOICE or target in {"potential", "imperative", "prohibition"}:
+        if v.word in _CONTEXTUAL:
+            return False
+        if target in _VOICE and v.word in {"いる", "くれる", "死ぬ", "知る", "もらう"}:
+            return False
+        if target == "potential" and v.word in {"くれる", "知る", "死ぬ"}:
+            return False
+    return True
+
 
 def paradigms():
     for kind, entries in _GROUPS.items():

@@ -40,7 +40,7 @@ def ask(drill, card, identity, subtitle):
         body.append(word(app, card.verb.word, card.verb.kana, 19))
     gap = gap_for(card)
     visible = cue + "".join(gap[0])
-    question = JapaneseBlank(identity, visible, ([card.answer], []))
+    question = JapaneseBlank(identity, visible, (list(card.slots), []))
     view = None
 
     def active():
@@ -104,10 +104,16 @@ def result(drill, card, identity, subtitle):
     r = drill.state["round"]
     outcome = r["results"][-1]
     signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
-    answer = card.result
+    answer = card.submitted_form(r["entered"]) if outcome == "correct" else card.result
     body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
                                   distinguish_reveal=True),
             word(app, answer.kana if card.shared else answer.written, answer.kana, 27)]
+    if answer.note:
+        body.append(u.label(answer.note, size=14))
+    for other in (card.result, *card.alternatives):
+        text = other.kana if card.shared else other.written
+        if text != (answer.kana if card.shared else answer.written):
+            body.append(word(app, text, other.kana, 20, target=other.note or "常用写法"))
     if outcome in ("stem", "wrong"):
         expected = card.answer
         if card.blank == "whole" and not card.shared and any("一" <= c <= "龯" for c in r["entered"]):
