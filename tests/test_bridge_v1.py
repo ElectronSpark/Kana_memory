@@ -679,10 +679,10 @@ def test_listening_result_combines_course_and_sidecar_readings(monkeypatch):
     monkeypatch.setattr(ruby, "explanation_line_segments", lambda *_: None)
     monkeypatch.setattr(ann, "sentence_annotation_plan",
                         lambda s: dict(status="fallback", text=s, segments=[segment]))
-    assert furigana_cells(text, readings.listening_line_spans(q, text, {})) == expected
+    assert furigana_cells(text, ruby.listening_line_spans(q, text, {})) == expected
     monkeypatch.setattr(readings, "annotation_spans", lambda *_: [(0, 2, "せんせい"), (3, 5, "こう")])
     monkeypatch.setattr(ruby, "explanation_line_segments", lambda *_: [segment])
-    assert furigana_cells(text, readings.listening_line_spans(q, text, {})) == expected
+    assert furigana_cells(text, ruby.listening_line_spans(q, text, {})) == expected
     assert q == {"audio_text": text, "prompt": "", "answer": "老师的学校"}
 
 
@@ -705,9 +705,9 @@ def test_audio_context_requires_matching_edition_and_unambiguous_stem(monkeypatc
     from kanamemory import answer_furigana, sentence_annotations
     monkeypatch.setattr(answer_furigana, "explanation_line_segments", lambda *_: None)
     monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: {})
-    assert readings.listening_line_spans(q, q["audio_text"], readings.listening_words(q)) == [
+    assert answer_furigana.listening_line_spans(q, q["audio_text"], readings.listening_words(q)) == [
         (0, 1, "えき"), (2, 3, "よ")]
-    assert not readings.listening_line_spans(q, "駅前", {"駅": "えき", "前": "まえ"})
+    assert not answer_furigana.listening_line_spans(q, "駅前", {"駅": "えき", "前": "まえ"})
 
 
 @pytest.mark.parametrize("clip", [CHOICE, CLIP])

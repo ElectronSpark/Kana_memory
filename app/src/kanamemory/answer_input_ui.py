@@ -459,6 +459,10 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
             clear_refusal()
             if not composing or previewing:
                 refresh_preview()
+            elif spec:
+                # Native Japanese composition owns the text until commit, but
+                # Clear and the mode lock must already reflect the draft.
+                field.spelling_refresh()
 
         field._native_answer_edit = native_edit
     if on_submit is not None:

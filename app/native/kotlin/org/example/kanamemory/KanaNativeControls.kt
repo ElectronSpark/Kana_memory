@@ -906,6 +906,7 @@ internal class KanaNativeControls(
         fun bind(spec: JSONObject, before: JSONObject?, value: String, subscribed: Boolean) {
             updating = true
             try {
+                val wasEditable = editable
                 editable = subscribed && !spec.optBoolean("readonly") && spec.optBoolean("enabled", true)
                 val multiline = spec.optBoolean("multiline")
                 val inline = spec.optBoolean("inline")
@@ -932,6 +933,7 @@ internal class KanaNativeControls(
                 if (!editable && hasFocus()) {
                     val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                     ime.hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
                 }
                 isFocusable = editable
                 isFocusableInTouchMode = editable
@@ -941,7 +943,10 @@ internal class KanaNativeControls(
                 minimumWidth = if (inline) context.dp(104) else defaultMinimumWidth
                 if (inline) textSize = spec.optDouble("size", 22.0).coerceIn(16.0, 40.0).toFloat()
                 else setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, defaultTextSize)
-                val reset = before != null && (wasSensitive != sensitive || before.optInt("revision") != spec.optInt("revision"))
+                // The kana pad reuses this field. End the old composition and its
+                // duplicate-edit history even when both modes show empty text.
+                val reset = before != null && (wasSensitive != sensitive || before.optInt("revision") != spec.optInt("revision")
+                    || (answer && wasEditable && !editable))
                 val forceText = spec.optBoolean("forceText")
                 if (forceText || reset || !editable) discardPendingEdit()
                 if (forceText || reset) {
@@ -986,13 +991,17 @@ internal class KanaNativeControls(
                     val end = spec.optInt("selectionEnd", start).coerceIn(0, length())
                     if (selectionStart != start || selectionEnd != end) setSelection(start, end)
                 }
-                val enteringEditor = before == null || before.optBoolean("readonly") || before.optString("focus") != "editor"
+                val returningToKeyboard = answer && before != null && !wasEditable && editable
+                val enteringEditor = returningToKeyboard || before == null || before.optBoolean("readonly") || before.optString("focus") != "editor"
                 if (enteringEditor && editable && spec.optString("focus") == "editor") {
                     val startingScope = scope()
                     post {
-                        if ((startingScope < 0 || startingScope == scope()) && isAttachedToWindow &&
+                        if (editable && (startingScope < 0 || startingScope == scope()) && isAttachedToWindow &&
                             isFocusableInTouchMode && requestFocus()) {
                             val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                            // Showing the IME alone can reuse the connection invalidated
+                            // at blur. Rebind only after focus establishes the new generation.
+                            if (returningToKeyboard) ime.restartInput(this)
                             ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                         }
                     }

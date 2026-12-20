@@ -596,6 +596,15 @@ def _derived_source(raw):
     return source
 
 
+def listening_background(question):
+    """Expose vocabulary only for the same recorded dialogue and clip edition."""
+    from .bridge_tasks import current_clip
+    clip = current_clip(question)
+    if not clip or question.get("audio_text") != "\n".join(clip["lines"]):
+        return ()
+    return tuple(cid for cid in clip["background"] if cid.startswith("word:"))
+
+
 def heard_expression_prompt(question):
     """Restore the original speakers only when they surround the exact recorded utterance."""
     from .question_sentences import without_speaker_labels

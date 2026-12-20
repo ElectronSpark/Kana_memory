@@ -700,6 +700,65 @@ def test_single_arrow_gap_keeps_the_unchanged_part_of_a_compound_in_the_answer(a
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
+@pytest.mark.parametrize("kind,prompt,task,answer", [
+    ("vocab_usage", "私は電車の（　）を買いました。", "用本课表示“车票”的单词补全，用假名作答。", "きっぷ"),
+    ("grammar_cloze", "佐藤さんは学生（　）。", "用假名补全句子。", "ではありません"),
+    ("grammar_transform", "本を（　）。", "补全句子：打算读", "よもうとおもいます"),
+    ("grammar_cloze", "A：先生のですか。\nB：いいえ、（　）います。",
+     "用平假名补全表示“不对、不是”的礼貌表达前半部分（词尾「います」已给出，勿重复输入）。", "ちが"),
+])
+def test_inline_gap_switches_back_to_romaji_and_accepts_tap_spelling(
+        app, native_course_screen, kind, prompt, task, answer):
+    from json import dumps
+
+    from kanamemory.spelling_input import beats, course_readings
+
+    port = native_course_screen
+    start = prompt.index("（　）")
+    practice = dict(schema_version=1, reviewed=True, scaffold="retrieval", task_family=kind, context_id="gap",
+                    background_ids=[], target_spans=[dict(start=start, end=start + 3, quote="（　）")])
+    q = course(app, "gap-modes", kind, input_mode="text", prompt=prompt, task=task, choices=[],
+               answer=answer, accepted_answers=[answer], practice=practice)
+    assert course_readings(q) == course_readings(q, inline=True)
+    for change in (dict(choices=["あ", "い"]), dict(prompt=prompt + "（　）"), dict(requires_audio=True),
+                   dict(answer="123", accepted_answers=["123"])):
+        assert course_readings({**q, **change}, inline=True) is None
+    ask(app, kind)
+
+    def field():
+        return next(n for n in port.controls() if n["kind"] == "field")
+
+    def tap(label):
+        assert port.press(label), label
+        port.bridge.refresh()
+
+    editor = field()["id"]
+    assert field()["inline"]
+    for _ in range(2):
+        for label in ("键盘输入 ▾", "假名表", "浊音", "小字", "符号", "假名表 ▾", "点选拼写"):
+            tap(label)
+        assert field()["readonly"] and field()["focus"] == "none"
+        assert editor not in port.screen["inputs"]
+        tap("点选拼写 ▾")
+        tap("键盘输入")
+        assert not field()["readonly"] and field()["focus"] == "editor" and field()["id"] == editor
+        assert port.bridge.dispatch(port.screen["token"], editor, "edit",
+                                    dumps(dict(text="ki", start=2, end=2, composing_start=0, composing_end=2)))
+        port.bridge.refresh()
+        assert field()["text"] == "き"
+        tap("清空")
+        assert field()["text"] == "" and "romajiSource" not in field()
+    tap("键盘输入 ▾")
+    tap("点选拼写")
+    for key in beats(answer):
+        if not any(n["kind"] == "button" and n.get("text") == key for n in port.controls()):
+            tap("换一组")
+        tap(key)
+    assert field()["text"] == answer
+    tap("提交")
+    assert app.learning_store.get_question(q["id"])["result"]["correct"]
+
+
 @pytest.mark.parametrize("default_tap", [False, True])
 def test_controlled_dialogue_inline_spelling_switch_resume_and_submit(app, native_course_screen, default_tap):
     from json import dumps

@@ -17,7 +17,7 @@ import re
 
 from . import reading_form_answers
 from .answer_result_ui import answer_text
-from .result_readings import annotation_spans, answers_in_japanese, word_spans
+from .result_readings import annotation_spans, answers_in_japanese, merge_listening_spans, word_spans
 
 _KANJI = re.compile(r"[㐀-䶿一-鿿豈-﫿々]")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺー]")
@@ -224,6 +224,17 @@ def lookup_answer_form(question):
 
 _CLOSING = "。！？"
 _EXACT_ROWS = frozenset({"precomputed", "candidate"})  # an exact row of the sidecar; never the dictionary fallback
+
+
+def listening_line_spans(question, line, pairs):
+    """Look up sentence evidence for the spoken line shown after grading."""
+    from .sentence_annotations import sentence_annotation_plan
+    exact = explanation_line_segments(question, line)
+    if exact:
+        return merge_listening_spans(question, line, pairs, exact=exact)
+    plan = sentence_annotation_plan(line)
+    fallback = plan["segments"] if plan.get("status") == "fallback" and plan.get("text") == line else None
+    return merge_listening_spans(question, line, pairs, fallback=fallback)
 
 
 def explanation_line_segments(question, line):

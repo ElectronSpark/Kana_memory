@@ -144,8 +144,8 @@ def entered_answer_row(u, text, *, text_role):
 
 def listening_evidence(app, ui, question):
     """Readings on the spoken Japanese, not on a translated answer option."""
-    from .answer_furigana import furigana_cells
-    from .result_readings import listening_line_spans, listening_words
+    from .answer_furigana import furigana_cells, listening_line_spans
+    from .result_readings import listening_words
     from .furigana_ui import cells_widget
     rows = []
     if question["input_mode"] == "choice":

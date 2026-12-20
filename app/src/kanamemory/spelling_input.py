@@ -67,10 +67,7 @@ def _gap_readings(question):
     from .answer_policy import overlay
     from .answer_policy.source import near_miss_candidates, policy_for
     from .learning_questions import grade_learning_answer, typed_answer_normal
-    from .question_presentation import typed_gap_parts
 
-    if typed_gap_parts(question) is None:
-        return None
     policy = policy_for(question)
     view = overlay.view(question, policy)
     normal = typed_answer_normal(view)
@@ -86,18 +83,16 @@ def _gap_readings(question):
 
 
 def course_readings(question, *, inline=False):
-    """Word spelling, or one visible blank in a controlled sentence."""
-    from .question_kinds.grammar_production import PRODUCTION_KIND
-    if inline:
-        if question.get("kind") != PRODUCTION_KIND:
-            return None
-    elif question.get("kind") not in {"vocab_reading", "vocab_recall", "vocab_usage"}:
-        return None
+    """Word spelling, or a single public blank with a gradeable kana answer."""
     from .answer_input import romaji_reading_input
+    from .question_presentation import typed_gap_parts
     if not romaji_reading_input(question):
         return None
-    if inline:
+    # A guided exercise can show the same gap alongside a separate field.
+    if typed_gap_parts(question) is not None:
         return _gap_readings(question)
+    if inline or question.get("kind") not in {"vocab_reading", "vocab_recall", "vocab_usage"}:
+        return None
     if question["kind"] == "vocab_usage":
         from .question_presentation import question_presentation, response_operation
         if response_operation(question, question_presentation(question)) != "word_reading":
@@ -128,6 +123,7 @@ class SpellingDeck:
         self._seed = seed
         self._panels = []
         self._paths = [beats(word) for word in answers]
+        self._lengths = tuple(map(len, self._paths))
         self._others = [beats(word) for word in distractors[:16] if word not in answers]
         kata = any("ァ" <= c <= "ヺ" for c in answers[0])
         self._base = list(_in_script(_SOUNDS, kata))
@@ -145,8 +141,16 @@ class SpellingDeck:
                 seq.extend(beats(self._noise.choice(self._tails)))
 
     def _window(self, i):
-        return _unique(path[i + offset] for offset in (0, -1, 1)
-                       for path in self._paths if i + offset >= 0)
+        # Padding from shorter variants must not displace real alternatives
+        # from the two panels. This priority depends only on depth.
+        current = _unique(path[i] for path, size in zip(self._paths, self._lengths) if i < size)
+        if len(current) > 6:
+            # Both panels are needed. Retain previous keys only if they
+            # belong to this position, not merely to a neighboring one.
+            return current
+        nearby = [path[i + offset] for offset in (0, -1, 1)
+                  for path in self._paths if i + offset >= 0]
+        return _unique(current + nearby)
 
     def _build(self, i):
         self._extend(i)

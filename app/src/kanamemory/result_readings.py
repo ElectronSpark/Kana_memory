@@ -527,14 +527,9 @@ def sentence_line_spans(line, segments):
 
 def listening_words(question):
     """Readings of isolated kanji runs backed by this clip's own vocabulary."""
-    from .bridge_tasks import current_clip
-    clip = current_clip(question)
-    if not clip or question.get("audio_text") != "\n".join(clip["lines"]):
-        return {}
+    from .learning_questions import listening_background
     pairs = {}
-    for cid in clip["background"]:
-        if not cid.startswith("word:"):
-            continue
+    for cid in listening_background(question):
         lesson = _lesson(cid)
         title = lesson.get("title")
         for start, end, kana in word_spans(title, lesson.get("reading")):
@@ -543,12 +538,8 @@ def listening_words(question):
     return {word: next(iter(values)) for word, values in pairs.items() if len(values) == 1}
 
 
-def listening_line_spans(question, line, pairs):
-    """Spoken Japanese on result pages only. Located readings outrank word matches."""
-    from .answer_furigana import explanation_line_segments
-    from .sentence_annotations import sentence_annotation_plan
-
-    exact = explanation_line_segments(question, line)
+def merge_listening_spans(question, line, pairs, *, exact=None, fallback=None):
+    """Exact sentence readings take precedence over the clip context, then fallback readings."""
     context = []
     for match in _KANJI_RUN.finditer(line):
         if match.group() in pairs:
@@ -558,9 +549,8 @@ def listening_line_spans(question, line, pairs):
     words = _prefer_located(line, context, annotation_spans(question, line))
     if exact:
         return _prefer_located(line, words, sentence_line_spans(line, exact))
-    plan = sentence_annotation_plan(line)
-    if plan.get("status") == "fallback" and plan.get("text") == line:
-        return _prefer_located(line, sentence_line_spans(line, plan["segments"]), words)
+    if fallback:
+        return _prefer_located(line, sentence_line_spans(line, fallback), words)
     return words
 
 

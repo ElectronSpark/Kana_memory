@@ -51,6 +51,16 @@ def test_same_depth_same_slots_and_no_exhaustion_or_regrading():
     assert deck.panel("おあ") == SpellingDeck(["おかあさん"], ["おかさん"], seed=98).panel("おあ")
 
 
+def test_short_variant_padding_never_crowds_out_later_spellings():
+    endings = "あいうえおかきくけこさし"
+    paths = list("たちつてとなにぬねのはひふへほ") + ["ながい" + key for key in endings]
+    for seed in range(12):
+        deck = SpellingDeck(paths, seed=seed)
+        main = deck.panel("ながい")
+        assert deck.panel("まちが") == main
+        assert set(main + deck.panel("ながい", more=True)) == set(endings)
+
+
 def test_variants_and_non_spelling_tasks():
     deck = SpellingDeck(["にほん", "にっぽん", "ニホン"], ["にほ"], seed=4)
     for path in ("にほん", "にっぽん", "ニホン"):
