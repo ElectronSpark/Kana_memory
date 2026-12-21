@@ -33,7 +33,8 @@ def test_good_and_role_dependent_readings():
         assert c.grade(correct) == "correct" and c.grade(wrong) == "wrong"
     assert card("学生", "before").grade("学生な") == "wrong"
     assert card("きれい", "before").grade("きれいな") == "correct"
-    assert card("嫌い", "you").hint
+    assert not card("嫌い", "you").hint
+    assert card("得意", "before").hint == "な形容词"
     assert card("嫌い", "you").grade("嫌いなようだ") == "correct"
     assert not variants(WORDS["学生"], "look")
     assert not variants(WORDS["かわいい"], "look")
@@ -73,6 +74,35 @@ def test_filter_cannot_hide_conflicting_sounds():
     o = Options(groups=("i",), sources=("base",), targets=("past",), medium="audio")
     assert not list(bank.cards(o))
     assert next(bank.cards(replace(o, hints=True))).hint
+
+
+def test_kanji_aliases_keep_the_actual_ending():
+    for word, target, right, wrong in (("きれい", "before", "綺麗な", "綺麗の"),
+                                        ("おいしい", "neg", "美味しくない", "美味くない"),
+                                        ("かわいい", "past", "可愛かった", "可愛いかった")):
+        c = card(word, target)
+        assert c.grade(right) == "correct" and c.grade(wrong) == "wrong"
+        assert c.submitted_form(right).written == right
+    assert card("いい", "adv").grade("良く") == "correct"
+
+
+def test_unselected_homophone_is_only_valid_for_shared_prompts():
+    for opts in (dict(script="kana"), dict(medium="audio")):
+        c = card("医師", "past", **opts)
+        assert c.shared and c.grade("石だった") == c.grade("医師だった") == "correct"
+    assert card("医師", "past").grade("石だった") == "wrong"
+    o = Options(groups=("n",), medium="audio", targets=("naru",))
+    assert not any(c.verb.word == "医師" for c in BANK.cards(o))
+    old = "医師|plain|naru|audio|whole"
+    r = dict(progress.empty(o), keys=[old], version=session.REVISION)
+    assert session.resolve(r, BANK.resume_index(r))[0].grade("いしになる") == "correct"
+
+
+def test_negative_conditionals_keep_both_connectors():
+    for key in ("ba_neg", "nara_neg", "to_neg"):
+        c = card("学生", key, blank="change")
+        assert c.slots == ("じゃ", "では")
+        assert c.grade("だ") == "wrong" and c.grade("では") == "correct"
 
 
 @pytest.mark.parametrize("section,size", (("adjective", 19), ("noun", 17)))

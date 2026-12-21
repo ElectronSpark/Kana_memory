@@ -4,12 +4,13 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from ..verb_drill.bank import BLANKS, MEDIA, SCRIPTS, Card
-from .forms import DUAL, GROUPS, LABELS, SOURCES, TERMS, bind, variants
+from .forms import ALTERNATE_STEMS, DUAL, GROUPS, LABELS, SOURCES, TERMS, WITNESSES, bind, variants
 
 ZERO = "不加"
 # Only explicitly tested connectors permit an empty morpheme. Empty input is never an answer.
 CONNECT = frozenset("nara to report you rashii kamo node kara noni ndesu".split())
 RIGHT = dict(neg="ない", past_neg="なかった", pol_past="です", join_neg="なくて", tara="たら",
+             ba_neg="なければ", nara_neg="ないなら", to_neg="ないと",
              tara_neg="たら", to="と", nara="なら", temo="も", temo_neg="なくても", naru="なる",
              suru="する", report="そうだ", you="ようだ",
              rashii="らしい", kamo="かもしれない", node="ので", kara="から", noni="のに", ndesu="んです")
@@ -61,6 +62,9 @@ class PredicateCard(Card):
     def submitted_form(self, text):
         value = self.normalize(text)
         for f in (self.result, *self.alternatives):
+            alt = ALTERNATE_STEMS.get(self.verb.word)
+            if alt and value == alt + f.tail:
+                return replace(f, written=value)
             if value in (f.written, f.kana, f.slot(self.blank, self.right) or ZERO):
                 return f
         return self.result
@@ -97,7 +101,7 @@ def _blank(forms, target, blank):
 class Bank:
     def __init__(self, terms):
         self.terms = tuple(terms)
-        self.universe = tuple(dict.fromkeys((*TERMS, *self.terms)))
+        self.universe = tuple(dict.fromkeys((*TERMS, *WITNESSES, *self.terms)))
         self._indices = {}
 
     def peers(self, source, script):
@@ -146,7 +150,20 @@ class Bank:
                         yield card
 
     def resume_index(self, saved):
-        return {c.key: c for c in self.cards(Options(**saved["options"]))}
+        opts = Options(**saved["options"])
+        index = {c.key: c for c in self.cards(opts)}
+        # Older rounds may contain a sound now excluded from new selection.
+        # Retain the existing prompt and grading when the word is still installed.
+        missing = set(saved["keys"]) - index.keys()
+        if missing:
+            for c in self.cards(replace(opts, medium="text", script="ruby")):
+                if c.verb.word != "医師" or "naru" not in (c.source, c.target):
+                    continue
+                for script in ("kana", "audio"):
+                    old = replace(c, script=script, left=c.result.sound if c.left else "")
+                    if old.key in missing:
+                        index[old.key] = old
+        return index
 
 
 def _resolve(term, source, target, script, blank, given, forms, slots, hint, peers):
@@ -160,6 +177,8 @@ def _resolve(term, source, target, script, blank, given, forms, slots, hint, pee
         if blank != "whole" and any(f.sound != result.sound for f in alternatives):
             return None
         accepted.update(f.written for f in alternatives)
+        if other.word in ALTERNATE_STEMS:
+            accepted.update(ALTERNATE_STEMS[other.word] + f.tail for f in alternatives)
     fixed = result.sound if script in ("audio", "kana") else result.fixed
     return PredicateCard(term, source, target, script, blank, given, result,
                          "" if blank == "whole" else fixed, result.ending, slots[0],
