@@ -623,10 +623,15 @@ def _header_filter(app):
 
 def course_progress_subtitle(app):
     """Do not hold the next Android card behind the full queue recount."""
-    from .study_goal import current
+    from .study_goal import current, opening_totals
     goal = current(getattr(app, "store", None))
     if goal is not None:
         return goal.caption()
+    # During a refill the next denominator is not known until the first
+    # question opens. Don't let a deferred header reset the previous tally.
+    prior, _ = opening_totals(getattr(app, "store", None))
+    if prior:
+        return f"本轮已完成 {prior} 项"
     if (getattr(app, "_native_ui", None) is not None and getattr(app, "_background_assembly", False)
             and getattr(app.store, "practice_lane", "main") == "main"):
         import asyncio

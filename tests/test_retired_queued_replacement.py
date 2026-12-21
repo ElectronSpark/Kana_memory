@@ -625,6 +625,191 @@ def test_drafted_or_unreplaceable_queued_question_stays_intact(learning_app, mon
     validate_backup_rows(app.learning_store._db)
 
 
+def _retired_round(app, monkeypatch, count):
+    from kanamemory import practice_round
+
+    mode = "vocab_meaning"
+    app.store.set_setting(LEARNING_PREFS, {"enabled": [mode], lq.SOUND_PREFERENCE_VERSION: lq.PREFERENCE_VERSION})
+    retirement = {}
+    questions = []
+    for i in range(count):
+        cid = f"word:synthetic:sealed-{i}"
+        item = {**_word_probe_item(), "id": cid, "content_id": cid}
+        app.learning_store.enroll(item, now=NOW)
+        when = ready(app.learning_store, cid, when=NOW)
+        q = lq.build_learning_question(item, mode, variant=0)
+        app.learning_store.append_questions(q, now=when)
+        questions.append(q)
+        retired = lq.template_fingerprint(item["question_templates"][mode][0])
+        retirement[cid] = {item_fingerprint(item): {mode: [retired]}}
+    app._test_clock[0] = when + timedelta(hours=1)
+    _set_practice(monkeypatch, {"schema_version": 1, "items": {}, "template_retirements": retirement})
+    practice_round.enable(app.store)
+    practice_round.begin(app.store)
+    return questions
+
+
+@pytest.mark.parametrize("tail", [8, 9])
+def test_late_replacement_stays_at_the_front_of_the_frozen_round(learning_app, monkeypatch, tail):
+    from kanamemory import practice_round
+
+    app = learning_app
+    old = _retired_round(app, monkeypatch, tail + 1)
+    _cs.set_withdrawn_pass_seconds(monkeypatch, 0)
+    assert _cs.withdrawn_pass(app) == 1
+    remaining = app.learning_store.retired_pending_ids()
+    assert len(remaining) == tail
+    first = next(q for q in old if q["id"] not in remaining)
+    prior = learning_replacement.question_receipt(app.store, first["id"])["question"]["id"]
+    order = [*remaining, prior]
+    practice_round.freeze_course_rows(app.store, [{"id": i} for i in order], lambda row: (3,))
+    practice_round.seal(app.store)
+    app.continue_learning()
+    shown = _cs.course_question(app)
+    receipt = learning_replacement.question_receipt(app.store, remaining[0])
+    assert receipt and shown["id"] == receipt["question"]["id"]
+    assert shown["variant"] == 1 and shown["prompt"] == "本を読みます。"
+    assert practice_round.frozen_course_ids(app.store) == (shown["id"], *order[1:])
+    assert app.learning_store.retired_pending_ids() == remaining[1:]
+    assert not app.learning_store.history()
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_bounded_exchange_never_displays_an_unchecked_head(learning_app, monkeypatch, repeated):
+    from kanamemory import practice_round
+
+    app = learning_app
+    questions = _retired_round(app, monkeypatch, 9)
+    heads = [dict(type="question", content=app.learning_store.get_item(q["target_id"]), question=q,
+                  draft={}, result=None) for q in questions]
+    practice_round.freeze_course_rows(app.store, questions, lambda row: (3,))
+    practice_round.seal(app.store)
+    with monkeypatch.context() as patch:
+        # A new stale head on every read, or an already-exchanged ID read twice.
+        _cs.replace_course_heads(app, patch, *(heads[:1] if repeated else heads))
+        exchanges = _cs.record_withdrawn_exchange(app, patch, answer=lambda qid=None: 1)
+        app.continue_learning()
+        assert len(exchanges) == (1 if repeated else 8)
+        assert app.page == "learning_wait" and not practice_round.finished(app.store)
+        assert "还有题目需要检查" in _cs.texts(app)
+        assert not app.learning_store.history() and not app._learning_wait_due
+        check = _cs.control(app, "检查并继续")
+    check.on_press(check)
+    assert app.page == "learning_question"
+    assert _cs.course_question(app)["variant"] == 1
+    saved = practice_round.frozen_course_ids(app.store)
+    check.on_press(check)
+    assert practice_round.frozen_course_ids(app.store) == saved and not app.learning_store.history()
+
+
+def test_failed_sqlite_commit_keeps_original_round_and_receipt(stores):
+    import sqlite3
+    from kanamemory import practice_round
+
+    store, learning = stores
+    old, when = _queued_withdrawn_audio(learning)
+    practice_round.enable(store)
+    plan = practice_round.begin(store)
+    plan.course_order = (old,)
+    practice_round.seal(store)
+    db = store._db
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TEMP TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+    service = learning_replacement.LearningReplacementStore(learning)
+    prepared = service.prepare_question(old, withdrawn=True, now=when)
+
+    def defer_failure(event):
+        db.execute("INSERT INTO child VALUES (1)")
+        assert learning_replacement.question_receipt(store, old) == event
+        assert plan.course_order == (old,)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        service.commit(prepared, _after_commit=defer_failure)
+    assert plan.course_order == (old,) and practice_round.sealed(store)
+    assert not learning_replacement.question_receipt(store, old)
+    assert learning.withdrawn_pending_ids() == [old] and not learning.history()
+
+
+def test_guide_replacement_does_not_exchange_a_course_slot(stores, monkeypatch):
+    from kanamemory import practice_round
+
+    store, learning = stores
+    store.set_setting(LEARNING_PREFS, {"enabled": ["vocab_meaning"]})
+    learning.enroll(_word_probe_item(), now=NOW)
+    learning.advance_instruction(WORD_CID, "intro_done", now=NOW)
+    item = learning.instruction_item(WORD_CID)
+    question = learning.guided_question(item, "vocab_meaning")
+    learning.advance_instruction(WORD_CID, "guide", state={"guide_question": question, "guide_draft": {}}, now=NOW)
+    monkeypatch.setattr(learning, "content_question_blocked", lambda item, q: q == question)
+    monkeypatch.setattr(practice_round, "after_question_edit", lambda *_: pytest.fail("guide exchanged a slot"))
+    service = learning_replacement.LearningReplacementStore(learning)
+    receipt = service.commit(service.prepare_guide(WORD_CID, now=NOW))
+    assert receipt["type"] == "guide" and not learning.history()
+
+
+def test_round_exchange_updates_once_after_commit_only(stores, monkeypatch):
+    from kanamemory import practice_round, study_goal
+    from kanamemory.bridge_dispatch import Window
+    from kanamemory.course_candidates import Candidates
+    from kanamemory.course_line.queue import CourseQueueService, ReplacementCandidate
+
+    store, learning = stores
+    old, when = _queued_withdrawn_audio(learning)
+    later = when + timedelta(hours=1)
+    with store._db:
+        store._db.execute("UPDATE learning_question SET not_before_utc=? WHERE question_id=?", (later.isoformat(), old))
+    practice_round.enable(store)
+    plans = [practice_round.begin(store), practice_round.AppRunPlan()]
+    store._practice_run_plans["extra"] = plans[1]
+    for plan in plans:
+        plan.course_order = ("left", old, "right")
+        plan.priorities = {("course", old): (3, 7), ("cross-course", old): (4, 2)}
+        plan.promoted = ("course", old)
+        plan.recent_presentation = (old, when)
+        plan.candidates = Candidates()
+    goal = store._study_goal = study_goal.Goal(frozenset({(WORD_CID, "listening")}), {old: "choice"})
+    goal.window = Window.from_questions("limited", {old: learning.get_question(old)})
+    queue = CourseQueueService(store, learning)
+    replacement = learning_replacement.LearningReplacementStore(learning)
+    sync = practice_round.after_question_edit
+    calls = []
+
+    def committed(connection, original, replaced):
+        assert not connection._db.in_transaction
+        calls.append(replaced)
+        sync(connection, original, replaced)
+
+    monkeypatch.setattr(practice_round, "after_question_edit", committed)
+
+    def fail(event):
+        assert store._db.in_transaction and not calls
+        raise RuntimeError("abort transaction")
+
+    with pytest.raises(RuntimeError, match="abort transaction"):
+        replacement.commit(replacement.prepare_question(old, withdrawn=True, now=when), _after_commit=fail)
+    assert not learning_replacement.question_receipt(store, old)
+    assert not calls and old in goal.modes and all(not p.candidates.invalidated for p in plans)
+    assert all(p.course_order == ("left", old, "right") for p in plans)
+    prepared = replacement.prepare_question(old, withdrawn=True, now=when)
+    candidate = ReplacementCandidate(replacement, prepared, False, {})
+    queue.commit_replacement(candidate)
+    queue.commit_replacement(candidate)
+    receipt = learning_replacement.question_receipt(store, old)
+    new = receipt["question"]["id"]
+    assert replacement.commit(replacement.prepare_question(old, withdrawn=True)) == receipt
+    assert calls == [(old, new)]
+    for plan in plans:
+        assert plan.course_order == ("left", new, "right")
+        assert plan.priorities == {("course", new): (3, 7), ("cross-course", new): (4, 2)}
+        assert plan.promoted == ("course", new) and plan.recent_presentation is None
+        assert (WORD_CID, "vocab_audio_word", 0) in plan.candidates.invalidated
+    assert goal.modes == {new: "choice"} and goal.totals() == (0, 1, 0)
+    assert goal.window.heard == {new} and set(goal.window.probes) == {new}
+    assert learning.get_question(new)["not_before_utc"] == later.isoformat()
+    assert not learning.history()
+
+
 def test_bulk_retirement_and_restore_keep_started_draft_pending_rating_and_history(stores, tmp_path, monkeypatch):
     from kanamemory.course_line.queue import CourseQueueService
     from kanamemory.domain import StudyStore

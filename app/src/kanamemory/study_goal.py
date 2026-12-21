@@ -46,6 +46,16 @@ class Goal:
     last: str = ""
     recent: list = field(default_factory=list)
     window: object = None
+    carried: tuple = (0, 0)
+
+    def replace_question(self, prior, question):
+        """Refresh only the presentation metadata. The lesson/ability target is unchanged."""
+        if prior not in self.modes:
+            return
+        del self.modes[prior]
+        self.modes[question['id']] = action(question)
+        if self.window is not None:
+            self.window.replace_question(prior, question)
 
     def complete(self, q):
         if q.get("guided") or q["id"] in self.seen:
@@ -65,9 +75,14 @@ class Goal:
     def done(self):
         return self.completed == self.targets
 
+    def totals(self):
+        prior, answers = self.carried
+        return prior + len(self.completed), prior + len(self.targets), answers + len(self.seen)
+
     def caption(self):
-        extra = len(self.seen) - len(self.completed)
-        return (f"本轮已完成 {len(self.completed)} / {len(self.targets)} 项"
+        done, total, answers = self.totals()
+        extra = answers - done
+        return (f"本轮已完成 {done} / {total} 项"
                 + (f" · 回访等 {extra} 题" if extra else ""))
 
     def first_checks(self):
@@ -142,15 +157,43 @@ def disarm(app):
         store._study_goal = None
         store._start_study_goal = False
         store._goal_opening = {}
+        store._goal_carry = None
+        store._goal_refilling = False
 
 
-def arm(app):
+def arm(app, *, carry=None):
     from .extra_practice_runtime import manages_round
     store = getattr(app, "store", None)
     if store is not None and getattr(app, "_native_ui", None) is not None and not manages_round(app):
         store._goal_opening = {}
         store._study_goal = None
         store._start_study_goal = True
+        store._goal_carry = carry
+        store._goal_refilling = carry is not None
+
+
+def opening_totals(store):
+    """Committed work while the next set of question IDs is still being assembled."""
+    if not getattr(store, "_start_study_goal", False) or getattr(store, "practice_lane", "main") != "main":
+        return 0, 0
+    done, answers = getattr(store, "_goal_carry", None) or (0, 0)
+    opening = store._goal_opening
+    return done + len(set(opening.values())), answers + len(opening)
+
+
+def rated(app, question):
+    """Count an opening answer on commit, never just because a different card appeared."""
+    goal = current(app.store)
+    if goal is not None:
+        goal.complete(question)
+        if goal.done:
+            close(app, goal)
+            return True
+    elif getattr(app.store, "_start_study_goal", False) and not question.get("guided") and _normal(app):
+        from .day0_practice import is_day0_question
+        if not is_day0_question(question):
+            app.store._goal_opening[question["id"]] = slot(question)
+    return False
 
 
 def open_card(app, question):
@@ -165,7 +208,6 @@ def open_card(app, question):
         return
     from .course_candidates import pending
     opening = store._goal_opening
-    opening[question["id"]] = slot(question)
     batch = pending(store)
     if batch and any(not f.done() for f in batch.lessons.values()):
         # Do not stall a newly opened editor on the remaining lessons.
@@ -174,22 +216,78 @@ def open_card(app, question):
     app.learning_store._counts(tuple(app.learning_preferences()["enabled"]), _utc(None),
                                serve=_header_filter(app), ready_rows=rows, for_goal=True)
     keys = {(r["content_id"], r["ability"]) for r in rows}
+    keys.add(slot(question))
     keys.update(opening.values())
     questions = {r["question_id"]: json.loads(r["snapshot_json"]) for r in rows}
     modes = {qid: action(q) for qid, q in questions.items()}
     fresh = {(r["content_id"], r["ability"]): r["unit_id"] for r in rows if not r["review_count"]}
-    goal = Goal(frozenset(keys), modes, fresh)
+    goal = Goal(frozenset(keys), modes, fresh, carried=getattr(store, "_goal_carry", None) or (0, 0))
     from .bridge_dispatch import Window, mode
     policy = mode(store)
     if policy != "off":
         goal.window = Window.from_questions(policy, questions)
-    for qid, unit in opening.items():
-        if qid != question["id"]:
-            goal.completed.add(unit)
-            goal.seen.add(qid)
+    goal.completed.update(opening.values())
+    goal.seen.update(opening)
     store._study_goal = goal
     store._goal_opening = {}
     store._start_study_goal = False
+
+
+def _remainder(app):
+    from .home_runtime import _header_filter, home_service
+    from .study_path_runtime import skipped_teaching_ids
+    try:
+        serve = _header_filter(app)
+        with app.study_arrangement().serving(serve):
+            ready, fresh = home_service(app).course_remainder(skipped_teaching_ids(app))
+            return ready, fresh and not getattr(serve, "learned_only", False)
+    except Exception as exc:
+        # The last rating has committed. Keep an explicit retry if preview fails.
+        from .diagnostic_events import record_error
+        record_error("practice_rating", "read", exc)
+        return None, False
+
+
+def _refill(app, goal):
+    """Start one new collection. Only an actual card can permit another automatic attempt."""
+    from .practice_round import restart
+    if goal is None:
+        # Another introduction before the first formal question. Keep the
+        # current opening intact, including ratings made during async work.
+        app.store._goal_refilling = True
+    else:
+        done, _, answers = goal.totals()
+        arm(app, carry=(done, answers))
+    restart(app.store, lane="main")
+    app.continue_study_path(_checkpoint_saved=True)
+
+
+def _normal(app):
+    from .extra_practice_runtime import manages_round
+    store = getattr(app, "store", None)
+    return (getattr(app, "_native_ui", None) is not None and store is not None
+            and getattr(store, "practice_lane", "main") == "main"
+            and not getattr(store, "_goal_refilling", False) and not manages_round(app))
+
+
+def drained(app, due=None):
+    """The queue can run dry before the first graded card, or between two goals."""
+    store = getattr(app, "store", None)
+    goal = current(store)
+    if goal and goal.seen:
+        pause(app, goal, due)
+        return True
+    if not (getattr(store, "_start_study_goal", False) or goal) or not _normal(app):
+        return False
+    ready, fresh = _remainder(app)
+    if fresh:
+        _refill(app, goal)
+        return True
+    done, answers = opening_totals(store)
+    if due is None and done:
+        _finish(app, (done, done, answers), ready)
+        return True
+    return False
 
 
 def pause(app, goal, due=None):
@@ -198,6 +296,7 @@ def pause(app, goal, due=None):
     from math import ceil
     from .domain import _utc
     from .next_step.display import WAIT_PAGE
+    from .extra_practice_runtime import practice_page_guard
     from .study_goal_ui import pause_rows
     if goal.done:
         return close(app, goal)
@@ -207,32 +306,44 @@ def pause(app, goal, due=None):
         seconds = max(1, ceil((instant - _utc(None)).total_seconds()))
 
     def resume(widget=None):
-        if current(app.store) is goal and app.page == WAIT_PAGE:
+        if mounted() and current(app.store) is goal:
             from .practice_round import restart
-            restart(app.store, lane="main")
+            restart(app.store, lane="main", same_round=True)
             app.continue_study_path(widget, _checkpoint_saved=True)
 
-    app.screen(WAIT_PAGE, "本轮稍候", *pause_rows(goal, seconds, resume, app.leave_learning))
-    if seconds and seconds <= 60:
+    short = seconds and seconds <= 60
+    if _normal(app) and _remainder(app)[1]:
+        return _refill(app, goal)
+    body = app.screen(WAIT_PAGE, "本轮稍候", *pause_rows(goal, seconds, resume, app.leave_learning))
+    mounted = practice_page_guard(app, WAIT_PAGE, body)
+    if short:
         app.arm_learning_wait(due)
+    else:
+        app._learning_wait_due = None
 
 
 def close(app, goal):
+    if current(app.store) is not goal or not goal.done:
+        return
+    ready, fresh = _remainder(app)
+    if fresh and _normal(app):
+        return _refill(app, goal)
+    _finish(app, goal.totals(), ready)
+
+
+def _finish(app, totals, ready):
     from .study_goal_ui import goal_rows
-    from .practice_round import mark_finished
+    from .practice_round import active, mark_finished
+    from .extra_practice_runtime import practice_page_guard
     from .next_step.display import DONE_PAGE
-    from .home_runtime import _header_filter
-    from .domain import _utc
     store = app.store
-    store._study_goal = None
-    store._start_study_goal = False
+    disarm(app)
     mark_finished(store)
-    counts = app.learning_store._counts(tuple(app.learning_preferences()["enabled"]), _utc(None),
-                                        serve=_header_filter(app))
-    from .home_runtime import home_service
-    ready = counts["ready"] + len(home_service(app).unqueued_due())
+
     def more(widget=None):
-        if app.store is store and app.page == DONE_PAGE:
+        if mounted() and not active(store):
             arm(app)
             app.continue_study_path(widget)
-    app.screen(DONE_PAGE, "本轮完成", *goal_rows(goal, ready, more, app.leave_learning))
+
+    body = app.screen(DONE_PAGE, "本轮完成", *goal_rows(totals, ready, more, app.leave_learning))
+    mounted = practice_page_guard(app, DONE_PAGE, body)

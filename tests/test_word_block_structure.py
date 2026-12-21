@@ -25,6 +25,31 @@ def test_reviewed_sentence_without_a_fixed_first_chip_uses_every_position(kind, 
         assert reorder_blanks_left(dict(q, **change), [1]) is None
 
 
+@pytest.mark.parametrize(("family", "task", "prompt", "choices"), [
+    ("sentence_reconstruction", "排成一句话。", "＿＿ ＿＿ ＿＿", ["日", "です。", "日"]),
+    ("sentence_reconstruction", "按自然语序排成一句话。", "今天去学校。", ["学校へ", "行きます。", "今日"]),
+    ("form_reconstruction", "依次点击词块，拼出句子。", "五段动词読む去掉む，加んで。", ["ん", "読", "で"]),
+    ("verb_group_order", "按给定的变形归类。", "五段 → 一段 → 不規則", ["着る　", "行く　", "する"]),
+])
+def test_reviewed_closed_layouts_count_positions_only(family, task, prompt, choices):
+    from kanamemory.word_blocks import reorder_submit_notice
+
+    end = 2 if task.startswith("按自然") else len(prompt)
+    meta = dict(schema_version=1, reviewed=True, scaffold="cued", task_family=family, coverage_scope="focused",
+                target_spans=[dict(start=0, end=end, quote=prompt[:end])])
+    q = dict(kind="grammar_reorder", practice=meta, input_mode="reorder", prompt=prompt, task=task, choices=choices)
+    assert reorder_blanks_left(q, []) == 3
+    assert reorder_submit_notice(q, [2], compact=True) == "还差 2 块"
+    assert reorder_blanks_left(dict(q, answer="irrelevant"), [0, 2]) == 1
+    assert not reorder_submit_notice(q, [1, 2, 0])
+    for change in (dict(prompt_visible=False), dict(audio_only=True), dict(requires_audio=True),
+                   dict(task="选用部分词块。"), dict(choices=choices + ["別です。"]), dict(input_mode="multi_cloze"),
+                   dict(personal_rubric={"v": 1}), dict(local_edit={"fields": ["choices"]}), dict(ai_generated=True),
+                   dict(practice=dict(meta, task_family="optional")), dict(practice=dict(meta, target_spans=[])),
+                   dict(practice=dict(meta, reviewed=False)), dict(practice=dict(meta, coverage_scope="other"))):
+        assert reorder_blanks_left(dict(q, **change), [1]) is None
+
+
 def test_public_blank_count_uses_indices_including_old_prefilled_drafts():
     q = {"input_mode": "reorder", "choices": ["です。", "はい、", "はい、"], "prompt": "はい、 ＿＿ ＿＿"}
     assert reorder_blanks_left(q, []) == 2

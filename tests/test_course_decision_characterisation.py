@@ -741,9 +741,11 @@ def test_p2_p6_a_round_sealed_before_the_entry_queues_nothing(app, monkeypatch):
 
 @pytest.mark.parametrize("projection", [False, True], ids=["direct", "with-read"])
 def test_p9_a_withdrawn_head_is_exchanged_and_read_again_live_at_most_eight_times(app, monkeypatch, projection):
-    """P9: a withdrawn question head is exchanged (its question id) and the head read again without the read
-    context; 8 exchanges at most, then the head is shown as it was stored (D11)."""
-    reads = course_line.replace_course_heads(app, monkeypatch, withdrawn_head())
+    """P9: re-read live after each exchange. A valid head at the boundary can still be shown."""
+    course(app, "after-eight")
+    fresh = app.learning_store.current(["grammar_meaning"])
+    old = [withdrawn_head(f"withdrawn-{i}") for i in range(8)]
+    reads = course_line.replace_course_heads(app, monkeypatch, *old, fresh)
     exchanges = course_line.record_withdrawn_exchange(app, monkeypatch, answer=lambda question_id: 1)
     log = course_line.watch(app, monkeypatch, names=course_line.DECISION_CALLS)
     if projection:
@@ -753,12 +755,12 @@ def test_p9_a_withdrawn_head_is_exchanged_and_read_again_live_at_most_eight_time
         read = None
         app.continue_learning()
     passes = [call for call in exchanges if call.args]
-    assert [call.args for call in passes] == [("s5-withdrawn",)] * 8
+    assert [call.args for call in passes] == [(head["question"]["id"],) for head in old]
     heads = [call for call in reads if call.name == "current"]
     assert len(heads) == 9
     assert ("projection" in heads[0].kwargs) is projection and (heads[0].kwargs.get("projection") is read)
     assert all("projection" not in call.kwargs for call in heads[1:])
-    assert [call.name for call in log] == ["show_learning_question"]
+    assert course_line.calls(log) == [("show_learning_question", (fresh,), {})]
 
 
 def test_p9_a_withdrawn_head_that_cannot_be_exchanged_is_read_once_and_shown(app, monkeypatch):

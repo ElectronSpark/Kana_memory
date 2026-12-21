@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-POLICY_VERSION = 1
+# Discard prefixes built with the live Roman-fragment grader. Stored events stay authoritative.
+POLICY_VERSION = 2
 Evidence = dict[str, tuple[float, datetime | None, datetime | None]]
 
 

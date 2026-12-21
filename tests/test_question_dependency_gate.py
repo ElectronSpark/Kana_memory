@@ -526,6 +526,55 @@ def test_unmet_declared_word_is_glossed_from_its_own_lesson(monkeypatch):
     assert unmet_requirement_glosses(question, set()) == []
 
 
+@pytest.mark.parametrize("known", [set(), {"word:height"}, {"word:price"}, {"word:height", "word:price"}])
+def test_unbound_gloss_does_not_pick_a_sense_by_learner_progress(monkeypatch, known):
+    from kanamemory import learning_content
+    from kanamemory.question_support import unmet_requirement_glosses
+
+    lessons = {GRAMMAR_ID: grammar(),
+               "word:height": dict(title="高い", reading="たかい", meaning="高；高度大"),
+               "word:price": dict(title="高い", reading="たかい", meaning="贵；价格高"),
+               "word:shop": dict(title="店", reading="みせ", meaning="店铺")}
+    monkeypatch.setattr(learning_content, "get_learning_item", lessons.get)
+    question = dict(target_id=GRAMMAR_ID, kind="grammar_meaning", prompt="高い店で食べます。")
+    needs = {"word:shop", "word:height", "word:price"}
+    hints = unmet_requirement_glosses(question, known, requires=lambda: needs)
+    assert [(h["surface"], h["start"]) for h in hints] == [("店", 2)]
+    # A single declared sense remains usable even when its homograph is known.
+    hints = unmet_requirement_glosses(question, known, requires=lambda: needs - {"word:height"})
+    assert [h["meaning"] for h in hints] == ([] if "word:price" in known else ["贵；价格高"]) + ["店铺"]
+
+
+def test_distinct_spellings_with_one_reading_remain_glossable(monkeypatch):
+    from kanamemory import learning_content
+    from kanamemory.question_support import unmet_requirement_glosses
+
+    early, fast = ("word:jmdict:1:はやい:jmdict:1:sense:" + i for i in ("1", "2"))
+    lessons = {GRAMMAR_ID: grammar(), early: dict(title="早い", reading="はやい", meaning="时间早"),
+               fast: dict(title="速い", reading="はやい", meaning="速度快")}
+    monkeypatch.setattr(learning_content, "get_learning_item", lessons.get)
+    question = dict(target_id=GRAMMAR_ID, kind="grammar_meaning", prompt="朝は早い。電車は速い。")
+    hints = unmet_requirement_glosses(question, set(), requires=lambda: {early, fast})
+    assert [(h["surface"], h["meaning"]) for h in hints] == [("早い", "时间早"), ("速い", "速度快")]
+
+
+def test_shared_translation_is_safe_but_conflicting_reading_fallbacks_are_not(monkeypatch):
+    from kanamemory import learning_content
+    from kanamemory.question_support import unmet_requirement_glosses
+
+    lessons = {GRAMMAR_ID: grammar(),
+               "word:nani": dict(title="何", reading="なに", meaning="什么"),
+               "word:nan": dict(title="何", reading="なん", meaning="什么")}
+    monkeypatch.setattr(learning_content, "get_learning_item", lessons.get)
+    question = dict(target_id=GRAMMAR_ID, kind="grammar_meaning", prompt="何をしますか。")
+    needs = {"word:nani", "word:nan"}
+    [hint] = unmet_requirement_glosses(question, set(), requires=lambda: needs)
+    assert hint["meaning"] == "什么"
+    for cid in needs:
+        lessons[cid]["meaning"] = "何"
+    assert unmet_requirement_glosses(question, {"word:nani"}, requires=lambda: needs) == []
+
+
 # ------------------------------------------- derived-only background_ids decoupling
 
 def test_tutor_background_ready_reads_question_dependencies_when_practice_background_ids_empty(monkeypatch):

@@ -166,6 +166,26 @@ def test_readings_stop_before_the_exact_chinese_gloss_in_a_word_snapshot(monkeyp
     assert annotate_explanation(q, f"これは{word}{tail}です。") == f"これは{word}（{kana}）{tail}です。"
 
 
+@pytest.mark.parametrize("source, expected", [
+    ("始めましょう（はじめましょう）", "始めましょう（はじめましょう）"),
+    ("始めましょう(はじめましょう③)", "始めましょう(はじめましょう③)"),
+    ("恥ずかしかった（はずかしかった）", "恥ずかしかった（はずかしかった）"),
+    ("始めましょう", "始（はじ）めましょう"),
+    ("始めましょう（はじめた）", "始（はじ）めましょう（はじめた）"),
+    ("始めましょう（やめましょう）", "始（はじ）めましょう（やめましょう）"),
+    ("始めましょう（はじめましょう)", "始（はじ）めましょう（はじめましょう)"),
+    ("始めましょう（に）", "始（はじ）めましょう（に）"),
+])
+def test_feedback_only_skips_an_exact_whole_word_reading(monkeypatch, source, expected):
+    from kanamemory import result_readings
+
+    monkeypatch.setattr(result_readings, "known_pairs", lambda q: {"始": "はじ", "恥": "は", "駅": "えき"})
+    monkeypatch.setattr(result_readings, "question_entry", lambda q: None)
+    monkeypatch.setattr(result_readings, "_course_word", lambda text, start: None)
+    line = f"注意「{source}」的拍数（小假名）。\n「駅」"
+    assert annotate_explanation(QUESTION, line) == f"注意「{expected}」的拍数（小假名）。\n「駅（えき）」"
+
+
 def test_a_chinese_line_of_kanji_only_is_never_read(sidecar):
     save(sidecar, "学生", [seg("学生", "学生", "がくせい")])
     assert explanation_line_segments(QUESTION, "学生") is None

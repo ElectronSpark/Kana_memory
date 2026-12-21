@@ -709,9 +709,13 @@ def after_question_edit(store, original, replaced):
         if replaced and plan.course_order:
             old, new = replaced
             plan.course_order = tuple(new if qid == old else qid for qid in plan.course_order if qid != old or new)
+            if plan.promoted == ('course', old):
+                plan.promoted = ('course', new) if new else None
+            if plan.recent_presentation and plan.recent_presentation[0] == old:
+                plan.recent_presentation = None
             for lane in ("course", "cross-course"):
                 prior = plan.priorities.pop((lane, old), None)
                 if prior is not None and new:
                     plan.priorities[lane, new] = prior
-        if plan.candidates:
+        if plan.candidates and 'variant' in original:
             plan.candidates.invalidate_question(original)

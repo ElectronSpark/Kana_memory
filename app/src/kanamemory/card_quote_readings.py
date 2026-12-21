@@ -81,6 +81,11 @@ _OPTIONAL_PIECES = frozenset({"は", "が", "を", "に", "へ", "で", "と", "
                               "です", "ます"})
 
 
+def optional_piece(base, kana):
+    """Keep e.g. 場合（は） in the prose. A single kanji can itself read は, e.g. 歯."""
+    return (base, kana) == ("末", "に") or (len(base) > 1 and kana in _OPTIONAL_PIECES)
+
+
 def reading_given(quote, end, after="", reading=None):
     """Whether the text spells a reading right after the word whose kanji part ends at ``end`` of ``quote``:
     （かな） right after the kanji or after the word's kana tail (「来よう（こよう）」), or right after the closing 」

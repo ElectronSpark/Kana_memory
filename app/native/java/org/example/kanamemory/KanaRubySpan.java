@@ -14,6 +14,7 @@ import org.json.JSONArray;
 /** Render a base and its supplied reading as one wrapping unit, keeping the
  * original characters and offsets for accessibility, selection and links. */
 public final class KanaRubySpan extends ReplacementSpan {
+    private static final Pattern QUOTE = Pattern.compile("「[^「」]*」|『[^『』]*』");
     private static final Pattern READING = Pattern.compile(
         "([\\p{IsHan}々〆ヶ]+)([ぁ-ゖァ-ヺー]{0,12})([（(])([ぁ-ゖァ-ヺー]{1,32})([⓪①-⑳]?)([）)])");
     private static final Pattern PREFIX = Pattern.compile(
@@ -27,6 +28,7 @@ public final class KanaRubySpan extends ReplacementSpan {
         "[词语读变过为这们从说译师妈辈务达谢请议谁个给与写时着张单试对经弃东备齐婴红场长谈转织汉总设进问专钱]"
         + "|意指|特指|表示|构成|过去形|并非|[的把或是]..|^拍$");
     private static final Pattern KATAKANA = Pattern.compile("[ァ-ヺ]");
+    private static final Pattern OPTIONAL = Pattern.compile("[はがをにへでとものかやねよだ]|です|ます");
     private final String base;
     private final String ruby;
     private final int offset;
@@ -67,6 +69,8 @@ public final class KanaRubySpan extends ReplacementSpan {
     public static void apply(TextView view) {
         CharSequence source = view.getText();
         Matcher match = READING.matcher(source);
+        Matcher quote = QUOTE.matcher(source);
+        boolean haveQuote = quote.find();
         SpannableString text = null;
         while (match.find()) {
             String stem = match.group(1);
@@ -79,7 +83,10 @@ public final class KanaRubySpan extends ReplacementSpan {
                     || stem.endsWith("读音") || stem.endsWith("语法")
                     || !kana.endsWith(suffix) || kana.length() <= suffix.length()) continue;
             int start = wordStart(source, match, kana, suffix);
-            boolean quoted = start > 0 && "「『".indexOf(source.charAt(start - 1)) >= 0;
+            // A Japanese quotation can contain many words. Later ones such
+            // as 着 and 写真 also contain characters common in Chinese prose.
+            while (haveQuote && quote.end() <= start) haveQuote = quote.find();
+            boolean quoted = haveQuote && quote.start() < start && match.end() < quote.end();
             if (!quoted) {
                 Matcher intro = INTRO.matcher(stem);
                 if (stem.startsWith("或") && stem.length() > 1 && start > 0
@@ -93,6 +100,11 @@ public final class KanaRubySpan extends ReplacementSpan {
                 if (PROSE.matcher(stem).find()
                         || (KATAKANA.matcher(kana).find() && !KATAKANA.matcher(suffix).find())) continue;
             }
+            // Optional grammar endings stay inline, including in quoted examples.
+            // A single kanji can genuinely be 歯（は）, 二（に） or 撮（と）る.
+            if (suffix.isEmpty() && match.group(5).isEmpty()
+                    && ((stem.equals("末") && kana.equals("に"))
+                        || (stem.length() > 1 && OPTIONAL.matcher(kana).matches()))) continue;
             if (stem.length() >= 3 && suffix.isEmpty() && kana.length() == 1) continue;
             if (text == null) text = new SpannableString(source);
             String word = source.subSequence(start, match.start(3)).toString();

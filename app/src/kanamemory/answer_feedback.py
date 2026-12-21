@@ -34,19 +34,15 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
     from .word_blocks import SENTENCE_END_ERROR
     structure_error = (structure_error == SENTENCE_END_ERROR and state == "ungraded"
                        and not result.get("assisted") and not result.get("revealed"))
-    if structure_error:
-        state = "incorrect"
     symbol, foreground, background, accessible_name, caption = SIGNALS[state]
     if distinguish_reveal and state == "assisted":
         if result.get("outcome") == "revealed" or result.get("revealed") is True:
             caption = "已显示答案"
         accessible_name = caption
     if structure_error:
-        caption = "语序有误"
-    # A kana spelling can be wrong even when it represents the same sound.
-    # This short distinction belongs in the existing signal, not a second
-    # large explanation competing with the review controls.
-    if not result.get("assisted") and not result.get("revealed"):
+        caption = accessible_name = "语序有误 · 本次未评分"
+    elif not result.get("assisted") and not result.get("revealed"):
+        # Distinguish a spelling mistake from a reading mistake in the same signal.
         if state in {"incorrect", "ungraded"}:
             caption = {"spelling": "写法有误 · 读音相同", "reading": "读音不符",
                        "mixed": "写法与读音有误"}.get(result.get("error_category"), caption)
@@ -59,7 +55,7 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
         if (state in {"correct", "incorrect"} and isinstance(presentation, dict)
                 and presentation.get("translation_opened") is True):
             caption = (caption + " · " if caption else "") + "已展开中文提示"
-        if caption and caption != accessible_name:
+        if caption and caption not in accessible_name:
             accessible_name = accessible_name + "，" + caption
     icon = u.label(symbol, size=30, color=foreground, bold=True,
                    text_align="center", margin_bottom=0,

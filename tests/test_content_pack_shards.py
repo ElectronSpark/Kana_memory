@@ -281,6 +281,67 @@ def test_namespace_not_eligible_for_sharding_stays_whole(tmp_path, monkeypatch):
     clear_cache()
 
 
+@pytest.mark.parametrize("versions,level", [
+    ({"vocab_usage": [51, 52]}, "lesson fingerprint"),
+    ({"f" * 64: {"vocab_meaning": ["c" * 64]}, "vocab_usage": [51]}, "lesson fingerprint"),
+    ({"f" * 64: [51]}, "question kind map"),
+    ({"f" * 64: {"": []}}, "question kind"),
+    ({"f" * 64: {"vocab_usage": "c" * 64}}, "template fingerprint list"),
+    ({"f" * 64: {"vocab_usage": ["c" * 64, 51]}}, "invalid template fingerprint"),
+    ({"f" * 64: {"vocab_usage": ["x" * 64]}}, "invalid template fingerprint"),
+    ([], "version map"),
+])
+def test_build_rejects_misbound_retirements_without_replacing_pack(tmp_path, versions, level):
+    source, path = tmp_path / "source", tmp_path / "pack.sqlite3"
+    _write(source, "varied_practice", PRACTICE)
+    _BUILDER.build(source, path, profile="demo")
+    original = path.read_bytes()
+    bad = dict(PRACTICE, template_retirements={"word:a": versions})
+    _write(source, "varied_practice", bad)
+    with pytest.raises(ContentPackError, match=f"template_retirements.*word:a.*{level}"):
+        _BUILDER.build(source, path, profile="demo")
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("layout", [{"layout": "legacy"}, {"shard": ()}, {}])
+def test_retirement_checks_cover_deep_validation_and_incremental_copy(tmp_path, monkeypatch, layout):
+    source, path = tmp_path / "source", tmp_path / "old.sqlite3"
+    monkeypatch.setattr(_BUILDER, "_CACHE_DIR", tmp_path / "cache")
+    bad = dict(PRACTICE, template_retirements={"word:a": {"vocab_usage": [51]}})
+    _write(source, "varied_practice", bad)
+    _write(source, "lesson", {"values": [1]})
+    # Simulate a correctly checksummed pack made before the deep check existed.
+    with monkeypatch.context() as old:
+        old.setattr(content_pack, "_validate_template_retirements", lambda table: None)
+        _BUILDER.build(source, path, profile="demo", **layout)
+    validate_pack(path, deep=False)
+    for names in (None, {"lesson"}):
+        with pytest.raises(ContentPackError, match="template_retirements.*word:a"):
+            validate_pack(path, deep=True, deep_namespaces=names)
+    if layout.get("layout") != "legacy":
+        assert _BUILDER._open_reuse_base(path)
+        _write(source, "lesson", {"values": [2]})
+        dest = tmp_path / "next.sqlite3"
+        with pytest.raises(ContentPackError, match="template_retirements.*word:a"):
+            _BUILDER.build(source, dest, profile="demo", reuse_pack=path, **layout)
+        assert not dest.exists()
+
+
+def test_retirement_history_and_empty_lists_survive_incremental_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(_BUILDER, "_CACHE_DIR", tmp_path / "cache")
+    source, path = tmp_path / "source", tmp_path / "pack.sqlite3"
+    history = {"word:a": {"f" * 64: {"vocab_usage": []}, "b" * 64: {"old_kind": ["d" * 64]}}}
+    _write(source, "varied_practice", dict(PRACTICE, template_retirements=history))
+    _BUILDER.build(source, path, profile="demo")
+    dest = tmp_path / "copy.sqlite3"
+    result = _BUILDER.build(source, dest, profile="demo", reuse_pack=path)
+    assert result["reused_namespaces"] == 1
+    assert validate_pack(dest, deep=True)["content_sha256"] == validate_pack(path)["content_sha256"]
+    monkeypatch.setenv("KANAMEMORY_TEACHING_PACK", str(dest))
+    with content_pack.bundled_resources(tmp_path):
+        assert load_namespace("varied_practice")["template_retirements"] == history
+
+
 def test_reuse_pack_matches_cold_build_and_rejects_tampered_base(tmp_path):
     source = tmp_path / "source"
     _write(source, "varied_practice", PRACTICE)

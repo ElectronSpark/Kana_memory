@@ -1564,3 +1564,8 @@ app/src/kanamemory/derivation_drill/bank.py
 app/src/kanamemory/derivation_drill/ui.py
 app/src/kanamemory/derivation_drill/senses.py
 tests/test_derivation_drill.py
+tests/test_compile_bridge.py
+tests/test_drill_word_admission.py
+tests/support/native_answer_screen.py
+tests/test_native_drill_sessions.py
+tests/test_native_intro_audio.py

@@ -16,7 +16,6 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import Any
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from . import app_clock, record_transport
@@ -1027,7 +1026,7 @@ def clean_history(
     inside one ``BEGIN IMMEDIATE`` transaction, verifies foreign-key and backup
     integrity, and runs ``VACUUM`` outside the transaction to reclaim disk space.
     """
-    from .progress_backup import _export_locked_snapshot, _write_recovery_file
+    from .progress_backup import _export_locked_snapshot, _recovery_path, _write_recovery_file
     from .learning_store import validate_backup_rows as validate_learning_rows
     from . import learning_evidence
 
@@ -1073,9 +1072,7 @@ def clean_history(
         # Always save a pre-cleanup recovery ZIP before mutating learner rows.
         data_dir = getattr(store, "data_dir", None)
         if data_dir is not None:
-            rollback_path = Path(data_dir) / (
-                "learning-before-restore-" + now_utc.strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".zip"
-            )
+            rollback_path = _recovery_path(Path(data_dir), now_utc)
             snapshot = _export_locked_snapshot(store)
             check()
             _write_recovery_file(rollback_path, snapshot)

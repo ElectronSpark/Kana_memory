@@ -782,7 +782,7 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
     check()
     # Keep the original records recoverable, including when the user chooses
     # the wrong valid backup. The live SQLite file is never replaced while open.
-    rollback = store.data_dir / ("learning-before-restore-" + utc_now().strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".zip")
+    rollback = _recovery_path(store.data_dir, utc_now())
     db = store._db
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -829,6 +829,11 @@ def _import_validated(store, tables, summary, schemas, *, cancel_check=None, on_
     store.reload_daily_new_limit()
     store.reset_choice_history()
     return {**summary, "rollback_path": str(rollback)}
+
+
+def _recovery_path(directory, when):
+    name = "learning-before-restore-" + when.strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".zip"
+    return backup_stage.private_directory(directory) / name
 
 
 def _write_recovery_file(path, data):

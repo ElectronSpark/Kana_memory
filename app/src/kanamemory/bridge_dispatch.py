@@ -107,6 +107,16 @@ class Window:
                    reviewed={qid: cid for qid, q in questions.items() if (cid := reviewed_target(q))},
                    probes={qid: q for qid, q in questions.items() if qid in audio or reading_probe(q)})
 
+    def replace_question(self, prior, question):
+        """Reclassify the new snapshot, preserving evidence and wait history by direction."""
+        fresh = self.from_questions(self.policy, {question['id']: question})
+        self.heard.discard(prior)
+        self.heard.update(fresh.heard)
+        self.reviewed.pop(prior, None)
+        self.reviewed.update(fresh.reviewed)
+        self.probes.pop(prior, None)
+        self.probes.update(fresh.probes)
+
     def shown(self, question):
         from .bridge_evidence import neighbours, reviewed_target
         self.adjacent = neighbours(reviewed_target(question))

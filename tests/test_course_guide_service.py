@@ -72,6 +72,16 @@ def guided(stores):
     return service, lesson, question
 
 
+def test_partial_reorder_does_not_fail_a_guide_or_change_its_checkpoint(stores):
+    service, lesson, q = guided(stores)
+    q = dict(q, kind="grammar_reorder", input_mode="reorder", prompt="猫 ＿＿ ＿＿",
+             choices=["猫", "が", "来た。"], answer="猫が来た。")
+    draft = dict(parts=["猫", "が"], used=[0, 1], answer="猫が")
+    before = stores[1].instruction_item(CID)
+    assert service.answer_guide(lesson, q, draft["answer"], draft) == GuideEmpty("还差 1 块")
+    assert stores[1].instruction_item(CID) == before
+
+
 def record(target, *names):
     log = []
     for name in names:

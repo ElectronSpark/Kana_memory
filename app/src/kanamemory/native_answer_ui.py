@@ -49,6 +49,17 @@ def answer_page(app, name, children, *, answer_id=None):
     return capture
 
 
+def compact_controls(children, indices):
+    """Measure fixed buttons first. The text or ruby flow wraps in the remaining width."""
+    for index, child in enumerate(children):
+        if index in indices:
+            child.pop("weight", None)
+            child["compact"] = True
+        else:
+            child.setdefault("weight", 1)
+    return children
+
+
 def choice_panel(ui, options, role):
     """Keep labels and guarded actions together until the active host needs them."""
     panel = ui.col()
@@ -433,10 +444,11 @@ class _AnswerPage:
                 self.actions[identity] = follow
                 links.append({"start": start, "end": end, "id": identity})
         resolved = []
-        if (self.name in RESULTS or self.name == "learning_feedback_detail") and ("（" in text or "(" in text):
+        prose = getattr(widget, "_lesson_prose", False)
+        if (prose or self.name in RESULTS or self.name == "learning_feedback_detail") and ("（" in text or "(" in text):
             from toga.platform import current_platform
             resolved = resolved_readings(widget, text, current_platform)
-        cue_ruby = self.name == "learning_question" and "（" in text and not links and not highlight
+        cue_ruby = self.name == "learning_question" and not prose and "（" in text and not links and not highlight
         return self.node("text", self._id(widget), text=text, style=style, bold=bold,
                          **({"cueRuby": True} if cue_ruby else {}),
                          study=getattr(widget, "_text_role", "ui") == "study", highlight=highlight, links=links,
@@ -510,6 +522,9 @@ class _AnswerPage:
             return None, dock
         layout = meta.get("layout") or ("row" if str(getattr(widget.style, "direction", "")) == "row" else "column")
         layout_args = meta.get("layout_args", {})
+        if meta.get("trailing_speaker") and len(rendered) == 2:
+            compact_controls(rendered, (1,))
+            layout_args = {"align": "top", **layout_args}
         if layout == "answer_table":
             rendered = [self.node("column", children=rendered)]
         return self.node(layout, self._id(widget), children=rendered, **layout_args), dock
@@ -586,7 +601,13 @@ def resolved_readings(widget, text, platform):
     import json
     from java import jclass
     bridge = jclass("org.example.kanamemory.KanaRubySpan")
-    return json.loads(str(bridge.exportReadings(native, text)))
+    ranges = json.loads(str(bridge.exportReadings(native, text)))
+    if ranges:
+        from .card_quote_readings import optional_piece
+        # A known word may have its reading switched off. A following
+        # optional particle must not become that word's reading instead.
+        return [span for span in ranges if not optional_piece(span[2], span[3])]
+    return ranges
 
 
 def verdict_node(key, verdict):

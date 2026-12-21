@@ -421,6 +421,15 @@ class HomeOverviewService:
         "blocked_content", "blocked_material", "next_due"} (previews.course_preview)."""
         return self._course_preview(projection=projection, round_limited=round_limited)[0]
 
+    def course_remainder(self, skipped):
+        """Answerable work and first learning outside the frozen goal, under home eligibility."""
+        with self._learning.read_operation() as read:
+            first = set()
+            counts = self._learning.counts(self._course_kinds(), projection=read, first_ready=first)
+            courses, ids = self._course_preview(projection=read, round_limited=False, first_ready=first)
+            first.update(ids["unqueued"])
+            return counts["ready"] + courses["ready"], bool(first.difference(skipped))
+
     def unqueued_teaching(self, projection=None) -> frozenset[str]:
         """Content ids of untaught lessons (or added abilities) the current settings could teach but that
         have no queued question yet, so a running planned round cannot show them (design 12 B5)."""
@@ -481,9 +490,9 @@ class HomeOverviewService:
         return kana_preview(self._store, inputs, repository=self._repository, paths=self._paths,
                             queue_kinds=self._queue_kinds, pending=pending)
 
-    def _course_preview(self, *, projection=None, round_limited=True):
+    def _course_preview(self, *, projection=None, round_limited=True, first_ready=None):
         return course_preview(self._store, self._learning, course_kinds=self._course_kinds, costs=self._costs,
-                              projection=projection, round_limited=round_limited)
+                              projection=projection, round_limited=round_limited, first_ready=first_ready)
 
     def _overview_course_preview(self, read, enabled, *, round_limited=True, backlog=False):
         from ..arrangement.services.review_filter import serving_filter

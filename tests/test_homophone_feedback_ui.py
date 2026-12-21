@@ -81,6 +81,40 @@ def test_ungraded_vocabulary_reading_can_explain_spelling_without_failure_signal
     assert "×" not in [node.text for node in descendants(feedback)]
 
 
+@pytest.mark.parametrize("outcome,correct,state,title,description", [
+    ("unresolved", None, "ungraded", "…  语序有误 · 本次未评分", "语序有误 · 本次未评分"),
+    ("incorrect", False, "incorrect", "×  回答错误 · 已展开中文提示", "回答错误，已展开中文提示"),
+])
+def test_misplaced_end_block_preserves_the_actual_verdict(
+        setup_app, monkeypatch, outcome, correct, state, title, description):
+    from unittest.mock import Mock
+    from kanamemory import ui_components as u
+    from kanamemory.native_answer_ui import verdict_node
+    from kanamemory.word_blocks import structure_diagnostic, SENTENCE_END_ERROR
+    from support.fake_ui import View
+
+    question = dict(kind="vocab_usage", input_mode="reorder", answer="学校で勉強します。",
+                    choices=["学校", "で", "勉強します。"],
+                    practice=dict(schema_version=1, reviewed=True, task_family="translation_wordbank"))
+    result = dict(outcome=outcome, correct=correct, scheduled=False, answered_text="学校勉強します。で",
+                  presentation={"translation_opened": True})
+    original = deepcopy(result)
+    error = structure_diagnostic(question, result["answered_text"])
+    assert error == SENTENCE_END_ERROR
+    monkeypatch.setattr(u, "current_platform", "android")
+    monkeypatch.setattr(View, "_impl", Mock(), raising=False)
+    signal = build_answer_feedback(result, structure_error=error, distinguish_reveal=True)
+    assert result == original
+    assert signal._feedback_fragment["state"] == state
+    if state == "ungraded":
+        assert signal._feedback_fragment["structure_error"] == error
+        assert "语序有误 · 本次未评分" in text_of(signal) and "×" not in text_of(signal)
+    node = verdict_node("signal", signal._native_answer["verdict"])
+    assert node["style"] == "result_" + state
+    assert node["text"] == title and node["description"] == description
+    signal.children[0]._impl.native.setContentDescription.assert_called_once_with(description)
+
+
 @pytest.mark.parametrize(("result", "expected", "state"), [
     ({"correct": True}, "已展开中文提示", "correct"),
     ({"correct": False, "error_category": "reading"}, "读音不符 · 已展开中文提示", "incorrect"),
@@ -104,6 +138,12 @@ def test_translation_feedback_preserves_grade_and_stronger_help(setup_app, resul
     ({"correct": False, "assisted": True}, "已用提示"),
     ({"outcome": "revealed"}, "已显示答案"),
     ({"correct": True}, "回答正确"),
+    ({"outcome": "unresolved"}, "本题未评分"),
+    ({"outcome": "unresolved", "error_category": "spelling"}, "本题未评分，写法有误 · 读音相同"),
+    ({"outcome": "correct", "scheduled": False, "accepted_homophone": True}, "回答正确，同音答案可接受"),
+    ({"outcome": "incorrect", "error_category": "mixed"}, "回答错误，写法与读音有误"),
+    ({"diagnostic_outcome": "incorrect", "outcome": "unresolved", "error_category": "reading"},
+     "回答错误，读音不符"),
 ])
 def test_native_course_signal_announces_only_the_observed_help(setup_app, monkeypatch, result, expected):
     from unittest.mock import Mock

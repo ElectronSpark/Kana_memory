@@ -52,6 +52,62 @@ def abandoned(stage, folder):
     return owner.path
 
 
+def deep_directory(tmp_path):
+    # progress.sqlite3 fits, but both a staging journal and a rollback ZIP exceed MAX_PATH.
+    root = tmp_path.resolve()
+    return root / ("資料#%" + "x" * max(1, 211 - len(str(root).encode("utf-16-le")) // 2))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+def test_deep_learner_directory_round_trips_and_preserves_failed_import(tmp_path, stage):
+    from kanamemory.domain import StudyStore
+
+    with StudyStore(deep_directory(tmp_path)) as store:
+        store.set_setting("sample", "original")
+        archive = store.export_backup()
+        store.set_setting("sample", "later")
+        root = stage.private_directory(store.data_dir)
+        assert root.samefile(store.data_dir)
+        assert stage.private_directory(root) == root
+        before = tuple(store._db.iterdump())
+        assert store.inspect_backup(archive)["sessions"] == 0
+        with pytest.raises(ValueError):
+            store.import_backup(archive[:70])
+        assert tuple(store._db.iterdump()) == before
+        assert store.previous_backup() is None
+        assert not list(root.glob(".backup-stage-*"))
+
+        restored = store.import_backup(archive)
+        assert store.get_setting("sample") == "original"
+        undo = store.previous_backup()
+        assert undo and Path(restored["rollback_path"]).read_bytes() == undo
+        store.import_backup(undo)
+        assert store.get_setting("sample") == "later"
+        assert not list(root.glob(".backup-stage-*"))
+        assert not list(root.glob(".learning-*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+def test_deep_stage_recovery_still_requires_lock_and_known_files(tmp_path, stage):
+    directory = deep_directory(tmp_path)
+    directory.mkdir()
+    live = stage.StageOwner(directory)
+    try:
+        orphan = abandoned(stage, directory)
+        assert live.path.parent.samefile(directory)
+        extra = orphan / "unrecognized"
+        extra.write_bytes(b"keep")
+        result = stage.reclaim_orphans(directory)
+        assert result["busy"] == result["unrecognized"] == 1
+        assert extra.read_bytes() == b"keep"
+        extra.unlink()
+        assert stage.reclaim_orphans(directory)["reclaimed"] == 1
+        assert not orphan.exists() and live.path.exists()
+    finally:
+        live.cleanup()
+    assert not live.path.exists()
+
+
 def child_stage(folder):
     code="""import json,os,sys
 from kanamemory.backup_stage import StageOwner

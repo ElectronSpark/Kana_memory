@@ -202,6 +202,14 @@ def done_model(review_line: str | None = None) -> DoneModel:
                      home=_button(HOME, CourseActionKind.HOME), review_line=review_line)
 
 
+def exchange_wait_model() -> WaitModel:
+    return WaitModel(page=WAIT_PAGE, title="更新练习", when="还有题目需要检查",
+                     note="本轮进度已保留，可以继续检查或稍后再练。",
+                     check=_button(CHECK, CourseActionKind.CHECK_WAIT),
+                     settings=_button(KIND_SETTINGS, CourseActionKind.LEARNING_SETTINGS),
+                     home=_button(HOME, CourseActionKind.HOME))
+
+
 def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False,
                difficult_count: int = 0, intake_mode: str = "", active_count: int = 0,
                due_first: bool = False, initial_recall: bool = False) -> WaitModel:

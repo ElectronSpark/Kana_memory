@@ -5,7 +5,9 @@ import toga
 from toga.platform import current_platform
 
 from .native_study_pages import StudyPage, caption, form, native_args, node
-from .native_answer_ui import _accessibility, _description, _ranges, _text, image_node, resolved_readings, vector_node
+from .native_answer_ui import (
+    _accessibility, _description, _ranges, _text, compact_controls, image_node, resolved_readings, vector_node,
+)
 from .native_selection import selection_options
 
 
@@ -146,9 +148,7 @@ def widget_part(page, widget, namespace):
         compact = [i for i, (child, part) in enumerate(pairs) if part["kind"] == "button"
                    and isinstance(getattr(child.style, "width", None), (int, float))]
         if compact:
-            return node("row", key, align="top", children=[
-                {**part, "compact": True} if i in compact else {"weight": 1, **part}
-                for i, part in enumerate(children)])
+            return node("row", key, align="top", children=compact_controls(children, compact))
     return node("row" if horizontal else "column", key,
                 children=[{"weight": 1, **child} for child in children] if horizontal else children)
 

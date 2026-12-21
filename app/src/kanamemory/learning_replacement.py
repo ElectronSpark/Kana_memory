@@ -363,6 +363,7 @@ class LearningReplacementStore:
                 raise ValueError('教学来源已变化，请重新准备替换。')
             if event['type'] == 'question':
                 old = event['before']; q = event['question']
+                original = json.loads(old['snapshot_json'])
                 self.db.execute("UPDATE learning_question SET status='completed' WHERE question_id=?", (old['question_id'],))
                 added = self.learning._append_questions_in_transaction(q, now=datetime.fromisoformat(event['created_at']))
                 if added != [q['id']]: raise ValueError('新题未能入队，原题继续保留。')
@@ -381,6 +382,15 @@ class LearningReplacementStore:
                 update(self.db, row, checkpoint_json=_dump(after))
             _write(self.db, key, event)
             if _after_commit is not None: _after_commit(event)
+        # The diagnostic callback above is part of the transaction. Only a committed
+        # queue exchange may change a live round. Replayed receipts returned earlier.
+        if event['type'] == 'question' and not event.get('diagnostic_retirement'):
+            from . import practice_round, study_goal
+            prior = old['question_id']
+            practice_round.after_question_edit(self.store, original, (prior, q['id']))
+            goal = study_goal.current(self.store)
+            if goal is not None:
+                goal.replace_question(prior, q)
         return deepcopy(event)
 
 

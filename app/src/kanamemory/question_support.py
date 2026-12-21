@@ -6,6 +6,7 @@ mandatory stimulus of a listening question never enter this module's output.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
 from hashlib import sha256
@@ -774,6 +775,9 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
     if requires is None:
         return []
     known = {value for value in (known_ids or ()) if isinstance(value, str)} | {target_id}
+    word_ids = {cid for cid in requires if cid.startswith("word:")}
+    if word_ids <= known:
+        return []
     meta = question.get("practice") if isinstance(question.get("practice"), Mapping) else {}
     targets = [span for span in meta.get("target_spans", ()) if isinstance(span, Mapping)
                and type(span.get("start")) is int and type(span.get("end")) is int]
@@ -783,22 +787,31 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
         protected.extend(choice for choice in (question.get("choices") or ()) if isinstance(choice, str))
     protected.extend(span.get("quote", "") for span in targets
                      if isinstance(span, Mapping) and isinstance(span.get("quote"), str) and not _GAP.search(span["quote"]))
+    # Compare the visible glosses before filtering known lessons. Knowing one
+    # sense of 高い cannot resolve the other. Both readings of 何 can still
+    # share the same translation when the reading itself isn't the gloss.
+    glosses = defaultdict(set)
     candidates = []
-    for cid in sorted(cid for cid in requires - known if cid.startswith("word:")):
+    for cid in word_ids:
         lesson = get_learning_item(cid)
         title, reading, meaning = ((lesson or {}).get(key) for key in ("title", "reading", "meaning"))
-        if all(isinstance(value, str) and value for value in (title, reading, meaning)):
-            candidates.append((cid, title, reading, meaning))
+        if not all(isinstance(value, str) and value for value in (title, reading, meaning)):
+            continue
+        shown = meaning if _hint_normal(meaning) not in {"", _hint_normal(title)} else reading
+        glosses[title].add(shown)
+        if cid not in known:
+            candidates.append((cid, title, reading, shown))
     candidates.sort(key=lambda row: (-len(row[1]), row[0]))
     results = []
-    for cid, title, reading, meaning in candidates:
+    for cid, title, reading, shown in candidates:
+        if len(glosses[title]) != 1:
+            continue
         start = _find_word_in_prompt(prompt, title)
         end = start + len(title)
         if (start < 0 or _GAP.search(title)
                 or any(span["start"] < end and start < span["end"] for span in (*targets, *results))):
             continue
         normal = _hint_normal(title)
-        shown = meaning if _hint_normal(meaning) not in {"", normal} else reading
         gloss, sound = _hint_normal(shown), _hint_sound(reading)
         if not gloss or len(shown) > 80:
             continue

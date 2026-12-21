@@ -140,6 +140,67 @@ def test_parenthetical_text_uses_only_resolved_compatibility_readings(monkeypatc
     assert "resolvedReadings" not in prompt.body[0]
 
 
+@pytest.mark.parametrize("base, kana, reading", [
+    ("末", "に", False), ("場合", "は", False), ("絶対", "に", False), ("十分", "に", False),
+    ("歯", "は", True), ("二", "に", True), ("撮", "と", True), ("末", "すえ", True),
+])
+def test_feedback_parentheses_preserve_optional_grammar(monkeypatch, base, kana, reading):
+    import json
+    from kanamemory.native_answer_ui import answer_page
+    from kanamemory.structured_lesson_ui import lesson_label
+
+    text = f"{base}（{kana}）"
+    spans = [[0, len(text), base, kana]]
+    bridge = Mock()
+    bridge.exportReadings.return_value = json.dumps(spans)
+    monkeypatch.setitem(sys.modules, "java", SimpleNamespace(jclass=lambda _: bridge))
+    monkeypatch.setattr(toga.platform, "current_platform", "android")
+    monkeypatch.setattr(projection, "current_platform", "android")
+    plain = ui.label(text, wrap=False)
+    for route, view in (("learning_feedback", plain), ("learning_feedback_detail", plain),
+                        ("learning_intro", lesson_label(ui, text)), ("learning_detail", plain)):
+        spec = (projection.widget_part(StudyPage(), view, route) if route == "learning_detail"
+                else answer_page(SimpleNamespace(), route, [view])().body[0])
+        assert spec["text"] == text
+        assert spec.get("resolvedReadings", []) == (spans if reading else [])
+
+
+@pytest.mark.parametrize("mode", ["visible", "known", "question"])
+def test_lesson_readings_follow_the_visible_quote_only(monkeypatch, mode):
+    from kanamemory import card_quote_readings as cards, question_readings
+    from kanamemory.native_answer_ui import answer_page
+    from kanamemory.structured_lesson_ui import block_widget, unbroken_groups
+
+    data = {"滑って": [[0, 1, "すべ", "course", ["滑る", "すべる"]]]}
+    monkeypatch.setattr(cards, "quotes_for", lambda *_: data)
+    monkeypatch.setattr(question_readings, "course_words", lambda: {("滑る", "すべる"): {"slide"}})
+    monkeypatch.setattr(question_readings, "_lesson_forms", lambda _: ({"滑"}, {"すべる"}))
+    monkeypatch.setattr(toga.platform, "current_platform", "android")
+    monkeypatch.setattr(projection, "current_platform", "android")
+    question = dict(kind="vocab_reading", target_id="slide", family="word", answer="すべる")
+    readings = cards.CardReadings("test", question if mode == "question" else None,
+                                  known_ids={"slide"}, furigana=mode != "known")
+    source = "「滑って」　「場合（は）」　注（中文）"
+    block = dict(kind="pattern", label="用法", text=source)
+    view = block_widget(ui, block, readings=readings)
+    expected = source.replace("滑", "滑（すべ）") if mode == "visible" else unbroken_groups(source)
+    resolved = [[1, 6, "滑", "すべ"]] if mode == "visible" else []
+    # The Android compatibility label has also picked up an optional particle.
+    start = expected.index("場合")
+    bridge = Mock()
+    import json
+    bridge.exportReadings.return_value = json.dumps(resolved + [[start, start + 5, "場合", "は"]])
+    monkeypatch.setitem(sys.modules, "java", SimpleNamespace(jclass=lambda _: bridge))
+    for route in ("learning_intro", "learning_card", "learning_guide", "learning_question",
+                  "learning_prerequisite", "learning_detail"):
+        page = (projection.widget_part(StudyPage(), view, route) if route == "learning_detail"
+                else answer_page(SimpleNamespace(), route, [view])().body[0])
+        label = page["children"][1]
+        assert label["text"] == expected
+        assert label.get("resolvedReadings", []) == resolved and "cueRuby" not in label
+    assert view._feedback_fragment["block"]["text"] == source
+
+
 def test_human_recording_uses_compact_action_without_changing_source_callback(monkeypatch):
     monkeypatch.setattr(app_module, "audio_file_available", lambda _: True)
     app = SimpleNamespace(play_recording=Mock(), open_url=Mock())

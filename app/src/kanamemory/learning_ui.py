@@ -1690,7 +1690,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     item,
                     known_ids=self._intro_batch_known_ids(known=card["known_ids"]),
                     authored_only=True,
-                    **({"defer_until": active} if u.current_platform == "android" else {}),
+                    **({"defer_until": active, "speak": speak} if u.current_platform == "android" else {}),
                 )
             )
         if focused:
@@ -2495,11 +2495,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
     @staticmethod
     def _show_reorder_remaining(button, question, used, *, compact=False):
-        from .word_blocks import reorder_blanks_left, reorder_undo_notice
-        notice = reorder_undo_notice(question, used)
-        remaining = reorder_blanks_left(question, used)
-        button.enabled = not (notice or remaining)
-        button.text = notice or (f"提交（还差 {remaining} 块）" if remaining and not compact else "提交")
+        from .word_blocks import reorder_submit_notice
+        notice = reorder_submit_notice(question, used, compact=compact)
+        button.enabled = not notice
+        button.text = notice or "提交"
         if compact:
             button.style.background_color = u.GREEN if button.enabled else u.NEUTRAL
             button.style.color = u.WHITE if button.enabled else u.MUTED

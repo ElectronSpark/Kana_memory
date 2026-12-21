@@ -47,6 +47,7 @@ from support import course_support as course_line
 from support.app_fixtures import elapse_draft_delay, question_app, setup_app  # noqa: F401
 from support.fake_ui import View, descendants
 from support.learning_fixtures import learning_app, use_real_detail_back  # noqa: F401
+from support.native_answer_screen import native_course_screen  # noqa: F401
 from support.learning_pitch_controls_support import prepare as prepare_pitch
 from support.learning_store_fixtures import item, question
 from support.multi_cloze_integration_support import KIND as GAP_KIND, cloze_case, enqueue  # noqa: F401
@@ -129,114 +130,97 @@ def stored_draft(app, qid):
     return app.learning_store.get_question(qid)["draft"]
 
 
-@pytest.fixture
-def native_course_screen(app, monkeypatch):
-    """Run real screen/navigation and the native wire protocol without Android."""
-    from json import loads
-    from types import MethodType
+def test_native_first_listen_unlocks_reorder_and_restores_repeated_blocks(app, native_course_screen, monkeypatch):
+    """Use saved listening evidence, UI actions and a remounted draft, never a fabricated pass."""
+    from kanamemory import bridge_tasks, course_answer_runtime as runtime, learning_ui, native_answer_ui
+    from kanamemory.dispatch_state import recent_rows
+    from support.learning_store_fixtures import ready
 
-    from kanamemory import native_answer_ui
-    from kanamemory.feedback_lifecycle import FeedbackLifecycleMixin
-    from kanamemory.native_ui import NativeUI
-    from support.fake_ui import ScrollView
+    port = native_course_screen
+    monkeypatch.setattr(learning_ui, "autoplay_prompt", lambda *a, **kw: None)
+    monkeypatch.setattr(u, "describe_android", lambda w, name: setattr(w, "description", name))
+    monkeypatch.setattr(native_answer_ui, "_description", lambda w: getattr(w, "description", ""))
+    app.continue_learning = Mock()
+    cid = "grammar:s5-answer:listen"
+    lesson = item(cid, abilities=["understanding"])
+    order = dict(target=cid, ability="understanding", id="order", facet="repetition", background=[],
+                 holdout=False, lines=["またまた来た。"], focus=0, intent="sequence", mode="order",
+                 options=["来た。", "また", "また"], solutions=[[1, 2, 0]], why="两次重复。")
+    bank = [order, dict(order, id="choice", mode="choice", options=["来了", "没来"],
+                        intent="meaning", solutions=[[0]])]
+    app.store.set_setting(PREFS, {"enabled": ["grammar_audio_meaning"]})
+    when = app._test_clock[0] - timedelta(days=2)
+    learning = app.learning_store
+    learning.enroll(lesson, now=when)
+    ready(learning, cid, when)
+    uid = learning.get_unit(cid, "understanding")["unit_id"]
 
-    class Box(View):
-        pass
+    def cancel_report():
+        token = port.screen["token"]
+        assert port.bridge.dispatch(token, "@feedback", "click", "")
+        assert app.page == "report_editor"
+        app.return_from_feedback()
+        assert port.screen["token"] != token
+        assert not port.bridge.dispatch(token, "@feedback", "click", "")
 
-    class Label(View):
-        _impl = SimpleNamespace(native=Mock())
+    def open_audio(attempt, mode):
+        history = recent_rows(app.store._db, uid, 5)
+        clip = bridge_tasks.select(bank, set(), history, lesson["revision"], attempt)
+        assert clip["mode"] == mode, history
+        q = bridge_tasks.build(lesson, clip, attempt)
+        learning.append_questions(q, now=app._test_clock[0] - timedelta(hours=1))
+        ask(app, q["kind"])
+        shown = runtime.answer_session(app).question
+        assert shown["id"] == q["id"]
+        failed = app._learning_listening_options
+        failed(shown, failed=True)
+        port.bridge.refresh()
+        for part in [q["audio_text"], *q["choices"]]:
+            assert part not in str(port.screen)
+        assert learning.get_question(q["id"])["result"] is None
+        runtime.audio_played(app, shown)
+        port.bridge.refresh()
+        assert all(part in str(port.screen) for part in q["choices"])
+        return q
 
-    class Button(View):
-        _impl = SimpleNamespace(native=Mock())
+    choice = open_audio(0, "choice")
+    assert port.press("来了")
+    cancel_report()
+    assert port.press("记住了")
+    history = recent_rows(app.store._db, uid, 5)
+    assert len(history) == 1 and history[0]["bridge_plays"] == 1 and history[0]["question_id"] == choice["id"]
+    app._test_clock[0] += timedelta(days=14)
+    q = open_audio(1, "order")
+    duplicates = [i for i, value in enumerate(q["choices"], 1) if value == "また"]
 
-    class ScrollContainer(ScrollView):
-        pass
+    def click_description(name):
+        node = next(n for n in port.controls() if n.get("description") == name)
+        assert port.bridge.dispatch(port.screen["token"], node["id"], "click", "")
+        port.bridge.refresh()
 
-    class TextInput(View):
-        @property
-        def value(self):
-            return self._value
+    def place(i):
+        click_description(f"第 {i} 个词块，また")
 
-        @value.setter
-        def value(self, value):
-            self._value = value
-            if callable(getattr(self, "on_change", None)):
-                self.on_change(self)
-
-    def button(caption, handler, **style):
-        widget = Button(text=caption, style=SimpleNamespace(**style))
-        widget.on_press = lambda *_: handler(widget)
-        return u.mark_native_answer(widget, style="primary" if style.get("primary") else "secondary")
-
-    def tree(direction):
-        return lambda *children, **style: Box(*children, style=SimpleNamespace(direction=direction, **style))
-
-    def confirm(field, action, *, active=None):
-        field._native_answer_confirm = lambda: action(field) if active is None or active() else None
-
-    monkeypatch.setattr(u, "current_platform", "android")
-    monkeypatch.setattr(u, "has_answer_dock", lambda: True)
-    monkeypatch.setattr(u, "button", button)
-    monkeypatch.setattr(u, "label", lambda text, size=14, bold=False, **style: Label(
-        text=text, style=SimpleNamespace(**{"font_size": size, "font_weight": "bold" if bold else "normal", **style})))
-    monkeypatch.setattr(u, "col", tree("column"))
-    monkeypatch.setattr(u, "row", tree("row"))
-    monkeypatch.setattr(u.toga, "ScrollContainer", ScrollContainer)
-    monkeypatch.setattr(u.toga, "TextInput", TextInput)
-    monkeypatch.setattr(u, "speaker_button", lambda handler, description="播放读音": button(description, handler))
-    monkeypatch.setattr(u, "focus_answer", lambda field, *_args, **_kwargs: setattr(field, "_native_answer_focus", True))
-    for name in ("announce_changes", "dismiss_keyboard", "keep_above_keyboard", "describe_android"):
-        monkeypatch.setattr(u, name, lambda *args, **kwargs: None)
-    monkeypatch.setattr(u, "bind_enter_submit", confirm)
-    monkeypatch.setattr(native_answer_ui, "_text", lambda widget: str(widget.text))
-    monkeypatch.setattr(native_answer_ui, "_description", lambda widget: "")
-    app.content_label = u.label
-    app.mixed_label = lambda *parts, **style: u.label("".join(str(getattr(part, "text", part)) for part in parts), **style)
-    app.heading = app.note = u.label
-    app.entry_card = u.col
-    use_real_detail_back(app)
-    monkeypatch.setattr(KanaMemory, "_update_chrome", lambda self: None)
-    app.navigation, app.root = Box(), Box()
-    app.header_title_box, app.header_back_slot, app.header_back_button = Box(), Box(), Button()
-    app._feedback_return_stack = []
-    for name in ("begin_page_feedback", "return_from_feedback", "_restore_feedback_page"):
-        setattr(app, name, MethodType(getattr(FeedbackLifecycleMixin, name), app))
-    captured = {"page": {"name": "learning_question"}, "completeness": {"complete": True, "warnings": []}}
-    monkeypatch.setattr("kanamemory.feedback_lifecycle.capture_feedback_context", lambda *_args, **_kw: deepcopy(captured))
-    app.render_feedback_editor = lambda *_: app.screen("report_editor", "页面反馈")
-    current, frame, restores = {}, object(), []
-
-    def render(payload):
-        current.clear()
-        current.update(loads(payload))
-
-    def restore(payload, retained):
-        restores.append(retained)
-        render(payload)
-
-    # The application tests use SimpleNamespace; NativeUI needs a weakrefable owner.
-    class Owner:
-        def __getattr__(self, name):
-            return getattr(app, name)
-
-    owner = Owner()
-    app._native_ui = NativeUI(owner, SimpleNamespace(render=render, restore=restore, capture=lambda: frame,
-                                                     compat=current.clear, flushEditor=lambda: None))
-
-    def all_nodes(nodes):
-        for node in nodes:
-            yield node
-            yield from all_nodes(node.get("children", ()))
-
-    def controls():
-        return all_nodes(current["body"] + current["dock"])
-
-    def press(caption):
-        target = next(node for node in controls() if node.get("text") == caption and node.get("enabled"))
-        return app._native_ui.dispatch(current["token"], target["id"], "click", "")
-
-    yield SimpleNamespace(screen=current, bridge=app._native_ui, controls=controls, press=press,
-                          restores=restores, frame=frame, owner=owner)
+    place(duplicates[1])
+    cancel_report()
+    assert stored_draft(app, q["id"])["parts"] == ["また"]
+    ask(app, q["kind"])
+    port.bridge.refresh()
+    assert any(n.get("description") == f"第 {duplicates[1]} 个词块，已移入句子" for n in port.controls())
+    place(duplicates[0])
+    click_description("第 1 个位置，また，点按放回")
+    place(duplicates[1])
+    assert port.press("重置")
+    port.bridge.refresh()
+    place(duplicates[0])
+    place(duplicates[1])
+    assert port.press("来た。")
+    port.bridge.refresh()
+    assert port.press("提交")
+    assert learning.get_question(q["id"])["result"]["correct"]
+    cancel_report()
+    assert port.press("记住了")
+    assert [r["question_id"] for r in recent_rows(app.store._db, uid, 5)] == [choice["id"], q["id"]]
 
 
 @pytest.mark.parametrize("mode", ["choice", "tap", "keyboard", "reorder", "multi_cloze"])
@@ -3900,6 +3884,33 @@ def test_reviewed_example_reorder_keeps_the_prompt_and_refuses_a_partial_answer(
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
+@pytest.mark.parametrize("reveal", [False, True])
+def test_native_closed_bank_refuses_a_partial_submit_without_losing_the_draft(app, native_course_screen, reveal):
+    port = native_course_screen
+    prompt = "＿＿ ＿＿ ＿＿"
+    meta = dict(schema_version=1, scaffold="cued", task_family="sentence_reconstruction", reviewed=True,
+                target_spans=[dict(start=0, end=len(prompt), quote=prompt)], coverage_scope="focused",
+                context_id="context:closed", background_ids=[])
+    q = course(app, "complete", "grammar_reorder", input_mode="reorder", choices=["本を", "よく", "読みます。"],
+               prompt=prompt, practice=meta, task="排成一句话。", answer="よく本を読みます。")
+    ask(app, q["kind"])
+    assert port.press("よく")
+    port.bridge.refresh()
+    assert any(n.get("text") == "还差 2 块" and not n.get("enabled") for n in port.controls())
+    saved = app.learning_store.get_question(q["id"])
+    assert saved["draft"]["used"] == [1]
+    app.submit_learning_answer("よく", question_id=q["id"])
+    assert app.page == "learning_question" and app.learning_store.get_question(q["id"]) == saved
+    if reveal:
+        assert port.press("不知道")
+    else:
+        for caption in ("重置", "よく", "本を", "読みます。", "提交"):
+            assert port.press(caption)
+            port.bridge.refresh()
+    result = app.learning_store.get_question(q["id"])["result"]
+    assert result["outcome"] == ("revealed" if reveal else "correct")
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypatch, legacy):
     from support.fake_ui import text_of
@@ -3995,7 +4006,7 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     options = [button for button in descendants(app.body) if button.text in choices and button.on_press]
     assert [button.text for button in options] == choices
     assert [names[button] for button in options[1:]] == ["第 2 个词块，はい、", "第 3 个词块，はい、"]
-    more, reset, submit = [course_line.control(app, name) for name in ("更多", "重置", "提交")]
+    more, reset, submit = [course_line.control(app, name) for name in ("更多", "重置", "还差 3 块")]
     group = next(child for child in app.body.children if getattr(child, "_answer_dock", None) is not None)
     assert group._answer_dock is docked
     assert group.children[0].children == [more, reset, course_line.control(app, "不知道"), submit]
@@ -4011,10 +4022,14 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     options[1].on_press(options[1])
     options[2].on_press(options[2])
     assert stored_draft(app, q["id"])["used"] == [1, 2]
-    assert not submit.enabled and reset.enabled
+    assert not submit.enabled and submit.text == "还差 1 块" and reset.enabled
     filled = [w for w in descendants(app.body) if w.text == "はい、" and w.on_press]
     filled[0].on_press(filled[0])
     assert options[1].enabled and not options[2].enabled
+    assert stored_draft(app, q["id"])["block_slots"] == [None, 2, None]
+    assert submit.text == "还差 2 块" and not submit.enabled
+    app.submit_learning_answer("はい、", question_id=q["id"])
+    assert app.learning_store.get_question(q["id"])["result"] is None
     assert stored_draft(app, q["id"])["block_slots"] == [None, 2, None]
 
 

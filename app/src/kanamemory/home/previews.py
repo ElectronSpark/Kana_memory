@@ -112,7 +112,7 @@ def course_overview_in_worker(content, progress, *, enabled, serve, now, cancell
 
 
 def course_preview(store, learning_store, *, course_kinds, costs, projection=None, round_limited=True,
-                   backlog=False, expires=None):
+                   backlog=False, expires=None, first_ready=None):
     """(the unqueued course counts, the teaching ids for home_counts).
 
     The gap between finalizing a course and saving its next question: a
@@ -276,6 +276,8 @@ def course_preview(store, learning_store, *, course_kinds, costs, projection=Non
             else:
                 record.ready += 1
                 record.due.add((item['id'], unit['ability']))
+                if first_ready is not None and not unit["review_count"]:
+                    first_ready.add(item["id"])
                 if backlog and unit["review_count"]:
                     record.review_times.append(due)
         return record

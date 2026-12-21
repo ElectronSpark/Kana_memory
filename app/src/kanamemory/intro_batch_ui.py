@@ -28,11 +28,18 @@ def word_heading(app, item, speak, *, size=25):
         return None
     from .furigana_ui import cells_widget
     title = str(item.get("title", ""))
-    if not any("一" <= c <= "鿿" or c == "々" for c in title):
+    if not title:
         return None
-    block = cells_widget(app, [(title, app.learning_reading_label(item))], size=size, bold=True,
-                         reserved_width=60, flex=1)
-    return u.row(block, u.speaker_button(lambda w: speak(item["reading"])))
+    reading = item["reading"]
+    caption = app.learning_reading_label(item)
+    if any("一" <= c <= "鿿" or c == "々" for c in title):
+        block = cells_widget(app, [(title, caption)], size=size, bold=True, reserved_width=60, flex=1)
+    elif title == reading:
+        block = u.label(caption, size=size, bold=True, text_role="study", flex=1)
+    else:
+        block = u.col(u.label(title, size=size, bold=True, text_role="study"),
+                      u.label(caption, size=18, text_role="study"), flex=1)
+    return u.speaker_row(block, u.speaker_button(lambda w: speak(reading), "朗读单词：" + title))
 
 
 def origin_labels(item):

@@ -12,6 +12,9 @@ def lesson_label(u, text, **style):
     # Quotes are an explicit content annotation, not a guess based on shared
     # Han characters. No artificial newlines: Android wraps at the actual size.
     widget = u.label(text, wrap=False, **style)
+    # The same page can also contain a live question. Only this label has
+    # already passed the teaching card's reading/visibility rules.
+    widget._lesson_prose = True
     spans = [(match.start(1), match.end(1)) for match in re.finditer(r"「([^「」]+)」", text)]
     if spans:
         configure_study_ranges(widget, spans)
@@ -29,6 +32,11 @@ def unbroken_groups(text):
         return text
     groups = []
     for group in text.split("　"):
+        # A joiner inside a base or reading breaks Android's ruby span.
+        # The span already wraps as one unit, even at large font scales.
+        if "（" in group or "(" in group:
+            groups.append(group)
+            continue
         joined = ""
         for char in group.replace(" ", " "):
             joined += char if not joined or unicodedata.combining(char) else "⁠" + char

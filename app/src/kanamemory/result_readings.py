@@ -554,6 +554,16 @@ def merge_listening_spans(question, line, pairs, *, exact=None, fallback=None):
     return words
 
 
+# Match the inline form that KanaRubySpan can draw as one word, including long inflections.
+_FEEDBACK_READING = re.compile(r"([ぁ-ゖァ-ヺー]{1,12})([（(])([ぁ-ゖァ-ヺー]{1,32})[⓪①-⑳]?([）)])")
+
+
+def _has_full_reading(line, end, stem):
+    """Keep 始めましょう（はじめましょう） intact. A grammar aside or a different form is not a reading."""
+    match = _FEEDBACK_READING.match(line, end)
+    return bool(match and match[2] + match[4] in ("（）", "()") and match[3] == stem + match[1])
+
+
 def annotate_explanation(question, text, line_record=None):
     """The explanation under a result: kana only where a known word is visibly Japanese (module text).
 
@@ -637,6 +647,7 @@ def annotate_explanation(question, text, line_record=None):
                                       if not any(start < added[1] and added[0] < end for start, end, _ in spans)
                                       and not any(a < added[1] and added[0] < b for a, b in reserved))])
         spans = _merge_affix_spans(line, spans)
+        spans = [(a, b, kana) for a, b, kana in spans if not _has_full_reading(line, b, kana)]
         lines.append(inline_kana(line, spans) if spans else line)
     return "\n".join(lines)
 

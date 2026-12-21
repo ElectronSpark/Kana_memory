@@ -542,11 +542,10 @@ def _review_log_data(event):
         return {}
 
 
-def _review_spelling_units(event, log=None):
-    """Ignore malformed/foreign optional evidence in historical backup logs."""
+def _stored_spelling_evidence(event, log):
+    """Read an optional observation bound to this event, without grading it."""
     if event["assisted"] or event["skill"] not in WORD_SKILLS:
-        return []
-    log = _review_log_data(event) if log is None else log
+        return None
     evidence = log.get("word_spelling_evidence")
     if (not isinstance(evidence, dict) or type(evidence.get("version")) is not int
             or evidence["version"] != 1 or evidence.get("assisted") is not False
@@ -560,26 +559,27 @@ def _review_spelling_units(event, log=None):
             or evidence["source_question_index"] < 0
             or not isinstance(evidence.get("units"), list)
             or ("practice_policy" in evidence and evidence["practice_policy"] != WORD_ROMAJI_POLICY)):
-        return []
+        return None
+    if "question_index" in event.keys() and event["question_index"] is not None:
+        if (evidence["source_question_index"] != event["question_index"]
+                or evidence.get("correct") is not bool(event["correct"])):
+            return None
     if event["skill"] == "word_romaji" and (
             evidence.get("answer_direction") != "romaji"
             or evidence.get("expected_romaji") != romanize_kana(evidence["expected"])):
-        return []
+        return None
     unit_fields = {"romaji_unit_version", "romaji_parts", "romaji_unit_plan"}
     if unit_fields & set(evidence):
         if (event["skill"] != "word_romaji" or not unit_fields <= set(evidence)
                 or type(evidence["romaji_unit_version"]) is not int or evidence["romaji_unit_version"] != 1
                 or not isinstance(evidence["romaji_parts"], list)):
-            return []
+            return None
         try:
-            from .word_romaji_units import validate_romaji_unit_plan, compose_romaji_parts, check_romaji_parts
-            plan = evidence["romaji_unit_plan"]
-            validate_romaji_unit_plan(evidence["expected"], plan)
-            if (compose_romaji_parts(plan, evidence["romaji_parts"]) != evidence["actual"]
-                    or check_romaji_parts(evidence["expected"], evidence["romaji_parts"], plan) != evidence.get("correct")):
-                return []
+            from .word_romaji_units import saved_parts_consistent
+            if not saved_parts_consistent(evidence):
+                return None
         except (ValueError, TypeError, KeyError):
-            return []
+            return None
     seen = set()
     for unit in evidence["units"]:
         if (not isinstance(unit, dict)
@@ -590,9 +590,15 @@ def _review_spelling_units(event, log=None):
                 or not isinstance(unit["error_types"], list)
                 or any(not isinstance(error, str) for error in unit["error_types"])
                 or unit["content_id"] in seen):
-            return []
+            return None
         seen.add(unit["content_id"])
-    return evidence["units"]
+    return evidence
+
+
+def _review_spelling_units(event, log=None):
+    """Detailed unit observations for history and the independent full replay."""
+    evidence = _stored_spelling_evidence(event, _review_log_data(event) if log is None else log)
+    return evidence["units"] if evidence else []
 
 
 def _review_spelling_weight(event, log=None):
@@ -2023,10 +2029,12 @@ class StudyStore:
 
     def previous_backup(self) -> bytes | None:
         """Return the latest automatic pre-restore/pre-cleanup copy for user export/undo."""
+        from .backup_stage import private_directory
         from .progress_backup import MAX_BYTES
+        root = private_directory(self.data_dir)
         candidates = [path for pattern in ("learning-before-restore-*.zip", "learning-before-restore-*.json")
-                      for path in self.data_dir.glob(pattern)
-                      if path.is_file() and not path.is_symlink() and path.resolve().parent == self.data_dir]
+                      for path in root.glob(pattern)
+                      if path.is_file() and not path.is_symlink() and path.resolve().parent == root]
         if not candidates:
             return None
         path = max(candidates, key=lambda item: (item.stat().st_mtime_ns, item.name))
@@ -2781,11 +2789,12 @@ class StudyStore:
             'SELECT 1 FROM app_setting WHERE key GLOB ? LIMIT 1', (VALIDITY_INDEX + '*',)).fetchone() is not None
         for row in self._db.execute("""WITH spelling_sources AS (
                 SELECT e.event_id,e.occurred_at_utc,e.assisted,e.answered_text,e.review_log_json,
-                    NULL AS evidence_json,c.content_id,c.skill,c.script,e.rowid AS ordinal,0 AS source_order
+                    NULL AS evidence_json,c.content_id,c.skill,c.script,e.rowid AS ordinal,0 AS source_order,
+                    NULL AS question_index,NULL AS correct
                 FROM review_event e JOIN study_card c USING(card_id)
                 WHERE c.skill IN ('word_kana','word_meaning_kana','word_romaji') UNION ALL
                 SELECT attempt_id,occurred_at_utc,assisted,answered_text,NULL,evidence_json,
-                    content_id,skill,script,rowid,1 FROM word_spelling_attempt)
+                    content_id,skill,script,rowid,1,question_index,correct FROM word_spelling_attempt)
                 SELECT * FROM spelling_sources WHERE """ + " AND ".join(clauses)
                 + " ORDER BY occurred_at_utc" + order + ",source_order" + order + ",ordinal" + order, params):
             log = _review_log_data(row)
@@ -3609,11 +3618,12 @@ def _adaptive_stages_uncached(store: StudyStore, script: str, now: datetime) -> 
     evidence = {}
     for event in store._db.execute("""WITH evidence_sources AS (
             SELECT c.content_id,COALESCE(json_extract(e.review_log_json,'$.ability_route.skill'),c.skill) AS skill,c.script,e.occurred_at_utc,e.rating,e.assisted,e.outcome,
-                e.answered_text,e.review_log_json,NULL AS evidence_json,e.rowid AS ordinal,0 AS source_order
+                e.answered_text,e.review_log_json,NULL AS evidence_json,e.rowid AS ordinal,0 AS source_order,
+                NULL AS question_index,NULL AS correct
             FROM review_event e JOIN study_card c ON c.card_id=e.card_id UNION ALL
             SELECT content_id,skill,script,occurred_at_utc,NULL,assisted,
                 CASE WHEN correct=1 THEN 'correct' ELSE 'incorrect' END,answered_text,NULL,
-                evidence_json,rowid,1 FROM word_spelling_attempt)
+                evidence_json,rowid,1,question_index,correct FROM word_spelling_attempt)
             SELECT * FROM evidence_sources WHERE script=? AND occurred_at_utc<=?
             ORDER BY occurred_at_utc,source_order,ordinal""", (script, now.isoformat())):
         content_id = event["content_id"]
@@ -3713,12 +3723,13 @@ def _adaptive_event_rows(db, script, cursors=None):
     params = (script, cursors[0], script, cursors[1]) if cursors is not None else (script, script)
     return list(db.execute(f"""
         SELECT c.content_id,COALESCE(json_extract(e.review_log_json,'$.ability_route.skill'),c.skill) AS skill,c.script,e.occurred_at_utc,e.rating,e.assisted,e.outcome,
-            e.answered_text,e.review_log_json,NULL AS evidence_json,e.rowid AS ordinal,0 AS source_order
+            e.answered_text,e.review_log_json,NULL AS evidence_json,e.rowid AS ordinal,0 AS source_order,
+            NULL AS question_index,NULL AS correct
         FROM review_event e JOIN study_card c ON c.card_id=e.card_id WHERE c.script=? {where_review}
         UNION ALL
         SELECT content_id,skill,script,occurred_at_utc,NULL,assisted,
             CASE WHEN correct=1 THEN 'correct' ELSE 'incorrect' END,answered_text,NULL,
-            evidence_json,rowid,1 FROM word_spelling_attempt WHERE script=? {where_word}
+            evidence_json,rowid,1,question_index,correct FROM word_spelling_attempt WHERE script=? {where_word}
         ORDER BY occurred_at_utc,source_order,ordinal""", params))
 
 
@@ -3742,9 +3753,10 @@ def _advance_adaptive_evidence(evidence, event):
         return
     else:
         log = _review_log_data(event)
-        units = tuple((unit['content_id'], unit['result']) for unit in _review_spelling_units(event, log))
-        if not units:
+        saved = _stored_spelling_evidence(event, log)
+        if not saved or not saved["units"]:
             return
+        units = tuple((unit["content_id"], unit["result"]) for unit in saved["units"])
         primary = 'skip'
     advance(evidence, AdaptiveEvent(event['content_id'], datetime.fromisoformat(event['occurred_at_utc']),
         primary, units, _review_spelling_weight(event, log) if units else 1.0))
@@ -3768,7 +3780,7 @@ def _adaptive_stages(store: StudyStore, script: str, now: datetime) -> dict[str,
     cached = caches.get(script)
     from . import adaptive_evidence
     policy = (WORD_ROMAJI_POLICY, WORD_ROMAJI_WEIGHT,
-              _review_log_data, _review_spelling_units, _review_spelling_weight,
+              _review_log_data, _stored_spelling_evidence, _review_spelling_weight,
               adaptive_evidence.POLICY_VERSION, adaptive_evidence.advance, adaptive_evidence.stages)
     cutoff = now.isoformat()
     reuse = (cached is not None and cached['token'][:2] == token[:2]

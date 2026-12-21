@@ -558,7 +558,8 @@ def test_reviewed_translation_only_requires_reordering_public_blocks(ending):
      "写本课词 · 汉字或假名", "输入本课基本形"),
     ("vocab_recall", "text", "写出本课所学的单词基本形（不用「なん」），可用本课汉字写法或假名。",
      "写本课词 · 汉字或假名（不用「なん」）", "输入本课基本形"),
-    ("vocab_recall", "text", "写出本课单词，用假名作答。", "写整词 · 假名", "输入整个词的假名"),
+    ("vocab_recall", "text", "写出本课单词，用假名作答。", "写本课词 · 假名", "输入本课单词的假名"),
+    ("vocab_recall", "text", "写出本课学的单词。", "写本课词", "输入本课单词"),
     ("vocab_recall", "text", "写出对应的日语假名读音。", "读音 · 假名", "输入假名读音"),
     ("vocab_recall", "text", "写出该词的平假名读音（只写平假名）。", "读音 · 只写平假名", "只输入平假名"),
 ])

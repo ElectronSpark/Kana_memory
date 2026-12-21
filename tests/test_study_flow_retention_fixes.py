@@ -160,14 +160,15 @@ def _teach_through_intro(app):
     _press(app, "开始练习")
 
 
-def _early_words(app, count, *, first_at, prefix, graduation=3):
+def _early_words(app, count, *, first_at, prefix, graduation=3, reserve_reading=False):
     started = first_at - timedelta(minutes=20)
     words = []
     for i in range(count):
         item = _word(f"word:fix:{prefix}:{i}", f"复習語{i}", "ふくしゅうご", f"复习词{i}",
-                     abilities=("understanding",))
+                     abilities=("understanding", "reading") if reserve_reading else ("understanding",))
         cid = item["id"]
-        app.learning_store.enroll(item, now=started)
+        app.learning_store.enroll(item, now=started,
+                                  selected_abilities={cid: ["understanding"]} if reserve_reading else None)
         app.learning_store.advance_instruction(cid, "intro_done", now=started)
         app.learning_store.advance_instruction(cid, "guide_correct", now=started, skip_guide=True)
         snapshot = build_learning_question(item, "vocab_meaning", variant=0)
@@ -362,6 +363,355 @@ def test_home_first_free_choice_after_frozen_review(path_app, monkeypatch, refre
     assert not practice_round.opening_due(app.store)
 
 
+def _native_path(path_app, monkeypatch, *, breadth=True):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from kanamemory.arrangement.model import Orientation
+    app = _setup_path_app(path_app, monkeypatch)
+    app.study_arrangement().choose_orientation(Orientation.BREADTH if breadth else Orientation.THOROUGH)
+    app._native_ui = SimpleNamespace(request_refresh=Mock(), host=None)
+    app.open_home_word_drill = Mock()
+    return app
+
+
+def test_native_home_with_only_untaught_words_starts_without_refresh_or_a_grade(path_app, monkeypatch):
+    from kanamemory.native_study_pages import home_page
+
+    app = _native_path(path_app, monkeypatch)
+    words = [_word(f"word:test:fresh:{i}", f"単語{i}", "たんご", f"词{i}") for i in range(24)]
+    app.learning_store.enroll(words, now=NOW)
+    app.show_home()
+    page = home_page(app, app._study_home)
+    assert [(n["id"], n["text"]) for n in page.dock] == [("home.primary", "继续学习")]
+    assert "home.refresh" not in page.actions
+    assert app._study_home.native_model.instruction_count == 24
+    page.actions["home.primary"]()
+    assert app.page == "learning_intro" and "开始练习" in text_of(app.body)
+    assert any(w["title"] in text_of(app.body) for w in words)
+    assert not practice_round.opening_due(app.store)
+    for table in ("learning_event", "review_event"):
+        assert app.store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
+def _capture_pages(app, monkeypatch):
+    from unittest.mock import Mock
+    screen = Mock(wraps=app.screen)
+    monkeypatch.setattr(app, "screen", screen)
+    return lambda: [call.args[0] for call in screen.call_args_list]
+
+
+def _native_start(app):
+    from kanamemory.native_study_pages import home_page
+    app.show_home()
+    home_page(app, app._study_home).actions["home.primary"]()
+
+
+@pytest.mark.parametrize("breadth", [True, False])
+def test_native_reenabled_retired_question_outside_frozen_round(path_app, monkeypatch, breadth):
+    from kanamemory import content_caches, learning_questions, learning_replacement, learning_runtime
+    from kanamemory.learning_ui import KIND_GROUPS
+    from kanamemory.material_review import item_fingerprint
+    from support.learning_store_fixtures import ready
+
+    app = _native_path(path_app, monkeypatch, breadth=breadth)
+    learning = app.learning_store
+    prefs = learning_runtime.service(app)
+    word = _word("word:test:old", "名前", "なまえ", "名字", abilities=("use",))
+    variants = word["question_templates"]["vocab_usage"]
+    variants.append(dict(variants[0], prompt="お（　）は？"))
+    when = NOW - timedelta(days=1)
+    learning.enroll(word, now=when)
+    ready(learning, word["id"], when=when)
+    old = build_learning_question(word, "vocab_usage", variant=0)
+    learning.append_questions(old, now=when)
+    monkeypatch.setattr(learning_questions, "_PRACTICE", {
+        "schema_version": 1, "items": {}, "template_retirements": {
+            word["id"]: {item_fingerprint(word): {"vocab_usage": [learning_questions.template_fingerprint(variants[0])]}},
+        },
+    })
+    content_caches.clear_all()
+    prefs.set_learning_kinds(sorted(KIND_GROUPS["理解与辨析"]))
+    _native_start(app)
+    assert app.page == "learning_wait" and learning.retired_pending_ids() == [old["id"]]
+    app.leave_learning()
+    station = _word("word:test:next", "駅", "えき", "车站", abilities=("understanding",))
+    learning.enroll(station, now=NOW)
+    _native_start(app)
+    assert app.page == "learning_intro" and "駅" in text_of(app.body)
+    assert old["id"] not in practice_round.frozen_course_ids(app.store)
+    app.leave_learning()
+    prefs.set_learning_kinds(["vocab_usage"])
+    _native_start(app)
+    assert app.page == "learning_question"
+    replacement = learning_replacement.question_receipt(app.store, old["id"])["question"]
+    assert replacement["variant"] == 1 and _cs.course_question(app)["id"] == replacement["id"]
+    for _ in range(2):
+        app.leave_learning()
+        prefs.set_learning_kinds(sorted(KIND_GROUPS["理解与辨析"]))
+        _native_start(app)
+        assert app.page == "learning_intro" and "駅" in text_of(app.body)
+        app.leave_learning()
+        prefs.set_learning_kinds(["vocab_usage"])
+        _native_start(app)
+        assert app.page == "learning_question" and _cs.course_question(app)["id"] == replacement["id"]
+        assert learning_replacement.question_receipt(app.store, old["id"])["question"] == replacement
+    assert learning.get_unit(station["id"], "understanding")["review_count"] == 0
+    assert not app.store._db.execute("SELECT 1 FROM learning_event").fetchone()
+
+
+@pytest.mark.parametrize("breadth,review", [(True, False), (False, False), (True, True), (False, True)])
+def test_native_last_rating_auto_refills_without_done(path_app, monkeypatch, breadth, review):
+    from kanamemory import study_goal
+    app = _native_path(path_app, monkeypatch, breadth=breadth)
+    old = _early_words(app, 1, first_at=NOW - timedelta(days=40), prefix="old")
+    _native_start(app)
+    q = _cs.course_question(app)
+    assert q["target_id"] == old[0]["id"]
+    app.submit_learning_answer(q["answer"], question_id=q["id"])
+    goal = study_goal.current(app.store)
+    due = _early_words(app, 1, first_at=NOW - timedelta(days=40), prefix="owed") if review else []
+    lesson = _word("word:test:late", "公園", "こうえん", "公园")
+    app.learning_store.enroll(lesson, now=NOW)
+    pages = _capture_pages(app, monkeypatch)
+    rate = _press(app, "记住了")
+    assert goal.done and goal.totals() == (1, 1, 1)
+    assert "learning_done" not in pages()
+    if breadth or not review:
+        assert app.page == "learning_intro" and "公園" in text_of(app.body)
+        from kanamemory.home_runtime import course_progress_subtitle
+        app._background_assembly = True
+        assert course_progress_subtitle(app) == "本轮已完成 1 项"
+    else:
+        assert app.page == "learning_question" and _cs.course_question(app)["target_id"] == due[0]["id"]
+    identity = practice_round.round_id(app.store)
+    assert identity and not practice_round.opening_due(app.store)
+    rate.on_press(rate)
+    study_goal.close(app, goal)
+    assert practice_round.round_id(app.store) == identity and "learning_done" not in pages()
+    assert app.learning_store.get_unit(old[0]["id"], "understanding")["review_count"] == 2
+    assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 2 + int(review)
+
+
+@pytest.mark.parametrize("left", ["review", "cooling", "suspended", "empty", "skipped", "blocked", "disabled"])
+def test_native_end_without_eligible_new_keeps_stop(path_app, monkeypatch, left):
+    from kanamemory import study_goal
+    app = _native_path(path_app, monkeypatch)
+    if left in ("review", "cooling"):
+        _early_words(app, 1, first_at=NOW - timedelta(days=40 if left == "review" else 0), prefix=left)
+    if left in ("blocked", "disabled"):
+        lesson = _word("word:test:excluded", "公園", "こうえん", "公园", abilities=("understanding",))
+        if left == "blocked":
+            lesson["depends_on"] = ["word:test:not-selected"]
+        else:
+            app.store.set_setting(LEARNING_PREFS, {"enabled": ["vocab_reading"]})
+        app.learning_store.enroll(lesson, now=NOW)
+    if left in ("skipped", "suspended"):
+        word = _enroll_words(app, 1, prefix=left)[0]
+        if left == "suspended":
+            app.learning_store.set_suspended(word["id"], "understanding", True)
+        else:
+            app._guide_skipped_ids = {word["id"]}
+    practice_round.begin(app.store)
+    practice_round.seal(app.store)
+    goal = app.store._study_goal = study_goal.Goal(frozenset({("first", "understanding")}))
+    goal.complete(dict(id="1", target_id="first", ability="understanding"))
+    goal.complete(dict(id="2", target_id="first", ability="understanding"))
+    pages = _capture_pages(app, monkeypatch)
+    study_goal.close(app, goal)
+    study_goal.close(app, goal)
+    assert pages() == ["learning_done"]
+    assert "已完成 1 / 1 项 · 共答 2 题" in text_of(app.body)
+    assert "回到今日" in _captions(app)
+    assert ("再练一轮" in _captions(app)) == (left == "review")
+    assert ("另外有 1 题可答" in text_of(app.body)) == (left == "review")
+    assert practice_round.finished(app.store)
+    if left == "blocked":
+        assert not app.learning_store.get_item("word:test:not-selected")
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_native_queue_end_during_new_direction_does_not_flash_done(path_app, monkeypatch, cold):
+    from kanamemory import continue_runtime, study_goal
+    from kanamemory.next_step.model import RoundEnd
+    app = _native_path(path_app, monkeypatch)
+    word = _early_words(app, 1, first_at=NOW, prefix="known", reserve_reading=True)[0]
+    study_goal.arm(app)
+    practice_round.begin(app.store)
+    practice_round.seal(app.store)
+    app.learning_store.enroll([word], now=NOW, selected_abilities={word["id"]: ["reading"]})
+    assert app.learning_store.get_unit(word["id"], "reading")["review_count"] == 0
+    pages = _capture_pages(app, monkeypatch)
+    if cold:
+        practice_round.reset(app.store)
+        study_goal.disarm(app)
+        continue_runtime.begin_course_session(app)
+        _native_start(app)
+    else:
+        practice_round.mark_finished(app.store)
+        assert study_goal._remainder(app)[1]
+        continue_runtime.perform(app, RoundEnd())
+    assert "learning_done" not in pages()
+    assert app.page in ("learning_intro", "learning_question")
+    assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("next_step", ["finish", "first_check", "restart", "wait"])
+def test_native_consecutive_intros_carry_only_same_sitting_progress(path_app, monkeypatch, next_step):
+    from kanamemory import continue_runtime, course_runtime, study_goal
+    from kanamemory.course_line.model import Done, Wait
+    from kanamemory.next_step.model import RoundEnd
+
+    app = _native_path(path_app, monkeypatch)
+    _early_words(app, 1, first_at=NOW - timedelta(days=40), prefix="last")
+    _native_start(app)
+    study_goal.current(app.store).carried = (36, 39)
+    q = _cs.course_question(app)
+    app.submit_learning_answer(q["answer"], question_id=q["id"])
+    first = _enroll_words(app, 1, prefix="first-intro")[0]
+    pages = _capture_pages(app, monkeypatch)
+    _press(app, "记住了")
+    assert first["title"] in text_of(app.body)
+    app.learning_store.set_suspended(first["id"], "understanding", True)
+    second = _word("word:test:park", "公園", "こうえん", "公园", abilities=("understanding",))
+    app.learning_store.enroll(second, now=NOW)
+    if next_step == "wait":
+        course_runtime.perform_course(app, Wait((NOW + timedelta(seconds=20)).isoformat()))
+    else:
+        course_runtime.perform_course(app, Done())
+    assert pages() == ["learning_intro", "learning_intro"]
+    assert app.screen.call_args.kwargs["subtitle"] == "本轮已完成 37 项"
+    assert "公園" in text_of(app.body)
+    assert study_goal.opening_totals(app.store) == (37, 40)
+    assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 2
+    if next_step == "first_check":
+        _press(app, "开始练习")
+        assert app.page == "learning_wait" and study_goal.opening_totals(app.store) == (37, 40)
+        due = datetime.fromisoformat(app._learning_wait_due)
+        assert due > NOW
+        app._test_clock[0] = due + timedelta(seconds=1)
+        app.check_learning_wait()
+        assert app.page == "learning_question"
+        assert study_goal.current(app.store).totals() == (37, 38, 40)
+        assert "learning_done" not in pages()
+    elif next_step == "restart":
+        study_goal.disarm(app)
+        study_goal.arm(app)
+        assert study_goal.opening_totals(app.store) == (0, 0)
+    else:
+        app._guide_skipped_ids = {second["id"]}
+        practice_round.mark_finished(app.store)
+        continue_runtime.perform(app, RoundEnd())
+        assert pages().count("learning_done") == 1
+        assert "已完成 37 / 37 项 · 共答 40 题" in text_of(app.body)
+        assert study_goal.opening_totals(app.store) == (0, 0)
+
+
+def test_native_deferred_opening_counts_only_rated_questions_once(path_app, monkeypatch):
+    from types import SimpleNamespace
+    from kanamemory import course_candidates, study_goal
+    app = _native_path(path_app, monkeypatch)
+    study_goal.arm(app, carry=(37, 40))
+    app.store._goal_refilling = False
+    batch = SimpleNamespace(lessons={"a": SimpleNamespace(done=lambda: False)})
+    tentative = dict(id="q1", target_id="a", ability="reading")
+    rated = dict(tentative, id="q2", target_id="b")
+    with monkeypatch.context() as context:
+        context.setattr(course_candidates, "pending", lambda store: batch)
+        study_goal.open_card(app, tentative)
+        study_goal.open_card(app, rated)
+        assert study_goal.opening_totals(app.store) == (37, 40)
+        for _ in range(2):
+            assert not study_goal.rated(app, rated)
+        assert study_goal.opening_totals(app.store) == (38, 41)
+    study_goal.open_card(app, dict(tentative, id="q3", target_id="c"))
+    assert study_goal.current(app.store).totals() == (38, 39, 41)
+    assert ("a", "reading") not in study_goal.current(app.store).targets
+
+
+def test_native_refill_twice_carries_progress_until_last_first_check(path_app, monkeypatch):
+    from kanamemory import study_goal
+    app = _native_path(path_app, monkeypatch)
+    _early_words(app, 1, first_at=NOW - timedelta(days=40), prefix="old")
+    _native_start(app)
+    pages = _capture_pages(app, monkeypatch)
+    for pos in range(3):
+        q = _cs.course_question(app)
+        assert study_goal.current(app.store).totals() == (pos, pos + 1, pos)
+        app.submit_learning_answer(q["answer"], question_id=q["id"])
+        if pos < 2:
+            # No teaching remains. Only a first independent check, once
+            # queued and once still waiting for a question to be built.
+            lesson = _word(f"word:test:extra{pos}", f"猫{pos}", "ねこ", "猫", abilities=("understanding",))
+            then = NOW - timedelta(days=1)
+            app.learning_store.enroll(lesson, now=then)
+            cid = lesson["id"]
+            app.learning_store.advance_instruction(cid, "intro_done", now=then)
+            app.learning_store.advance_instruction(cid, "guide_correct", now=then, skip_guide=True)
+            if pos == 0:
+                app.learning_store.append_questions(build_learning_question(lesson, "vocab_meaning"), now=then)
+        _press(app, "记住了")
+        if pos < 2:
+            assert "learning_done" not in pages()
+            assert app.page == "learning_question" and _cs.course_question(app)["target_id"] == cid
+    assert pages().count("learning_done") == 1
+    assert "已完成 3 / 3 项 · 共答 3 题" in text_of(app.body)
+    assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 4
+
+
+def test_native_failed_refill_without_a_card_cannot_recurse(path_app, monkeypatch):
+    from unittest.mock import Mock
+    from kanamemory import study_goal
+    app = _native_path(path_app, monkeypatch)
+    study_goal.arm(app)
+    _enroll_words(app, 1, prefix="new")
+    again = Mock(side_effect=lambda **kwargs: study_goal.drained(app))
+    monkeypatch.setattr(app, "continue_study_path", again)
+    assert study_goal.drained(app)
+    assert again.call_count == 1 and not study_goal.drained(app)
+
+
+@pytest.mark.parametrize("branch", ["done", "wait", "round"])
+def test_native_drained_plan_without_a_final_rating_reopens_selected_work(path_app, monkeypatch, branch):
+    from kanamemory import continue_runtime, course_runtime, study_goal
+    from kanamemory.course_line.model import Done, Wait
+    from kanamemory.next_step.model import RoundEnd
+
+    app = _native_path(path_app, monkeypatch)
+    practice_round.begin(app.store)
+    practice_round.seal(app.store)
+    goal = app.store._study_goal = study_goal.Goal(frozenset({("old", "reading"), ("paused", "reading")}))
+    goal.complete(dict(id="q1", target_id="old", ability="reading"))
+    item = _enroll_words(app, 1, prefix="just-arrived")[0]
+    pages = _capture_pages(app, monkeypatch)
+    if branch == "round":
+        practice_round.mark_finished(app.store)
+        continue_runtime.perform(app, RoundEnd())
+    else:
+        step = Done() if branch == "done" else Wait((NOW + timedelta(seconds=35)).isoformat())
+        course_runtime.perform_course(app, step)
+    assert pages() == ["learning_intro"] and item["title"] in text_of(app.body)
+    assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("restriction", ["outside", "excluded", "extra", "leave"])
+def test_native_refill_respects_user_scope_and_exit(path_app, monkeypatch, restriction):
+    from kanamemory import study_goal
+    from kanamemory.arrangement.rules.review_filter import ServeFilter
+
+    app = _native_path(path_app, monkeypatch)
+    study_goal.arm(app)
+    cid = _enroll_words(app, 1, prefix="restricted")[0]["id"]
+    scopes = {"outside": ServeFilter(only=frozenset({"elsewhere"})),
+              "excluded": ServeFilter(excluded=frozenset({cid})),
+              "extra": ServeFilter(learned=frozenset({cid})), "leave": None}
+    if restriction == "leave":
+        app.show_home()
+    pages = _capture_pages(app, monkeypatch)
+    with app.study_arrangement().serving(scopes[restriction]):
+        assert not study_goal.drained(app)
+    assert not pages()
+
+
 def test_completed_tasks_merge_guide_rating_and_keep_elapsed_out_of_shares(path_app, monkeypatch):
     from kanamemory.arrangement.model import Unit
 
@@ -379,9 +729,9 @@ def test_current_word_with_new_direction_cannot_take_opening_or_another_new_cred
     app = _setup_path_app(path_app, monkeypatch)
     arrangement = app.study_arrangement()
     arrangement.choose_orientation(Orientation.BREADTH)
-    word = _early_words(app, 1, first_at=NOW - timedelta(days=2), prefix="known")[0]
-    expanded = _word(word["id"], word["title"], word["reading"], word["meaning"])
-    app.learning_store.enroll([expanded], now=NOW)
+    word = _early_words(app, 1, first_at=NOW - timedelta(days=2), prefix="known", reserve_reading=True)[0]
+    app.learning_store.enroll([word], now=NOW, selected_abilities={word["id"]: ["reading"]})
+    assert app.learning_store.get_unit(word["id"], "reading")["review_count"] == 0
     fresh = _enroll_words(app, 1, prefix="fresh")[0]
     app.continue_study_path()
     assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)

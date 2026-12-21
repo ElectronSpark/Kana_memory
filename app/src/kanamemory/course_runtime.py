@@ -186,15 +186,26 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
     # is exchanged here. One that already has a started draft, help/reveal, or cannot be exchanged stays.
     from .learning_questions import retired_queued_question, withdrawn_task
     from .learning_replacement import untouched_queued_draft
-    for _ in range(8):
+    exchanged = set()
+    pending_exchange = False
+    while True:
         q = current.get("question") if current and current.get("type") == "question" else None
         needs_exchange = bool(
             q is not None and not current.get("result")
             and untouched_queued_draft(current.get("draft", {}))
             and (withdrawn_task(q) or retired_queued_question(current.get("content"), q))
         )
-        if not (needs_exchange and app._replace_withdrawn_questions(q["id"])):
+        if not needs_exchange:
             break
+        # Recheck even the last reselected head. Yield instead of displaying
+        # an unchecked task or recursively starting another dispatch.
+        if len(exchanged) >= 8 or q["id"] in exchanged:
+            pending_exchange = True
+            current = None
+            break
+        if not app._replace_withdrawn_questions(q["id"]):
+            break
+        exchanged.add(q["id"])
         projection, shared = None, {}  # the exchange wrote: the shared read context is no longer current
         current = app.learning_store.current(enabled, fair_new=fair_enabled(app),
                                              **({"skip_teaching_ids": skipped} if skipped else {}), **scope)
@@ -203,6 +214,8 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
     teaching.set_head(app, current)
     from .practice_round import note_course_head
     note_course_head(app.store, None)
+    if pending_exchange:
+        return Wait(pending_exchange=True)
     if current and current['type'] == 'content_blocked' and current.get('reason') == 'library_disabled':
         return LibraryOff(current.get('counts', {}).get('library_unavailable', 0))
     if current and current['type'] == 'content_blocked':
@@ -286,6 +299,8 @@ def run_course_action(app, action, widget=None):
 
 def perform_course(app, step):
     """Make the one call ``step`` stands for. None, except for the diagnostic line: its own return value."""
+    if isinstance(step, (Ask, Teach, Batch, Diagnostic)) and getattr(app.store, "_goal_refilling", False):
+        app.store._goal_refilling = False
     from .course_operation_group import device_inputs, enabled, review
     from .practice_round import operation_group, operation_sample, word_intake_history
     grouping = operation_group(app.store)
@@ -386,9 +401,8 @@ def perform_course(app, step):
         return None
     if isinstance(step, Done):
         from . import study_goal
-        goal = study_goal.current(getattr(app, "store", None))
-        if goal and goal.seen:
-            return study_goal.pause(app, goal)
+        if study_goal.drained(app):
+            return None
         from .home_runtime import round_end_review_line
         due = round_end_review_line(app)
         next_content = app.learning_next_content_controls()
@@ -397,26 +411,28 @@ def perform_course(app, step):
                    *line_pages.done_page(model, next_content_rows=next_content, on_action=on_action))
         return None
     if isinstance(step, Wait):
-        if step.adaptive_intake:
+        if step.pending_exchange or step.adaptive_intake:
             from .extra_practice_runtime import extra_button_rows, practice_page_guard
-            model = display.wait_model(app._learning_due_label(step.due), adaptive_intake=True,
-                                       difficult_count=step.difficult_count, intake_mode=step.intake_mode,
-                                       active_count=step.active_count, due_first=step.due_first)
+            if step.pending_exchange:
+                model = display.exchange_wait_model()
+            else:
+                model = display.wait_model(app._learning_due_label(step.due), adaptive_intake=True,
+                                           difficult_count=step.difficult_count, intake_mode=step.intake_mode,
+                                           active_count=step.active_count, due_first=step.due_first)
 
             def wait_action(action, widget=None):
                 if not wait_current():
                     return None
                 return on_action(action, widget)
-            extra = extra_button_rows(app, wait_current=lambda: wait_current())
+            extra = () if step.pending_exchange else extra_button_rows(app, wait_current=lambda: wait_current())
             rows = line_pages.wait_page(model, next_content_rows=(), extra_rows=extra, on_action=wait_action)
             body = app.screen(model.page, model.title, *rows)
             wait_current = practice_page_guard(app, model.page, body)
             app.arm_learning_wait(step.due)
             return None
         from . import study_goal
-        goal = study_goal.current(getattr(app, "store", None))
-        if goal and goal.seen:
-            return study_goal.pause(app, goal, step.due)
+        if study_goal.drained(app, step.due):
+            return None
         if short_wait(step.due):
             # Design 12 N11: a wait shorter than the exposure guard shows the question when it is ready.
             model = display.wait_model(app._learning_due_label(step.due), short=True)

@@ -416,3 +416,7 @@ def speaker_button(handler: Callable[..., Any], description: str = "播放读音
         widget._impl.native.setContentDescription(description)
     return widget
 
+
+def speaker_row(content, speaker):
+    """Keep a full-sized playback target beside wrapping study text."""
+    return mark_native_answer(row(content, speaker), trailing_speaker=True)

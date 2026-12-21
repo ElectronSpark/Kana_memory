@@ -282,3 +282,81 @@ def test_same_composed_word_with_wrong_kana_boundaries_is_not_correct(store, tmp
     with StudyStore(tmp_path / "collision-restored", "UTC") as restored:
         restored.import_backup(store.export_backup())
         assert backup(restored)["tables"] == backup(store)["tables"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("mode", ["right", "wrong", "partial"])
+def test_restored_spelling_evidence_never_runs_the_current_grader(store, tmp_path, monkeypatch, legacy, mode):
+    from kanamemory import adaptive_checkpoint, domain, word_romaji_units
+
+    seed_cards(store)
+    q = question()
+    plan, parts = parts_for(q)
+    if mode == "wrong":
+        parts[0] = next(v for v in plan["units"][0]["options"] if v != parts[0])
+    elif mode == "partial":
+        parts.pop()
+    submit(store, q, parts)
+    raw = store.export_backup()
+    expected = decode_current(raw)
+    observations = store.word_spelling_events()
+    assert len(observations) == 2
+    stages = domain._adaptive_stages_uncached(store, "hiragana", NOW)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("historical observations must not invoke the live grader")
+
+    monkeypatch.setattr(domain, "check_answer", forbidden)
+    monkeypatch.setattr(word_romaji_units, "check_romaji_parts", forbidden)
+    monkeypatch.setattr(word_romaji_units, "analyze_romaji_parts", forbidden)
+    path = tmp_path / "restored"
+    with StudyStore(path, "UTC") as target:
+        seed_cards(target)
+        domain._adaptive_stages(target, "hiragana", NOW)
+        with monkeypatch.context() as guard:
+            guard.setattr(domain, "_review_spelling_units", forbidden)
+            if legacy:
+                raw = convert_legacy_backup(target, json.dumps(as_legacy(expected)).encode())
+            target.inspect_backup(raw)
+            target.import_backup(raw)
+        assert target.word_spelling_events() == observations
+        restored = backup(target)["tables"]
+        for name in ("study_card", "word_spelling_attempt", "review_event"):
+            assert restored[name] == expected["tables"][name]
+    with StudyStore(path, "UTC") as target:
+        cookie = target._db.execute("PRAGMA schema_version").fetchone()[0]
+        prefix = adaptive_checkpoint.load(target._db, "hiragana", cookie)
+        assert prefix and prefix[2][1] == 1
+        assert domain._adaptive_stages(target, "hiragana", NOW) == stages
+        assert domain._adaptive_stages_uncached(target, "hiragana", NOW) == stages
+        assert target.word_spelling_events() == observations
+
+
+@pytest.mark.parametrize("fault", ["foreign", "missing", "duplicate", "slot", "result", "position"])
+def test_inconsistent_saved_observation_cannot_create_adaptive_credit(store, fault):
+    from kanamemory import domain
+
+    q = question()
+    plan, parts = parts_for(q)
+    parts[0] = next(x for x in plan["units"][0]["options"] if x != parts[0])
+    submit(store, q, parts)
+    assert store.word_spelling_events()
+    assert domain._adaptive_stages(store, "hiragana", NOW)
+    evidence = json.loads(store._db.execute("SELECT evidence_json FROM word_spelling_attempt").fetchone()[0])
+    if fault == "foreign":
+        evidence["source_question_index"] += 1
+    elif fault == "missing":
+        evidence.pop("units")
+    elif fault == "duplicate":
+        evidence["units"].append(evidence["units"][0])
+    elif fault == "slot":
+        evidence["errors"][0]["actual"] = "unrelated"
+    elif fault == "result":
+        evidence["correct"] = True
+    else:
+        evidence["errors"][0]["position"] = 1
+    with store._db as db:
+        db.execute("UPDATE word_spelling_attempt SET evidence_json=?", (json.dumps(evidence),))
+    assert not store.word_spelling_events()
+    assert domain._adaptive_stages(store, "hiragana", NOW) == {}
+    assert domain._adaptive_stages_uncached(store, "hiragana", NOW) == {}

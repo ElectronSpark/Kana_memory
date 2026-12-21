@@ -411,8 +411,40 @@ _SHARD_CHECKS = {
 _DEEP_ONLY_CHECKS = frozenset({LOANWORD_ORIGINS, EXAMPLE_DEPENDENCIES})
 
 
+def _validate_template_retirements(table):
+    """Retirements bind an exact lesson version and template, never a variant number."""
+    if not isinstance(table, Mapping):
+        raise ContentPackError("Invalid varied_practice.template_retirements table")
+    for cid, versions in table.items():
+        path = f"varied_practice.template_retirements[{cid!r}]"
+        if not isinstance(cid, str) or not cid.strip() or not isinstance(versions, Mapping):
+            raise ContentPackError(f"{path}: expected course id and version map")
+        for fingerprint, kinds in versions.items():
+            # Old lesson versions still protect saved questions. Do not resolve
+            # their hashes or kinds against just the current catalogue.
+            if not isinstance(fingerprint, str) or not _SHA256.fullmatch(fingerprint):
+                raise ContentPackError(f"{path}: invalid lesson fingerprint {fingerprint!r}")
+            if not isinstance(kinds, Mapping):
+                raise ContentPackError(f"{path}[{fingerprint}]: expected question kind map")
+            for kind, hashes in kinds.items():
+                location = f"{path}[{fingerprint}][{kind!r}]"
+                if not isinstance(kind, str) or not _KIND_NAME.fullmatch(kind):
+                    raise ContentPackError(f"{location}: invalid question kind")
+                if not isinstance(hashes, list):
+                    raise ContentPackError(f"{location}: expected template fingerprint list")
+                for index, digest in enumerate(hashes):
+                    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+                        raise ContentPackError(f"{location}[{index}]: invalid template fingerprint")
+
+
 def _validate_shard_value(name, key, value, *, deep=True):
     """Namespace-specific checks of one decoded shard (deep validation and builds)."""
+    if deep and name == "varied_practice":
+        if key == TOP_PREFIX + "template_retirements":
+            _validate_template_retirements(value)
+        elif key == WHOLE_KEY and isinstance(value, Mapping) and "template_retirements" in value:
+            _validate_template_retirements(value["template_retirements"])
+        return
     if name in {"verb_tutorial", "predicate_tutorial"}:
         from .verb_drill.tutorial import validate
         if key != WHOLE_KEY:
@@ -1108,7 +1140,8 @@ def validate_pack(path, *, deep=False, deep_namespaces=None):
     deep=True also verifies and decodes every shard (builds and audits).
     When deep=True and deep_namespaces is given, every shard's byte size and
     sha256 are still verified while full JSON decoding/schema validation runs on
-    the named namespaces (used when copying already-validated shards).
+    the named namespaces. Reused practice retirement metadata is always
+    checked during deep validation, including packs built before this check.
     Version 1 packs are still decoded and hashed whole.
     """
     path = Path(path)
@@ -1130,7 +1163,8 @@ def validate_pack(path, *, deep=False, deep_namespaces=None):
                         decode_here = check_set is None or name in check_set
                         for key, (sha, size) in table.items():
                             raw = payloads.get(key)
-                            if decode_here:
+                            if decode_here or (name == "varied_practice" and
+                                               key in (WHOLE_KEY, TOP_PREFIX + "template_retirements")):
                                 _validate_shard_value(name, key, _decode_payload(raw, sha, size))
                             elif not isinstance(raw, bytes) or len(raw) != size or shard_digest(raw) != sha:
                                 raise ContentPackError("Teaching content shard checksum mismatch")

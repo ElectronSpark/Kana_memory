@@ -189,6 +189,40 @@ def check_romaji_parts(kana, parts, plan):
     return _parts(plan, parts) == [unit["answer"] for unit in plan["units"]]
 
 
+def saved_parts_consistent(evidence):
+    """Verify a v1 observation against its own plan and recorded slot corrections.
+
+    The same text can come from different selections. Replay the saved edits
+    to verify the selections, never generate a verdict or new unit evidence.
+    """
+    plan, parts = evidence["romaji_unit_plan"], evidence["romaji_parts"]
+    validate_romaji_unit_plan(evidence["expected"], plan)
+    if _compose(plan["units"], _parts(plan, parts)) != evidence["actual"]:
+        return False
+    errors = evidence.get("errors")
+    if not isinstance(errors, list) or type(evidence.get("correct")) is not bool:
+        return False
+    if evidence["correct"] == bool(errors):
+        return False
+    if not parts:
+        return not evidence["units"]
+    recorded = [unit["answer"] for unit in plan["units"]]
+    seen = set()
+    for edit in errors:
+        if not isinstance(edit, dict):
+            return False
+        index = edit.get("position")
+        if type(index) is not int or not 0 <= index < len(recorded) or index in seen:
+            return False
+        seen.add(index)
+        actual = edit.get("actual")
+        if (edit.get("expected") != recorded[index] or actual == recorded[index]
+                or edit.get("type") != ("substitution" if index < len(parts) else "missing")):
+            return False
+        recorded[index] = actual
+    return recorded == parts + [""] * (len(recorded) - len(parts))
+
+
 def analyze_romaji_parts(kana, parts, script, kana_rows, plan, *, assisted=False):
     """Aggregate aligned slots into existing catalog units without new cards.
 

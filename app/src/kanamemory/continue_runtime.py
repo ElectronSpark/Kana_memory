@@ -837,6 +837,29 @@ def _ready_due_outside(app, read, now):
     return None
 
 
+def _ready_pending_outside(app, current, read):
+    """A kind switch can expose saved questions or introductions absent from the sealed order."""
+    if not current or current.get("type") != "disabled":
+        return None
+    counts = current.get("counts") or {}
+    if not (counts.get("ready") or counts.get("instruction")):
+        return None
+    from .extra_practice_runtime import manages_round
+    from .practice_round import frozen_course_ids
+    if getattr(app.store, "practice_lane", "main") != "main" or manages_round(app):
+        return None
+    frozen = set(frozen_course_ids(app.store))
+    skipped = _path.skipped_teaching_ids(app)
+    rows = app.learning_store.dispatch_pending(app.learning_preferences()["enabled"], projection=read)
+    if any(r["question_id"] not in frozen and r["content_id"] not in skipped for r in rows):
+        # Retry normal dispatch once per stale order. Switching back can expose the same unanswered card.
+        arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+        identity = frozenset({("reopened-pending", arrangement.round_id())})
+        if arrangement.probe_memo.may_rearrange(identity):
+            return identity
+    return None
+
+
 def _ready_teaching_outside(app, read, serve):
     """Design 12 N9: the identities of ready teaching the sealed round cannot show."""
     if getattr(serve, "learned_only", False):
@@ -1320,6 +1343,10 @@ def _decide_from_lanes(app, pending, now, read, service, prepared_kana, *,
     due_outside = _ready_due_outside(app, read, now) if rearrange and sealed_before else None
     if due_outside is not None:
         return Rearrange(due_outside)
+    if rearrange and sealed_before:
+        restored = _ready_pending_outside(app, current, read)
+        if restored is not None:
+            return Rearrange(restored)
     # Design 12 N9: teaching that is ready but outside this frozen round.
     outside = _ready_teaching_outside(app, read, serve) if rearrange and sealed_before else None
     after_probe = _teaching_after_probe(app, outside) if outside is not None else None
@@ -1543,11 +1570,11 @@ def perform(app, step, *, K=None, read=None) -> bool:
 
     def on_action(action, widget=None):
         return run_end_action(app, action, widget)
-    if isinstance(step, RoundEnd):
+    if isinstance(step, (RoundEnd, RouteEnd)):
         from . import study_goal
-        goal = study_goal.current(getattr(app, "store", None))
-        if goal and goal.seen:
-            return study_goal.pause(app, goal)
+        if study_goal.drained(app):
+            return True
+    if isinstance(step, RoundEnd):
         from .extra_practice_runtime import extra_button_rows
         from .home_runtime import round_end_review_line
         from .next_step.display import round_end_model

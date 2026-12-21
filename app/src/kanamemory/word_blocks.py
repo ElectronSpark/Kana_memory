@@ -226,7 +226,7 @@ def reorder_undo_notice(question, used) -> str:
 
 
 def requires_all_blocks(question) -> bool:
-    """Recognise reviewed whole-sentence tasks with no printed first block.
+    """Recognise closed, reviewed banks with no printed first block.
 
     Do not infer this from the answer length. Other layouts may include spare
     choices, separators, or an alternative that uses only some of the blocks.
@@ -239,17 +239,42 @@ def requires_all_blocks(question) -> bool:
                                                   "requires_audio", "ai_generated"))):
         return False
     prompt, choices, meta = question.get("prompt"), question.get("choices"), question.get("practice")
-    if (not isinstance(prompt, str) or not prompt.strip() or _REORDER_BLANK.search(prompt)
+    if (not isinstance(prompt, str) or not prompt.strip()
             or not isinstance(choices, (list, tuple)) or len(choices) < 2
             or not all(isinstance(c, str) and c.strip() for c in choices)
             or not isinstance(meta, dict) or meta.get("reviewed") is not True
-            or meta.get("schema_version") != 1 or meta.get("scaffold") != "cued"
-            or meta.get("target_spans") != [{"start": 0, "end": len(prompt), "quote": prompt}]):
+            or meta.get("schema_version") != 1 or meta.get("scaffold") != "cued"):
         return False
+    family, task = meta.get("task_family"), question.get("task")
+    spans = meta.get("target_spans")
+    whole_prompt = spans == [{"start": 0, "end": len(prompt), "quote": prompt}]
+    blanks = _REORDER_BLANK.findall(prompt)
     if question.get("kind") == "vocab_usage":
-        return meta.get("task_family") == "translation_wordbank" and not question.get("task")
-    return (question.get("kind") == "grammar_reorder" and meta.get("task_family") == "sentence_reconstruction"
-            and question.get("task") == "排成一句话。" and bool(re.fullmatch(r"例：[^\r\n_＿]+", prompt)))
+        return whole_prompt and not blanks and family == "translation_wordbank" and not task
+    if question.get("kind") != "grammar_reorder":
+        return False
+    sentence = family == "sentence_reconstruction"
+    if sentence and whole_prompt and task == "排成一句话。" and re.fullmatch(r"例：[^\r\n_＿]+", prompt):
+        return True
+    if question.get("local_edit") or meta.get("coverage_scope") != "focused":
+        return False
+    if blanks:
+        return (sentence and whole_prompt and task == "排成一句话。" and len(blanks) == len(choices)
+                and not _REORDER_BLANK.sub("", prompt).strip())
+    if family == "verb_group_order":
+        return (whole_prompt and task == "按给定的变形归类。" and prompt == "五段 → 一段 → 不規則"
+                and len(choices) == 3)
+    if family == "form_reconstruction":
+        return (whole_prompt and task == "依次点击词块，拼出句子。" and len(choices) == 3
+                and bool(re.fullmatch(r"五段动词[一-龯ぁ-ゖ]+む去掉む，加んで。", prompt)))
+    # In a translation the focus span covers a clause, not the entire prompt.
+    if (not sentence or task != "按自然语序排成一句话。" or not isinstance(spans, list)
+            or len(spans) != 1 or not isinstance(spans[0], dict)):
+        return False
+    start, end = spans[0].get("start"), spans[0].get("end")
+    return (type(start) is int and type(end) is int and 0 <= start < end <= len(prompt)
+            and prompt[start:end] == spans[0].get("quote") and prompt.endswith(("。", "？", "！"))
+            and sum(c.endswith(("。", "？", "！")) for c in choices) == 1)
 
 
 def reorder_blanks_left(question, used) -> int | None:
@@ -266,6 +291,17 @@ def reorder_blanks_left(question, used) -> int | None:
     if any(type(i) is not int or not 0 <= i < size for i in used) or len(set(used)) != len(used):
         return None
     return size - len(used) if cue is None else size - 1 - len(set(used) - {cue})
+
+
+def reorder_submit_notice(question, used, *, compact=False):
+    """Use the same position check for the button and a late submit event."""
+    notice = reorder_undo_notice(question, used)
+    if notice:
+        return notice
+    remaining = reorder_blanks_left(question, used)
+    if not remaining:
+        return ""
+    return f"还差 {remaining} 块" if compact else f"提交（还差 {remaining} 块）"
 
 
 def reorder_filled_prompt(question, parts, *, labels=None, used=None) -> str:

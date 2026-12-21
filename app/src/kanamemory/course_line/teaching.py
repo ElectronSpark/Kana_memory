@@ -206,6 +206,11 @@ class CourseTeaching:
         """Judge and save one answer to the guide question. GuideEmpty: nothing to judge, nothing written;
         GuideSaveFailed: it could not be saved; GuideAnswered: the lesson's guide holds the answer (a right one
         stays in the guide stage, a wrong one is marked failed), with the draft of a pitch or practice question."""
+        if question.get("input_mode") == "reorder" and draft and not question.get("bridge_key"):
+            from ..word_blocks import reorder_submit_notice
+            notice = reorder_submit_notice(question, draft.get("used"), compact=True)
+            if notice:
+                return GuideEmpty(notice)
         result = grade_learning_answer(question, answer)
         if result.get("status") in {"empty", "invalid"}:
             return GuideEmpty(result.get("message", GUIDE_EMPTY))

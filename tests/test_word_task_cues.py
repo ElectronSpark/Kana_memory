@@ -32,6 +32,25 @@ def test_reviewed_whole_word_reading_names_the_scope_without_looking_at_the_solu
         assert "整词" not in instruction_view(other)[0]
 
 
+@pytest.mark.parametrize(("task", "cue"), [
+    ("写出本课单词，用假名作答。", "写本课词 · 假名"),
+    ("写出本课学的单词。", "写本课词"),
+])
+def test_lesson_word_help_only_repeats_the_public_task(task, cue):
+    from kanamemory.question_control_help import control_help, instruction_view
+
+    q = dict(kind="vocab_recall", input_mode="text", prompt="碰巧", task=task, answer="たまたま")
+    assert instruction_view(q)[0] == cue
+    help_text = control_help(q, cue)
+    assert "本课" in help_text and ("假名" in help_text) == ("假名" in task)
+    assert all(term not in help_text for term in ("词典形", "基本形", "汉字", q["answer"]))
+    assert control_help(dict(q, answer="偶然"), cue) == help_text
+    for other in ("写出一个相同意思的单词。", "写出对应的日语假名读音。", "请用平假名写出本课所学的代词。"):
+        changed = dict(q, task=other)
+        assert instruction_view(changed)[0] != cue
+        assert not control_help(changed, cue)
+
+
 def test_base_form_recall_keeps_restrictions_separate_from_the_script_and_the_answer():
     from kanamemory.question_control_help import control_help, instruction_view
     from kanamemory.question_presentation import recall_input_cue
@@ -40,6 +59,7 @@ def test_base_form_recall_keeps_restrictions_separate_from_the_script_and_the_an
     q = dict(kind="vocab_recall", input_mode="text", prompt="…先生/女士", task=task, answer="さん")
     cue = instruction_view(q)[0]
     assert cue == "写本课词 · 汉字或假名（接在人名后、日常最常用的敬称）"
+    assert "词典形" in control_help(q, cue)
     assert "さん" not in control_help(q, cue)
     assert instruction_view(dict(q, answer="别的")) == instruction_view(q)
     assert not recall_input_cue(dict(q, task=task + "只用平假名。"))

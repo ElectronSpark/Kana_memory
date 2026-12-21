@@ -3611,14 +3611,18 @@ class LearningStore:
             return {"type": "content_blocked", "question_ids": [], "reason": "library_disabled", "counts": counts}
         return None
 
-    def counts(self, enabled_kinds=None, now=None, *, projection=None, backlog=False):
+    def counts(self, enabled_kinds=None, now=None, *, projection=None, backlog=False, first_ready=None):
         """Home/dispatch counts; projection shares one action's unchanged reads.
 
         Under the review filter of a running "继续学习" or home refresh (design 12 H10; serving_filter) the work
         it leaves out from tier 3 on is counted nowhere here: the home shows it apart.
+        first_ready collects eligible teaching and first checks, never submitted work or repeats.
         """
         from .arrangement.services.review_filter import serving_filter
         serve = serving_filter(self.store)
+        if first_ready is not None:
+            return self._counts(enabled_kinds, projection.moment(now) if projection else now,
+                                projection=projection, serve=serve, backlog=backlog, first_ready=first_ready)
         if projection is not None:
             now = projection.moment(now)
             key = ("counts", None if enabled_kinds is None else tuple(enabled_kinds), now.isoformat())
@@ -3650,7 +3654,8 @@ class LearningStore:
         self._counts(enabled_kinds, now, serve=serve, ready_rows=rows)
         return rows
 
-    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False, ready_rows=None, for_goal=False):
+    def _counts(self, enabled_kinds, now, *, projection=None, serve=None, backlog=False, ready_rows=None,
+                for_goal=False, first_ready=None):
         from .learning_dependencies import independent_ready_ids, prerequisite_status
         from functools import lru_cache
         from types import SimpleNamespace
@@ -3803,6 +3808,8 @@ class LearningStore:
                     counts["next_due_at_utc"] = due
             else:
                 counts["ready"] += 1
+                if first_ready is not None and row["result_json"] is None and not row["review_count"]:
+                    first_ready.add(row["content_id"])
                 if ready_rows is not None and row["result_json"] is None:
                     ready_rows.append(row)
                 if backlog:
@@ -3825,6 +3832,8 @@ class LearningStore:
             else:
                 teaching.add((cid, None))   # J6 R3: new content to start until it is read
         counts["instruction"] = len(teaching)
+        if first_ready is not None:
+            first_ready.update(cid for cid, _ in teaching)
         counts["blocked_content"] = len(blocked_content)
         return counts
 

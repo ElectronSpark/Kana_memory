@@ -349,6 +349,13 @@ class CourseAnswering:
             return Refused("题目缺少录音，无法评分。")
         if question.get("audio_text") and not session.audio_ok and (not revealed or question.get("bridge_key")):
             return Refused(NEED_AUDIO)
+        # Bridge verifies the complete joined text itself, even without a chip draft.
+        if not revealed and question.get("input_mode") == "reorder" and not question.get("bridge_key"):
+            from ..word_blocks import reorder_submit_notice
+            used = session.used if session.used is not None else (session.state or {}).get("used")
+            notice = reorder_submit_notice(question, used, compact=True)
+            if notice:
+                return Refused(notice)
         if not str(answer).strip() and not revealed:
             return Refused(NEED_ANSWER)
         if not revealed:

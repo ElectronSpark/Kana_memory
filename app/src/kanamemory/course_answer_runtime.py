@@ -1008,11 +1008,8 @@ def rate(app, rating, *, pause_retry=False):
     app._queue_learning_questions(rated.item, **early_queue(app, session.question))
     admit_urgent_followup(app, session.question, item=rated.item)
     from . import study_goal
-    goal = study_goal.current(app.store)
-    if goal is not None:
-        goal.complete(session.question)
-        if goal.done:
-            return study_goal.close(app, goal)
+    if study_goal.rated(app, session.question):
+        return
     if study_path_available(app):
         app.continue_study_path(_checkpoint_saved=True)
     else:

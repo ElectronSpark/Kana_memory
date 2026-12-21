@@ -2,9 +2,12 @@
 from . import ui_components as u
 
 
-def goal_rows(goal, ready, more, leave):
-    rows = [u.label(f"已完成 {len(goal.completed)} / {len(goal.targets)} 项 · 共答 {len(goal.seen)} 题")]
-    if ready:
+def goal_rows(totals, ready, more, leave):
+    done, total, answers = totals
+    rows = [u.label(f"已完成 {done} / {total} 项 · 共答 {answers} 题")]
+    if ready is None:
+        rows.extend([u.label("进度已保存，暂时无法统计剩余内容。"), u.button("继续学习", more)])
+    elif ready:
         rows.extend([u.label(f"另外有 {ready} 题可答，稍后练也可以。"), u.button("再练一轮", more)])
     else:
         rows.append(u.label("进度已保存。到期的复习会在下次学习时出现。"))

@@ -21,6 +21,26 @@ FILES = DATABASE_FILES | {MARKER, LOCK}
 NAME = re.compile(r'\.backup-stage-([0-9a-f]{32})-[a-z0-9_]{8}\Z')
 
 
+def private_directory(root: Path) -> Path:
+    """Use extended Windows paths for deep, already resolved learner directories.
+
+    The main database can fit while a stage journal or recovery copy exceeds
+    MAX_PATH. Keep the same private directory and never resolve its children.
+    """
+    if os.name != 'nt':
+        return root
+    path = str(root)
+    # Reserve room for both separators, the UUID, mkdtemp suffix and journal.
+    extra = len(r'\.backup-stage--\stage.sqlite3-journal') + 32 + 8
+    if len(path.encode('utf-8', 'surrogatepass')) + extra < 260 or path.startswith(('\\\\?\\', '\\\\.\\')):
+        return root
+    if not root.is_absolute() or '..' in root.parts:
+        raise ValueError('Expected a resolved backup directory')
+    if path.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + path[2:])
+    return Path('\\\\?\\' + path)
+
+
 def _plain_file(path):
     try:
         value = path.lstat()
@@ -127,7 +147,7 @@ def _remove(root, path, handle):
 
 
 def reclaim_orphans(directory):
-    root = Path(directory).resolve()
+    root = private_directory(Path(directory).resolve())
     result = {'reclaimed':0, 'busy':0, 'unrecognized':0, 'errors':0}
     for path in root.iterdir():
         if not path.name.startswith('.backup-stage-'):
@@ -156,7 +176,7 @@ def reclaim_orphans(directory):
 
 class StageOwner:
     def __init__(self, directory):
-        self.root = Path(directory).resolve()
+        self.root = private_directory(Path(directory).resolve())
         reclaim_orphans(self.root)
         token = uuid4().hex
         self.path = Path(tempfile.mkdtemp(prefix=f'.backup-stage-{token}-', dir=self.root))

@@ -143,9 +143,13 @@ def _writing_help(question, cue):
         recall = recall_input_cue(question)
         if not recall or recall[0] != cue:
             return None
-        if cue.startswith("写本课词 · "):
+        if cue == "写本课词 · 假名":
+            return "用假名写出本课学的完整单词。注意长音、促音和小假名。"
+        if cue == "写本课词":
+            return "根据提示写出本课学的完整单词。"
+        if cue.startswith("写本课词 · 汉字或假名"):
             return "写出本课学到的日语词或表达。动词用词典形，不用另造句。"
-        if cue.startswith(("读音 · ", "写整词", "写本课代词 · ")):
+        if cue.startswith(("读音 · ", "写本课代词 · ")):
             return "根据提示写出整个词。长音、促音和小假名也要写全，不用输入中文释义。"
         return None
     if kind in ("vocab_reading", "vocab_usage"):

@@ -139,6 +139,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
         available_width=None,
         audio=False,
         audio_text=None,
+        speak=None,
         reading_override=None,
         reading_pending=False,
         annotation_exclusions=(),
@@ -182,9 +183,10 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             )
             view.clear()
             if playable:
-                speaker = u.speaker_button(lambda w: self.speak_text(spoken), description="朗读例句：" + text)
+                play = self.speak_text if speak is None else speak
+                speaker = u.speaker_button(lambda w: play(spoken), description="朗读例句：" + text)
                 speaker._example_audio_text = spoken
-                view.add(u.row(u.col(block, flex=1), speaker))
+                view.add(u.speaker_row(u.col(block, flex=1), speaker))
             else:
                 view.add(block)
             if reading_pending:
@@ -263,7 +265,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
     def _adopt_example_service(self, repo, state, service):
         return _example_rt.adopt_example_service(self, repo, state, service)
 
-    def example_text(self, example, reference=None, *, interactive=False):
+    def example_text(self, example, reference=None, *, interactive=False, speak=None):
         from .personal_reading import annotation_exclusions, presentation
 
         all_refs = self.example_store().references(example["id"])
@@ -276,6 +278,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             example["text"],
             audio=not exclusions or bool(example.get("personal_reading")),
             audio_text=example.get("reading"),
+            speak=speak,
             **presentation(example),
             annotation_exclusions=exclusions,
             highlight_spans=(reference or {}).get("spans", []),
@@ -315,10 +318,11 @@ class ExampleUIMixin(LexicalExampleUIMixin):
     def _title_highlight(item, text):
         return title_highlight(item, text)
 
-    def example_cards(self, item, *, limit=2, known_ids=None, authored_only=False, defer_until=None):
+    def example_cards(self, item, *, limit=2, known_ids=None, authored_only=False, defer_until=None, speak=None):
         """Ranked shared examples, else the lesson's own example."""
         return self._example_content(
-            item, lambda: self._example_cards_now(item, limit=limit, known_ids=known_ids, authored_only=authored_only),
+            item, lambda: self._example_cards_now(item, limit=limit, known_ids=known_ids,
+                                                  authored_only=authored_only, speak=speak),
             active=defer_until, optional=authored_only and item.get("family") == "word")
 
     def _example_content(self, item, render, *, active=None, pending_text="例句准备中…", optional=False):
@@ -382,7 +386,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             request_refresh(self)
 
     @with_example_progress
-    def _example_cards_now(self, item, *, limit=2, known_ids=None, authored_only=False):
+    def _example_cards_now(self, item, *, limit=2, known_ids=None, authored_only=False, speak=None):
         page = self.example_store().for_item_page(item["id"], limit=limit if known_ids is None else None)
         entries = page["examples"]
         instruction = item.get("instruction", {})
@@ -413,6 +417,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
                     instruction.get("example", ""),
                     size=20,
                     audio=instruction.get("example_text_role", "study") == "study",
+                    speak=speak,
                     highlight_spans=highlight,
                 ),
                 self.natural_translation_label(
@@ -437,7 +442,7 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             ref = example["reference"]
             children.append(
                 u.col(
-                    self.example_text(example, ref),
+                    self.example_text(example, ref, speak=speak),
                     self.natural_translation_label(
                         example["text"], example.get("translation", ""), resource=example, size=14, color=u.MUTED
                     ),
