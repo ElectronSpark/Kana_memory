@@ -353,8 +353,8 @@ def simulate(tilt, *, share_lines=True, hours=20, seed=7):
         source.now += timedelta(seconds=seconds)
         source.events.append(ClockEvent(source.now, "d1", unit, teaching=unit is Unit.NEW, line=line))
     totals = {}
-    for event, seconds in clock.charges(source.events):
-        totals[(event.unit, event.line)] = totals.get((event.unit, event.line), 0.0) + seconds
+    for event in source.events:
+        totals[(event.unit, event.line)] = totals.get((event.unit, event.line), 0) + 1
     return record, totals
 
 
@@ -367,17 +367,10 @@ def unit_shares(totals):
 def test_each_line_keeps_its_weight_in_every_window_and_every_switch_goes_to_the_line_behind(tilt):
     record, totals = simulate(tilt)
     assert record["switches"] > 50 and record["not_behind"] == 0
-    # Inside every line window (after the first one) a line is above its weighted share by at most one block:
-    # the item it was chosen for (a line is chosen only while strictly behind), plus what the window's far edge
-    # takes from the other line as the window slides on before that unit's next decision -- in new content one
-    # grammar block and one word block (8 + 3 min), in course review three reviews (a new-content block between
-    # two course decisions moves the edge over older reviews). Seeds 1-8: at most 596 s and 137 s.
+    # Count the completion at the leading edge and the one leaving the window.
     for (unit, line), over in record["over"].items():
-        bound = BLOCK["grammar"][1] + BLOCK["word"][1] if unit is Unit.NEW else 3 * REVIEW[1]
-        assert over <= bound, (tilt, unit, line, over)
-    # Over the 20 hours both lines are served in both units near their weights. Grammar blocks are chunky
-    # against a 2-hour window, so grammar runs ahead in new content by part of a block (as B9 (4) for the
-    # units): word share 0.79-0.82 for 85, 0.65-0.68 for 70, 0.47-0.48 for 50 (seeds 1-8).
+        assert over <= 2, (tilt, unit, line, over)
+    # Longer grammar lessons must not crowd grammar out of the next decisions.
     for unit, tolerance in ((Unit.NEW, 0.07), (Unit.COURSE, 0.02)):
         word, grammar = totals[(unit, "word")], totals[(unit, "grammar")]
         weight = lines.weights_of(tilt)[0] / sum(lines.weights_of(tilt))
@@ -391,3 +384,23 @@ def test_the_three_units_keep_b9_with_the_line_share(tilt):
     assert record["b9"] == 0
     with_lines, plain = unit_shares(totals), unit_shares(without)
     assert all(abs(with_lines[unit] - plain[unit]) < 0.02 for unit in Unit), (with_lines, plain)
+
+
+def test_share_decisions_do_not_charge_interruption_or_wall_time():
+    source = Clock()
+    service = ShareDispatcher(ArrangementPreferences(MemorySettings()), source)
+    for delay in (10, 130, 299, 300, 301, 899, 900, 901, 1800, 1801):
+        source.now = T0 + timedelta(seconds=40 + delay)
+        source.events = [ClockEvent(T0 + timedelta(seconds=s), "d", Unit.COURSE, line=line)
+                         for s, line in ((0, "word"), (20, "grammar"), (40, "word"))]
+        source.events.append(ClockEvent(source.now, "d", Unit.NEW, True, "word"))
+        assert service.usage(source.now).new == 1
+        assert service.usage(source.now).course == 3
+        assert service.line_usage(source.now) == LineUsage(1, 0, 2, 1)
+        assert service.decide(HeadsWithoutKana(), source.now).unit == Unit.NEW
+        assert clock.task_usage(source.events).total == 4
+
+
+class HeadsWithoutKana(Heads):
+    def review_candidates(self):
+        return (Candidate(Unit.COURSE),)

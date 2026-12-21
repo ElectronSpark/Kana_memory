@@ -42,6 +42,9 @@ class AppRunPlan:
     exit_reason: str | None = None
     exit_grouped: bool | None = None
     candidates: object | None = None
+    # True while a restored answer occupies the first slot. False once
+    # the ordinary opening choice has been made, even after queue refresh.
+    opening_pending: bool | None = None
 
 
 def enable(store):
@@ -284,13 +287,32 @@ def finished(store):
                 and isinstance(plan, AppRunPlan) and plan.finished)
 
 
-def restart(store, *, lane=None):
+def opening_due(store):
+    if not active(store):
+        return False
+    plan = store._practice_run_plan
+    return not plan.is_sealed if plan.opening_pending is None else plan.opening_pending
+
+
+def record_opening(store, *, free):
+    """Restoring a required step defers the opening without reopening the plan."""
+    if active(store):
+        store._practice_run_plan.opening_pending = not free
+
+
+def restart(store, *, lane=None, same_round=False):
     """An explicit new/extended batch requests one new scheduling pass."""
     selected = _lane(store) if lane is None else lane
     plan = _plan(store, selected)
+    pending = None
     if isinstance(plan, AppRunPlan):
+        if same_round and not plan.finished:
+            pending = not plan.is_sealed if plan.opening_pending is None else plan.opening_pending
         plan.finished = True
-    return _begin_lane(store, selected, True)
+    fresh = _begin_lane(store, selected, True)
+    if fresh is not None:
+        fresh.opening_pending = pending
+    return fresh
 
 
 def _compare_priority(left, right):

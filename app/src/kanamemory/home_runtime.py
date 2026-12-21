@@ -54,11 +54,49 @@ class HomeShowing:
     cancel_course_overview: Event | None = None
     drawing_key: tuple | None = None
     drawn_at: datetime | None = None
+    overview_failed: bool = False
+    starting: bool = False
 
     def mount_compat(self):
         if self.draw_compat is not None:
             self.draw_compat()
             self.draw_compat = None
+
+
+@dataclass(frozen=True)
+class HomeSnapshot:
+    """Only data, never page widgets, callbacks or a reference to the app."""
+    native_model: Any
+    drawing_key: tuple
+    drawn_at: datetime
+    next_change_at: datetime | None
+    day_ends_at: datetime
+    lines: Any
+    native_checks: tuple
+
+
+def saved_home(app):
+    return getattr(app.store, "_home_snapshot", None)
+
+
+def remember_home(store, showing):
+    if showing.drawing_key is not None:
+        store._home_snapshot = HomeSnapshot(
+            showing.native_model, showing.drawing_key, showing.drawn_at, showing.next_change_at,
+            showing.day_ends_at, showing.lines, showing.native_checks)
+
+
+def keep_visible(app, showing):
+    """Only retain the same profile, day, filters and route while refreshing."""
+    saved = saved_home(app)
+    if saved is not None:
+        key, now = home_drawing_key(app)
+        if (key and saved.drawn_at <= now < saved.day_ends_at
+                and key[0][1:] == saved.drawing_key[0][1:] and key[2:] == saved.drawing_key[2:]):
+            showing.native_model, showing.native_checks = saved.native_model, saved.native_checks
+            return
+    showing.native_model = None
+    showing.native_checks = ()
 
 
 @dataclass(frozen=True)
@@ -80,11 +118,12 @@ def home_drawing_key(app):
     inputs = home_inputs(app, native_overview=getattr(app, "_native_ui", None) is not None)
     path = getattr(app, "_study_path_service_value", None)
     generation = getattr(getattr(path, "route_mix", None), "generation", 0)
-    return (key, course_order_token(app.store), deepcopy(inputs), generation), args["now"]
+    return (key, course_order_token(app.store), deepcopy(inputs), generation, id(app.store)), args["now"]
 
 
 def home_drawing_current(app, showing):
-    if showing is None or getattr(showing, "native_model", None) is None:
+    if (showing is None or getattr(showing, "native_model", None) is None
+            or getattr(showing, "overview_failed", False)):
         return False
     key, now = home_drawing_key(app)
     deadline = home_refresh_due(showing)
@@ -123,6 +162,7 @@ def defer_initial_course_overview(app):
 def schedule_home_course_overview(app, showing):
     from .draft_debounce import create_task_awake
 
+    showing.overview_failed = False
     app._initial_course_overview_task = create_task_awake(app.loop, load_initial_course_overview(app, showing))
     return app._initial_course_overview_task
 
@@ -221,7 +261,7 @@ async def load_course_overview(app, *, scoped, active, cancelled, drawing=None):
     while active() and not cancelled.is_set():
         key, args = app_course_overview_request(app, scoped=scoped)
         if key is None or cached_course_overview(app.store, key, args["now"]) is not None:
-            return
+            return True
         job = getattr(app, "_course_overview_job", None)
         if job is None or job.task.done():
             stop = Event()
@@ -233,7 +273,9 @@ async def load_course_overview(app, *, scoped, active, cancelled, drawing=None):
         waiting = job.primary if key == job.key and not job.primary.done() else job.task
         try:
             if not await asyncio.shield(waiting):
-                return
+                if job.key != key:
+                    continue
+                return False
         finally:
             if waiting is job.primary:
                 if drawing is not None:
@@ -291,6 +333,7 @@ async def load_initial_course_overview(app, showing):
     store = app.store
     cancelled = showing.cancel_course_overview = Event()
     drawing = []
+    prepared = None
 
     def active():
         return (not cancelled.is_set() and app.page == "home" and getattr(app, "_study_home", None) is showing
@@ -323,11 +366,16 @@ async def load_initial_course_overview(app, showing):
                 await asyncio.sleep(0.12)
                 if not active():
                     return
-        await load_course_overview(app, scoped=True, active=active, cancelled=cancelled, drawing=drawing)
-        prepared = None
-        if (active() and getattr(app, "_background_assembly", False)
+        ready = await load_course_overview(app, scoped=True, active=active, cancelled=cancelled, drawing=drawing)
+        if ready is False:
+            showing.overview_failed = True
+        elif (active() and getattr(app, "_background_assembly", False)
                 and getattr(getattr(app, "_native_ui", None), "host", None) is not None):
             prepared = await _native_overview(app, active)
+    except Exception as error:
+        from .diagnostic_events import record_error
+        record_error("home_course_overview", "read", error)
+        showing.overview_failed = True
     finally:
         for event in drawing:
             if active():
@@ -339,10 +387,24 @@ async def load_initial_course_overview(app, showing):
         showing.loading_course_overview = False
         showing.cancel_course_overview = None
     if active():
-        if prepared is not None:
-            app.refresh_study_home(prepared=prepared)
-        else:
-            app.refresh_home_actions(_synchronous=True)
+        if getattr(showing, "overview_failed", False):
+            showing.stats_label.text = "学习概况暂时不可用"
+            from .native_ui import request_refresh
+            request_refresh(app)
+            return
+        try:
+            if prepared is not None:
+                app.refresh_study_home(prepared=prepared)
+            else:
+                app.refresh_home_actions(_synchronous=True)
+        except Exception as error:
+            from .diagnostic_events import record_error
+            from .native_ui import request_refresh
+            record_error("home_course_overview", "read", error)
+            showing.overview_failed = True
+            showing.stats_label.text = "学习概况暂时不可用"
+            request_refresh(app)
+            return
         warm_course_queue(app)
 
 

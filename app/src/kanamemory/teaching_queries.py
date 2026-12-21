@@ -395,7 +395,8 @@ class TeachingQueries:
             raise ValueError('Unknown course event role')
         finalized = "COALESCE(json_extract(result_json,'$.finalized_at_utc'),occurred_at_utc)"
         where, order, values = self._clock_range('rowid', finalized, since, after)
-        return (row for row in self._connection.execute(f'''SELECT rowid AS row,unit_id,{finalized} AS at
+        return (row for row in self._connection.execute(f'''SELECT rowid AS row,unit_id,{finalized} AS at,
+              json_extract(result_json,'$.answer.duration_ms') AS duration_ms
             FROM learning_event WHERE {where} AND role=?
             ORDER BY {order} LIMIT ?''', (*values, role, limit)))
 
@@ -411,7 +412,7 @@ class TeachingQueries:
         where, order, values = self._clock_range('e.rowid', finalized, since, after)
         return (row for row in self._connection.execute(f'''SELECT e.rowid AS row,c.content_id,c.script,
             c.skill AS card_skill,COALESCE(json_extract(e.review_log_json,'$.ability_route.skill'),c.skill) AS skill,
-            {finalized} AS at
+            {finalized} AS at,e.duration_ms
             FROM review_event e JOIN study_card c USING(card_id)
             WHERE {where} ORDER BY {order} LIMIT ?''', (*values, limit)))
 
@@ -424,7 +425,7 @@ class TeachingQueries:
         """
         where, order, values = self._clock_range('rowid', 'occurred_at_utc', since, after)
         return (row for row in self._connection.execute(f'''SELECT rowid AS row,content_id,script,skill,
-            occurred_at_utc AS at
+            occurred_at_utc AS at,duration_ms
             FROM word_spelling_attempt WHERE {where} ORDER BY {order} LIMIT ?''', (*values, limit)))
 
     def clock_consolidation_events(self, since: datetime, limit: int,

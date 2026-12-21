@@ -30,7 +30,7 @@ class StudyPathViewService:
     def restart_main_round(self) -> None:
         from ..practice_round import restart
 
-        restart(self._store, lane="main")
+        restart(self._store, lane="main", same_round=True)
 
     def build_reference_model(self, entry_id: str, entry: dict[str, Any]) -> ReferencePageModel:
         from ..kana_audio import kana_audio_plan

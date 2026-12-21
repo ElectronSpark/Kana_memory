@@ -1,10 +1,8 @@
-"""The study clock: timed actions -> charged seconds -> usage over a sliding window (design 12 B6).
+"""Display time and a separate, count-based view of recently completed work.
 
-Pure. Time is charged by the gap between consecutive actions, whichever unit
-they belong to, so that reading feedback and introductions counts and both
-lanes are measured alike. Nothing is stored: the same history always gives
-the same usage. The window slides over study time and does not reset at
-midnight; the day totals exist for display only.
+Store events supply duration_ms (zero for unknown). Legacy timestamp-only
+series retain their old time projection for comparisons. Dispatch never
+reads an estimate, duration or inter-action gap.
 """
 from __future__ import annotations
 
@@ -47,7 +45,8 @@ def attribute(events: Sequence[RawEvent], firsts: Mapping[str, FirstRatings],
     attributed = []
     for event in events:
         attributed.append(ClockEvent(event.at, event.day, unit_of(event, firsts.get(event.state),
-                                                                   event.state in later), event.teaching_mark))
+                                                                   event.state in later), event.teaching_mark,
+                                     duration_ms=event.duration_ms))
     return attributed
 
 
@@ -67,14 +66,18 @@ def unit_of(event: RawEvent, info: FirstRatings | None, later: bool) -> Unit:
 def charges(events: Sequence[ClockEvent]) -> list[tuple[ClockEvent, float]]:
     """Charged seconds of each action, oldest first.
 
-    The charge is the gap to the previous action, capped; an action that opens
-    a sitting gets a fixed charge instead, because the time before it was not
-    study time.
+    Only timestamp-only legacy series use the inter-action gap.
     """
     charged, previous = [], None
     for event in sorted(events, key=lambda item: item.at):
         gap = None if previous is None else (event.at - previous.at).total_seconds()
-        if gap is None or gap > SITTING_BREAK or event.day != previous.day:
+        if event.duration_ms is not None:
+            # Store events use the answer timer, which stops at submission.
+            # For unmeasured guides and ambiguous long foreground stays use
+            # a small display estimate, independent of time between actions.
+            ms = event.duration_ms
+            seconds = ms / 1000 if type(ms) is int and 0 < ms <= 90000 else NEW_SITTING
+        elif gap is None or gap > SITTING_BREAK or event.day != previous.day:
             seconds = TEACHING_NEW_SITTING if event.teaching else NEW_SITTING
         else:
             seconds = min(TEACHING_GAP_CAP if event.teaching else GAP_CAP, max(0.0, gap))
@@ -97,6 +100,19 @@ def _add(usage: dict, unit: Unit, seconds: float) -> None:
 
 def _usage(usage: Mapping[Unit, float]) -> Usage:
     return Usage(usage.get(Unit.NEW, 0.0), usage.get(Unit.COURSE, 0.0), usage.get(Unit.KANA, 0.0))
+
+
+# Recent decisions, never daily targets or admission limits. A longer
+# history within each line smooths the smaller grammar and kana samples.
+UNIT_HISTORY = 39
+LINE_HISTORY = 159
+
+
+def task_usage(tasks: Sequence[ClockEvent]) -> Usage:
+    counts = {}
+    for event in tasks[-UNIT_HISTORY:]:
+        _add(counts, event.unit, 1)
+    return _usage(counts)
 
 
 def window_usage(events: Sequence[ClockEvent], now: datetime, *, window: float = WINDOW,

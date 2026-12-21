@@ -1496,10 +1496,12 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .extra_practice_runtime import end_extra_practice
         end_extra_practice(self)
         # One showing of the page (design 13 S3): its four widgets; the study-path home fills them in.
-        from .home_runtime import HomeShowing, course_overview_needs_worker, home_drawing_current, schedule_home_course_overview
+        from .home_runtime import (HomeShowing, course_overview_needs_worker, home_drawing_current,
+                                   saved_home, schedule_home_course_overview)
         previous = getattr(self, "_study_home", None)
         warm_navigation = _defer_course_overview is None
-        reuse = warm_navigation and home_drawing_current(self, previous)
+        saved = saved_home(self)
+        reuse = warm_navigation and home_drawing_current(self, saved)
         if warm_navigation:
             from .home_runtime import defer_initial_course_overview
             # A cached count can still require a complete redraw of the routes
@@ -1515,9 +1517,10 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         try:
             if _defer_course_overview:
                 showing.action_slot.add(ui.button("继续学习", self.continue_initial_home))
-                showing.stats_label.text = "正在读取学习概况…"
+                from .home_runtime import keep_visible
+                keep_visible(self, showing)
             elif reuse:
-                self.refresh_study_home(reuse=previous)
+                self.refresh_study_home(reuse=saved)
             else:
                 self.refresh_home_actions()
         except BaseException:
@@ -1551,13 +1554,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if getattr(showing, "loading_course_overview", False):
             return
         if not _synchronous and getattr(self, "page", None) == "home":
-            from .home_runtime import course_overview_needs_worker, defer_initial_course_overview, schedule_home_course_overview
+            from .home_runtime import (course_overview_needs_worker, defer_initial_course_overview,
+                                       home_drawing_current, keep_visible, schedule_home_course_overview)
             native = getattr(getattr(self, "_native_ui", None), "host", None) is not None
+            if native and home_drawing_current(self, showing):
+                KanaMemory._arm_home_review_refresh(self)
+                return
             if ((native and showing is not None and defer_initial_course_overview(self))
                     or course_overview_needs_worker(self, scoped=True)):
                 showing.loading_course_overview = True
-                showing.native_model = None
-                showing.stats_label.text = "正在读取学习概况…"
+                keep_visible(self, showing)
                 schedule_home_course_overview(self, showing)
                 native_ui = getattr(self, "_native_ui", None)
                 if native_ui is not None:
@@ -1569,18 +1575,26 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         from .home_runtime import cancel_home_course_overview, stop_course_overview_worker
 
         showing = getattr(self, "_study_home", None)
+        if getattr(showing, "starting", False):
+            return
         if getattr(showing, "preparing_path", False):
             if not showing.continue_after_path:
                 showing.continue_after_path = True
                 self._native_ui.request_refresh()
             return
-        cancel_home_course_overview(self)
-        stop_course_overview_worker(self)
-        presenter = self.study_arrangement().presenter
-        if presenter.orientation_due():
-            presenter.showed_orientation()
-            return self.show_study_orientation(then=lambda: self.continue_study_path(widget))
-        return self.continue_study_path(widget)
+        if showing is not None:
+            showing.starting = True
+        try:
+            cancel_home_course_overview(self)
+            stop_course_overview_worker(self)
+            presenter = self.study_arrangement().presenter
+            if presenter.orientation_due():
+                presenter.showed_orientation()
+                return self.show_study_orientation(then=lambda: self.continue_study_path(widget))
+            return self.continue_study_path(widget)
+        finally:
+            if showing is not None and getattr(self, "page", None) == "home":
+                showing.starting = False
 
     def open_home_word_drill(self, widget=None, **kwargs):
         _setup_rt.open_home_word_drill(
@@ -1785,6 +1799,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         return result
 
     def _visibility_changed(self, visible, at=None):
+        from .home_runtime import home_drawing_current
+        from .learning_runtime import study_visibility
+        study_visibility(self, visible, at)
         if not visible:
             interrupt_listening(self)
             # Android may kill a backgrounded process without further callbacks.
@@ -1800,6 +1817,9 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 # The background timer can be suspended. Retry only the outstanding course inputs.
                 self.flush_learning_draft()
         self.activity_visibility(visible, at)
+        if (visible and getattr(self, "page", None) == "home" and getattr(self, "_study_home", None)
+                and not home_drawing_current(self, self._study_home)):
+            self.refresh_home_actions()
 
     def _retry_drafts_later(self):
         """One delayed forced flush after a backgrounding flush hit a lock timeout."""

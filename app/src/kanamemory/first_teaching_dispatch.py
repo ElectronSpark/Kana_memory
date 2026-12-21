@@ -608,11 +608,19 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
     as the regular dispatcher. Never create an enrollment here.
     """
     from .first_teaching_kana import probe
-    from .practice_round import promote_initial
+    from .practice_round import promote, promote_initial, sealed
+
+    register = promote if sealed(store) else promote_initial
+    # Admission is per lesson. A new scope on an old lesson can have an
+    # intro of its own, but must not occupy the new-knowledge opening.
+    fresh = frozenset(store.queries.untaught_course_ids()) - store.queries.learned_members()
 
     def read(only=None):
+        eligible = fresh if only is None else fresh.intersection(only)
+        if not eligible:
+            return None
         return learning.current(enabled_kinds, now=now, fair_new=True, teaching_only=True,
-                                skip_teaching_ids=skipped, only_contents=only,
+                                skip_teaching_ids=skipped, only_contents=eligible,
                                 **_shared(projection), **_scoped(scope))
 
     course = read()
@@ -629,9 +637,9 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
     if head is None:
         return None
     if block.lane == "course":
-        registered = promote_initial(store, course_id=head["question"]["id"])
+        registered = register(store, course_id=head["question"]["id"])
     else:
-        registered = promote_initial(store, session_id=head["session_id"], question=head["question"])
+        registered = register(store, session_id=head["session_id"], question=head["question"])
     if not registered:
         return None
     return block.lane, {**head, "first_teaching_protected": True, "new_dispatch_continue": True,

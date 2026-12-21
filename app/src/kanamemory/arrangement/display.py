@@ -43,7 +43,7 @@ REVIEW_FIRST = "先复习"
 PROGRESS_NOTE = "广度优先时复习排得晚是正常的；想少一些，可以放慢加入新小节、停掉不需要的方向，或改用深度优先。"
 PROGRESS_HEADING = "时间与进度"
 # Where the three units are named (design 12 section 21, N3): the learning day's consolidation is new content.
-RECENT_UNITS_NOTE = "刚学的内容当天的巩固算在新内容里；最近 14 天新学的，到期复习排在最前。"
+RECENT_UNITS_NOTE = "时长为估算，含当天巩固。练习安排按完成的任务计算。"
 REVIEWS_HEADING = "复习"
 NO_REVIEWS_TEXT = "还没有复习记录"
 # The course review line's count of today (design 12 UI4): the answers the home page's 课程复习 minutes are made of.
@@ -66,11 +66,11 @@ TILT_TITLES = {Tilt.ONLY_NEW: "新内容优先", Tilt.NEW: "多学新的", Tilt.
 TILT_FALLBACK_TEXT = "只剩一类可练时会接着练。只想复习，可在「今日」选「加练已学内容」。"
 KANA_TILT_TITLES = {KanaTilt.LESS: "假名少", KanaTilt.NORMAL: "正常", KanaTilt.MORE: "假名多"}
 TILT_THOROUGH_TEXT = "偏重只在广度优先时起作用。深度优先会先练到期题，没有份额可调。"
-KANA_SHARE_TEXT = "假名只占自己的那一份；课程复习用不完的时间留给新内容。"
+KANA_SHARE_TEXT = "按最近完成的任务分配练习机会，停留时间不影响安排。"
 # The third group (design 12 LS4): the line tilt between words and grammar inside the course.
 LINE_TILT_HEADING = "课程里的词汇与语法"
 LINE_TILT_TITLES = {LineTilt.WORDS: "词汇多", LineTilt.EVEN: "正常", LineTilt.GRAMMAR: "语法多"}
-LINE_SHARE_TEXT = ("新课和课程复习的时间在词汇与语法之间怎么分；只在两边都有内容可学、可复习时起作用。"
+LINE_SHARE_TEXT = ("在新课和课程复习中分别调整词汇与语法的练习机会。两边都有内容时生效。"
                    "常用表达和读音规则算在词汇里。")
 SCOPE_TEXT = "范围内的先做；范围内都做完才轮到别的，别的复习会排得更晚。"
 CHANGE_TEXT = "改重点会重新排一次当前这一轮。"

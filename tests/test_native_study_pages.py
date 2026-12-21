@@ -90,7 +90,7 @@ def test_android_startup_mounts_first_today_with_no_current_page(tmp_path, monke
 
     platform = SimpleNamespace(tts_ready=False, stop=Mock(), fit_content_above_keyboard=Mock(),
                                register_back_handler=Mock(), set_back_enabled=Mock())
-    host = SimpleNamespace(render=Mock(), compat=Mock(), flushEditor=Mock())
+    host = SimpleNamespace(render=Mock(), compat=Mock(), flushEditor=Mock(), capture=Mock())
     app = object.__new__(HeadlessApp)
     app.paths = SimpleNamespace(data=profile)
     app.loop = SimpleNamespace(call_soon=Mock())
@@ -127,6 +127,14 @@ def test_android_startup_mounts_first_today_with_no_current_page(tmp_path, monke
         app.refresh_shared_material_notice()
         app.loop.call_soon.call_args.args[0]()
         assert host.render.call_count == 2
+        from kanamemory.home.service import HomeOverviewService
+        original = app._study_home.native_model
+        with monkeypatch.context() as checks:
+            checks.setattr(HomeOverviewService, "overview", Mock(side_effect=AssertionError("recomputed")))
+            for _ in range(3):
+                app._page_scroll.position = (0, 0)
+                app.show_home()
+                assert app._study_home.native_model is original
     finally:
         if hasattr(app, "repo"):
             app.repo.close()
@@ -140,10 +148,20 @@ def test_initial_home_offers_continue_and_records_while_forecast_loads():
     app = SimpleNamespace(continue_initial_home=Mock(), show_progress=Mock())
     showing = SimpleNamespace(native_model=None, loading_course_overview=True)
     page = home_page(app, showing)
+    assert "正在读取学习概况" not in str(page.body)
     page.actions["home.primary"]()
     page.actions["home.records"]()
     app.continue_initial_home.assert_called_once_with()
     app.show_progress.assert_called_once_with()
+
+
+def test_home_read_failure_keeps_continue_and_offers_retry():
+    app = SimpleNamespace(continue_initial_home=Mock(), show_progress=Mock(), refresh_home_actions=Mock())
+    page = home_page(app, SimpleNamespace(native_model=None, overview_failed=True))
+    page.actions["home.retry"]()
+    page.actions["home.primary"]()
+    app.refresh_home_actions.assert_called_once_with()
+    app.continue_initial_home.assert_called_once_with()
 
 
 def test_progress_loads_hidden_tab_rows_only_on_first_selection(monkeypatch):

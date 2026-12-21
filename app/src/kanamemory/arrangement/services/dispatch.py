@@ -10,7 +10,7 @@ or when the focus scope leaves no review candidate inside it.
 Recent course states' due reviews and consolidation decks never reach this
 rule (design 12 N4 revised): they are served before it.
 
-Inside new content and inside course review the time is shared between the
+Inside new content and inside course review opportunities are shared between the
 word line and the grammar line (design 12 LS4-LS7): line_turn hands one
 dispatch a LineTurn over the learner's line tilt; the three units and their
 weights are untouched by it.
@@ -26,7 +26,7 @@ from .preferences import ArrangementPreferences
 
 
 class ShareDispatcher:
-    """Decides between new content, course review and kana practice by time share."""
+    """Share opportunities by completed tasks. Elapsed seconds are display-only."""
 
     def __init__(self, preferences: ArrangementPreferences, events: EventSource, lessons: LessonLines | None = None):
         self._preferences = preferences
@@ -37,19 +37,23 @@ class ShareDispatcher:
         """True when the learner chose breadth first; otherwise the caller keeps the rule it had."""
         return self._preferences.orientation() is Orientation.BREADTH
 
+    def _tasks(self, now):
+        # Simple event sources supply one completion per event. The store
+        # also contains display-only events and normalizes these first.
+        read = getattr(self._events, "task_events", None) or self._events.clock_events
+        return read(now)
+
     def usage(self, now: datetime) -> Usage:
-        """Charged seconds per unit over the sliding window that ends at ``now``."""
-        return clock.window_usage(self._events.clock_events(now), now)
+        return clock.task_usage(self._tasks(now))
 
     def line_usage(self, now: datetime) -> LineUsage:
-        """Charged seconds per (unit, study line) over the line window that ends at ``now`` (design 12 LS3)."""
-        return lines.line_usage(self._events.clock_events(now), now)
+        return lines.task_usage(self._tasks(now))
 
     def line_behind(self, now: datetime, *, breadth: bool | None = None) -> str | None:
         """The line behind inside new content by the learner's line tilt (design 12 LS4, LS8), or None.
 
         None unless the orientation is breadth first, and when both lines
-        have used the same time per weight (also both none). ``breadth``: the
+        have the same task count per weight (also both none). ``breadth``: the
         caller already knows the orientation (no settings read); None reads it.
         """
         if not (self.active() if breadth is None else breadth):

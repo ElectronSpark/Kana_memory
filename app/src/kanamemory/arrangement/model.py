@@ -163,6 +163,7 @@ class RawEvent:
     formal: bool = False
     teaching_mark: bool = False
     consolidation: bool = False   # a consolidation practice answer (design 12 N5): new content (N3)
+    duration_ms: int | None = None
 
     def __post_init__(self):
         if self.lane not in ("course", "kana"):
@@ -199,11 +200,12 @@ class ClockEvent:
     unit: Unit
     teaching: bool = False
     line: str | None = None
+    duration_ms: int | None = None
 
 
 @dataclass(frozen=True)
 class Usage:
-    """Charged seconds per unit, over a window or over a study day."""
+    """Per-unit totals: completions for dispatch, seconds for time reports."""
 
     new: float = 0.0
     course: float = 0.0
@@ -223,7 +225,7 @@ class Usage:
 
 @dataclass(frozen=True)
 class LineUsage:
-    """Charged seconds of course actions per (unit, study line) (design 12 LS3).
+    """Per-line totals: completions for dispatch, seconds for time reports.
 
     Only new content and course review carry a line; kana practice has none,
     so ``of`` gives 0.0 for Unit.KANA or a line that is neither "word" nor "grammar".

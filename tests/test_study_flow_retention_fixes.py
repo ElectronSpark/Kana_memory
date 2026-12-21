@@ -280,6 +280,73 @@ def test_round_opening_uses_orientation_before_review_pressure(
     assert app.learning_store.get_unit(old["id"], "understanding")["due_at_utc"] == before
 
 
+@pytest.mark.parametrize("refresh", [True, False])
+@pytest.mark.parametrize("restore", [True, False])
+@pytest.mark.parametrize("breadth", [True, False])
+def test_home_first_free_choice_after_frozen_review(path_app, monkeypatch, refresh, restore, breadth):
+    import asyncio
+    from kanamemory import continue_runtime
+    from kanamemory.arrangement.model import Orientation
+
+    app = _setup_path_app(path_app, monkeypatch)
+    old = _early_words(app, 4, first_at=NOW - timedelta(days=40), prefix="old")
+    fresh = _enroll_words(app, 2, prefix="fresh")
+    app.study_arrangement().choose_orientation(Orientation.BREADTH if breadth else Orientation.THOROUGH)
+    if restore:
+        app._queue_missing_learning_questions()
+        q = app.learning_store.current(WORD_KINDS, now=NOW)["question"]
+        app.learning_store.submit(q["id"], q["answer"], True, now=NOW)
+    app.show_home()
+    assert "可开始初学 2 项" in text_of(app.body)
+    if refresh:
+        async def start():
+            app.loop = asyncio.get_running_loop()
+            app.continue_study_path(_refresh_queue=True)
+            await continue_runtime.continue_state(app).course_task
+        loop = app.loop
+        asyncio.run(start())
+        app.loop = loop
+    else:
+        _press(app, "继续学习")
+    if restore:
+        assert app.page == "learning_feedback" and _cs.course_question(app)["id"] == q["id"]
+        _press(app, "记住了")
+        assert app.learning_store.get_unit(old[0]["id"], "understanding")["review_count"] == 2
+    if breadth:
+        assert app.page == "learning_intro" and fresh[0]["title"] in text_of(app.body)
+    else:
+        assert app.page == "learning_question" and _cs.course_question(app)["target_id"] in {w["id"] for w in old}
+    assert not practice_round.opening_due(app.store)
+    practice_round.restart(app.store, same_round=True)
+    assert not practice_round.opening_due(app.store)
+
+
+def test_completed_tasks_merge_guide_rating_and_keep_elapsed_out_of_shares(path_app, monkeypatch):
+    from kanamemory.arrangement.model import Unit
+
+    app = _setup_path_app(path_app, monkeypatch)
+    source = app.study_arrangement().events
+    _early_words(app, 1, first_at=NOW, prefix="completed")
+    for offset in (0, 120, 901, 1801):
+        tasks = source.task_events(NOW + timedelta(seconds=offset))
+        assert [t.unit for t in tasks] == [Unit.NEW]
+    assert len(source.clock_events(NOW)) == 2
+
+
+def test_current_word_with_new_direction_cannot_take_opening_or_another_new_credit(path_app, monkeypatch):
+    from kanamemory.arrangement.model import Orientation, Unit
+    app = _setup_path_app(path_app, monkeypatch)
+    arrangement = app.study_arrangement()
+    arrangement.choose_orientation(Orientation.BREADTH)
+    word = _early_words(app, 1, first_at=NOW - timedelta(days=2), prefix="known")[0]
+    expanded = _word(word["id"], word["title"], word["reading"], word["meaning"])
+    app.learning_store.enroll([expanded], now=NOW)
+    fresh = _enroll_words(app, 1, prefix="fresh")[0]
+    app.continue_study_path()
+    assert app.page == "learning_intro" and fresh["title"] in text_of(app.body)
+    assert [t.unit for t in arrangement.events.task_events(NOW)] == [Unit.NEW]
+
+
 def test_two_short_days_lower_automatic_intake_on_main_route(path_app, monkeypatch):
     from kanamemory.adaptive_word_intake import recent_limit
 

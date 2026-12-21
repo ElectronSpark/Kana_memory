@@ -259,6 +259,49 @@ def test_sentence_index_reuses_only_committed_history(stores):
     assert queries.course_sentence_index(course_exposures) != original
 
 
+def test_snapshot_expiry_and_profile_isolation(monkeypatch):
+    from kanamemory import home_runtime as home
+    due = START + timedelta(minutes=3)
+    key = (((0, 1), ("vocab_meaning",), None), (), (), 1, 123)
+    now = [START]
+    app = SimpleNamespace(store=SimpleNamespace())
+    showing = home.HomeShowing(None, None, None, None, drawn_at=START, drawing_key=key, native_model=object(),
+                               day_ends_at=START + timedelta(hours=4), next_change_at=due)
+    monkeypatch.setattr(home, "home_drawing_key", lambda _: (key, now[0]))
+    home.remember_home(app.store, showing)
+    assert home.home_drawing_current(app, home.saved_home(app))
+    now[0] = due
+    assert not home.home_drawing_current(app, home.saved_home(app))
+    warm = home.HomeShowing(None, None, None, None)
+    home.keep_visible(app, warm)
+    assert warm.native_model is showing.native_model
+    now[0] = showing.day_ends_at
+    home.keep_visible(app, warm)
+    assert warm.native_model is None
+    app.store = SimpleNamespace()
+    assert home.saved_home(app) is None
+
+
+def test_foreground_duration_skips_each_background_interval_and_stale_resume():
+    from kanamemory import course_answer_runtime, learning_runtime
+    from kanamemory.arrangement.model import ClockEvent, Unit
+    from kanamemory.arrangement.rules.clock import day_usage
+    app = SimpleNamespace(page="learning_question", store=None, _page_token=1)
+    course_answer_runtime.assign(app, started_at=1.0)
+    for when, until in ((3, 123), (125, 425)):
+        learning_runtime.study_visibility(app, False, when)
+        learning_runtime.study_visibility(app, False, when + 1)
+        learning_runtime.study_visibility(app, True, until)
+    assert course_answer_runtime.answer_session(app).started_at == 421
+    learning_runtime.study_visibility(app, False, 430)
+    app._page_token += 1
+    learning_runtime.study_visibility(app, True, 443)
+    assert course_answer_runtime.answer_session(app).started_at == 421
+    events = [ClockEvent(START, "d", Unit.KANA, duration_ms=3000),
+              ClockEvent(START + timedelta(minutes=5), "d", Unit.COURSE, duration_ms=5000)]
+    assert day_usage(events, "d").total == 8
+
+
 def test_course_overview_forecast_expires_at_next_review_and_handles_round_limits():
     from kanamemory.home.previews import CourseOverviewForecast
 

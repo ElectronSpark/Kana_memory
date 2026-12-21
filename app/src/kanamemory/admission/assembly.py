@@ -98,4 +98,4 @@ def _set_review_paused(arrangement: Callable[[], Any], member_ids, paused: bool)
 def _restart_main_round(store) -> None:
     """One new scheduling pass of the main lane after an enrollment (owner: practice_round)."""
     from ..practice_round import restart
-    restart(store, lane="main")
+    restart(store, lane="main", same_round=True)

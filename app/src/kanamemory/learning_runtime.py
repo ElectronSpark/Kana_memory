@@ -283,6 +283,35 @@ def context_support_data(app: Any, question: Any, *, known: Any = None, probe: b
                                       known=known, probe=probe, prompt_plan=prompt_plan)
 
 
+def study_visibility(app, visible, at):
+    """Exclude Android background time, without changing any answer or due date."""
+    from time import monotonic
+    from . import course_answer_runtime as course, kana_practice_runtime as kana
+    from .practice_round import operation_sample
+
+    previous = getattr(app, "_study_hidden", None)
+    token = getattr(app, "_page_token", None)
+    if not visible:
+        if previous is None:
+            app._study_hidden = (token, at if at is not None else monotonic())
+        sample = operation_sample(getattr(app, "store", None))
+        if sample is not None:
+            sample.interrupt()
+        return
+    app._study_hidden = None
+    if not previous or previous[0] != token:
+        return
+    away = max(0, (at if at is not None else monotonic()) - previous[1])
+    if app.page == "learning_question":
+        start = course.answer_session(app).started_at
+        if start is not None and start <= previous[1]:
+            course.assign(app, started_at=start + away)
+    elif app.page in {"question", "word_question", "ink_question"}:
+        evidence = kana.kana_evidence(app)
+        if evidence.question_started is not None and evidence.question_started <= previous[1]:
+            kana.set_evidence(app, evidence.shift_started(away))
+
+
 def leave_learning(app: Any) -> None:
     from .practice_round import interrupt_operations
     interrupt_operations(app.store, keep_pending=True)

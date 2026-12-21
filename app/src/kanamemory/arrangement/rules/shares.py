@@ -1,9 +1,9 @@
-"""Sharing study time by weight among three units side by side (design 12 B4, H1).
+"""Sharing completed tasks by weight among three units side by side (design 12 B4, H1).
 
 Pure. The two settings give three weights: new content = tilt.new, course
 review = tilt.review x the course share, kana practice = tilt.review x the
 kana share (default 50 : 35 : 15). Among the units that have a candidate,
-the one with the smallest used time per weight goes next (ties: new, then
+the one with the fewest completions per weight goes next (ties: new, then
 course, then kana); a unit without a candidate does not compete, so the
 time it does not need is shared by the others by their own weights -- kana
 never inherits the course's review time. A unit of weight 0 (the two "only"

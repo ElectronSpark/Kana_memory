@@ -627,6 +627,8 @@ class StudyPathRuntimeMixin:
                 current_key, _ = home_drawing_key(self)
                 showing.drawing_key = drawing[0] if drawing[0] == current_key else None
                 showing.drawn_at = drawing[1]
+            from .home_runtime import remember_home
+            remember_home(self.store, showing)
             if getattr(self, "page", None) == "home":
                 native_ui.request_refresh(self)
         StudyPathRuntimeMixin.home_line_readiness(self, showing.lines)

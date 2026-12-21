@@ -407,7 +407,7 @@ class LearningViewService:
         stamp_detail_exposure: bool,
     ) -> list[dict[str, Any]]:
         plan = self._learning_store.enroll_with_prerequisites([item], available_views)
-        practice_round.restart(self._store, lane="main")
+        practice_round.restart(self._store, lane="main", same_round=True)
         if stamp_detail_exposure:
             saved = self._learning_store.get_item(item["id"])
             if saved:

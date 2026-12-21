@@ -512,8 +512,11 @@ async def _finish_refresh(app, ticket, store, repo):
         else:
             raise ValueError("学习记录已变化，请回到今日重新刷新。")
         _path.cancel_continue_wait(app)
+        # A genuine break renews the sitting. Changing the variants alone
+        # must not buy a second opening in a sitting already in progress.
         old = begin(store)
-        plan = restart(store, lane="main")
+        renewed = getattr(old, "last_dispatch_at", None) is not None and _renew_round_after_break(app)
+        plan = begin(store) if renewed else restart(store, lane="main", same_round=True)
         remember(history, changes)
         state.refresh_memory = (store, history)
         plan.refresh_history = history.copy()
@@ -973,7 +976,6 @@ def _maybe_scope_done(serve, step, *, due=None):
 
 def _read_dispatch_heads(app, K, pending, now, read, *, scope):
     """Read queue availability, course head, priorities and normal kana head (without drawing)."""
-    from .kana_question_policy import route_kana_feedback
     from .practice_round import frozen_priority, native_key
     from .review_dispatch import kana_resume_priority, stored_review_priority
     scoped = {} if scope is None else {"scope_content_ids": scope}
@@ -1011,13 +1013,12 @@ def _read_dispatch_heads(app, K, pending, now, read, *, scope):
     course_priority = (current.get("dispatch_priority", (4 if current["type"] == "question" else 5, 0))
                        if current and current["type"] in {"question", "instruction"}
                        and not current.get("input_recovery") else None)
-    # A submitted route answer is already waiting for its explicit rating.
-    # Collecting a new round may have frozen this question's old new-item
-    # priority; keep the result ahead of any first-teaching dispatch.
-    if kana_priority is not None and not (kana_priority[0] == 0 and route_kana_feedback(q, pending["state"])):
+    # A draft or result may have been saved after the queue was frozen.
+    # Only ordinary work may inherit the old cross-lane priority.
+    if kana_priority is not None and kana_priority[0] >= 2:
         kana_priority = frozen_priority(app.store, "cross-kana",
             (pending["session_id"], native_key(q)), kana_priority)
-    if course_priority is not None:
+    if course_priority is not None and course_priority[0] >= 2:
         course_priority = frozen_priority(app.store, "cross-course",
             current["question"]["id"], course_priority)
     normal_kana = ({"type": "feedback" if pending.get("state", {}).get("feedback_pending") else
@@ -1374,15 +1375,16 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
     share_lane = None
     intake = _intake_preference(app, now, read, serve=serve, scope=scope, skipped=skipped,
                                 current=current, normal_kana=normal_kana, availability=availability)
-    from .practice_round import collecting
+    from .practice_round import opening_due, record_opening
     from .explicit_learning_start import active as explicit_start
     from .first_teaching_dispatch import opening_lesson
     arrangement = StudyPathRuntimeMixin.study_arrangement(app)
     breadth = arrangement.dispatcher.active()
     # A refresh inside the same round is not a new sitting. Feedback,
     # unfinished answers and a learner's explicit selection retain priority.
-    opening = (collecting(app.store) and rearrange and not getattr(serve, "learned_only", False)
-               and not (current and current.get("input_recovery"))
+    pending_open = opening_due(app.store) and rearrange and not getattr(serve, "learned_only", False)
+    opening = (pending_open and not (current and (current.get("input_recovery")
+               or current.get("new_dispatch_continue")))
                and all(p is None or p[0] >= 2 for p in (kana_priority, course_priority))
                and not explicit_start(app.store))
     protected = None
@@ -1425,12 +1427,15 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
                 promote_initial(app.store, course_id=protected_head["question"]["id"])
             elif pending:
                 promote_initial(app.store, session_id=pending["session_id"], question=protected_head["question"])
-    return _decide_from_lanes(app, pending, now, read, service, prepared_kana,
+    step = _decide_from_lanes(app, pending, now, read, service, prepared_kana,
                               scope=scope, rearrange=rearrange, sealed_before=sealed_before,
                               availability=availability, serve=serve, current=current,
                               kana_priority=kana_priority, course_priority=course_priority,
                               normal_kana=normal_kana, protected=protected, share_lane=share_lane,
                               intake=intake, allow_intake=allow_intake)
+    if pending_open and isinstance(step, (CourseItem, KanaItem)):
+        record_opening(app.store, free=opening)
+    return step
 
 
 def route_end_view(app, service, path) -> RouteEndView:

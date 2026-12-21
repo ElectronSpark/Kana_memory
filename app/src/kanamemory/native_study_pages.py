@@ -83,15 +83,19 @@ def home_page(app, showing):
     from .home_runtime import run_action
 
     model = showing.native_model
-    if model is None:
-        if getattr(showing, "loading_course_overview", False):
-            p = StudyPage()
-            message = "正在准备练习…" if getattr(showing, "continue_after_path", False) else "正在读取学习概况…"
-            return p.page([caption(message),
-                           p.button("home.records", "学习记录", app.show_progress, style="quiet")],
-                          dock=[p.button("home.primary", "继续学习", app.continue_initial_home, style="primary")])
-        return None
+    failed = getattr(showing, "overview_failed", False)
+    loading = getattr(showing, "loading_course_overview", False)
     p = StudyPage()
+    retry = (p.button("home.retry", "学习概况暂时不可用，点此重试", lambda: app.refresh_home_actions(),
+                      style="quiet") if failed else None)
+    if model is None:
+        if loading or failed:
+            queued = getattr(showing, "continue_after_path", False)
+            body = [section("今日学习", *([retry] if failed else []), hero=True,
+                            header=[p.button("home.records", "学习记录", app.show_progress, style="quiet")])]
+            return p.page(body, dock=[p.button("home.primary", "正在准备练习…" if queued else "继续学习",
+                                               app.continue_initial_home, style="primary")])
+        return None
 
     def action(identity, label, command, **kwargs):
         return p.button(identity, label, partial(run_action, app, command, open_word_drill=app.open_home_word_drill),
@@ -117,10 +121,10 @@ def home_page(app, showing):
 
     mode = "学习方式" if model.rows.invite else ("广度优先" if model.rows.breadth else "深度优先")
     minutes = model.rows.total_minutes
-    record_label = "记录" if minutes is None else f"{minutes} 分 · 记录"
+    record_label = "记录" if minutes is None else f"约 {minutes} 分 · 记录"
     top = [action("home.orientation", mode, model.open_orientation, style="quiet"),
            p.button("home.records", record_label, app.show_progress, style="quiet")]
-    body = []
+    body = [retry] if failed else []
     if model.rows.invite:
         body.append(section("首次选择学习方式", caption(model.rows.invite_text),
                             row(action("home.breadth", model.rows.choose_breadth,
@@ -241,9 +245,12 @@ def home_page(app, showing):
         body.append(action("home.library.unavailable", model.orphans.caption, model.orphans.action))
 
     reopen = resume is not None
-    primary = p.button("home.primary", resume or model.primary.caption, app.continue_study_path,
-                       style="primary") if reopen else action("home.primary", model.primary.caption,
-                                                              model.primary.action, style="primary")
+    if loading or failed:
+        primary = p.button("home.primary", resume or "继续学习", app.continue_initial_home, style="primary")
+    elif reopen:
+        primary = p.button("home.primary", resume, app.continue_study_path, style="primary")
+    else:
+        primary = action("home.primary", model.primary.caption, model.primary.action, style="primary")
     then = model.primary.action.then
     if ready and not reopen and then and then.kind is HomeActionKind.CONTINUE:
         refresh_queue = p.button("home.refresh", "刷新并开始",

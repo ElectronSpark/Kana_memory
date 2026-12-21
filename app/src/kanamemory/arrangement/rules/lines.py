@@ -14,7 +14,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from ..model import ClockEvent, LineTilt, LineUsage, Unit
-from .clock import LOOKBACK, charges
+from .clock import LINE_HISTORY, LOOKBACK, charges
 
 WORD, GRAMMAR = "word", "grammar"   # the values of study_lines.WORD / GRAMMAR
 
@@ -41,6 +41,13 @@ def _add(seconds: dict, event: ClockEvent, part: float) -> None:
     if event.unit in _UNITS and event.line in _LINES:
         key = (event.unit, event.line)
         seconds[key] = seconds.get(key, 0.0) + part
+
+
+def task_usage(tasks: Sequence[ClockEvent]) -> LineUsage:
+    counts = {}
+    for event in tasks[-LINE_HISTORY:]:
+        _add(counts, event, 1)
+    return _line_usage(counts)
 
 
 def line_usage(events: Sequence[ClockEvent], now: datetime, *, window: float = LINE_WINDOW,

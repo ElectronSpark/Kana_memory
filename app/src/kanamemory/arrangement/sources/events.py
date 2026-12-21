@@ -246,7 +246,8 @@ class _AnswerLogs:
         at = _instant(row["at"])
         state = "course:" + row["unit_id"]
         batch.keys[state] = ("course", row["unit_id"])
-        batch.raw.append((source, RawEvent(at, self.day(at), "course", state, formal=role == "primary")))
+        batch.raw.append((source, RawEvent(at, self.day(at), "course", state, formal=role == "primary",
+                                           duration_ms=row["duration_ms"] or 0)))
 
     def _practice_row(self, batch: _Batch, row) -> None:
         """A consolidation practice answer: an action on its course unit, never a formal rating."""
@@ -255,21 +256,24 @@ class _AnswerLogs:
         unit_id = _unit_id(row["target_id"], row["ability"])
         state = "course:" + unit_id
         batch.keys[state] = ("course", unit_id)
-        batch.raw.append(("learning_evidence", RawEvent(at, self.day(at), "course", state, consolidation=True)))
+        batch.raw.append(("learning_evidence", RawEvent(at, self.day(at), "course", state, consolidation=True,
+                                                       duration_ms=0)))
 
     def _kana_row(self, batch: _Batch, row) -> None:
         at = _instant(row["at"])
         if row["card_skill"] in WORD_SKILLS:
-            batch.direct.append(("review_event", ClockEvent(at, self.day(at), Unit.KANA)))
+            batch.direct.append(("review_event", ClockEvent(at, self.day(at), Unit.KANA, duration_ms=row["duration_ms"])))
         else:
             state = self.kana_state(row["content_id"], row["script"], row["skill"])
             batch.keys[state] = ("kana", row["content_id"])
             batch.slots[state] = (row["content_id"], row["script"])
-            batch.raw.append(("review_event", RawEvent(at, self.day(at), "kana", state, formal=True)))
+            batch.raw.append(("review_event", RawEvent(at, self.day(at), "kana", state, formal=True,
+                                                      duration_ms=row["duration_ms"])))
 
     def _word_row(self, batch: _Batch, row) -> None:
         at = _instant(row["at"])
-        batch.direct.append(("word_spelling_attempt", ClockEvent(at, self.day(at), Unit.KANA)))
+        batch.direct.append(("word_spelling_attempt", ClockEvent(at, self.day(at), Unit.KANA,
+                                                                duration_ms=row["duration_ms"])))
 
     @staticmethod
     def _take(rows: Iterable, batch: _Batch, source: str, incremental: bool) -> list:
@@ -402,7 +406,8 @@ class _TeachingMarks:
         """The marks as clock events; ``lines`` ({content id: line}): a course mark carries its lesson's line
         (the word line when the lesson is not enrolled), a kana mark none."""
         # A mark is new content whatever state it names; the state only says what was taught.
-        events = attribute([RawEvent(at, day(at), lane, state, teaching_mark=True) for at, lane, state, _ in entries], {})
+        events = attribute([RawEvent(at, day(at), lane, state, teaching_mark=True, duration_ms=0)
+                            for at, lane, state, _ in entries], {})
         if lines is None:
             return events
         return [_lined(event, lines.get(identity, WORD) if lane == "course" else None)
@@ -620,6 +625,7 @@ class _Window:
         self._slots: dict[str, tuple[str, str]] = {}
         self.marks: tuple = ()   # the teaching-mark entries of the last read
         self.events: tuple[ClockEvent, ...] = ()
+        self.tasks: tuple[ClockEvent, ...] | None = None
 
     def current(self, now: datetime, revision) -> bool:
         return self._revision == revision and now >= self._read_at
@@ -629,6 +635,7 @@ class _Window:
         return self._revision is not None and now >= self._read_at and revision[1] == self._revision[1]
 
     def read(self, now: datetime, revision) -> _Window:
+        self.tasks = None
         since = now - LOOKBACK
         course = self._store.queries.has_course_history()
         batch = self._logs.read(since, course, self._tails)
@@ -686,6 +693,42 @@ class _Window:
     def cut(self) -> datetime | None:
         """The instant at or before which this window may miss events (a source hit ROW_LIMIT), or None."""
         return self._cuts.latest
+
+    def completions(self, first_days, lines):
+        """One introduction per lesson/script, then completed reviews.
+
+        A guide and its initial rating describe the same acquisition. Do
+        not bill a second introduction for a new skill, an unresolved
+        attempt, a practice exposure or a repeated teaching checkpoint.
+        """
+        if self.tasks is not None:
+            return self.tasks
+        result = [event for _, event in self._direct]
+        units = self._contents([unit for lane, unit in self._keys.values() if lane == "course"])
+        first = {}
+        marks = self._marks.events(self.marks, self._logs.day, lines)
+        if marks:
+            origins = first_days({entry[3] for entry in self.marks}, min(e.day for e in marks))
+            for (_, _, _, key), event in zip(self.marks, marks):
+                if origins.get(key, event.day) == event.day and (key not in first or event.at < first[key].at):
+                    first[key] = event
+        for _, raw, event in self._pairs:
+            if not raw.formal:
+                continue
+            lane, identity = self._keys[raw.state]
+            key = lane, units.get(identity) if lane == "course" else self._slots.get(raw.state)
+            info = self._firsts.known.get(raw.state)
+            if (info and raw.at == info.first and key[1] is not None
+                    and raw.state not in self._later_states and raw.state not in self._firsts.not_first):
+                if key not in first or event.at < first[key].at:
+                    first[key] = event
+                continue
+            unit = Unit.COURSE if lane == "course" else Unit.KANA
+            result.append(event if event.unit == unit else replace(event, unit=unit))
+        result.extend(first.values())
+        cutoff = self.cut
+        self.tasks = tuple(sorted((e for e in result if cutoff is None or e.at > cutoff), key=_sort_key))
+        return self.tasks
 
     def learned(self, now: datetime, days: frozenset[str], contents: Callable, first_days: Callable) -> NewLearning:
         """Lessons and kana first learned on ``days`` among the states and marks this window holds."""
@@ -858,6 +901,11 @@ class StoreEventSource:
         if self._store.in_transaction or window is None:
             window = self._new_window().read(now, self._store.read_revision())
         return window
+
+    def task_events(self, now: datetime) -> list[ClockEvent]:
+        window = self._current_window(now)
+        events = window.completions(self._first_days, self.lesson_lines())
+        return [event for event in events if now - LOOKBACK <= event.at <= now]
 
     def window_cut(self, now: datetime) -> datetime | None:
         """Where the window clock_events(now) keeps is complete: None, or the instant of its cut.
