@@ -15,12 +15,15 @@ def mode(store):
 
 def recent_failures(events, now):
     """Only clean, current, direct attempts count. Never bridge an uncertain boundary."""
-    if len(events) < 2:
+    from .learning_practice_policy import _PARTIAL_TEXT_FAMILIES
+    if len(events) < 2 or not events[0]['revision'] or events[0]['revision'] != events[1]['revision']:
         return False
-    for e in events[:2]:
+    for row in events[:2]:
+        e = dict(row)
         if (e['outcome'] != 'incorrect' or e['assisted'] or not e['eligible'] or e['retracted']
                 or not e['scheduled'] or e['translated'] or e['revision'] != e['content_revision']
-                or not e['independent'] or e['hinted']
+                or not e['independent'] or e['hinted'] or e.get('heard')
+                or e.get('task_family') in _PARTIAL_TEXT_FAMILIES
                 or not timedelta() <= now - datetime.fromisoformat(e['occurred_at_utc']) <= timedelta(days=21)):
             return False
     return True

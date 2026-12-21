@@ -13,9 +13,17 @@ TARGETS = {**TAGS, "guess": "推测（だろう系）", "want": "愿望（たい
 VOICES = {("cause",): "causative", ("passive",): "passive", ("can",): "potential",
           ("cause", "passive"): "causative_passive"}
 # Limit standalone derivations to reviewed senses. The installed catalogue supplies the readings.
-VERBS = frozenset(("読む 呼ぶ 書く 聞く 飲む 話す 作る 買う 待つ 泳ぐ 遊ぶ 持つ 取る 撮る 切る 行く "
-                   "見る 食べる 起きる 着る 教える 借りる 調べる 来る する できる 勉強する 練習する 料理する 予約する").split())
-PREDICATES = frozenset("いい 高い 新しい 寒い 難しい きれい 静か 元気 便利 学生 先生 医者".split())
+# Saved split answers reference the seeded options. Keep the distractor pools
+# stable even when new lessons become playable or a smaller pack is installed.
+VERB_DISTRACTORS = frozenset(("読む 呼ぶ 書く 聞く 飲む 話す 作る 買う 待つ 泳ぐ 遊ぶ 持つ 取る 撮る 切る 行く "
+                              "見る 食べる 起きる 着る 教える 借りる 調べる 来る する できる 勉強する 練習する 料理する 予約する").split())
+PREDICATE_DISTRACTORS = frozenset("いい 高い 新しい 寒い 難しい きれい 静か 元気 便利 学生 先生 医者".split())
+MORE_VERBS = frozenset("滑る 蹴る 焦る 目立つ 転ぶ 防ぐ 飽きる 着せる 欠席する 到着する".split())
+MORE_PREDICATES = frozenset("苦い 酸っぱい 汚い つまらない 悲しい 幼い 丁寧 親切 曖昧 にぎやか 大学生 会社員 看護師 警察官".split())
+VERBS = VERB_DISTRACTORS | MORE_VERBS
+PREDICATES = PREDICATE_DISTRACTORS | MORE_PREDICATES
+ROOT_POOLS = {word: pool for pool in (VERB_DISTRACTORS, PREDICATE_DISTRACTORS, MORE_VERBS, MORE_PREDICATES)
+              for word in pool}
 # Do not drill a standalone passive that needs an affected party to make sense.
 INTRANSITIVE = frozenset("行く 来る 起きる 泳ぐ 遊ぶ".split())
 
@@ -100,7 +108,7 @@ class Chain:
 def _prefixes(item):
     yield "basic", ()
     yield "guess", ()
-    if not isinstance(item, verbs.Verb) or item.word == "できる":
+    if not isinstance(item, verbs.Verb) or item.word == "できる" or not suitable(item, "vol"):
         return
     yield "want", ("want",)
     if suitable(item, "causative"):

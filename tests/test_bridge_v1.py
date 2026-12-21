@@ -61,6 +61,8 @@ def test_progression_on_success_and_scarce_audio():
                    dict(role='practice'), dict(outcome='incorrect'), dict(translation_opened=True)):
         assert pick(CHOICE, **change) == CHOICE
     assert tasks.select([CLIP], set(), [], 'v1') == CLIP
+    # A reserved test can't serve as the first recognition step.
+    assert tasks.select([dict(CHOICE, holdout=True), CLIP], set(), [], 'v1') == CLIP
     assert tasks.select([dict(CLIP, background=['x'])], set(), [], 'v1') is None
 
 
@@ -128,6 +130,9 @@ def test_direction_evidence_and_boundaries():
                   independent=True, translated=False, hinted=False, revision='v1', content_revision='v1',
                   occurred_at_utc=START.isoformat())
     assert recent_failures([missed, missed], START)
+    for change in (dict(heard=True), dict(task_family='partial_segment_completion'),
+                   dict(task_family='initial_mora_completion'), dict(revision='v2', content_revision='v2')):
+        assert not recent_failures([missed, dict(missed, **change)], START)
     assert not recent_failures([missed], START)
     for change in (dict(retracted=True), dict(eligible=False), dict(assisted=True), dict(content_revision='v2'),
                    dict(outcome='correct'), dict(translated=True), dict(hinted=True), dict(independent=False)):
@@ -392,9 +397,32 @@ def test_audio_upgrade_survives_intervening_read_but_not_unreliable_evidence():
         assert pick([dict(first, **change), read]) == 'choice'
     assert pick([first, read], dict(CHOICE, why='修订')) == 'choice'
     for boundary in (dict(retracted=True), dict(assisted=True), dict(outcome='incorrect'),
+                     dict(hinted=True), dict(options_before_audio=True),
                      dict(question=dict(revision='v2'))):
         assert pick([first, dict(read, **boundary)]) == 'choice'
     assert pick([first, dict(read, outcome='incorrect'), first]) == 'order'
+
+
+def test_lower_load_keeps_target_and_transfer_status():
+    first = dict(kind='grammar_meaning', stage=0, input_mode='choice', family='meaning',
+                 variant=1, fingerprint='a', load_unknown=1)
+    second = dict(first, variant=2, fingerprint='b', load_unknown=0)
+    pool = [(0, first), (1, second)]
+    profile = dict(facet='time', scaffold='recognition', holdout=False)
+    profiles = {(first['kind'], 1): profile}
+    state = dict(bridge_active=True, bridge_profiles=profiles)
+
+    def pick():
+        return tasks.lighter_peer(pool, pool[0], state, set(), set())
+
+    assert pick() == pool[0]  # unbound alternative
+    for change in (dict(facet='location'), dict(scaffold='cued'), dict(holdout=True)):
+        profiles[first['kind'], 2] = dict(profile, **change)
+        assert pick() == pool[0]
+    profiles[first['kind'], 2] = profile
+    assert pick() == pool[1]
+    profile['holdout'] = True
+    assert pick() == pool[0]
 
 
 def test_archive_window_and_undo_do_not_restore_novelty(stores):

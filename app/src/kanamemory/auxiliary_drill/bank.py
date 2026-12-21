@@ -9,7 +9,7 @@ from ..verb_drill import paired
 from ..verb_drill.bank import MEDIA as MEDIA, Bank as VerbBank
 from ..verb_drill.forms import Form, Verb, normalize
 from ..verb_drill.lexicon import installed, paradigms
-from .forms import PREDICATES, TAGS, TARGETS, TOPICS, VERBS, chains, interpretations, labels
+from .forms import PREDICATES, ROOT_POOLS, TAGS, TARGETS, TOPICS, VERBS, chains, interpretations, labels
 
 DIRECTIONS = {"build": "构形", "split": "拆解", "mixed": "双向"}
 COUNTS = paired.COUNTS
@@ -99,7 +99,7 @@ class Card(paired.WholeCard):
     def roots(self):
         # Stable alternatives across redraw, retry and process restart.
         roots = list(dict.fromkeys(s.item.word for s in self.solutions))
-        pool = VERBS if isinstance(self.item, Verb) else PREDICATES
+        pool = ROOT_POOLS[self.item.word]
         rng = Random(self.key)
         candidates = sorted(pool.difference(roots))
         rng.shuffle(candidates)

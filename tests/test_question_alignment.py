@@ -8,7 +8,16 @@ from check_question_alignment import editorial_flags, grade_errors
 from kanamemory import material_review
 from kanamemory.answer_policy.overlay import effective
 from kanamemory.learning_questions import grade_learning_answer
-from validate_learning_curriculum import can_compose
+from validate_learning_curriculum import can_compose, public_audio_matches
+
+
+def test_public_audio_cannot_add_unquoted_answers():
+    prompt = "第二天早上，在车站问候「おはよう」。"
+    assert public_audio_matches(prompt, "おはよう")
+    assert not public_audio_matches(prompt, "おはようございます")
+    assert not public_audio_matches(prompt, prompt)
+    assert not public_audio_matches("あした（　）行く。", "あしたに行く。")
+    assert public_audio_matches("あした行く。", "あした行く。")
 
 
 @pytest.fixture(autouse=True)

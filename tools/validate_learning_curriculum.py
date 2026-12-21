@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'app/src'))
 from kanamemory.learning_content import learning_items, learning_sources
 from kanamemory.learning_dependencies import validate_catalog
 from kanamemory.learning_questions import (DERIVED_KINDS, build_learning_question, grade_learning_answer,
-                                           question_kinds, practice_templates)
+                                           question_kinds, practice_templates, retired_practice_variants)
 from kanamemory.question_support import prompt_audio_text, prompt_support
 
 
@@ -71,6 +71,13 @@ def inspect_reading_bindings():
     return {"passed": not failures, "bindings_checked": checked, "failures": failures}
 
 
+def public_audio_matches(prompt, spoken):
+    """Only the displayed text, or its exact Japanese quotes in a Chinese scenario."""
+    from kanamemory.answer_speech import extract_quoted_japanese, is_chinese_narrative
+    expected = extract_quoted_japanese(prompt) if is_chinese_narrative(prompt) else prompt
+    return bool(expected) and spoken == expected
+
+
 def inspect():
     items = learning_items()
     ordering = validate_catalog(items)
@@ -81,9 +88,13 @@ def inspect():
         try:
             for field in ('summary', 'rule', 'example', 'translation'):
                 assert item.get('instruction', {}).get(field), f'Missing introduction {field}'
-            available = question_kinds(item)
             templates = practice_templates(item)
+            available = question_kinds(item, templates=templates)
+            if not available and item.get('abilities') in ([], ()):
+                continue  # Historical, read-only catalogue entry.
             assert available, 'No questions'
+            retired = retired_practice_variants(item, templates)
+            before = questions
             guide_kind = ('pronunciation_rule' if item.get('domain') == 'pronunciation' else
                           'vocab_meaning' if item['family'] == 'word' else 'grammar_meaning')
             guide = build_learning_question(item, guide_kind, guided=True, variant=1)
@@ -91,11 +102,11 @@ def inspect():
             assert guide['input_mode'] in {'choice', 'text', 'reorder', 'pitch_fill', 'pitch_identify'}
             assert not prompt_audio_text(guide)
             for kind in available:
-                if kind in DERIVED_KINDS:
-                    continue  # A heard twin is its source plus the spoken prompt (tests/test_grammar_audio_meaning*).
                 variants = len((templates or {}).get(kind, [])) or 2
                 for variant in range(variants):
-                    q = build_learning_question(item, kind, variant=variant)
+                    if (kind, variant) in retired:
+                        continue
+                    q = build_learning_question(item, kind, variant=variant, templates=templates)
                     assert q['ability'] in item['abilities'], 'Question targets an absent ability'
                     assert grade_learning_answer(q, q['answer'])['correct'] is True, 'Own answer rejected'
                     if q['input_mode'] == 'choice':
@@ -108,7 +119,7 @@ def inspect():
                         assert q['answer'] not in q['prompt'], 'Reorder answer visible in prompt'
                     audio = prompt_audio_text(q)
                     if audio:
-                        assert audio == q['prompt'], 'Audio is not public prompt'
+                        assert public_audio_matches(q['prompt'], audio), 'Audio is not public prompt'
                         # Semantic extraction may select public text itself;
                         # hidden reading, gaps and production remain forbidden.
                         assert q['kind'] in {'vocab_meaning', 'vocab_zh_ja_contrast',
@@ -120,6 +131,7 @@ def inspect():
                     annotations += bool(support.get('furigana_visible'))
                     questions += 1
                     kinds[kind] += 1
+            assert questions > before, 'No active questions'
         except Exception as error:
             failures.append({'id': item['id'], 'error': str(error)})
     return {

@@ -131,12 +131,12 @@ def _ready_for_order(clips, history, revision):
         q = event.get('question') or {}
         if (event.get('retracted') or q.get('revision') != revision
                 or event.get('outcome') != 'correct' or event.get('assisted')
-                or event.get('translation_opened') or q.get('guided')):
+                or event.get('translation_opened') or q.get('guided') or event.get('hinted')
+                or event.get('options_before_audio')):
             return False
         if not q.get('requires_audio'):
             continue
-        if (event.get('role') != 'primary' or not event.get('scheduled') or event.get('hinted')
-                or event.get('options_before_audio') or event.get('audio_used') is not True
+        if (event.get('role') != 'primary' or not event.get('scheduled') or event.get('audio_used') is not True
                 or type(event.get('bridge_plays')) is not int or event['bridge_plays'] != 1
                 or q.get('input_mode') != 'choice'):
             return False
@@ -150,7 +150,7 @@ def select(clips, known, history, revision, attempt=0, *, seen=None):
     recent = {(e.get('question') or {}).get('audio_text') for e in (history or [])[-5:]}
     ordered = _ready_for_order(clips, history, revision)
     # A standalone ordering bank has no recognition step to unlock it.
-    wait_for_choice = not ordered and any(r['mode'] == 'choice' for r in clips)
+    wait_for_choice = not ordered and any(r['mode'] == 'choice' and not r['holdout'] for r in clips)
 
     def cost(row):
         text = '\n'.join(row['lines'])
@@ -177,8 +177,18 @@ def select(clips, known, history, revision, attempt=0, *, seen=None):
 def lighter_peer(pool, selected, state, recent, protected, settled=()):
     """A rotating shortlist after task, step and specialist protections are fixed."""
     i, first = selected
-    group = (first['kind'], first['stage'], first['input_mode'], first['family'])
-    if i in protected or not state.get('bridge_active'):
+    if i in protected or not state.get('bridge_active') or first.get('relaxed'):
+        return selected
+    profiles = state.get('bridge_profiles') or {}
+
+    def group(c):
+        profile = profiles.get((c['kind'], c.get('variant'))) or {}
+        return (c['kind'], c['stage'], c['input_mode'], c['family'], profile.get('facet'),
+                profile.get('scaffold'), profile.get('holdout'))
+
+    required = group(first)
+    # A reserved transfer check must keep its original stimulus.
+    if required[-1]:
         return selected
     size = len(pool)
     start = int(state.get('attempt_count', 0)) % size
@@ -186,7 +196,7 @@ def lighter_peer(pool, selected, state, recent, protected, settled=()):
     for offset in range(size):
         j, c = pool[(start + offset) % size]
         if (i == j or j in protected or c.get('relaxed') or c.get('early_rules')
-                or c.get('stem_gloss') or group != (c['kind'], c['stage'], c['input_mode'], c['family'])):
+                or c.get('stem_gloss') or required != group(c)):
             continue
         choices.append((j, c))
         if len(choices) == 8:

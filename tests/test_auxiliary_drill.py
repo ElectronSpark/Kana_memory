@@ -149,6 +149,23 @@ def test_backup_draft_repair_and_retry(topic):
     assert retry["round"]["keys"] == [chosen[0].key]
 
 
+def test_word_expansion_preserves_previous_split_options_and_wrong_answers(index):
+    card = index["split|ruby|読みます|よみます"]
+    state = session.start(progress.empty(), [card], "tap", bank.Options(direction="split"))
+    key = bank.encode("切る", card.solutions[0].tags)
+    state["round"]["draft"] = key
+    for saved in (state, session.submit(state, index, key)):
+        restored = json.loads(json.dumps(saved))
+        validate_setting(progress.KEY, restored)
+        r = restored["round"]
+        current, = session.resolve(r, bank.Bank().resume_index(r))
+        assert current.roots() == ("飲む", "切る", "読む")
+        assert current.grade(key) == "wrong"
+    state["round"]["draft"] = bank.encode("目立つ", card.solutions[0].tags)
+    with pytest.raises(ValueError):
+        progress.validate(state)
+
+
 def test_backup_rejects_bad_keys_and_ignores_assisted_scores(index):
     c = index["split|audio|きた"]
     state = session.start(progress.empty(), [c], "tap", bank.Options(medium="audio"))
