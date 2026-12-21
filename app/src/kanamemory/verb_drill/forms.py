@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import unicodedata
 
 LABELS = dict(base="辞书形", masu="ます形", masen="ません形", mashita="ました形",
               masendeshita="ませんでした形", nai="ない形", nakatta="なかった形",
@@ -22,11 +23,26 @@ KANJI = re.compile(r"[一-龯々]+")
 KANA = re.compile(r"[ぁ-ゖー]+")
 
 
+def normalize(text):
+    value = unicodedata.normalize("NFKC", text).strip()
+    return "".join(chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c for c in value)
+
+
+def ready_words(lessons):
+    return {(item["title"], item["reading"]) for item in lessons
+            if item.get("instruction_status") == "ready" and not item.get("dictionary_only")}
+
+
 @dataclass(frozen=True)
 class Verb:
     word: str
     kana: str
     kind: str
+
+    @property
+    def record_key(self):
+        # Stable across installs with one or both readings. Preserve existing keys.
+        return self.kana if self.word == "止める" else self.word
 
     @property
     def group(self):
@@ -144,12 +160,42 @@ def inflect(v: Verb, target: str) -> Form:
 
 
 def ruby(text, kana):
-    """One reviewed initial kanji run. Never annotate the okurigana."""
-    match = KANJI.match(text)
-    if not match:
-        return [{"surface": text}]
-    rest = text[match.end():]
-    if not kana.endswith(rest) or len(rest) >= len(kana) or KANJI.search(rest):
-        return [{"surface": text}]
-    head = {"surface": match.group(), "reading": kana[:len(kana) - len(rest)]}
-    return [head, {"surface": rest}] if rest else [head]
+    """Annotate only when the visible kana unambiguously delimit the kanji runs."""
+    runs = list(KANJI.finditer(text))
+    plain = [{"surface": text}]
+    if not runs:
+        return plain
+    prefix, suffix = text[:runs[0].start()], text[runs[-1].end():]
+    if not kana.startswith(prefix) or not kana.endswith(suffix):
+        return plain
+    reading = kana[len(prefix):len(kana)-len(suffix)]
+    # Every run needs a reading. Require agreement between the earliest and
+    # latest possible boundaries, even when a kana repeats (聞き方, 言い方).
+    chunks, boundaries = [], []
+    start = 0
+    for left, right in zip(runs, runs[1:]):
+        middle = text[left.end():right.start()]
+        at = reading.find(middle, start + 1)
+        if at < 0:
+            return plain
+        boundaries.append((at, middle))
+        chunks.append(reading[start:at])
+        start = at + len(middle)
+    if start >= len(reading):
+        return plain
+    chunks.append(reading[start:])
+    end = len(reading)
+    for at, middle in reversed(boundaries):
+        if reading.rfind(middle, 0, end - 1) != at:
+            return plain
+        end = at
+    result = []
+    pos = 0
+    for run, sound in zip(runs, chunks):
+        if pos < run.start():
+            result.append({"surface": text[pos:run.start()]})
+        result.append({"surface": run.group(), "reading": sound})
+        pos = run.end()
+    if suffix:
+        result.append({"surface": suffix})
+    return result

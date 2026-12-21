@@ -77,9 +77,10 @@ class Drill:
         self.app.screen(name, title or self.title, *widgets, subtitle=subtitle, answer_id=identity)
 
     def tabs(self):
-        return u.row(*(button(label, lambda k=k: runtime.open_drill(self.app, k),
-                             selected=self.section == k, enabled=self.section != k)
-                       for k, label in runtime.SECTIONS.items()))
+        tabs = [button(label, lambda k=k: runtime.open_drill(self.app, k),
+                       selected=self.section == k, enabled=self.section != k)
+                for k, label in runtime.SECTIONS.items()]
+        return u.col(*row_buttons(tabs))
 
     def choose(self, key, value):
         opts = replace(self.options, **{key: value})
@@ -169,6 +170,49 @@ class Drill:
                                       enabled=bool(count), primary=True)))
         self.screen("verb_setup", *controls)
 
+    def paired_setup(self, guidance, records_title):
+        from .paired import COUNTS
+
+        opts = self.options
+        pool = list(self.bank.cards(opts))
+        count = min(opts.count, len({session.signature(c) for c in pool}))
+        controls = [self.tabs()]
+        r = self.state["round"]
+        pending = r and r["pos"] < len(r["keys"])
+        if pending:
+            controls.append(button(f"继续上次练习 · {r['pos']+1}/{len(r['keys'])}", self.resume, primary=True))
+
+        def picker(key, items, cols=3):
+            controls.extend(row_buttons([button(text, lambda k=k: self.choose(key, k),
+                                                selected=getattr(opts, key) == k) for k, text in items.items()], cols))
+
+        directions = opts.available_directions
+        picker("direction", directions, 2 if len(directions) == 4 else 3)
+        if len(opts.available_media) > 1:
+            picker("medium", opts.available_media)
+        topics = {"all": "综合", **opts.topics}
+        if len(opts.topics) > 8:
+            controls.append(button("练习重点 · " + topics[opts.topic] + " ▸", self.paired_topics))
+        else:
+            controls.append(u.label("练习重点", bold=True))
+            picker("topic", topics, 2)
+        picker("count", {n: f"{n} 题" for n in COUNTS})
+        controls.append(u.label(guidance, size=14))
+        controls.append(button(records_title, self.records, quiet=True))
+        if not pool:
+            controls.append(u.label("当前词库没有合适的原形，请切换范围或安装核心库。"))
+        start = "重新开始" if pending else "开始练习"
+        controls.append(pinned(button(f"{start} · {count} 题", lambda: self.begin(pool, pending),
+                                      enabled=bool(count), primary=True)))
+        self.screen("verb_setup", *controls)
+
+    def paired_topics(self):
+        choices = [button(label, lambda k=k: self.choose("topic", k), selected=self.options.topic == k)
+                   for k, label in self.options.topics.items()]
+        self.screen("verb_options", button("综合", lambda: self.choose("topic", "all"),
+                                           selected=self.options.topic == "all"),
+                    *row_buttons(choices, 2), pinned(button("返回", self.setup)), title="练习重点")
+
     def defaults(self):
         if self.save({**self.state, "options": asdict(Options())}):
             self.options = Options()
@@ -218,8 +262,15 @@ class Drill:
             return self.app.alert(str(err))
         self.show()
 
-    def show(self, *, autoplay=True):
+    def ask(self, card, identity, subtitle):
         from . import question_ui
+        question_ui.ask(self, card, identity, subtitle)
+
+    def result(self, card, identity, subtitle):
+        from . import question_ui
+        question_ui.result(self, card, identity, subtitle)
+
+    def show(self, *, autoplay=True):
         r = self.state["round"]
         if r["pos"] == len(r["keys"]):
             return self.done()
@@ -227,7 +278,7 @@ class Drill:
         identity = f"{r['id']}.{r['pos']}"
         subtitle = f"{r['pos']+1} / {len(r['keys'])}"
         if len(r["results"]) > r["pos"]:
-            question_ui.result(self, card, identity, subtitle)
+            self.result(card, identity, subtitle)
         elif card.script == "audio" and not r["heard"] and not r["text"]:
             self.screen("verb_question", u.label("→ " + card.label, size=23, bold=True),
                         button(self.play_label, self.listen, primary=True),
@@ -236,7 +287,7 @@ class Drill:
             if autoplay:
                 self.listen()
         else:
-            question_ui.ask(self, card, identity, subtitle)
+            self.ask(card, identity, subtitle)
 
     def listen(self):
         runtime.listen(self)

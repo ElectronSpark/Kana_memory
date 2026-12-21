@@ -16,7 +16,7 @@ from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.learning_fixtures import learning_app  # noqa: F401
 
 VERBS = {v.word: v for v in paradigms()}
-BANK = Bank(VERBS.values())
+BANK = Bank(paradigms())
 NEW = ("ba", "potential", "imperative", "prohibition", "passive", "causative", "causative_passive")
 
 
@@ -79,6 +79,71 @@ def test_ruby_disambiguates_both_prompt_and_deduplication():
         opts = Options(sources=(source,), targets=(target,), hints=True, blank="whole")
         assert {c.verb.word for c in bank.cards(opts)} == set(words)
         assert not list(bank.cards(replace(opts, script="plain")))
+
+
+def test_extra_readings_keep_separate_keys_and_restore_both():
+    rows = [dict(title="止める", reading=r, instruction_status="ready") for r in ("とめる", "やめる")]
+    bank = Bank(bind(rows))
+    opts = Options(targets=("te",), blank="whole", hints=True)
+    assert not list(bank.cards(replace(opts, script="plain")))
+    pair = list(bank.cards(opts))
+    assert {c.answer for c in pair} == {"やめて", "とめて"}
+    assert len({c.key for c in pair}) == 2
+    assert all(c.grade(d.answer) != "correct" for c in pair for d in pair if c != d)
+    saved = session.start(session.empty(), pair, "tap", opts)["round"]
+    assert session.resolve(saved, bank.resume_index(saved)) == pair
+    for row in rows:
+        only = Bank(bind([row]))
+        assert not list(only.cards(replace(opts, script="plain")))
+        assert next(only.cards(opts)).key in saved["keys"]
+
+
+def test_new_voices_spelling_and_heard_forms():
+    opts = dict(blank="whole", hints=True)
+    assert not cards("要る", target="te", medium="audio", groups=("godan",), **opts)
+    assert not cards("開く", target="ta", script="plain", **opts)
+    assert not cards("似る", target="imperative", **opts)
+    c, = cards("煮る", target="te", medium="audio", **opts)
+    assert all(c.grade(x) == "correct" for x in ("煮て", "似て", "にて"))
+    c, = cards("煮る", target="te", **opts)
+    assert c.grade("似て") != "correct"
+    for word, target, forms in (
+        ("片づける", "potential", ("片付けられる", "片づけれる", "かたづけられる")),
+        ("行う", "ta", ("行った", "行なった", "おこなった")),
+        ("誘う", "causative_passive", ("誘わせられる", "誘わされる")),
+        ("予約する", "imperative", ("予約しろ", "予約せよ")),
+        ("洗濯する", "potential", ("洗濯できる", "洗濯出来る")),
+    ):
+        c, = cards(word, target=target, **opts)
+        assert all(c.grade(x) == "correct" for x in forms)
+        assert c.grade(forms[0] + "た") != "correct"
+    assert not cards("行う", source="ta", target="base", script="plain", **opts)
+
+
+def test_shared_spelling_and_old_written_draft():
+    opts = Options(sources=("ta",), targets=("base",), blank="whole", medium="audio")
+    bank = Bank([VERBS["書く"]])
+    # かいた also admits 描く (かく), with the same dictionary reading.
+    current, = bank.cards(opts)
+    assert current.shared and current.grade("描く") == "correct"
+    assert current.grade("えがく") != "correct"
+    opts = replace(opts, medium="text", script="plain")
+    bank = Bank([VERBS["行く"]])
+    assert not list(bank.cards(opts))
+    old, = Bank(bank.verbs, expanded=False).cards(opts)
+    saved = session.start(session.empty(), [old], "tap", opts)["round"]
+    assert session.resolve(saved, bank.resume_index(saved))[0].grade(old.answer) == "correct"
+
+
+@pytest.mark.parametrize("word,other", [("住む", "済む"), ("聞く", "効く"), ("いる", "要る")])
+def test_restricted_source_does_not_narrow_restored_audio_grading(word, other):
+    opts = Options(sources=("potential",), targets=("base",), medium="audio", blank="whole")
+    bank = Bank([VERBS[word]])
+    assert not list(bank.cards(opts))
+    old, = Bank(bank.verbs, expanded=False).cards(opts)
+    saved = session.start(session.empty(), [old], "tap", opts)["round"]
+    restored, = session.resolve(saved, bank.resume_index(saved))
+    assert restored.grade(word) == restored.grade(other) == "correct"
 
 
 @pytest.mark.parametrize("word", ["焼く", "休む", "立つ", "切る", "取る", "着く"])

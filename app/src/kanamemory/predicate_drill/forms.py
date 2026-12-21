@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 
-from ..verb_drill.forms import Form
+from ..verb_drill.forms import Form, normalize, ready_words
 
 GROUPS = {"i": "い形容词", "na": "な形容词", "n": "名词"}
 CHAPTERS = dict(zip((f"{i:02d}" for i in range(1, 20)), (
@@ -70,10 +70,62 @@ _WORDS = {
         新聞/しんぶん 医者/いしゃ 雨/あめ 雪/ゆき 公園/こうえん 図書館/としょかん 店員/てんいん 医師/いし
     """,
 }
-DUAL = frozenset("元気 安全 危険 幸せ 得意 自由".split())
+# Only bound title/reading pairs are playable. Include optional lessons in collision checks.
+_MORE = {
+    "i": """
+        大きい/おおきい 小さい/ちいさい 多い/おおい 少ない/すくない 暖かい/あたたかい
+        近い/ちかい 遠い/とおい 忙しい/いそがしい すごい/すごい 白い/しろい
+        美しい/うつくしい 面白い/おもしろい 黒い/くろい 明るい/あかるい 赤い/あかい
+        辛い/からい 痛い/いたい 強い/つよい 甘い/あまい 苦しい/くるしい
+        優しい/やさしい 詳しい/くわしい 素早い/すばやい 細かい/こまかい 激しい/はげしい
+        鋭い/するどい 深い/ふかい 怖い/こわい 欲しい/ほしい 素晴らしい/すばらしい
+        恐ろしい/おそろしい 弱い/よわい 正しい/ただしい 悪い/わるい 眠い/ねむい
+        暗い/くらい 狭い/せまい うれしい/うれしい 厳しい/きびしい おかしい/おかしい
+        ひどい/ひどい うまい/うまい 若い/わかい うるさい/うるさい 青い/あおい
+        黄色い/きいろい 薄い/うすい しょっぱい/しょっぱい 丸い/まるい 太い/ふとい
+        細い/ほそい 恥ずかしい/はずかしい 固い/かたい
+    """,
+    "na": """
+        大丈夫/だいじょうぶ 豪華/ごうか 鮮やか/あざやか 楽/らく 新鮮/しんせん
+        無責任/むせきにん 穏やか/おだやか 誠実/せいじつ 勝手/かって 迷惑/めいわく
+        面倒/めんどう 大事/だいじ 敏感/びんかん 不気味/ぶきみ 不可能/ふかのう
+        不愉快/ふゆかい 素直/すなお 強引/ごういん 大胆/だいたん 妙/みょう
+        無駄/むだ 適当/てきとう 合理的/ごうりてき 不思議/ふしぎ 残酷/ざんこく
+        強烈/きょうれつ 安易/あんい 不利/ふり 無理/むり 慎重/しんちょう
+        正確/せいかく 重要/じゅうよう 嫌/いや 残念/ざんねん 特別/とくべつ
+        微妙/びみょう 意外/いがい 不安/ふあん 不満/ふまん 複雑/ふくざつ
+        活発/かっぱつ 豊か/ゆたか 確実/かくじつ 積極的/せっきょくてき 貴重/きちょう
+        困難/こんなん 深刻/しんこく 明確/めいかく 有効/ゆうこう 柔軟/じゅうなん
+        順調/じゅんちょう 単純/たんじゅん 適切/てきせつ 有利/ゆうり 熱心/ねっしん
+        優秀/ゆうしゅう 冷静/れいせい
+    """,
+    "n": """
+        名前/なまえ 自転車/じてんしゃ 空港/くうこう 飛行機/ひこうき タクシー/タクシー
+        ホテル/ホテル 窓/まど ドア/ドア 雑誌/ざっし 靴/くつ
+        写真/しゃしん 地図/ちず 銀行/ぎんこう 病院/びょういん 薬/くすり
+        野菜/やさい 卵/たまご 山/やま 海/うみ 映画/えいが
+        音楽/おんがく テレビ/テレビ ラジオ/ラジオ カメラ/カメラ 犬/いぬ
+        猫/ねこ 動物/どうぶつ 病気/びょうき 英語/えいご 時計/とけい
+        眼鏡/めがね 平日/へいじつ 友人/ゆうじん 週末/しゅうまつ 資料/しりょう
+        住所/じゅうしょ 地下鉄/ちかてつ 新幹線/しんかんせん 教科書/きょうかしょ 誕生日/たんじょうび
+        休日/きゅうじつ 趣味/しゅみ 晴れ/はれ 曇り/くもり 天気/てんき
+        先輩/せんぱい 選手/せんしゅ 担当者/たんとうしゃ 社長/しゃちょう 部長/ぶちょう
+        生徒/せいと 会員/かいいん 大雨/おおあめ 日本人/にほんじん 中国人/ちゅうごくじん
+        仲間/なかま 食堂/しょくどう レストラン/レストラン 夏休み/なつやすみ 漫画/まんが
+        港/みなと 塾/じゅく 会長/かいちょう 外国人/がいこくじん 会場/かいじょう
+        記者/きしゃ 教授/きょうじゅ 高校/こうこう 自宅/じたく 職員/しょくいん
+        本社/ほんしゃ 教師/きょうし 課長/かちょう 作家/さっか 支店/してん
+        社員/しゃいん
+    """,
+}
+
+DUAL = frozenset(("元気 安全 危険 幸せ 得意 自由 楽 無責任 勝手 迷惑 面倒 大事 無駄 無理 嫌 残念 特別 "
+                  "意外 不安 不満 困難 冷静 不思議 不利 有利").split())
 # Written alternates share the same sound and blank boundaries. Never replace a
 # substring globally or treat another word with the same reading as a spelling.
-ALTERNATE_STEMS = {"きれい": "綺麗", "かわいい": "可愛", "おいしい": "美味し", "子供": "子ども"}
+ALTERNATE_STEMS = {"きれい": "綺麗", "かわいい": "可愛", "おいしい": "美味し", "子供": "子ども",
+                   "うれしい": "嬉し", "すごい": "凄", "うるさい": "煩", "うまい": "上手",
+                   "おかしい": "可笑し", "ひどい": "酷"}
 # These constructions need a suitable sense. Absence means no standalone question.
 _LIMIT = {
     "adv": "高い 低い 広い 長い 短い 重い 軽い 早い 速い 遅い 楽しい おいしい かわいい いい 元気 安全 大切 簡単 静か きれい 派手 立派 正直 上手 自由 下手",
@@ -84,7 +136,23 @@ _LIMIT = {
              "元気 安全 危険 簡単 静か 便利 不便 きれい 上手 下手 幸せ"),
     "sugiru": "高い 低い 広い 長い 短い 新しい 古い 重い 軽い 暑い 熱い 厚い 寒い 冷たい 涼しい 早い 速い 遅い 楽しい 難しい おいしい かわいい 危ない 簡単 静か 便利 不便 きれい 有名 派手 正直",
 }
-LIMIT = {k: frozenset(v.split()) for k, v in _LIMIT.items()}
+_EXTRA_LIMIT = {
+    "adv": ("大きい 小さい 強い 弱い 優しい 厳しい 正しい 美しい 明るい 詳しい 素早い 細かい 激しい 深い うまい "
+            "薄い 太い 細い 慎重 正確 素直 穏やか 大胆 強引 誠実 適切 積極的 熱心 冷静 順調 柔軟"),
+    "naru": ("大きい 小さい 多い 少ない 暖かい 近い 遠い 忙しい 白い 美しい 面白い 黒い 明るい 赤い 辛い 痛い "
+             "強い 甘い 苦しい 優しい 詳しい 激しい 深い 怖い 弱い 悪い 眠い 暗い 狭い 厳しい ひどい 薄い 太い 細い 固い "
+             "楽 豪華 穏やか 敏感 不利 重要 複雑 活発 豊か 深刻 明確 有利 冷静 不安 先輩 選手 担当者 社長 部長 生徒 "
+             "会員 仲間 会長 記者 教授 職員 教師 課長 作家 社員 病気"),
+    "suru": ("大きい 小さい 少ない 暖かい 白い 黒い 明るい 赤い 強い 弱い 甘い 細かい 深い 暗い 狭い 厳しい 薄い "
+             "丸い 太い 細い 固い 豪華 楽 大事 無駄 複雑 明確 単純"),
+    "look": ("大きい 小さい 多い 少ない 暖かい 近い 遠い 忙しい すごい 美しい 面白い 明るい 辛い 痛い 強い 甘い "
+             "苦しい 優しい 詳しい 鋭い 深い 怖い 欲しい 弱い 正しい 悪い 眠い 暗い 狭い うれしい 厳しい おかしい "
+             "うまい 若い うるさい 薄い しょっぱい 恥ずかしい 固い 大丈夫 豪華 楽 新鮮 穏やか 面倒 嫌 残念 不安 不満 複雑 冷静"),
+    "sugiru": ("大きい 小さい 多い 少ない 近い 遠い 忙しい 白い 美しい 面白い 黒い 明るい 赤い 辛い 痛い 強い 甘い "
+               "苦しい 優しい 細かい 激しい 鋭い 深い 怖い 弱い 悪い 眠い 暗い 狭い 厳しい 若い うるさい 薄い しょっぱい "
+               "太い 細い 固い 豪華 無責任 強引 慎重 複雑 単純 冷静"),
+}
+LIMIT = {k: frozenset(v.split() + _EXTRA_LIMIT[k].split()) for k, v in _LIMIT.items()}
 
 
 @dataclass(frozen=True)
@@ -94,18 +162,25 @@ class Term:
     group: str
 
     @property
+    def record_key(self):
+        return self.word
+
+    @property
     def family(self):
         return "いい" if self.word == "いい" else self.group
 
 
-TERMS = tuple(Term(*pair.split("/"), group) for group, entries in _WORDS.items() for pair in entries.split())
+TERMS = tuple(Term(*pair.split("/"), group) for table in (_WORDS, _MORE)
+              for group, entries in table.items() for pair in entries.split())
 # A witness informs grading even when it isn't in the practice selection.
-WITNESSES = (Term("石", "いし", "n"),)
+WITNESSES = (Term("石", "いし", "n"), Term("辛い", "つらい", "i"),
+             Term("温かい", "あたたかい", "i"), Term("易しい", "やさしい", "i"),
+             Term("硬い", "かたい", "i"), Term("堅い", "かたい", "i"),
+             Term("日本人", "にっぽんじん", "n"))
 
 
 def bind(lessons):
-    available = {(w["title"], w["reading"]) for w in lessons
-                 if not w.get("dictionary_only") and w.get("instruction_status") == "ready"}
+    available = ready_words(lessons)
     return tuple(t for t in TERMS if (t.word, t.kana) in available)
 
 
@@ -120,8 +195,11 @@ def targets(groups):
     return {k: label for k, label in LABELS.items() if any(endings(g, k) != "-" for g in groups)}
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def variants(t, key):
+    if key == "before" and t.word in {"多い", "少ない", "大きい", "小さい"}:
+        # Quantifiers and alternative attributives need a head noun to distinguish usage.
+        return ()
     pattern = endings(t.group, key)
     if pattern == "-" or (key in LIMIT and t.word not in LIMIT[key]):
         return ()
@@ -136,4 +214,4 @@ def variants(t, key):
                             Form("", "", y + s, "", "良" + y[1:] + s, "汉字写法")))
         return tuple(answers)
     stem, sound = (t.word[:-1], t.kana[:-1]) if t.group == "i" else (t.word, t.kana)
-    return tuple(Form(stem, sound, s, "", stem + s) for s in pattern.split("/"))
+    return tuple(Form(stem, normalize(sound), s, "", stem + s) for s in pattern.split("/"))

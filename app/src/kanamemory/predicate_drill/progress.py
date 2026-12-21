@@ -134,7 +134,8 @@ def validate(key, value):
                     or not 0 <= item["section"] < tutorial.MAX_SECTIONS
                     or not re.fullmatch(r"(?:[a-f0-9]{64})?", item["edition"])
                     or not item["edition"] and (item["read"] or item["section"])
-                    or not isinstance(item["credits"], dict) or len(item["credits"]) > 512):
+                    or not isinstance(item["credits"], dict)
+                    or len(item["credits"]) > len(TERMS) * len(required[chapter])):
                 raise ValueError
             for k, mask in item["credits"].items():
                 group, sound, target = k.split("|")

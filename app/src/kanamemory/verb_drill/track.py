@@ -41,7 +41,7 @@ def options(key, prefs):
 def start(item, key, prefs, bank, rng, mode):
     opts = options(key, prefs)
     pool = list(bank.cards(opts))
-    fresh = [c for c in pool if c.verb.word not in item["words"]]
+    fresh = [c for c in pool if c.verb.record_key not in item["words"]]
     cards = session.choices(fresh if len({c.verb for c in fresh}) >= GOAL else pool, GOAL, rng)
     state = session.start(dict(item["practice"], options=asdict(opts)), cards, mode, opts)
     return state, {c.key: c for c in pool}
@@ -54,7 +54,7 @@ def record(item, state, index):
     if (previous and current and current["id"] == previous["id"]
             and len(current["results"]) == len(previous["results"]) + 1
             and current["results"][-1] == "correct" and not previous["hint"] and not previous["text"]):
-        verb = index[previous["keys"][previous["pos"]]].verb.word
+        verb = index[previous["keys"][previous["pos"]]].verb.record_key
         if verb not in words and len(words) < GOAL:
             words = [*words, verb]
     return dict(item, practice=state, words=words)

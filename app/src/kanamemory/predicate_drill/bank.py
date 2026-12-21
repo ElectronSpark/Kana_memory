@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
+from ..content_caches import content_cache
 from ..verb_drill.bank import BLANKS, MEDIA, SCRIPTS, Card
 from .forms import ALTERNATE_STEMS, DUAL, GROUPS, LABELS, SOURCES, TERMS, WITNESSES, bind, variants
 
@@ -185,6 +186,7 @@ def _resolve(term, source, target, script, blank, given, forms, slots, hint, pee
                          tuple(sorted(accepted)), slots, forms[1:], hint, len(peers) > 1)
 
 
+@content_cache
 @lru_cache(maxsize=1)
 def installed_bank():
     from .._vocabulary_catalog import WORD_LESSONS

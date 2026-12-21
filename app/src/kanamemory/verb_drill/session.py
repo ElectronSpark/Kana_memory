@@ -69,26 +69,26 @@ def choices(pool, count, rng):
             if not items:
                 del buckets[rule, script]
                 continue
-            if picked and items[-1].verb == picked[-1].verb:
+            if picked and items[-1].item == picked[-1].item:
                 alt = next((i for i, c in enumerate(items)
-                            if c.verb != picked[-1].verb and signature(c) not in seen), None)
+                            if c.item != picked[-1].item and signature(c) not in seen), None)
                 if alt is not None:
                     items[-1], items[alt] = items[alt], items[-1]
             c = items[-1]
-            candidates.append(((bool(picked and c.verb == picked[-1].verb),
+            candidates.append(((bool(picked and c.item == picked[-1].item),
                                 used[c.target], used[c.script], used[c.rule],
-                                used[c.verb], rng.random()), items))
+                                used[c.item], rng.random()), items))
         if not candidates:
             break
         card = min(candidates, key=lambda pair: pair[0])[1].pop()
         picked.append(card)
         seen.add(signature(card))
-        used.update((card.target, card.script, card.rule, card.verb))
+        used.update((card.target, card.script, card.rule, card.item))
     return picked
 
 
 def signature(c):
-    return c.verb, c.source, c.target
+    return c.item, c.source, c.target
 
 
 def start(state, cards, mode, options=None):
@@ -141,13 +141,13 @@ def _repair(r, index, card):
     targets = Counter(index[k].target for k in keys)
     sources = Counter(index[k].source for k in keys)
     for at in candidates:
-        if index[keys[at]].rule == card.rule and index[keys[at]].verb != card.verb:
+        if index[keys[at]].rule == card.rule and index[keys[at]].item != card.item:
             return
     for at in candidates:
-        neighbors = {index[keys[j]].verb for j in (at-1, at+1) if j < len(keys)}
+        neighbors = {index[keys[j]].item for j in (at-1, at+1) if j < len(keys)}
         for j in range(at+1, len(keys)):
             other = index[keys[j]]
-            if other.rule == card.rule and other.verb not in neighbors | {card.verb}:
+            if other.rule == card.rule and other.item not in neighbors | {card.item}:
                 keys[at], keys[j] = keys[j], keys[at]
                 r["keys"] = keys
                 return
@@ -157,7 +157,7 @@ def _repair(r, index, card):
             continue
         for other in index.values():
             if (other.rule == card.rule and other.script == card.script and other.source == card.source
-                    and other.verb not in neighbors | {card.verb} and signature(other) not in used):
+                    and other.item not in neighbors | {card.item} and signature(other) not in used):
                 keys[at] = other.key
                 r["keys"] = keys
                 return

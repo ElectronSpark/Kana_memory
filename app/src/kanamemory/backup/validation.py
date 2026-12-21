@@ -293,8 +293,28 @@ def _retention_checks(key: str, setting: object) -> None:
 
 
 def _practice(key: str, setting: object) -> None:
-    if key == "forms_section_v1" and setting not in ("verb", "adjective", "noun"):
-        fail("未知的专项练习。")
+    if key == "forms_section_v1":
+        from ..verb_drill.runtime import SECTIONS
+        if not isinstance(setting, str) or setting not in SECTIONS:
+            fail("未知的专项练习。")
+    if key == "derivation_drill_v1":
+        from ..derivation_drill.bank import validate
+        validate(setting)
+    if key == "compound_drill_v1":
+        from ..compound_drill.bank import validate
+        validate(setting)
+    if key == "honorific_drill_v1":
+        from ..honorific_drill.bank import validate
+        validate(setting)
+    if key == "contraction_drill_v1":
+        from ..contraction_drill.bank import validate
+        validate(setting)
+    if key == "auxiliary_drill_v1":
+        from ..auxiliary_drill.progress import validate
+        validate(setting)
+    if key == "number_drill_v1":
+        from ..number_drill.bank import validate
+        validate(setting)
     if key in ("adjective_track_v1", "noun_predicate_track_v1", "adjective_drill_v1", "noun_predicate_drill_v1"):
         from ..predicate_drill.progress import validate
         validate(key, setting)

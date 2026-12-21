@@ -26,6 +26,16 @@ REGISTERED = "registered"
 
 # "file::name" -> REGISTERED, or why the cache cannot outlive the content it was computed from.
 CACHES = {
+    "contraction_drill/bank.py::catalogue": "reviewed word pairs independent of installed lessons",
+    "honorific_drill/bank.py::catalogue": "reviewed honorific pairs independent of installed lessons",
+    "compound_drill/bank.py::catalogue": "reviewed compound readings independent of installed lessons",
+    "derivation_drill/bank.py::catalogue": "reviewed derived forms independent of installed lessons",
+    "auxiliary_drill/bank.py::catalogue": "fixed reviewed paradigms only, installation filtering happens afterwards",
+    "verb_drill/lexicon.py::installed": REGISTERED,
+    "verb_drill/bank.py::installed_bank": REGISTERED,
+    "predicate_drill/bank.py::installed_bank": REGISTERED,
+    "predicate_drill/forms.py::variants": "pure morphology keyed by immutable lexical entry and target",
+    "bridge_tasks.py::grade.complete": "local segmentation memo for a single answer, discarded after grading",
     "learning_store.py::_input_cache_generation": REGISTERED,
     # Derived from the catalogue (learning_content and the namespaces read at import): registered.
     "browse_bank/service.py::_bundled_inventory": REGISTERED,

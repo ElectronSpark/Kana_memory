@@ -4,14 +4,34 @@ from ..spelling_input import default_mode
 from . import session, track
 
 
-SECTIONS = {"verb": "动词", "adjective": "形容词", "noun": "名词谓语"}
+SECTIONS = {"verb": "动词", "adjective": "形容词", "noun": "名词谓语",
+            "number": "数字", "auxiliary": "助动词", "contraction": "口语缩约",
+            "honorific": "敬语", "compound": "复合词音变", "derivation": "派生构词"}
 LAST = "forms_section_v1"
 
 
 def open_drill(app, section=None):
     selected = section or app.store.get_setting(LAST, "verb")
     try:
-        if selected in ("adjective", "noun"):
+        if selected == "derivation":
+            from ..derivation_drill.ui import DerivationDrill
+            drill = DerivationDrill(app, default_mode(app.store))
+        elif selected == "compound":
+            from ..compound_drill.ui import CompoundDrill
+            drill = CompoundDrill(app, default_mode(app.store))
+        elif selected == "honorific":
+            from ..honorific_drill.ui import HonorificDrill
+            drill = HonorificDrill(app, default_mode(app.store))
+        elif selected == "contraction":
+            from ..contraction_drill.ui import ContractionDrill
+            drill = ContractionDrill(app, default_mode(app.store))
+        elif selected == "auxiliary":
+            from ..auxiliary_drill.ui import AuxiliaryDrill
+            drill = AuxiliaryDrill(app, default_mode(app.store))
+        elif selected == "number":
+            from ..number_drill.ui import NumberDrill
+            drill = NumberDrill(app, default_mode(app.store))
+        elif selected in ("adjective", "noun"):
             from ..predicate_drill.ui import PredicateDrill
             drill = PredicateDrill(app, selected, default_mode(app.store))
         else:
@@ -27,10 +47,13 @@ def open_drill(app, section=None):
     app._verb_drill.setup()
 
 
-def load_setting(app, key, default):
-    from ..predicate_drill.progress import validate
+def load_setting(app, key, default, validator=None):
     state = app.store.get_setting(key, default)
-    validate(key, state)
+    if validator is None:
+        from ..predicate_drill.progress import validate
+        validate(key, state)
+    else:
+        validator(state)
     return state
 
 
@@ -64,7 +87,7 @@ def listen(drill):
         if not current():
             return
         try:
-            await app.platform.play(card.given.kana)
+            await app.platform.play(getattr(card, "audio_prompt", card.given.kana))
         except Exception:
             if current():
                 app.alert("播放失败，可重试或改看文字。本题未计错。")

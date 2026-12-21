@@ -82,7 +82,7 @@ def ask(drill, card, identity, subtitle):
             tools.clear()
             return
         actions = [button("跳过", drill.skip)]
-        if card.target != "base" and not card.shared and not r["hint"]:
+        if card.allow_hint and not r["hint"]:
             def hint():
                 if drill.update(hint=True):
                     drill.show()

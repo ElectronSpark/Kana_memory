@@ -272,7 +272,7 @@ def practice_hub(app):
                 trailing=(p.button("practice.orientation", "学习安排", app.show_study_orientation, style="quiet"),)),
         compact(caption("专项练习", "title")),
         group("", p.link("practice.verbs", "形式与变化", lambda: app.show_verb_drill(),
-                         subtitle="动词 · 形容词 · 名词谓语", icon="形")),
+                         subtitle="活用 · 数字 · 敬语 · 口语缩约 · 音变与派生构词", icon="形")),
         node("grid", columns=2, children=[
             p.link("practice.kana", "假名专项", app.show_practice_setup, icon="あ", tile=True),
             p.link("practice.spelling", "单词拼写", app.show_word_drill_setup, icon="✎", tile=True),

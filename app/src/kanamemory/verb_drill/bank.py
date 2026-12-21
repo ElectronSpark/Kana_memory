@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
-from functools import lru_cache
-import unicodedata
+from dataclasses import dataclass, replace
+from functools import lru_cache, partial
 
-from .forms import GROUPS, KANJI, LABELS, ORIGINAL, Form, Verb, variants
-from .lexicon import HEADS, ambiguity_witnesses, paradigms, suitable
+from ..content_caches import content_cache
+from .forms import GROUPS, KANJI, LABELS, ORIGINAL, Form, Verb, normalize, variants
+from .lexicon import ALTERNATE_STEMS, HEADS, READINGS, ambiguity_witnesses, paradigms, suitable
 
 MEDIA = {"text": "文字", "audio": "声音", "mixed": "混合"}
 SCRIPTS = {"plain": "原写法", "ruby": "带注音", "kana": "仅假名"}
@@ -64,8 +64,16 @@ class Card:
     shared: bool = False
 
     @property
+    def item(self):
+        return self.verb
+
+    @property
+    def allow_hint(self):
+        return self.target != "base" and not self.shared
+
+    @property
     def key(self):
-        return "|".join((self.verb.word, self.source, self.target, self.script, self.blank))
+        return "|".join((self.verb.record_key, self.source, self.target, self.script, self.blank))
 
     @property
     def rule(self):
@@ -94,14 +102,14 @@ class Card:
             return self.verb.family + " → " + self.result.tail
         return self.verb.kana + " → " + self.result.kana
 
-    @staticmethod
-    def normalize(text):
-        value = unicodedata.normalize("NFKC", text).strip()
-        return "".join(chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c for c in value)
+    normalize = staticmethod(normalize)
 
     def submitted_form(self, text):
         value = self.normalize(text)
+        alt = ALTERNATE_STEMS.get(self.verb.word)
         for f in (self.result, *self.alternatives):
+            if alt and value == alt + f.tail:
+                return replace(f, written=value)
             if value and value in (f.written, f.kana, f.slot(self.blank, self.right)):
                 return f
         return self.result
@@ -118,15 +126,21 @@ class Card:
 
 
 class Bank:
-    def __init__(self, verbs, *, original=False, legacy=False):
-        self.verbs = tuple(verbs)
+    def __init__(self, verbs, *, original=False, legacy=False, expanded=True):
         self.legacy = original or legacy
+        expanded = expanded and not self.legacy
+        self.suitable = partial(suitable, legacy=self.legacy, expanded=expanded)
+        universe = dict.fromkeys(paradigms(expanded=expanded))
+        self.verbs = tuple(v for v in verbs if expanded or v in universe)
         # Non-selected words and known homophones remain ambiguity witnesses.
-        universe = dict.fromkeys((*paradigms(), *self.verbs, Verb("要る", "いる", "godan"),
-                                  Verb("済む", "すむ", "godan"), Verb("居る", "いる", "ichidan"),
-                                  Verb("履く", "はく", "godan"), Verb("履ける", "はける", "ichidan"),
-                                  Verb("買える", "かえる", "ichidan"), Verb("折る", "おる", "godan"),
-                                  Verb("売れる", "うれる", "ichidan"), Verb("刈る", "かる", "godan")))
+        universe.update(dict.fromkeys(self.verbs))
+        universe.update(dict.fromkeys((
+            Verb("要る", "いる", "godan"), Verb("済む", "すむ", "godan"), Verb("居る", "いる", "ichidan"),
+            Verb("履く", "はく", "godan"), Verb("履ける", "はける", "ichidan"), Verb("買える", "かえる", "ichidan"),
+            Verb("折る", "おる", "godan"), Verb("売れる", "うれる", "ichidan"), Verb("刈る", "かる", "godan"),
+        )))
+        if expanded:
+            universe.update(dict.fromkeys(READINGS))
         if not original:
             for word, kana in (("掛ける", "かける"), ("生ける", "いける")):
                 universe[Verb(word, kana, "ichidan")] = None
@@ -139,7 +153,9 @@ class Bank:
         self.annotated = defaultdict(set)
         for v, forms in self.forms.items():
             for target, readings in forms.items():
-                if not suitable(v, target, legacy=self.legacy):
+                # A new standalone restriction must not erase an existing competing
+                # interpretation from the index. Reject the ambiguous cue below.
+                if not suitable(v, target, legacy=self.legacy, expanded=False):
                     continue
                 for f in readings:
                     self.sounds[f.kana].add(v)
@@ -147,7 +163,7 @@ class Bank:
                     self.annotated[f.written, f.kana].add(v)
 
     def _card(self, v, source, target, script, options):
-        if not suitable(v, source, legacy=self.legacy) or not suitable(v, target, legacy=self.legacy):
+        if not self.suitable(v, source) or not self.suitable(v, target):
             return None
         given = self.forms[v][source][0]
         answers = self.forms[v][target]
@@ -178,7 +194,9 @@ class Bank:
             # A hidden group filter must never decide which homophone the user heard.
             sounds = {f.kana for f in answers}
             for other in peers:
-                if not suitable(other, target, legacy=self.legacy) or {f.kana for f in self.forms[other][target]} != sounds:
+                if not self.suitable(other, source):
+                    return None
+                if not self.suitable(other, target) or {f.kana for f in self.forms[other][target]} != sounds:
                     return None
         hint = ""
         if v.needs_class and source == "base":
@@ -212,6 +230,8 @@ class Bank:
         for other in peers:
             for f in self.forms[other][target]:
                 accepted.update((f.written, f.kana))
+                if other.word in ALTERNATE_STEMS:
+                    accepted.add(ALTERNATE_STEMS[other.word] + f.tail)
                 if f.note == "汉字写法" and blank != "whole":
                     accepted.add(f.written[len(f.fixed):len(f.written)-len(right)])
         return Card(v, source, target, script, blank, given, result, left, right, answer,
@@ -245,11 +265,16 @@ class Bank:
         # A previous v2 draft may contain a now-excluded ambiguous prompt.
         # Restore only those persisted keys, never add them to new practice.
         missing = set(saved["keys"]) - index.keys()
-        if missing and saved["version"] == 2:
-            index.update((c.key, c) for c in Bank(self.verbs, legacy=True).cards(opts) if c.key in missing)
+        for legacy in (False, True):
+            if not missing or saved["version"] != 2:
+                break
+            old = Bank(self.verbs, expanded=False, legacy=legacy)
+            index.update((c.key, c) for c in old.cards(opts) if c.key in missing)
+            missing.difference_update(index)
         return index
 
 
+@content_cache
 @lru_cache(maxsize=1)
 def installed_bank():
     from .lexicon import installed

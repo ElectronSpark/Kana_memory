@@ -10,7 +10,7 @@ from kanamemory import ui_components as u
 from kanamemory.backup.validation import validate_setting
 from kanamemory.predicate_drill import progress, ui
 from kanamemory.predicate_drill.bank import Bank, Options, ZERO
-from kanamemory.predicate_drill.forms import GROUPS, RULES, TERMS, Term, variants
+from kanamemory.predicate_drill.forms import GROUPS, RULES, TERMS, Term, bind, variants
 from kanamemory.spelling_input import KEYBOARD
 from kanamemory.verb_drill import runtime, session, track
 from support.app_fixtures import question_app, setup_app  # noqa: F401
@@ -24,6 +24,42 @@ WORDS = {t.word: t for t in TERMS}
 def card(word, target, **kw):
     opts = Options(groups=tuple(GROUPS), targets=(target,), **kw)
     return next(c for c in BANK.cards(opts) if c.verb.word == word)
+
+
+def test_extra_words_require_ready_exact_reading_and_support_script_variants():
+    rows = [dict(title="ホテル", reading="ホテル", instruction_status="ready"),
+            dict(title="辛い", reading="つらい", instruction_status="ready"),
+            dict(title="上手", reading="じょうず", instruction_status="ready", dictionary_only=True),
+            dict(title="大丈夫", reading="だいじょうぶ", instruction_status="draft")]
+    assert bind(rows) == (WORDS["ホテル"],)
+    c = card("ホテル", "pol_neg")
+    assert all(c.grade(s) == "correct" for s in ("ホテルではありません", "ほてるじゃないです", "ﾎﾃﾙじゃありません"))
+    assert c.grade("ホテルくないです") == "wrong"
+    assert card("うれしい", "past").grade("嬉しかった") == "correct"
+    assert card("迷惑", "before").hint == "な形容词"
+    assert not variants(WORDS["多い"], "before")
+    assert not variants(WORDS["テレビ"], "naru")
+    assert card("教師", "naru").grade("教師になる") == "correct"
+
+
+def test_written_and_spoken_adjective_alternatives_are_cue_dependent():
+    assert not list(Bank([WORDS["辛い"]]).cards(Options(script="plain", targets=("past",))))
+    spicy = card("辛い", "past")
+    assert spicy.grade("からかった") == "correct" and spicy.grade("つらかった") == "wrong"
+    for word, other in (("固い", "硬かった"), ("優しい", "易しかった"), ("暖かい", "温かかった")):
+        heard = card(word, "past", medium="audio")
+        assert heard.shared and heard.grade(other) == "correct"
+        assert card(word, "past").grade(other) == "wrong"
+
+
+def test_full_chapter_credit_capacity_matches_reviewed_terms():
+    data = {"current": "18", "lessons": {}}
+    item = progress.entry(data, "18", "adjective")
+    opts = Options(targets=progress.lessons("adjective")["18"])
+    item["credits"] = {progress.credit_key(c): 1 for c in BANK.cards(opts)}
+    assert len(item["credits"]) > 512
+    data["lessons"]["18"] = item
+    progress.validate(progress.key_for("adjective", "track"), data)
 
 
 def test_good_and_role_dependent_readings():
