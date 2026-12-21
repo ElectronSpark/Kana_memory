@@ -66,7 +66,7 @@ class ContinueState:
 
 
 def begin_course_session(app):
-    """Carry only the previous prompts across the cold-start queue rebuild."""
+    """Rebuild ordinary slots without retiring a draft or an ungraded submission."""
     from .course_line.refresh import slot, stimulus
     from .practice_archive import archive_previous_rounds
     from .practice_round import enable
@@ -76,7 +76,8 @@ def begin_course_session(app):
     def capture(question):
         retired[slot(question)] = (stimulus(question),)
 
-    archive_previous_rounds(app.store, keep_route_kana=True, checkpoint_dispatch=True, on_retire=capture)
+    archive_previous_rounds(app.store, keep_route_kana=True, keep_course_progress=True,
+                            checkpoint_dispatch=True, on_retire=capture)
     continue_state(app).refresh_memory = (app.store, retired)
     enable(app.store)
 

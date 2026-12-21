@@ -136,12 +136,12 @@ def home_page(app, showing):
     if ready:
         metrics.append(caption(f"可答 {ready} 题", "body"))
     if instruction:
-        metrics.append(caption(f"可初学 {instruction} 项", "body"))
+        metrics.append(caption(f"新课及新方向 {instruction} 项", "body"))
     resume = model.resume_label
     if resume:
         headline = resume
     elif ready and instruction:
-        headline = "先学一个新知识点" if model.rows.breadth else "这一轮先复习"
+        headline = "优先学新知识" if model.rows.breadth else "优先复习"
     elif metrics:
         headline = "本轮可学"
     elif model.restrictions:

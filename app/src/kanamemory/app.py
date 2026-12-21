@@ -446,7 +446,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
                 return False
             try:
                 from .practice_archive import archive_previous_rounds
-                archive_previous_rounds(self.store)
+                archive_previous_rounds(self.store, keep_course_progress=True)
             except Exception as exc:
                 _backup_rt.set_closing(self, False)
                 self.alert("本轮记录尚未归档，请重试退出：" + error_message(exc))

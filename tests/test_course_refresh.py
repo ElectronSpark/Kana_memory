@@ -70,6 +70,20 @@ def test_never_discards_help_or_input(stores, draft):
     before = inventory(store)
     assert not plan_refresh(learning, KINDS, now=now)
     assert inventory(store) == before
+    continue_runtime.begin_course_session(SimpleNamespace(store=store))
+    assert inventory(store) == before
+    inspect_backup(store, export_backup(store))
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_cold_start_still_rebuilds_unanswered_slots(stores, opened):
+    store, learning = stores
+    queued(learning)
+    if opened:
+        learning.save_draft("before", {"presented": True})
+    continue_runtime.begin_course_session(SimpleNamespace(store=store))
+    assert not inventory(store)
+    assert bool(practice_archive.archived_question(store, "before")) == opened
 
 
 def test_future_disabled_excluded_or_rated_work_is_not_refreshed(stores):

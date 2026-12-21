@@ -467,12 +467,16 @@ def _keep_route_kana_checkpoint(store, db, row, head):
     return not answered(db, row['session_id'], row['question_index'])
 
 
+def _course_in_progress(row):
+    """Keep submitted answers and draft evidence, including help and audio."""
+    return row["result_json"] is not None or _load(row["draft_json"]) not in ({}, {"presented": True})
+
+
 def refreshable_course_rows(db, rows):
     """Only ordinary, unreferenced queue work. Opening alone is safe to archive."""
     candidates = []
     for row in rows:
-        if (row["result_json"] is not None or _load(row["draft_json"]) not in ({}, {"presented": True})
-                or _owned_course(db, row)):
+        if _course_in_progress(row) or _owned_course(db, row):
             continue
         candidates.append(row)
     # Apply the same reference checks to both. A shown row is always archived,
@@ -512,14 +516,15 @@ def retire_for_refresh(db, question_id, question, stamp):
         raise ValueError("已有答题进度，请继续作答。")
 
 
-def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoint_dispatch=False,
-                            on_retire=None):
+def archive_previous_rounds(store, *, now=None, keep_route_kana=False, keep_course_progress=False,
+                            checkpoint_dispatch=False, on_retire=None):
     """One idempotent commit ending local plans, preserving every observation.
 
     Retention reservations, handoffs, source guards and AI-owned course work
     belong to their independent protocols and remain pending. An untouched
     course question (untouched_course_questions) leaves the queue without a
-    trace; every other pending course question is archived. Only the receipts
+    trace. App restart can keep drafts and unrated answers pending. All other
+    unowned questions are archived. Only the receipts
     this pass writes are validated here: the full check of all receipts runs
     where a record comes in from outside (backup inspection, restore, legacy
     conversion: learning_store.validate_backup_rows).
@@ -558,6 +563,8 @@ def archive_previous_rounds(store, *, now=None, keep_route_kana=False, checkpoin
             unowned = []
             for row in db.execute("SELECT * FROM learning_question WHERE status='pending'").fetchall():
                 owner = _owned_course(db, row)
+                if not owner and keep_course_progress and _course_in_progress(row):
+                    owner = 'in_progress'
                 if owner:
                     summary['skipped_course'] += 1
                     summary['skipped_owners'][owner] = summary['skipped_owners'].get(owner, 0) + 1

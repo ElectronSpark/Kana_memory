@@ -281,7 +281,7 @@ def test_round_opening_uses_orientation_before_review_pressure(
 
 
 @pytest.mark.parametrize("refresh", [True, False])
-@pytest.mark.parametrize("restore", [True, False])
+@pytest.mark.parametrize("restore", ["cold", "warm", None])
 @pytest.mark.parametrize("breadth", [True, False])
 def test_home_first_free_choice_after_frozen_review(path_app, monkeypatch, refresh, restore, breadth):
     import asyncio
@@ -296,6 +296,11 @@ def test_home_first_free_choice_after_frozen_review(path_app, monkeypatch, refre
         app._queue_missing_learning_questions()
         q = app.learning_store.current(WORD_KINDS, now=NOW)["question"]
         app.learning_store.submit(q["id"], q["answer"], True, now=NOW)
+    if restore == "cold":
+        # A new process has the same database but no frozen IDs in memory.
+        practice_round.reset(app.store)
+        continue_runtime.begin_course_session(app)
+        continue_runtime.begin_course_session(app)
     app.show_home()
     assert "可开始初学 2 项" in text_of(app.body)
     if refresh:
