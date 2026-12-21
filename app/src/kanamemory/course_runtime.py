@@ -166,18 +166,19 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
         from .practice_round import opening_due, record_opening
         from .arrangement.model import Orientation
         from .arrangement.services.preferences import ArrangementPreferences
-        from .first_teaching_dispatch import opening_lesson
+        from .first_teaching_dispatch import free_opening, opening_lesson
         from .explicit_learning_start import active as explicit_start
         if opening_due(app.store) and getattr(app.store, "practice_lane", "main") == "main":
-            free = (current.get("dispatch_priority", (0,))[0] >= 2
-                    and not current.get("new_dispatch_continue") and not explicit_start(app.store))
+            intent = explicit_start(app.store)
+            free = free_opening(current, current.get("dispatch_priority", (0,)), intent=intent)
             record_opening(app.store, free=free)
         else:
             free = False
         if free and ArrangementPreferences(app.store).orientation() is Orientation.BREADTH:
             from .domain import _utc
             first = opening_lesson(app.store, app.learning_store, enabled_kinds=enabled,
-                                   kana_kinds=(), now=_utc(None), projection=projection, skipped=skipped)
+                                   kana_kinds=(), now=_utc(None), projection=projection, skipped=skipped,
+                                   intent=intent)
             if first is not None:
                 current = first[1]
     # A withdrawn task form or an unstarted, unassisted retired variant is never shown while a current

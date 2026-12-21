@@ -1378,22 +1378,20 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
                                 current=current, normal_kana=normal_kana, availability=availability)
     from .practice_round import opening_due, record_opening
     from .explicit_learning_start import active as explicit_start
-    from .first_teaching_dispatch import opening_lesson
+    from .first_teaching_dispatch import free_opening, opening_lesson
     arrangement = StudyPathRuntimeMixin.study_arrangement(app)
     breadth = arrangement.dispatcher.active()
     # A refresh inside the same round is not a new sitting. Feedback,
     # unfinished answers and a learner's explicit selection retain priority.
     pending_open = opening_due(app.store) and rearrange and not getattr(serve, "learned_only", False)
-    opening = (pending_open and not (current and (current.get("input_recovery")
-               or current.get("new_dispatch_continue")))
-               and all(p is None or p[0] >= 2 for p in (kana_priority, course_priority))
-               and not explicit_start(app.store))
+    intent = explicit_start(app.store) if pending_open else None
+    opening = pending_open and free_opening(current, kana_priority, course_priority, intent=intent)
     protected = None
     if opening and breadth:
         protected = opening_lesson(app.store, app.learning_store,
             enabled_kinds=app.learning_preferences()["enabled"],
             kana_kinds=K._queue_kinds(app, pending) if pending else (), now=now,
-            projection=read, skipped=skipped, scope=scope, lines=arrangement.line_turn(now))
+            projection=read, skipped=skipped, scope=scope, lines=arrangement.line_turn(now), intent=intent)
     if breadth and not protected:
         # Breadth first (design 12 B2-B5): new content and review share time.
         protected, share_lane = share_dispatch(
@@ -1405,7 +1403,8 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
     if isinstance(protected, Consolidate):
         seal(app.store)
         return protected
-    if not breadth and opening and any(p and p[0] in (2, 3) for p in (course_priority, kana_priority)):
+    if not breadth and opening and not intent and any(
+            p and p[0] in (2, 3) for p in (course_priority, kana_priority)):
         # Earned new-content credit and untouched directions cannot spend
         # the opening review. The regular rule applies again after it.
         intake = None

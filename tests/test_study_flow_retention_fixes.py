@@ -280,6 +280,42 @@ def test_round_opening_uses_orientation_before_review_pressure(
     assert app.learning_store.get_unit(old["id"], "understanding")["due_at_utc"] == before
 
 
+@pytest.mark.parametrize("breadth,restore", [(True, False), (True, True), (False, False)])
+def test_unclaimed_add_and_start_does_not_block_new_round_behind_short_steps(
+        path_app, monkeypatch, breadth, restore):
+    from kanamemory.arrangement.model import Orientation
+    from kanamemory.explicit_learning_start import active, arm, candidates
+
+    app = _setup_path_app(path_app, monkeypatch)
+    app.study_arrangement().choose_orientation(Orientation.BREADTH if breadth else Orientation.THOROUGH)
+    reviews = _early_words(app, 2, first_at=NOW - timedelta(hours=1), prefix="due-step", graduation=1)
+    fresh = _enroll_words(app, 2, prefix="new-block")
+    target = fresh[1]
+    service = app.study_path_service()
+    with app.store._db:
+        app.store._transaction()
+        assert arm(app.store._db, candidates(service, [service.learning_entries[target["id"]]]),
+                   now=NOW, service=service)
+    assert active(app.store)["selected_entry_id"] is None
+    app._queue_missing_learning_questions()
+    head = app.learning_store.current(WORD_KINDS, now=NOW, fair_new=True)
+    assert head["dispatch_priority"][0] == 2
+    q = head["question"]
+    if restore:
+        app.learning_store.submit(q["id"], q["answer"], True, now=NOW)
+    app.show_home()
+    _press(app, "继续学习")
+    if restore:
+        assert app.page == "learning_feedback" and _cs.course_question(app)["id"] == q["id"]
+        _press(app, "记住了")
+    if breadth:
+        assert app.page == "learning_intro" and target["title"] in text_of(app.body)
+    else:
+        assert app.page == "learning_question" and _cs.course_question(app)["id"] == q["id"]
+    assert not practice_round.opening_due(app.store)
+    assert app.learning_store.get_unit(reviews[1]["id"], "understanding")["review_count"] == 1
+
+
 @pytest.mark.parametrize("refresh", [True, False])
 @pytest.mark.parametrize("restore", ["cold", "warm", None])
 @pytest.mark.parametrize("breadth", [True, False])

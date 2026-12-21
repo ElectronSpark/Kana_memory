@@ -599,8 +599,19 @@ class ShareProbe(NamedTuple):
     stopped: bool = False   # kept for callers; share_probe no longer stops on unscored checks (B8, 2026-11-18)
 
 
+def free_opening(current, *priorities, intent):
+    """An unclaimed add-and-start request is a choice for the first breadth slot.
+
+    It must not defer that slot to the ordinary explicit-start rule, which
+    waits behind due short steps. Never interrupt input or a claimed block.
+    """
+    return (not (current and (current.get("input_recovery") or current.get("new_dispatch_continue")))
+            and all(p is None or p[0] >= 2 for p in priorities)
+            and (not intent or intent["selected_entry_id"] is None))
+
+
 def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projection,
-                   skipped, scope=None, lines=None):
+                   skipped, scope=None, lines=None, intent=None):
     """First choice of a new breadth round. Only real lesson heads qualify.
 
     An additional direction, delayed check or already taught word is not
@@ -611,9 +622,29 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
     from .practice_round import promote, promote_initial, sealed
 
     register = promote if sealed(store) else promote_initial
+
+    def promote_head(lane, head):
+        if lane == "course":
+            return register(store, course_id=head["question"]["id"])
+        return register(store, session_id=head["session_id"], question=head["question"])
+
     # Admission is per lesson. A new scope on an old lesson can have an
     # intro of its own, but must not occupy the new-knowledge opening.
     fresh = frozenset(store.queries.untaught_course_ids()) - store.queries.learned_members()
+
+    if intent:
+        requested = _explicit_head(store, learning, intent, initial_services(store, now, projection),
+                                   enabled_kinds=enabled_kinds, kana_kinds=kana_kinds,
+                                   now=now, projection=projection)
+        if requested:
+            lane, head = requested
+            cid = head.get("content", {}).get("id")
+            # choose() can return a previously opened teaching block first.
+            # An added direction on an old word isn't a fresh lesson.
+            eligible = lane == "kana" or (
+                cid not in skipped and (cid in fresh or not head.get("explicit_learning_start")))
+            if eligible and promote_head(lane, head):
+                return requested
 
     def read(only=None):
         eligible = fresh if only is None else fresh.intersection(only)
@@ -634,13 +665,7 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
     block = _chosen(store, kana, course, bool(course and course.get("new_dispatch_continue")),
                     _scope_inside(kana, course, scope))
     head = block.selected
-    if head is None:
-        return None
-    if block.lane == "course":
-        registered = register(store, course_id=head["question"]["id"])
-    else:
-        registered = register(store, session_id=head["session_id"], question=head["question"])
-    if not registered:
+    if head is None or not promote_head(block.lane, head):
         return None
     return block.lane, {**head, "first_teaching_protected": True, "new_dispatch_continue": True,
                         "dispatch_priority": (2.5, 0)}
