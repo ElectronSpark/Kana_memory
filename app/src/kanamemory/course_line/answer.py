@@ -508,10 +508,13 @@ class CourseAnswering:
         shown_entered = entered
         entered_shown = None
         order = None
+        gap = None
         if rated and decision["assessment_eligible"] and entered != question.get("answer"):
-            from .gap_feedback import accepted_order
+            from .gap_feedback import accepted_gap, accepted_order
             if alternative_order := accepted_order(question, result):
                 order = shown_answer(question, alternative_order)
+            elif completion := accepted_gap(question, result):
+                gap = shown_answer(question, completion)
         if entered and not correct and entered != question["answer"] and not compare_reading:
             shown_entered = pitch_answer_label(question, entered) if pitch else shown_answer(question, entered)
             entered_shown = shown_entered
@@ -609,7 +612,7 @@ class CourseAnswering:
             practice_hint=practice.hint, reading_recheck=reading_recheck,
             recall_prompt=retry, substitution_checks=checks, expression_reading=expression_reading,
             meaning_recheck=practice.meaning, spelling_recheck=practice.spelling,
-            correction_recall=practice.correction, accepted_order=order, order_recall=reassemble,
+            correction_recall=practice.correction, accepted_order=order, accepted_gap=gap, order_recall=reassemble,
             reply_label=report(result.get("presentation")),
             reply_example=reply.example if reply else None, reply_alternate=reply.alternate if reply else "",
             explanation=shown_exp or None, option_notes=opt_notes or None,

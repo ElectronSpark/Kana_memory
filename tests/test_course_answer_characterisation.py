@@ -3884,6 +3884,39 @@ def test_reviewed_example_reorder_keeps_the_prompt_and_refuses_a_partial_answer(
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
+@pytest.mark.parametrize("entered", ["たって", "ても"])
+def test_native_cloze_feedback_keeps_a_distinct_completion_on_reopen(app, native_course_screen, entered, monkeypatch):
+    import json
+
+    port = native_course_screen
+    q = course(app, "completion", "grammar_cloze", input_mode="text", prompt="忙しく（　）、来ます。",
+               choices=[], answer="ても", accepted_answers=["ても", "たって"])
+    spoken = []
+    monkeypatch.setattr(app, "speak_text", spoken.append)
+    ask(app, q["kind"])
+    port.bridge.refresh()
+    field = next(n for n in port.controls() if n["kind"] == "field" and n.get("answer"))
+    assert port.bridge.dispatch(port.screen["token"], field["id"], "edit",
+                                json.dumps({"text": entered, "composing_start": -1}))
+    assert port.press("提交")
+    saved = app.learning_store.get_question(q["id"])
+    assert saved["result"]["correct"] is True and saved["result"]["answered_text"] == entered
+    for reopened in (False, True):
+        if reopened:
+            ask(app, q["kind"])
+        port.bridge.refresh()
+        assert port.screen["route"] == "learning_feedback"
+        texts = [n["text"] for n in port.controls() if n.get("text")]
+        if entered == "たって":
+            assert texts[1:4] == ["你的答案已接受", entered, "参考答案"]
+            assert texts.count(entered) == texts.count("你的答案已接受") == 1
+        else:
+            assert "你的答案已接受" not in texts and "参考答案" not in texts
+        assert port.press("朗读答案对应的日语")
+        assert spoken[-1] == app._learning_answer_audio_text(q) and "たって" not in spoken[-1]
+        assert app.learning_store.get_question(q["id"]) == saved
+
+
 @pytest.mark.parametrize("reveal", [False, True])
 def test_native_closed_bank_refuses_a_partial_submit_without_losing_the_draft(app, native_course_screen, reveal):
     port = native_course_screen

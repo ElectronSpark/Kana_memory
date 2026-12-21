@@ -519,7 +519,10 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         children.extend((u.label("你的语序也正确", size=14, color=u.MUTED),
                          u.label(model.accepted_order, size=20, text_role=model.answer_role),
                          u.label("另一种语序", size=14, color=u.MUTED)))
-    if phone and model.answer_kind == ANSWER_LABEL and feedback_state(model.result) == "incorrect":
+    if model.accepted_gap:
+        children.append(u.row(u.label("你的答案已接受", size=14, color=u.MUTED),
+                              u.label(model.accepted_gap, size=20, bold=True, flex=1, text_role=model.answer_role)))
+    if model.accepted_gap or (phone and model.answer_kind == ANSWER_LABEL and feedback_state(model.result) == "incorrect"):
         children.append(u.label("参考答案", size=14, color=u.MUTED))
     children.append(u.row(answer, speaker) if speaker and not pinned else answer)
     if reply := model.reply_label:

@@ -242,6 +242,7 @@ class FeedbackModel:
     order_recall: OrderRecall | None = None
     reply_alternate: str = ""
     pause_retry: AnswerButton | None = None
+    accepted_gap: str | None = None
 
 
 @dataclass(frozen=True)

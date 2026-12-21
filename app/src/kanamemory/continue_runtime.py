@@ -924,13 +924,28 @@ def share_dispatch(app, K, pending, current, normal_kana, kana_priority, course_
                  course_started=bool(current and current.get("new_dispatch_continue")))
     priority = kana_priority if normal == "kana" else course_priority if normal == "course" else None
     arrangement = StudyPathRuntimeMixin.study_arrangement(app)
+    lines = arrangement.line_turn(now)
+    hold_word = None if intake is None else intake.hold_protected_word
     source = DispatchCandidates(app.store, app.learning_store, pending=pending,
         kana=LaneHead(normal_kana, kana_priority) if normal_kana else None,
         course=LaneHead(current, course_priority) if course_priority is not None else None,
         enabled_kinds=enabled, kana_kinds=kana_kinds, now=now, projection=read, skipped=skipped,
         memo=arrangement.probe_memo, scope_contents=scope,
-        lines=arrangement.line_turn(now),
-        hold_course_new=None if intake is None else intake.hold_protected_word)
+        lines=lines, hold_course_new=hold_word)
+    # A recent review can return before the ordinary share comparison for
+    # an entire sitting. Give a waiting lesson a turn at this boundary only.
+    from . import study_goal
+    if (was_sealed and not learned_only and study_goal.current(app.store)
+            and priority and priority[0] >= REVIEW_TIER
+            and not (current and current.get("new_dispatch_continue"))):
+        from .first_teaching_dispatch import waiting_lesson
+        turn = arrangement.dispatcher.lesson_turn(now)
+        if turn is not None:
+            lesson = waiting_lesson(app.store, app.learning_store, enabled=enabled, now=now,
+                                    projection=read, skipped=skipped, scope=scope, lines=lines,
+                                    allow_fresh=turn, block_open=source.block_open, hold_word=hold_word)
+            if lesson:
+                return lesson, None
     if (normal == "course" and priority and priority[0] == REVIEW_TIER and current.get("backlog_review")
             and not learned_only and (scope is None or current["content"]["id"] in scope)):
         # Do not let the recent-only probe undo the queue's recovery order.

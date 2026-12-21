@@ -668,6 +668,52 @@ def test_reorder_rehearsal_requires_a_closed_reviewed_bank_and_complete_examples
         assert not order_recall(q, {**result, **invalid}, None)
 
 
+def test_distinct_cloze_completion_needs_a_public_independent_correct_attempt():
+    from kanamemory.course_line.gap_feedback import accepted_gap
+
+    q = dict(family="grammar", kind="grammar_cloze", input_mode="text", prompt="忙しく（　）、来ます。",
+             answer="ても", accepted_answers=["ても", "たって"])
+    result = dict(correct=True, outcome="correct", answered_text="たって")
+    assert accepted_gap(q, result) == "たって"
+    for override in (dict(assisted=True), dict(revealed=True), dict(hint_used=True), dict(day0_practice=True),
+                     dict(presentation={"translation_opened": True}), dict(initial_diagnostic=True),
+                     dict(outcome="unresolved", correct=None), dict(outcome="incorrect", correct=False),
+                     dict(outcome="revealed"), dict(correct=None), dict(answered_text=""), dict(answered_text=None)):
+        assert accepted_gap(q, {**result, **override}) is None
+    assert accepted_gap(q, dict(correct=True, outcome="correct", answer="たって")) is None
+    for override in (dict(kind="grammar_transform"), dict(kind="vocab_usage"), dict(kind="grammar_reorder"),
+                     dict(input_mode="choice"), dict(input_mode="multi_cloze"), dict(domain="pronunciation"),
+                     dict(prompt_visible=False), dict(guided=True), dict(requires_audio=True), dict(ai_generated=True)):
+        assert accepted_gap({**q, **override}, result) is None
+
+
+@pytest.mark.parametrize(("sample", "entered"), [
+    ("ても", "ても"), ("ても", " て も！"), ("ても", "「テモ」"), ("ても", "ﾃﾓ"),
+    ("三回", "３回"), ("食べる", "たべる"), ("学校へ行く", "がっこうへ行く"),
+    ("をつうじて", "を通じて"), ("がっこうへいく", "学校へ行く"),
+])
+def test_notation_alone_adds_no_cloze_comparison(sample, entered, monkeypatch):
+    from kanamemory import answer_furigana
+    from kanamemory.course_line.gap_feedback import accepted_gap
+
+    form = {"answer_reading": "がっこうへいく", "answer_display": sample} if sample == "学校へ行く" else {}
+    monkeypatch.setattr(answer_furigana, "lookup_answer_form", lambda q: form)
+    q = dict(family="grammar", kind="grammar_cloze", input_mode="text", answer=sample,
+             accepted_answers=[sample, entered])
+    assert accepted_gap(q, dict(correct=True, outcome="correct", answered_text=entered)) is None
+
+
+def test_kana_reference_does_not_hide_a_different_ending_or_a_known_distinct_reading(monkeypatch):
+    from kanamemory import answer_furigana
+    from kanamemory.course_line.gap_feedback import accepted_gap
+
+    monkeypatch.setattr(answer_furigana, "annotation_spans",
+                        lambda q, text: [(0, 2, "たぶん")] if text == "多分" else [])
+    for sample, entered in [("をつうじて", "を通して"), ("おそらく", "多分")]:
+        q = dict(family="grammar", kind="grammar_cloze", input_mode="text", answer=sample)
+        assert accepted_gap(q, dict(correct=True, outcome="correct", answered_text=entered)) == entered
+
+
 def test_accepted_order_keeps_the_cued_prefix_and_the_frozen_verdict(stores):
     from kanamemory.course_line.gap_feedback import accepted_order
 

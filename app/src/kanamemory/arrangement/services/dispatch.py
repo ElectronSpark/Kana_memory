@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from ..model import Decision, LineUsage, Orientation, Unit, Usage
+from ..model import Decision, LineUsage, Orientation, Tilt, Unit, Usage
 from ..ports import CandidateSource, EventSource, LessonLines
 from ..rules import clock, lines, shares
 from .preferences import ArrangementPreferences
@@ -45,6 +45,13 @@ class ShareDispatcher:
 
     def usage(self, now: datetime) -> Usage:
         return clock.task_usage(self._tasks(now))
+
+    def lesson_turn(self, now: datetime) -> bool | None:
+        """None for reviews only, False for first retrieval only, True also admits a waiting lesson."""
+        tilt = self._preferences.focus().tilt
+        if tilt is Tilt.ONLY_REVIEW:
+            return None
+        return shares.lesson_due(self._tasks(now), tilt)
 
     def line_usage(self, now: datetime) -> LineUsage:
         return lines.task_usage(self._tasks(now))

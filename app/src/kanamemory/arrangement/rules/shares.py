@@ -29,6 +29,15 @@ KANA_WEIGHTS = {KanaTilt.LESS: (85, 15), KanaTilt.NORMAL: (70, 30), KanaTilt.MOR
 # The order of the units for ties.
 ORDER = (Unit.NEW, Unit.COURSE, Unit.KANA)
 
+# Longest run of other completions before looking past ordinary review
+# priority. Normal shares can offer a lesson sooner. No daily quota.
+LESSON_GAP = {Tilt.ONLY_NEW: 1, Tilt.NEW: 3, Tilt.EVEN: 4, Tilt.REVIEW: 6}
+
+
+def lesson_due(tasks, tilt: Tilt) -> bool:
+    gap = LESSON_GAP.get(tilt)
+    return bool(gap and len(tasks) >= gap and all(e.unit != Unit.NEW for e in tasks[-gap:]))
+
 
 def weights_for(focus: Focus | None = None) -> Weights:
     """The weights of the breadth-first orientation under the learner's tilt."""

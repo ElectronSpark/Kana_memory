@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from hashlib import sha256
 import re
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 from ..question_presentation import (local_transform_cue, reviewed_partial_completion_cue, reviewed_segment_parts,
                                      typed_gap_parts, yesterday_past_task)
@@ -14,10 +14,9 @@ from .answer_display import CorrectionRecall, LocalChoice
 _GAP_KINDS = frozenset({"grammar_cloze", "grammar_transform", "vocab_usage", "controlled_sentence_production"})
 
 
-def accepted_order(question, result):
-    """Recover a complete correct sentence for comparison, never infer a verdict from a permutation."""
+def _accepted_pair(question, result):
+    """Compare only a recorded, independently correct response to a public prompt."""
     from ..question_presentation import has_public_prompt
-    from ..word_blocks import reorder_cue_index
 
     if (result.get("correct") is not True or result.get("outcome") != "correct"
             or any(result.get(key) for key in ("assisted", "revealed", "initial_diagnostic",
@@ -25,12 +24,62 @@ def accepted_order(question, result):
             or question.get("guided") or question.get("requires_audio") or not has_public_prompt(question)
             or question.get("ai_generated") or question.get("personal_rubric")):
         return None
-    if (question.get("kind"), question.get("input_mode")) not in {
-            ("vocab_usage", "reorder"), ("grammar_reorder", "reorder"), ("targeted_correction", "text")}:
-        return None
     entered, sample = result.get("answered_text"), question.get("answer")
     if any(not isinstance(s, str) or not s or len(s) > 512 or not s.isprintable() for s in (entered, sample)):
         return None
+    return entered, sample
+
+
+def accepted_gap(question, result):
+    """Keep a distinct typed completion visible. Spelling and readings alone need no comparison."""
+    if (question.get("family") != "grammar" or question.get("kind") != "grammar_cloze"
+            or question.get("input_mode") != "text" or question.get("domain") == "pronunciation"):
+        return None
+    presentation = result.get("presentation") or {}
+    if not isinstance(presentation, dict) or any(
+            result.get(key) or presentation.get(key)
+            for key in ("assisted", "hint_used", "answer_revealed", "translation_opened")):
+        return None
+    pair = _accepted_pair(question, result)
+    if not pair:
+        return None
+    from ..answer_furigana import answer_form
+    from ..answer_policy.overlay import fold_katakana
+    from ..learning_questions import typed_answer_normal
+    from ..reading_form_answers import all_kana, certain_readings, matches
+
+    normal = typed_answer_normal(question)
+
+    def key(value):
+        return fold_katakana(normal("".join(c for c in value if not category(c).startswith("P"))))
+
+    entered, sample = pair
+    actual, reference = key(entered), key(sample)
+    if not actual or not reference or actual == reference:
+        return None
+    display, spans = answer_form(question)
+    if matches(actual, display, spans, key):
+        return None
+    if all_kana(reference) and not all_kana(actual):
+        # A kana reference may itself be the reading of the submitted spelling.
+        # Respect known readings. A possible match only suppresses the comparison.
+        text, anchors = answer_form(question, entered)
+        if certain_readings(text, anchors, reference, key) is not None:
+            return None
+    return entered.strip()
+
+
+def accepted_order(question, result):
+    """Recover a complete correct sentence for comparison, never infer a verdict from a permutation."""
+    from ..word_blocks import reorder_cue_index
+
+    if (question.get("kind"), question.get("input_mode")) not in {
+            ("vocab_usage", "reorder"), ("grammar_reorder", "reorder"), ("targeted_correction", "text")}:
+        return None
+    pair = _accepted_pair(question, result)
+    if not pair:
+        return None
+    entered, sample = pair
 
     def key(value):
         return re.sub(r"[\s、,。.!?]+", "", normalize("NFKC", value))

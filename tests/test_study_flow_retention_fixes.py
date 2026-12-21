@@ -407,6 +407,58 @@ def _native_start(app):
 
 
 @pytest.mark.parametrize("breadth", [True, False])
+def test_native_recent_reviews_leave_room_for_lesson_and_first_check(path_app, monkeypatch, breadth):
+    app = _native_path(path_app, monkeypatch, breadth=breadth)
+    old = _early_words(app, 22, first_at=NOW - timedelta(days=3), prefix="recent")
+    new = _enroll_words(app, 4, prefix="fresh")
+    first, checks = [], []
+    seen = []
+    draw = app._draw_learning_intro
+
+    def show(step, *args, **kwargs):
+        seen.append(step.item["id"])
+        return draw(step, *args, **kwargs)
+
+    monkeypatch.setattr(app, "_draw_learning_intro", show)
+    _native_start(app)
+    for count in range(17 if breadth else 6):
+        if app.page == "learning_intro":
+            assert breadth and len(checks) == len(first)
+            first.append(count)
+            _teach_through_intro(app)
+        assert app.page == "learning_question"
+        q = _cs.course_question(app)
+        if q["target_id"] in {word["id"] for word in new}:
+            assert q["target_id"] == seen[len(checks)]
+            assert count - first[len(checks)] == 3
+            checks.append(count)
+        app._test_clock[0] += timedelta(seconds=10)
+        app.submit_learning_answer(q["answer"], question_id=q["id"])
+        _press(app, "记住了")
+        if len(checks) == 3:
+            break
+    if breadth:
+        assert len(set(seen)) >= 3 and first[0] == 0 and first[2] <= 13 and len(checks) == 3
+    else:
+        assert not seen and not checks
+    assert app.store._db.execute("SELECT COUNT(*) FROM learning_event").fetchone()[0] == len(old) + count + 1
+
+
+def test_waiting_lesson_uses_completed_tasks_and_respects_tilt():
+    from kanamemory.arrangement.model import ClockEvent, Tilt, Unit
+    from kanamemory.arrangement.rules.shares import lesson_due
+
+    for tilt, gap in ((Tilt.ONLY_NEW, 1), (Tilt.NEW, 3), (Tilt.EVEN, 4), (Tilt.REVIEW, 6)):
+        tasks = [ClockEvent(NOW, "", Unit.NEW)]
+        for i in range(gap):
+            assert not lesson_due(tasks, tilt)
+            tasks.append(ClockEvent(NOW + timedelta(hours=i+1), "", Unit.COURSE if i % 2 else Unit.KANA))
+        assert lesson_due(tasks, tilt)
+        assert not lesson_due(tasks, Tilt.ONLY_REVIEW)
+        assert not lesson_due(tasks + [ClockEvent(NOW + timedelta(days=1), "", Unit.NEW)], tilt)
+
+
+@pytest.mark.parametrize("breadth", [True, False])
 def test_native_reenabled_retired_question_outside_frozen_round(path_app, monkeypatch, breadth):
     from kanamemory import content_caches, learning_questions, learning_replacement, learning_runtime
     from kanamemory.learning_ui import KIND_GROUPS

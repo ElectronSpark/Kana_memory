@@ -646,19 +646,7 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
             if eligible and promote_head(lane, head):
                 return requested
 
-    def read(only=None):
-        eligible = fresh if only is None else fresh.intersection(only)
-        if not eligible:
-            return None
-        return learning.current(enabled_kinds, now=now, fair_new=True, teaching_only=True,
-                                skip_teaching_ids=skipped, only_contents=eligible,
-                                **_shared(projection), **_scoped(scope))
-
-    course = read()
-    if course and course.get("type") != "instruction":
-        course = None
-    if course and lines is not None and not course.get("new_dispatch_continue"):
-        course = _line_course(course, lines, scope, read)
+    course = _fresh_course(learning, fresh, enabled_kinds, now, projection, skipped, scope, lines)
     kana = probe(store, kana_kinds, now, new_only=True, **_kana_scoped(scope)) if kana_kinds else None
     if kana and kana["type"] != "introduction":
         kana = None
@@ -669,6 +657,59 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
         return None
     return block.lane, {**head, "first_teaching_protected": True, "new_dispatch_continue": True,
                         "dispatch_priority": (2.5, 0)}
+
+
+def _fresh_course(learning, fresh, enabled, now, projection, skipped, scope, lines):
+    def read(only=None):
+        eligible = fresh if only is None else fresh.intersection(only)
+        if not eligible:
+            return None
+        head = learning.current(enabled, now=now, fair_new=True, teaching_only=True,
+                                skip_teaching_ids=skipped, only_contents=eligible,
+                                **_shared(projection), **_scoped(scope))
+        return head if head and head.get("type") == "instruction" else None
+
+    course = read()
+    if course and lines is not None and not course.get("new_dispatch_continue"):
+        return _line_course(course, lines, scope, read)
+    return course
+
+
+def waiting_lesson(store, learning, *, enabled, now, projection, skipped, scope, lines,
+                   allow_fresh, block_open, hold_word):
+    """A due first check of a taught lesson, otherwise one genuinely unseen lesson.
+
+    Probe only the enrolled pool. The ordinary teaching read enforces spacing,
+    eligibility and the frozen round. An old lesson's new skill cannot take this turn.
+    """
+    from .practice_round import promote
+    rows = store.queries.course_progress_rows()
+    pending = set(store.queries.unfinished_course_ids(rows)).difference(skipped)
+    if scope is not None:
+        pending.intersection_update(scope)
+    if not pending:
+        return None
+    pending.difference_update(store.queries.learned_members())
+    checks = {r["content_id"] for r in rows if r["content_id"] in pending
+              and r["stage"] in ("bridge", "check") and r["guided_at_utc"]}
+    head = None
+    if checks:
+        head = learning.current(enabled, now=now, fair_new=True, teaching_only=True,
+                                teaching_content_ids=checks, skip_teaching_ids=skipped,
+                                **_shared(projection), **_scoped(scope))
+        if head and head.get("type") != "question":
+            head = None
+    if not head:
+        if not allow_fresh or block_open():
+            return None
+        fresh = pending.intersection(store.queries.untaught_course_ids(rows))
+        head = _fresh_course(learning, fresh, enabled, now, projection, skipped, scope, lines)
+        if not head or (hold_word and hold_word(head)):
+            return None
+    if not promote(store, course_id=head["question"]["id"]):
+        return None
+    return "course", {**head, "first_teaching_protected": True, "new_dispatch_continue": True,
+                      "dispatch_priority": (2.5, 0)}
 
 
 def share_probe(store, learning, *, enabled_kinds, kana_kinds, now, projection=None,
