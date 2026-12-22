@@ -39,7 +39,9 @@ def word_heading(app, item, speak, *, size=25):
     else:
         block = u.col(u.label(title, size=size, bold=True, text_role="study"),
                       u.label(caption, size=18, text_role="study"), flex=1)
-    return u.speaker_row(block, u.speaker_button(lambda w: speak(reading), "朗读单词：" + title))
+    row = u.speaker_row(block, u.speaker_button(lambda w: speak(reading), "朗读单词：" + title))
+    row._lesson_headword = title
+    return row
 
 
 def origin_labels(item):

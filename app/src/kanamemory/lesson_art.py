@@ -9,6 +9,7 @@ _PANEL_WIDTH = 340
 _MIN_TOKEN_SCALE = .8
 OMITTED_SUBJECT_WIDTH = .72
 _OMITTED_PARTICLE_SIZE = .45
+_OMITTED_PARTICLE_GAP = .14
 _OMITTED_PARTICLES = ('は', 'が')
 _HUES = (
     ('#05634f', '#dbf3e9'), ('#234fa1', '#e0ebff'), ('#95400e', '#ffead6'),
@@ -47,7 +48,7 @@ def safe_text(value):
 
 
 def omitted_prefix_width(size, particle=None):
-    return size*(OMITTED_SUBJECT_WIDTH + (_OMITTED_PARTICLE_SIZE if particle else 0))
+    return size*(OMITTED_SUBJECT_WIDTH + (_OMITTED_PARTICLE_SIZE + _OMITTED_PARTICLE_GAP if particle else 0))
 
 
 def validate_tokens(value):
@@ -139,6 +140,8 @@ class Art:
         self.has_omitted_subject = True
         y = baseline-size*.35
         radius = size*.21
+        if particle:
+            x -= size*_OMITTED_PARTICLE_GAP/2
         center = x-size*_OMITTED_PARTICLE_SIZE/2 if particle else x
         color = '#657B75'
         self.scene.ellipse(center, y, radius, radius, '#00000000', color)

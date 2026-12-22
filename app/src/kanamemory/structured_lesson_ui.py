@@ -41,7 +41,25 @@ def unbroken_groups(text):
         for char in group.replace(" ", " "):
             joined += char if not joined or unicodedata.combining(char) else "⁠" + char
         groups.append(joined)
-    return "　".join(groups)
+    # Break long patterns between examples, never inside a resolved ruby.
+    # Keep separators with the next example, even if the previous line is full.
+    if text.count("「") < 3 or len(re.sub(r"（[ぁ-ゖー]+）", "", text)) <= 17:
+        return "　".join(groups)
+    lines = []
+    pending = ""
+    for group in groups:
+        if group in {"／", "→", "・", "＋"}:
+            pending += group + "　"
+            continue
+        part = pending + group
+        pending = ""
+        if lines and len(re.sub(r"（[ぁ-ゖー]+）|⁠", "", lines[-1] + "　" + part)) <= 17:
+            lines[-1] += "　" + part
+        else:
+            lines.append(part)
+    if pending:
+        lines.append(pending.rstrip("　"))
+    return "\n".join(lines)
 
 
 def block_widget(u, block, index=0, readings=None):
@@ -226,7 +244,7 @@ def word_intro_recall(u, item, children, *, speak, active, on_cover):
                   u.label(title if written else meaning, size=23, text_role="study" if written else "ui"))
         if step == len(parts):
             panel.add(u.label(reading, size=22, text_role="study"))
-            if not written:
+            if not written and title != reading:
                 panel.add(u.label(title, size=18, text_role="study"))
             if len(parts) > 1:
                 panel.add(u.label("・".join(parts), size=18, text_role="study"))

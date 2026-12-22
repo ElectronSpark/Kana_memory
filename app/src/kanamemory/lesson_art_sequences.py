@@ -20,7 +20,12 @@ PAPER = '#FFFFFF'
 _READING = re.compile(r'(?:这里读|读)「([ぁ-ゖァ-ヺー]+)」[。]?$')
 _INLINE_READING = re.compile(r'([一-龯々]+)[：:]([ぁ-ゖァ-ヺー]+)$')
 _FORM = re.compile(r'[ぁ-ゖァ-ヺー一-龯々]+$')
-_WHOLE_ENDINGS = (('なければならない', 'なきゃ'), ('ない', 'なければならない'), ('ます', 'ません'))
+# Shared kana can be part of different endings. Match the whole pair on the same stem.
+_WHOLE_ENDINGS = (
+    ('なければならない', 'なきゃ'), ('ない', 'なければならない'),
+    ('ます', 'ません'), ('ます', 'ました'), ('です', 'でした'),
+    ('い', 'くない'), ('る', 'られる'), ('る', 'させる'),
+)
 _CONNECTORS = {'が', 'に', 'を', 'の', 'は', 'で', 'へ', 'と', 'も', 'から', 'まで', 'ながら'}
 _CALENDAR_UNITS = (
     {'ある日', '次の日', '昨日', '今日', '明日', '昨天', '今天', '明天'},

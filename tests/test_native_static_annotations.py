@@ -216,3 +216,11 @@ def test_human_recording_uses_compact_action_without_changing_source_callback(mo
     page.actions[attribution["id"]]()
     app.play_recording.assert_called_once_with(audio)
     app.open_url.assert_called_once_with(audio["source_url"], title="录音出处", summary="電車")
+
+
+def test_long_pattern_wraps_between_examples_without_splitting_ruby():
+    from kanamemory.structured_lesson_ui import unbroken_groups
+    text = "「海（うみ）で泳（およ）ぐ」　／　「川（かわ）を泳（およ）ぐ」　→　「泳（およ）ぎます・泳（およ）がない」"
+    lines = unbroken_groups(text).splitlines()
+    assert len(lines) > 1 and "　".join(lines) == text
+    assert all(not line.endswith(("／", "→")) for line in lines)

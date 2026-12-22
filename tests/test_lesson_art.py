@@ -265,3 +265,24 @@ def test_pack_illustrations_render_without_falling_back():
             assert scene["description"].startswith(diagram["illustration"]["description"]), key
             assert scene["description"] == accessible_description(diagram), key
             ET.fromstring(svg_for_scene(scene))
+
+
+@pytest.mark.parametrize("stem,old,new", [
+    ("行き", "ます", "ました"), ("先生", "です", "でした"),
+    ("高", "い", "くない"), ("食べ", "る", "られる"), ("見", "る", "させる"),
+])
+def test_form_highlight_keeps_the_whole_ending(stem, old, new):
+    from kanamemory.lesson_art_sequences import _changed_parts
+    assert _changed_parts(stem + old, stem + new) == [
+        [(stem, False), (ending, True)] for ending in (old, new)
+    ]
+
+
+def test_omitted_particle_has_clearance_before_the_first_word():
+    from kanamemory.lesson_art import omitted_prefix_width
+    art = Art(Scene(390, 1.5))
+    size = 18
+    width = omitted_prefix_width(size, "は")
+    art._omission_mark(width / 2, 30, size, "は")
+    mark = next(e for e in art.scene.elements if e["kind"] == "text")
+    assert mark["x"] + mark["width"] < width - 1

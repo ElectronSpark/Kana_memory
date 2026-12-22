@@ -96,13 +96,21 @@ def test_native_intro_recall_hides_all_clues_until_requested_and_never_rates(car
     assert control("开始练习") is begin and "学校" in text_of(app.body)
     assert not app.learning_store.history()
 
-    app.show_learning_instruction(dict(ITEM, title="パン", reading="パン", meaning="面包"))
-    press("遮住读音试试")
-    assert "面包" in _texts(app) and "パン" not in text_of(app.body)
+    for reading, beats in (("パン", "パ・ン"), ("ぱん", "ぱ・ん")):
+        app.show_learning_instruction(dict(ITEM, title="パン", reading=reading, meaning="面包"))
+        press("遮住读音试试")
+        assert "面包" in _texts(app) and "パン" not in text_of(app.body) and reading not in text_of(app.body)
+        press("核对完整读音")
+        shown = _texts(app)
+        assert shown.count(reading) == shown.count("パン") == 1 and beats in shown
+        previous = press("听完整读音")
+        assert speech[-1] == reading
     for changes in (dict(personal_reading={"pending": True}), dict(reading="もり／せい"),
                     dict(title="パン", reading="パン", meaning="パン")):
         app.show_learning_instruction(dict(ITEM, **changes))
         assert "遮住读音试试" not in _texts(app)
+    previous.on_press(previous)
+    assert speech == ["きょうしつ", "パン", "ぱん"] and not app.learning_store.history()
 
 
 @pytest.mark.parametrize("on", [False, True])

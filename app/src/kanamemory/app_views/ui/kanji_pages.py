@@ -52,18 +52,21 @@ def build_word_script_supplement_card(
     on_open_kanji: Callable[[str], Any],
 ) -> tuple[Any, ...]:
     """Dual-script (mainland simplified & traditional) replacement supplement card for kanji words."""
+    same = (model.simplified_line == model.traditional_line
+            and model.expanded_simplified_line == model.expanded_traditional_line)
     card_rows: list[Any] = [
-        u.label("中国大陆简体替换", size=12, color=u.MUTED, bold=True, margin_bottom=2),
+        u.label("中国大陆简体与繁体替换" if same else "中国大陆简体替换", size=12, color=u.MUTED, bold=True, margin_bottom=2),
         u.label(model.simplified_line, size=20, bold=True, color=u.GREEN, margin_bottom=4),
     ]
     if model.expanded_simplified_line:
         card_rows.append(u.label(model.expanded_simplified_line, size=13, color=u.MUTED, margin_bottom=4))
-    card_rows.extend([
-        u.label("繁体替换", size=12, color=u.MUTED, bold=True, margin_top=4, margin_bottom=2),
-        u.label(model.traditional_line, size=20, bold=True, color=u.INK, margin_bottom=4),
-    ])
-    if model.expanded_traditional_line:
-        card_rows.append(u.label(model.expanded_traditional_line, size=13, color=u.MUTED, margin_bottom=4))
+    if not same:
+        card_rows.extend([
+            u.label("繁体替换", size=12, color=u.MUTED, bold=True, margin_top=4, margin_bottom=2),
+            u.label(model.traditional_line, size=20, bold=True, color=u.INK, margin_bottom=4),
+        ])
+        if model.expanded_traditional_line:
+            card_rows.append(u.label(model.expanded_traditional_line, size=13, color=u.MUTED, margin_bottom=4))
     if model.note_line:
         card_rows.append(u.label(model.note_line, size=13, color=u.INK, margin_top=4, margin_bottom=4))
     card_rows.append(u.label(model.disclaimer, size=12, color=u.MUTED, margin_top=4, margin_bottom=0))

@@ -1,7 +1,7 @@
 [tool.briefcase]
 project_name = "Kana Memory"
 bundle = "org.example.demo"
-version = "1.0.33"
+version = "1.0.34"
 url = "https://example.org/kana-memory"
 license = "MIT"
 author = "Kana Memory personal project"

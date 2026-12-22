@@ -37,15 +37,23 @@ def build_detail_page(
     on_move_item: Callable[[str], Any] | None = None,
     kanji_supplement_widgets: Sequence[Any] = (),
 ) -> tuple[Any, ...]:
-    children: list[Any] = [
-        u.label(model.item["title"], size=25, bold=True, color=u.GREEN, text_role=model.title_role),
+    title = model.item["title"]
+    # The Android word heading already draws both the written form and its reading.
+    covered = reading_widgets and (
+        getattr(reading_widgets[0], "_lesson_headword", None) == title
+        or (model.item.get("reading") == title and not model.item.get("personal_reading"))
+    )
+    children: list[Any] = []
+    if not covered or feedback_nodes:
+        children.append(u.label(title, size=25, bold=True, color=u.GREEN, text_role=model.title_role))
+    children.extend([
         *feedback_nodes,
         *reading_widgets,
         *origin_widgets,
         teaching_widget,
         *kanji_supplement_widgets,
         example_widget,
-    ]
+    ])
     if model.unverified_notice is not None:
         children.insert(0, u.label(model.unverified_notice, size=13, color=u.MUTED))
     children.append(u.button("生成例句", on_generate_examples, compact=True))
