@@ -7,7 +7,7 @@ from . import contrast, mastery
 from .surface import box, link, note, style, roman_switch
 from ..ui_components import mark_native_answer as mark
 from . import session
-from .forms import LABELS, normalize
+from .forms import LABELS, Verb, normalize
 from .ui import button, pinned, row_buttons, word
 
 
@@ -226,10 +226,16 @@ def result(drill, card, identity, subtitle, expanded=None):
         body.append(box(*pairs))
         if outcome == "correct":
             body.append(link("收起讲解" if expanded else "展开讲解与例词", lambda: refresh(not expanded)))
-        if card.target in LABELS and card.source in ("base", "masu") and expanded:
+        from ..predicate_drill.bank import PredicateCard
+        if isinstance(card.item, Verb) and card.target in LABELS and card.source in ("base", "masu") and expanded:
             from .lesson_ui import short
             body.append(link("查看规则 · " + LABELS[card.target],
-                             lambda: short(drill, card.target, refresh, refresh, returning=True)))
+                             lambda: short(drill, card.target, refresh, refresh, returning=True,
+                                           card=card, answer=answer)))
+        elif expanded and isinstance(card, PredicateCard):
+            from ..predicate_drill.ui import predicate_rule
+            body.append(link("查看规则 · " + card.label,
+                             lambda: predicate_rule(drill, card, answer, refresh)))
     actions = [link("听正确词形", lambda: app.speak_text(answer.kana))]
     if card.source != "head":
         actions.insert(0, link("听原题", lambda: app.speak_text(card.given.kana)))

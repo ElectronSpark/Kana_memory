@@ -106,6 +106,11 @@ def persist(drill, state, key, practice=None):
         store.set_setting(key, state)
 
 
+def route_inventory(drill):
+    from .route import inventory
+    return inventory(drill.app.store, plan(drill))
+
+
 def recommendations(drill, profile):
     from .route import catalogue
     return catalogue(drill.app.store, profile)

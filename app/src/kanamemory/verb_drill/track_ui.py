@@ -2,12 +2,9 @@
 from dataclasses import asdict
 
 from .. import ui_components as u
-from ..furigana_ui import furigana_block
-from . import coverage, mastery, runtime, session, track, tutorial
-from .forms import LABELS, ruby
+from . import contrast, coverage, mastery, route, runtime, session, track, tutorial
+from .forms import LABELS
 from .ui import Drill, button, pinned
-
-ORDER = tuple(LABELS)
 
 
 def open_track(owner, *, render=True):
@@ -28,8 +25,15 @@ def open_track(owner, *, render=True):
 
 
 def pair(app, source, source_kana, target, target_kana, note=""):
-    segments = ruby(source, source_kana) + [{"surface": " → "}] + ruby(target, target_kana)
-    result = [furigana_block(app, segments, size=20, bold=True)[0]]
+    from .surface import note as label
+    left, right = contrast.differences(source, target)
+    text = source + " → " + target
+    offset = len(source) + 3
+    marks = left + [[a + offset, b + offset, role] for a, b, role in right]
+    readings = contrast.reading_ranges(source, source_kana)
+    readings.extend([a + offset, b + offset, base, sound]
+                    for a, b, base, sound in contrast.reading_ranges(target, target_kana))
+    result = [label(text, 20, "ink", bold=True, marks=marks, readings=readings)]
     if note:
         result.append(u.label(note, size=14))
     return result
@@ -147,11 +151,13 @@ class Branch(Drill):
             self.show()
 
     def next_lesson(self):
-        self.enter(ORDER[ORDER.index(self.key)+1])
+        from .route_ui import open_step
+        pending, step, _, _ = runtime.recommendations(self, runtime.plan(self))
+        open_step(self, pending[0] if pending else step, inspect=True)
 
     def finish_button(self):
-        if len(self.item["words"]) == track.GOAL and self.key != ORDER[-1]:
-            return button("下一课", self.next_lesson, primary=True)
+        if len(self.item["words"]) == track.GOAL:
+            return button("按路线继续", self.next_lesson, primary=True)
         return button("查看本课进度", self.setup, primary=True)
 
     def read(self):

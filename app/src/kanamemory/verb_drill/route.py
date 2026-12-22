@@ -17,13 +17,23 @@ class Step:
     chapter: str = ""
     focus: str = ""
     resume: bool = False
+    topic: str = ""
 
     @property
     def title(self):
         if self.focus:
             from ..free_drill.extensions import LABELS as extra
-            return extra[self.focus]
+            prefix = ("特殊词" if self.focus.startswith("exception_") else
+                      "な形容词" if self.focus.startswith("adjective_") else
+                      "名词" if self.focus.startswith("noun_") else "")
+            return (prefix + " · " if prefix else "") + extra[self.focus]
         label = SECTIONS.get(self.section, "自由练习")
+        if self.topic:
+            if self.section == "number":
+                from ..number_drill.readings import GROUPS
+                return label + " · " + GROUPS[self.topic]
+            from ..free_drill.bank import PAIRED
+            return label + " · " + PAIRED[self.section].Options.topics[self.topic]
         if self.chapter:
             label += " · " + (LABELS if self.section == "verb" else CHAPTERS)[self.chapter]
         return label
@@ -34,62 +44,132 @@ def pending(state):
     return bool(r and r["pos"] < len(r["keys"]))
 
 
-def catalogue(store, plan):
-    """A saved chapter counts even if earlier versions recorded no dated attempts."""
-    from ..free_drill import bank, extensions
-    unfinished, learn, review = [], [], []
-    totals = {}
+def _step(token):
+    family, key = token.split(".")
+    if family == "f":
+        return Step("free", focus=key)
+    if family in ("v", "a", "n"):
+        return Step(BRANCHES[("v", "a", "n").index(family)], chapter=key)
+    return Step(family, topic=key)
+
+
+def _stage(name, keys):
+    return name, tuple(map(_step, keys.split()))
+
+
+# Presentation order only. Saved chapters, targets and evidence keys stay stable.
+STAGES = (
+    _stage("01 · 词类与基本换段",
+           "v.masu f.stem v.base a.01 n.01"),
+    _stage("02 · 肯否、礼貌与时态",
+           "v.masen v.mashita v.masendeshita v.nai a.02 n.02 v.nakatta a.03 n.03 a.04 n.04 a.05 "
+           "n.05 auxiliary.basic"),
+    _stage("03 · て形与た形",
+           "v.te v.ta a.06 n.06 f.naide f.nakute f.tara f.tari"),
+    _stage("04 · 完整形与口语缩约",
+           "f.iru contraction.ongoing f.shimau contraction.finish f.oku contraction.prepare f.miru "
+           "f.iku f.kuru f.aru"),
+    _stage("05 · 词干与意向",
+           "auxiliary.want f.mashou v.vol a.07 n.07 a.08 a.14 n.14 a.15"),
+    _stage("06 · 条件与相似接续",
+           "v.ba f.nakereba contraction.duty a.09 n.09 a.10 n.10 a.11 n.11 a.12 n.12 a.13 n.13 "
+           "auxiliary.guess a.16 n.16 a.17 n.17 a.18 n.18 contraction.ending contraction.ban "
+           "contraction.chain"),
+    _stage("07 · 语态与多层拆解",
+           "v.potential v.passive v.causative auxiliary.voice v.causative_passive auxiliary.layers "
+           "v.imperative v.prohibition"),
+    _stage("08 · 特殊词与敬语",
+           "f.exception_polite f.exception_negative f.exception_join f.exception_past "
+           "honorific.polite honorific.respect honorific.humble honorific.formal honorific.naru "
+           "honorific.suru honorific.reru honorific.benefit contraction.rough"),
+    _stage("09 · 书面体",
+           "a.19 n.19 f.adjective_past f.noun_past f.adjective_negative f.noun_negative "
+           "f.adjective_past_negative f.noun_past_negative"),
+    _stage("A · 数字与助数词",
+           "number.number number.people number.age number.calendar number.clock number.length "
+           "number.objects number.sound"),
+    _stage("B · 复合词音变",
+           "compound.steady compound.stop compound.rendaku compound.semi compound.both "
+           "compound.variants"),
+    _stage("C · 派生构词",
+           "derivation.noun derivation.kata derivation.sa derivation.mi derivation.easy "
+           "derivation.hard derivation.zurai derivation.ease derivation.difficulty derivation.maru "
+           "derivation.meru derivation.garu derivation.rashii derivation.ppoi derivation.teki "
+           "derivation.sei"),
+)
+
+CORE_STAGES = 7
+POSITION = {step: i for i, (_, steps) in enumerate(STAGES) for step in steps}
+
+
+def chapters(section):
+    return tuple(s.chapter for s in POSITION if s.section == section and s.chapter)
+
+
+def pending_step(section, state):
+    r = state["round"]
+    opts = r.get("options", {})
+    groups = opts.get("groups", ())
+    topic = groups[0] if section == "number" and len(groups) == 1 else opts.get("topic", "")
+    return Step(section, focus=opts.get("focus", ""), resume=True, topic="" if topic == "all" else topic)
+
+
+def inventory(store, plan):
+    """Read one snapshot. Topic exposure is distinct from a passed chapter or an independent answer."""
+    from ..free_drill import bank
+    unfinished, totals, passed, media = [], {}, set(), {}
     for section in ("free", *SECTIONS):
         key = (bank.KEY if section == "free" else progress.key_for(section, "drill")
                if section in BRANCHES[1:] else section + "_drill_v1")
         state = store.get_setting(key, {})
-        if section == "free":
-            mixed_medium = state.get("options", {}).get("medium", "mixed")
         if pending(state):
-            unfinished.append(Step(section, resume=True))
+            unfinished.append(pending_step(section, state))
+        media[section] = state.get("options", {}).get("medium", "mixed" if section == "free" else "text")
         if section not in BRANCHES:
             continue
         verb = section == "verb"
         data = store.get_setting(track.KEY if verb else progress.key_for(section, "track"), {"lessons": {}})
-        chapters = {k: (k,) for k in LABELS} if verb else progress.lessons(section)
-        selected = state.get("options", {}).get("medium", "text")
+        units = {k: (k,) for k in LABELS} if verb else progress.lessons(section)
         done = 0
-        for i, (key, targets) in enumerate(chapters.items()):
+        for key, targets in units.items():
             item = data["lessons"].get(key)
             if item and pending(item["practice"]):
                 unfinished.append(Step(section, key, resume=True))
-            passed = item and (len(item["words"]) == track.GOAL if verb else progress.summary(item, targets)[1])
-            step = Step(section, key)
-            if passed:
+            if item and (len(item["words"]) == track.GOAL if verb else progress.summary(item, targets)[1]):
+                passed.add(Step(section, key))
                 done += 1
-            else:
-                learn.append((i, step))
-            for rule, e in plan.rules.items():
-                sec, source, target, _, medium = rule.split("|")
-                if sec != section or target not in targets or selected not in (medium, "mixed"):
-                    continue
-                origin = ("masu" if key == "base" else "base") if verb else source_for("auto", target)
-                if source == origin and (e.errors or e.due(plan.day)):
-                    review.append((not e.errors, e.day, step))
-        totals[section] = (done, len(chapters))
-    for section in tuple(SECTIONS)[3:]:
-        seen = [e for key, e in plan.rules.items() if key.startswith(section + "|")]
-        if not seen:
-            learn.append(({"contraction": 9, "auxiliary": 12, "honorific": 14}.get(section, 20), Step(section)))
-        for e in seen:
-            if e.errors or e.due(plan.day):
-                review.append((not e.errors, e.day, Step(section)))
-    for focus in extensions.LABELS:
-        step = Step("free", focus=focus)
-        seen = [e for key, e in plan.rules.items() if key.split("|")[2] == focus
-                and key.split("|")[1] in ("convert", "restore")
-                and mixed_medium in ("mixed", key.split("|")[-1])]
-        if not seen:
-            learn.append((8 if focus in extensions.DIRECT else 13, step))
-        for e in seen:
-            if e.errors or e.due(plan.day):
-                review.append((not e.errors, e.day, step))
-    fresh = min(learn, key=lambda x: x[0])[1] if learn else None
-    revisit = min(review, key=lambda x: x[:2])[2] if review else None
+        totals[section] = (done, len(units))
+
+    reviews, seen = [], set()
+    targets = {(sec, t): Step(sec, k) for sec in BRANCHES[1:]
+               for k, ts in progress.lessons(sec).items() for t in ts}
+    for rule, evidence in plan.rules.items():
+        sec, src, target, _, medium = rule.split("|")
+        if sec in BRANCHES and src in ("convert", "restore") and Step("free", focus=target) in POSITION:
+            step = Step("free", focus=target)
+        elif sec == "verb":
+            if src != ("masu" if target == "base" else "base"):
+                continue
+            step = Step(sec, target)
+        elif sec in BRANCHES:
+            if src != source_for("auto", target):
+                continue
+            step = targets.get((sec, target))
+        else:
+            step = Step(sec, topic=target)
+        if step not in POSITION:
+            continue
+        if not step.topic and media[step.section] not in (medium, "mixed"):
+            continue
+        seen.add(step)
+        if evidence.errors or evidence.due(plan.day):
+            reviews.append((not evidence.errors, evidence.day, step))
+    return unfinished, totals, passed, seen, reviews
+
+
+def catalogue(store, plan):
+    unfinished, totals, passed, seen, reviews = inventory(store, plan)
+    fresh = next((s for s in POSITION if s not in (passed if s.chapter else seen)), None)
+    revisit = min(reviews, key=lambda x: x[:2])[2] if reviews else None
     pick = (fresh or revisit) if plan.breadth else (revisit or fresh)
     return unfinished, pick or Step("free"), totals, bool(revisit and pick == revisit)

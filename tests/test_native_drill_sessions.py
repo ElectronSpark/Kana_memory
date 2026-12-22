@@ -105,15 +105,21 @@ def test_rule_swipes_and_chapter_shortcuts(app, native_course_screen, monkeypatc
     app._swipe_navigator = SwipeNavigator(cooldown_seconds=0)
     runtime.open_drill(app)
     assert port.press("看规则  〉") and port.press("全部讲解") and port.press("て・た形")
-    assert port.press("＋ 展开看规律与例外") and port.press("罗马音")
+    assert port.press("＋ 同样以る结尾，帰る呢？") and port.press("罗马音")
     assert not handle_swipe(app, -1)
     old = app.content_slot.children[0]._swipe_step
     assert handle_swipe(app, 1)
-    assert any(n.get("text") == "く・ぐ变成い" for n in port.controls())
+    assert any(n.get("text") == "五组音变，て换た，で换だ" for n in port.controls())
+    assert handle_swipe(app, 1)
+    assert any(n.get("text") == "する用し，来る用き" for n in port.controls())
+    assert port.press("核对答案")
+    assert any("勉強した" in n.get("text", "") for n in port.controls())
+    assert port.press("收起答案")
     assert not handle_swipe(app, 1)
+    assert handle_swipe(app, -1)
     assert not old(1)
     assert handle_swipe(app, -1)
-    assert any(n.get("text") == "先分三组" for n in port.controls())
+    assert any(n.get("text") == "去掉る，接て或た" for n in port.controls())
     assert app._forms_roman is False
     assert port.press("下一页") and handle_swipe(app, -1)
     assert port.press("返回原课")
@@ -126,12 +132,17 @@ def test_rule_swipes_and_chapter_shortcuts(app, native_course_screen, monkeypatc
     app.go_back()
     assert port.screen["route"] == "verb_setup"
     assert port.press("学习路线")
+    assert not handle_swipe(app, -1)
+    assert handle_swipe(app, 1)
+    assert any("肯否、礼貌与时态" in n.get("text", "") for n in port.controls())
+    assert handle_swipe(app, -1)
+    assert port.press("按专项查看分课") and port.press("动词")
     resume = next(n["text"] for n in port.controls() if n.get("text", "").startswith("继续 · "))
     assert port.press(resume) and port.press("不知道")
     progress = app.store.get_setting(track.KEY)
     app.go_back()
     assert port.screen["route"] == "verb_track"
-    assert port.press("辞书形") and port.press("继续练习 · 1/5")
+    assert port.press("ます形") and port.press("继续练习 · 1/5")
     assert port.screen["route"] == "verb_result"
     app.go_back()
     assert port.screen["route"] == "verb_chapter"
@@ -147,23 +158,24 @@ def test_nine_page_route_and_summary(app, native_course_screen, monkeypatch):
     runtime.open_drill(app)
     assert roles().count("nav") == 3 and "hero" in roles()
     assert app.store.get_setting(track.KEY, None) is None
-    assert port.press("学习路线") and roles().count("lesson") == 17
+    assert port.press("学习路线") and port.press("按专项查看分课") and port.press("动词")
+    assert roles().count("lesson") == 17
     assert port.press("辞书形") and port.screen["route"] == "verb_chapter"
     runtime.open_drill(app)
     assert port.press("看规则  〉")
-    assert any("换回う段" in n.get("text", "") for n in port.controls())
+    assert any("换到い段" in n.get("text", "") for n in port.controls())
     assert port.press("展开 · 五段换段")
     assert port.press("遊ぶ") and port.press("罗马音")
-    assert port.press("为什么叫「五段」？      展开")
+    assert port.press("＋ 为什么叫「五段」？      展开")
     assert port.press("返回原课")
-    assert port.press("直接练习 · 辞书形")
+    assert port.press("直接练习 · ます形")
     for pos in range(5):
         assert port.screen["route"] == "verb_question" and "progress" in roles()
         assert port.press("不知道")
         assert port.screen["route"] == "verb_result"
         if pos == 0:
             before = app.store.get_setting(track.KEY)
-            assert port.press("查看规则 · 辞书形")
+            assert port.press("查看规则 · ます形")
             assert port.press("返回作答结果")
             assert port.screen["route"] == "verb_result"
             assert app.store.get_setting(track.KEY) == before
@@ -253,7 +265,8 @@ def test_tutorial_swipe_persists_position_but_does_not_finish(app, native_course
     port = native_course_screen
     app._swipe_navigator = SwipeNavigator(cooldown_seconds=0)
     runtime.open_drill(app)
-    assert port.press("学习路线") and port.press("辞书形")
+    assert port.press("学习路线") and port.press("按专项查看分课") and port.press("动词")
+    assert port.press("辞书形")
     assert port.press("阅读教程 · 辞书形")
     assert not handle_swipe(app, -1)
     assert handle_swipe(app, 1) and handle_swipe(app, 1)

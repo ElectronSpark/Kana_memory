@@ -197,11 +197,34 @@ class PredicateBranch(Branch):
             self.index = {c.key: c for c in pool}
             self.show()
 
-    def next_lesson(self):
-        order = tuple(self.units)
-        self.enter(order[order.index(self.key)+1])
-
     def finish_button(self):
-        if progress.summary(self.item, self.units[self.key])[1] and self.key != tuple(self.units)[-1]:
-            return button("下一课", self.next_lesson, primary=True)
+        if progress.summary(self.item, self.units[self.key])[1]:
+            return button("按路线继续", self.next_lesson, primary=True)
         return button("查看本课进度", self.setup, primary=True)
+
+
+def predicate_rule(drill, card, answer, back):
+    """Explain the actual accepted form, including the alternatives for this exact card."""
+    from .forms import endings
+    from ..free_drill import guide
+    from ..verb_drill.lesson_ui import pair
+    from ..verb_drill.surface import box, footer, link, note, roman_switch
+
+    roman, switch = roman_switch(drill, lambda: predicate_rule(drill, card, answer, back))
+    term = card.item
+    group = GROUPS[term.group]
+    body = [u.row(note(group, 17, "accent", bold=True), switch),
+            note(LABELS[card.source] + " → " + LABELS[card.target], 18, "ink", bold=True),
+            box(pair(drill, card.given, answer, roman))]
+    special = term.word == "いい"
+    if card.target != "base" and not special:
+        stem = "去掉词尾い" if term.group == "i" else "保留词干"
+        body.append(note(stem + "，接 " + endings(term.group, card.target).replace("/", " 或 "), 17, "ink"))
+    others = [f.written for f in (card.result, *card.alternatives) if f.written != answer.written]
+    if others:
+        body.append(note("也可用 " + "、".join(dict.fromkeys(others))))
+    title = "いい与よい" if special else "谓语接续"
+    body += [link("基础对照 · " + title, lambda: guide.panel(
+        drill, title, int(card.target == "before"), back=lambda: predicate_rule(drill, card, answer, back))),
+        footer("返回作答结果", back)]
+    drill.screen("verb_options", *body, title=LABELS[card.target], on_back=back)

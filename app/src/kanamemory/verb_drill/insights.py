@@ -47,6 +47,8 @@ def records(plan, step):
         sec, source, target, family, medium = key.split("|")
         if step.section != "free" and sec != step.section:
             continue
+        if step.topic and target != step.topic:
+            continue
         if targets and target not in targets or step.focus and target != step.focus:
             continue
         reverse = target in ("base", "plain") or source == "restore"

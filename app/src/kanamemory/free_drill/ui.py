@@ -134,7 +134,7 @@ class FreeDrill(Drill):
                     self.app.alert(str(exc) if isinstance(exc, ValueError) else "未能准备练习，已保留原进度。")
                 return
             if self.active(view):
-                if resume or self.save(session.start(self.state, cards, self.mode)):
+                if resume or self.save(session.start(self.state, cards, self.mode, self.options)):
                     self.index = index
                     self.show()
                 else:

@@ -20,7 +20,7 @@ class Lesson:
 def chapters(branch):
     verb = branch.section == "verb"
     reference = next((v for v in branch.bank.verbs if v.word == "読む"), None) if verb else None
-    for i, k in enumerate(LABELS if verb else branch.units, 1):
+    for i, k in enumerate(route.chapters(branch.section), 1):
         data = branch.progress
         raw = track.entry(data, k) if verb else progress.entry(data, k, branch.section)
         item = track.reading(raw, branch.lessons.get(k))

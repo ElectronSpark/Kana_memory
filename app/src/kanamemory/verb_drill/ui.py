@@ -305,7 +305,7 @@ class Drill:
         if (self.section == "verb" and len(cards) > 1 and cards[0].verb == pool[0].verb
                 and cards[-1].verb != cards[0].verb):
             cards.append(cards.pop(0))
-        if self.save(session.start(self.state, cards, self.mode)):
+        if self.save(session.start(self.state, cards, self.mode, self.options)):
             self.index = {c.key: c for c in pool}
             self.show()
 

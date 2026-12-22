@@ -112,7 +112,7 @@ def test_optional_check_and_route(learning_app):
     data = evidence(plan, get("読む"), "unknown")
     next_day = mastery.Plan(data, "verb", 2)
     assert route.catalogue(store, next_day)[1] == route.Step("verb", "te")
-    assert route.catalogue(store, mastery.Plan(data, "verb", 2, True))[1].chapter == "base"
+    assert route.catalogue(store, mastery.Plan(data, "verb", 2, True))[1].chapter == "masu"
     item = track.entry(track.empty(), "te")
     item["words"] = ["読む", "歌う", "話す", "聞く", "する"]
     item["practice"], _ = track.start(item, "te", Options(), BANK, Random(3), "keyboard")

@@ -124,8 +124,9 @@ def summary(drill, *, expanded=False):
     proof = getattr(drill, "round_proof", {}).get(r["id"], {})
     known = all(i in proof for i, value in enumerate(r["results"]) if value == "correct")
     label = f"独立答对 {sum(proof.values())} 题" if known else f"答对 {n} 题"
-    step = route.Step(drill.section, drill.key if hasattr(drill, "owner") else "",
-                      r["options"].get("focus", ""))
+    step = (route.Step(drill.section, drill.key) if hasattr(drill, "owner")
+            else route.Step(drill.section, focus=r["options"].get("focus", ""),
+                            topic=route.pending_step(drill.section, drill.state).topic))
     rows = list(zip((drill.index[k] for k in r["keys"]), r["results"]))
     mistake = next((c for c, result in rows if result not in ("correct", "skip")), None)
     outcome = dict(correct="✓", skip="跳过", unknown="不知道", wrong="×", stem="×")
