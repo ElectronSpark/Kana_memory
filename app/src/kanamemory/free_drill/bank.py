@@ -98,6 +98,24 @@ def stream(section, o, complete=False):
     return topic_cards(section, o.medium, complete=complete)
 
 
+def capacity(options, cache):
+    """Count distinct prompts, stopping once the largest possible round is guaranteed."""
+    total = 0
+    for section in topics(options):
+        key = section, options.medium, options.focus
+        if key not in cache:
+            seen = set()
+            for card in stream(section, options):
+                seen.add(session.signature(Ticket(section, card)))
+                if len(seen) == max(COUNTS):
+                    break
+            cache[key] = len(seen)
+        total += cache[key]
+        if total >= max(COUNTS):
+            return max(COUNTS)
+    return total
+
+
 def balanced(pool, count, rng, plan=None):
     """Rotate sections and rules. Changing display mode never buys another copy."""
     queues = defaultdict(list)
@@ -145,6 +163,16 @@ class Bank:
                 buckets[c.target, c.script].append(c)
             for group in buckets.values():
                 chosen = rng.sample(group, min(len(group), o.count))
+                if len(group) > o.count:
+                    # Multiple accepted spellings and display modes share a ticket.
+                    seen = {session.signature(Ticket(section, c)) for c in chosen}
+                    for c in group:
+                        if len(seen) >= o.count:
+                            break
+                        signature = session.signature(Ticket(section, c))
+                        if signature not in seen:
+                            chosen.append(c)
+                            seen.add(signature)
                 if plan and plan.rules and len(group) > o.count:
                     # Sampling a large paradigm must not evict small weak families.
                     wanted = {}

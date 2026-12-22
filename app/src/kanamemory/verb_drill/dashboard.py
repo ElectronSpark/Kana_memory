@@ -47,19 +47,3 @@ def rule_counts(branch, plan, key):
     total, done, _, _, _ = coverage.checks(pool, plan)
     keys = {mastery.skill(c, branch.section) for c in pool if not c.shared}
     return done, total, len(keys & plan.rules.keys()) - done
-
-
-def evidence(plan, step):
-    targets = ()
-    if step.chapter:
-        targets = (step.chapter,) if step.section == "verb" else progress.lessons(step.section)[step.chapter]
-    for key, e in plan.rules.items():
-        sec, source, target, family, medium = key.split("|")
-        if step.section != "free" and sec != step.section:
-            continue
-        if targets and target not in targets or step.focus and target != step.focus:
-            continue
-        reverse = target in ("base", "plain") or source == "restore"
-        direction = "多层拆解" if source == "split" else (
-            ("听音" if medium == "audio" else "看词") + ("还原" if reverse else "变形"))
-        yield direction, family, e

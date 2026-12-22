@@ -1,6 +1,6 @@
 """One entry point. Inspecting recommendations never starts or replaces a round."""
 from .. import ui_components as u
-from . import dashboard, route, runtime
+from . import dashboard, insights, route, runtime
 from .surface import bar, box, footer, heading, link, note, tile
 from .ui import row_buttons
 
@@ -50,7 +50,7 @@ def switch(owner, settings=False, back=None):
 SYMBOLS = ("動", "い", "名", "三", "＋", "てる", "敬", "音", "さ")
 
 
-def timeline(branch):
+def timeline(branch, *, full=False):
     chapters = dict(dashboard.chapters(branch))
     key = next((k for k, c in chapters.items() if c.active), branch.key)
     if chapters[key].passed and not chapters[key].active:
@@ -58,7 +58,12 @@ def timeline(branch):
     title = branch.title
     controls = [heading(title, "切换专项 ⇄", lambda: switch(branch)),
                 note("可跳到任意一课，已有进度会保留。")]
+    first = 1 if full else max(1, chapters[key].position - 1)
+    if first > 1:
+        controls.append(link(f"展开前 {first-1} 课", lambda: timeline(branch, full=True)))
     for k, c in chapters.items():
+        if c.position < first:
+            continue
         current = k == key
         status = "学习中" if c.active or current and not c.passed else "已练习" if c.passed else "可试学 ›"
         if c.read:
@@ -104,21 +109,31 @@ def show(owner):
         if not branch:
             from .bank import MEDIA
             example = MEDIA.get(r["options"].get("medium"), "专项") + "练习"
+            if step.section == "verb":
+                from .forms import LABELS
+                name = LABELS[r["keys"][r["pos"]].split("|")[2]]
+                badge = "动词 · 单项练习"
         verb = "查看" if len(r["results"]) > r["pos"] else "继续"
         detail = f"{verb}第 {r['pos']+1} 题 · 共 {len(r['keys'])} 题"
     else:
         detail = "本轮 5 题 · 约 2 分钟" if branch else "开始前可调整范围"
+    rows = list(insights.records(plan, step))
     if branch:
         done, total, trying = dashboard.rule_counts(branch, runtime.plan(branch), step.chapter)
+        medium = branch.chapter_options(step.chapter).medium
+        rows = [r for r in rows if medium == "mixed" or r.key.endswith("|" + medium)]
     else:
-        rows = list(dashboard.evidence(plan, step))
-        total = len(rows)
-        done = sum(bool(e.proof_day) for _, _, e in rows)
-        trying = total - done
+        done, total, trying = insights.counts(rows)
+    rule = step.chapter
+    if step.resume and step.section == "verb" and not rule:
+        rule = r["keys"][r["pos"]].split("|")[2]
+        rows = [row for row in rows if row.target == rule]
+    weak = insights.focus(rows, plan.day)
+
     def rules():
-        if step.section == "verb" and step.chapter:
-            guide.panel(owner, 2 if step.chapter in ("te", "ta") else 0,
-                        practice=lambda: open_step(owner, step), back=owner.home)
+        if step.section == "verb" and rule:
+            from .lesson_ui import short
+            short(owner, rule, lambda: open_step(owner, step), owner.home, resume=step.resume)
         elif branch:
             open_step(owner, step, inspect=True)
         else:
@@ -134,33 +149,47 @@ def show(owner):
 
     controls = [box(note(badge, 13, "badge"), note(name, 26, "white", bold=True),
                     note(example, 15, "white"), note(detail, 15, "white", gap=12), role="hero"),
-                box(u.row(note(name + " · 规则进度", 16, "ink", bold=True, weight=3),
+                box(u.row(note((name + " · 本课规则" if branch else step.title + " · 已练规则"), 16, "ink", bold=True, weight=3),
                           note(f"{done} / {total}", 16, "accent", bold=True, weight=1, center=True)),
                     bar(done, total, trying),
                     u.row(note(f"● 已独立答对 {done} 类", 13, "accent"),
                           note(f"● 正在练习 {trying} 类", 13, "amber", center=True))),
-                heading("本轮重点", "看规则  〉", rules)]
+                heading("本轮重点" if branch else "复习重点", "看规则  〉", rules)]
     focus = "先看词尾，再听变化后的词。" if chapter else "保留已选范围和作答进度。"
     tip = example or name
     if not chapter:
-        tip = f"复核 {trying} 类变化" if trying else "独立作答"
-        focus = "点选可辅助记忆，键盘独答验证掌握。"
+        tip = weak.caption if weak else "独立作答"
+        focus = ("上次有误，换个词再试。" if weak and weak.evidence.errors else
+                 "点选练习后，试试键盘独答。")
+    if not chapter and not weak and step.section == "verb" and rule:
+        from .lesson_ui import RULES
+        tip = name
+        focus = RULES[rule]
     if step.section == "verb" and step.chapter == "base":
         tip = "ます形 → 辞书形"
         focus = "先分五段和一段，再还原词尾。"
     if branch and step.section == "verb" and step.chapter in ("te", "ta"):
         tip = "んで ／ って" if step.chapter == "te" else "んだ ／ った"
     audio = chapter and chapter.speech
-    controls.append(box(u.row(box(note(tip, 19, "ink", bold=True), note(focus, 14), role="plain", weight=4),
-                              link("听读" if audio else "查看",
-                                   (lambda: owner.app.speak_text(audio)) if audio else rules,
-                                   "ear" if audio else "link"))))
+    if chapter and weak and weak.evidence.errors:
+        tip = weak.caption
+        focus = weak.direction + " · 换个词再练"
+        audio = None
+    tips = [box(note(tip, 19, "ink", bold=True), note(focus, 15), role="plain", weight=4)]
+    if audio:
+        tips.append(link("听读", lambda: owner.app.speak_text(audio), "ear"))
+    controls.append(box(u.row(*tips)))
     controls.append(box(link("学习路线", path, "nav", icon=0),
                         link("自由练习", owner.open_free, "nav", icon=1),
                         link("学习记录", lambda: records(owner, step), "nav", icon=2), role="menu", gap=14))
     if pending:
-        controls.extend(link("继续 · " + s.title, lambda s=s: open_step(owner, s)) for s in pending[1:])
+        others = [link(("分课练习 · " if s.chapter else "继续 · ") + s.title,
+                       lambda s=s: open_step(owner, s)) for s in pending[1:]]
         if not any((s.section, s.chapter, s.focus) == (pick.section, pick.chapter, pick.focus) for s in pending):
-            controls.append(link("接下来 · " + pick.title, lambda: open_step(owner, pick, inspect=True)))
-    controls.append(footer("继续学习", lambda: open_step(owner, step)))
+            others.append(link("接下来 · " + pick.title, lambda: open_step(owner, pick, inspect=True)))
+        controls.extend(row_buttons(others, 2))
+    action = "继续学习"
+    if len(pending) > 1:
+        action += f" · {chapter.name if chapter else badge} {r['pos']+1}/{len(r['keys'])}"
+    controls.append(footer(action, lambda: open_step(owner, step)))
     owner.screen("verb_setup", *controls, title="形式与变化")

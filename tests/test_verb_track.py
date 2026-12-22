@@ -232,7 +232,7 @@ def test_reader_round_and_free_draft_use_separate_backup_entries(learning_app, t
     back()
     back()
     assert app.page == "verb_setup"
-    click("继续学习")
+    click(next(w.text for w in descendants(app.body) if (w.text or "").startswith("继续学习 · 动词")))
     assert field().value == "み"
 
 

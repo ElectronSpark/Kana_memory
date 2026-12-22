@@ -140,9 +140,13 @@ internal class FormsArt(val role: String, val model: JSONObject, val density: Fl
                 if (active) paint.color = green
                 val status = model.optString("status")
                 paint.textAlign = Paint.Align.RIGHT
-                paint.textSize = 12f
+                paint.textSize = if (status.length > 5) 12f else 14f
+                if (active || passed) {
+                    rect(w-19-paint.measureText(status),mid-20,w-3,mid+6,8f,
+                        if (passed) Color.rgb(221,243,234) else Color.rgb(255,238,212))
+                }
                 paint.color = if (active && !passed) Color.rgb(144,80,9) else green
-                c.drawText(status,w-8,mid-5,paint)
+                c.drawText(status,w-10,mid-2,paint)
             }
             "switch" -> {
                 val on = model.optBoolean("on")

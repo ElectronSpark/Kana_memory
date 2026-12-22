@@ -86,7 +86,7 @@ class Drill:
                                   answerHelp=help_text(card, r)),
                              note(subtitle, 13, center=True))
             widgets = (progress, *widgets)
-            if card.script == "audio" and not r["text"]:
+            if card.script == "audio":
                 title = "听音还原" if getattr(card, "card", card).target in ("base", "plain") else "听音练习"
             else:
                 title = "局部填空" if card.blank in ("tail", "change") else self.title

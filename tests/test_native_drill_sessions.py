@@ -103,13 +103,22 @@ def test_nine_page_route_and_summary(app, native_course_screen, monkeypatch):
     assert port.press("辞书形") and port.screen["route"] == "verb_chapter"
     runtime.open_drill(app)
     assert port.press("看规则  〉")
+    assert any("换回う段" in n.get("text", "") for n in port.controls())
+    assert port.press("展开 · 五段换段")
     assert port.press("遊ぶ") and port.press("罗马音")
     assert port.press("为什么叫「五段」？      展开")
-    assert port.press("直接练习")
+    assert port.press("返回原课")
+    assert port.press("直接练习 · 辞书形")
     for pos in range(5):
         assert port.screen["route"] == "verb_question" and "progress" in roles()
         assert port.press("不知道")
         assert port.screen["route"] == "verb_result"
+        if pos == 0:
+            before = app.store.get_setting(track.KEY)
+            assert port.press("查看规则 · 辞书形")
+            assert port.press("返回作答结果")
+            assert port.screen["route"] == "verb_result"
+            assert app.store.get_setting(track.KEY) == before
         assert port.press("罗马音")
         assert port.press("查看结果" if pos == 4 else "下一题")
     assert "ring" in roles()
@@ -137,3 +146,39 @@ def test_shared_final_s_is_not_a_shared_stem():
     assert row_marks(forms) == [[[1, 2, "source"]], [[1, 2, "target"]]]
     assert row_marks(forms, True) == [[[6, 7, "source"]], [[5, 6, "target"]]]
     assert reading_ranges("流します", "ながします") == [[0, 1, "流", "なが"]]
+
+
+def test_audio_rule_retry_stays_in_chapter(app, native_course_screen, monkeypatch):
+    from kanamemory.verb_drill import mastery, review_ui, route, session, track
+    from kanamemory.verb_drill.bank import Options
+    port = native_course_screen
+    use_builtin_bank("verb", monkeypatch)
+    monkeypatch.setattr(runtime, "schedule_manual_audio", lambda _, task: task.close())
+    owner = runtime.open_drill(app, "verb")
+    branch = owner.open_track()
+    branch.enter("base", render=False)
+    opts = track.options("base", Options(medium="audio"))
+    pool = list(branch.bank.cards(opts))
+    cards = [next(c for c in pool if mastery.family(c) == family)
+             for family in ("す", "く", "shared")]
+    branch.supplement(opts, cards, pool)
+    for i, c in enumerate(cards):
+        assert branch.update(heard=True, replays=1, mode="keyboard")
+        assert branch.save(session.submit(branch.state, branch.index, c.answer if i else "わ"))
+        assert branch.save(session.advance(branch.state))
+        if i == 0:
+            branch.round_proof.clear()  # lost volatile details of an incorrect answer
+    branch.done()
+    assert any("共答 1" in n.get("text", "") for n in port.controls())
+    assert port.press("学习记录  〉")
+    assert any("可独答验证 2" in n.get("text", "") for n in port.controls())
+    assert port.press("针对练习")
+    child = app._verb_drill
+    after = app.store.get_setting(track.KEY)
+    track.validate(after)
+    assert child.item["words"] == branch.item["words"]
+    assert all(mastery.skill(child.index[k]) == mastery.skill(cards[0])
+               for k in child.state["round"]["keys"])
+    review_ui.records(child, route.Step("verb", "base"))
+    assert not any(n.get("text") == "针对练习" for n in port.controls())
+    assert after == app.store.get_setting(track.KEY)

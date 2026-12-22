@@ -4,7 +4,7 @@ from dataclasses import asdict
 from .. import ui_components as u
 from ..furigana_ui import furigana_block
 from . import coverage, mastery, runtime, session, track, tutorial
-from .forms import LABELS, inflect, ruby
+from .forms import LABELS, ruby
 from .ui import Drill, button, pinned
 
 ORDER = tuple(LABELS)
@@ -91,37 +91,16 @@ class Branch(Drill):
         return saved
 
     def setup(self):
-        key, item = self.key, self.item
-        lesson = self.lessons.get(key)
-        controls = []
-        if lesson:
-            label = "重读" if item["read"] else "继续阅读" if item["section"] else "阅读教程"
-            controls.append(button(f"{label} · {lesson['title']}", self.read))
-        controls.append(u.label("词形速查", bold=True))
-        for v in self.bank.verbs:
-            if v.word in ("読む", "食べる", "する", "来る"):
-                src = inflect(v, "masu" if key == "base" else "base")
-                dst = inflect(v, key)
-                controls.extend(pair(self.app, src.written, src.kana, dst.written, dst.kana))
-        count = len(item["words"])
+        from . import lesson_ui
+        from .surface import note
+        count = len(self.item["words"])
         stats = self.state["counts"]
         attempts = sum(stats.values())
         correct = sum(n for k, n in stats.items() if k.endswith("|correct"))
-        controls.append(u.label(f"已答对 {count}/{track.GOAL} 个不同动词 · 累计正确 {correct}/{attempts}", size=16))
-        controls.append(u.label("填整个词。查看原形或听音后改看文字不计入达标数。", size=14))
-        current = self.state["round"]
-        pending = current and current["pos"] < len(current["keys"])
-        if pending:
-            label = f"继续练习 · {current['pos']+1}/{len(current['keys'])}"
-        else:
-            label = "再练 5 题" if attempts else "开始练习 · 5 题"
-        controls.append(button("支线目录", self.menu, quiet=True))
-        self.add_checks(controls, pending, count == track.GOAL)
-        if count == track.GOAL and ORDER[-1] != key:
-            controls.append(button("下一课", self.next_lesson))
-        controls.append(pinned(button(label, self.resume if pending else self.practice, primary=True)))
-        self.screen("verb_chapter", *controls, title=LABELS[key],
-                    subtitle=f"活用支线 · 第 {ORDER.index(key)+1} 课")
+        details = [note(f"已答对 {count}/{track.GOAL} 个不同动词 · 累计正确 {correct}/{attempts}", 16, "ink"),
+                   note("查看原形或听音后改看文字不计入达标数。", 14)]
+        lesson_ui.chapter(self, LABELS[self.key], lambda ro: lesson_ui.verb_examples(self, self.key, ro),
+                          details, count == track.GOAL, guidance=lesson_ui.RULES[self.key], again=bool(attempts))
 
     def chapter_options(self, key=None):
         return track.options(key or self.key, self.owner.options)
@@ -154,6 +133,8 @@ class Branch(Drill):
         if self.save(session.start(state, cards, self.mode, opts)):
             self.index = {c.key: c for c in pool}
             self.show()
+        else:
+            self.setup()
 
     def practice(self):
         try:

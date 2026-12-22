@@ -32,7 +32,15 @@ internal object FormsStyle {
                     val field = view.getChildAt(index) as? android.widget.EditText ?: continue
                     field.gravity = Gravity.CENTER
                     field.minimumWidth = dp(if (view.childCount == 1) 220 else 112)
-                    field.textSize = 26f
+                    field.textSize = 29f
+                    field.minimumHeight = dp(56)
+                    field.backgroundTintList = null
+                    field.background = GradientDrawable().apply {
+                        setColor(Color.rgb(230,244,238))
+                        cornerRadius = dp(9).toFloat()
+                        setStroke(dp(1), green)
+                    }
+                    field.setPadding(dp(8), dp(4), dp(8), dp(4))
                 }
             }
         }
@@ -79,7 +87,7 @@ internal object FormsStyle {
         label.setTextColor(when (role) {
             "badge","white" -> Color.WHITE
             "bar","progress","wave" -> Color.TRANSPARENT
-            "muted" -> NativePalette.muted
+            "muted" -> Color.rgb(71, 98, 94)
             "source","amber","expand" -> brown
             "bad" -> red
             "ink","nav","lesson","neutral" -> NativePalette.ink
@@ -105,11 +113,15 @@ internal object FormsStyle {
         }
         if (role == "nav" || role == "lesson") {
             label.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            label.setPadding(dp(if (role == "nav") 53 else 45), dp(5),dp(if (role == "nav") 29 else 88),dp(5))
-            label.minimumHeight = dp(if (role == "nav") 56 else 72)
+            label.setPadding(dp(if (role == "nav") 53 else 43), dp(5),dp(if (role == "nav") 29 else 96),dp(5))
+            label.minimumHeight = dp(if (role == "nav") 56 else 90)
             label.textSize = 17f
         }
-        if (role == "wave") label.minimumHeight = dp(76)
+        if (role == "wave") label.minimumHeight = dp(78)
+        if (role == "expand") {
+            label.minimumHeight = dp(54)
+            label.textSize = 16f
+        }
         if (role == "switch") label.setPadding(0,0,dp(37),0)
         if (role in setOf("tile","option","source","target","neutral","link","switch")) {
             if (view is TextView) {
@@ -145,7 +157,7 @@ internal object FormsStyle {
             val start = result.length
             val example = f.optString("example")
             if (example.isNotEmpty()) result.append("\n").append(example)
-            span(RelativeSizeSpan(.83f),start,result.length)
+            span(RelativeSizeSpan(.93f),start,result.length)
             span(ForegroundColorSpan(NativePalette.muted),start,result.length)
         }
         val readings = f.optJSONArray("readings")
@@ -166,6 +178,13 @@ internal object FormsStyle {
             span(StyleSpan(Typeface.BOLD),a,b)
             if (wrong) span(StrikethroughSpan(),a,b)
         }
-        if (role == "tile" || role == "lesson" || marks != null) label.text = result
+        if (role == "expand") {
+            val at = result.lastIndexOf("展开")
+            if (at > 0) {
+                span(BackgroundColorSpan(brown), at, result.length)
+                span(ForegroundColorSpan(Color.WHITE), at, result.length)
+            }
+        }
+        if (role == "tile" || role == "lesson" || role == "expand" || marks != null || readings != null) label.text = result
     }
 }

@@ -19,6 +19,7 @@ class FreeDrill(Drill):
     play_label = "播放原题"
 
     def __init__(self, app, mode):
+        self.room = {}
         state = runtime.load_setting(app, bank.KEY, bank.empty(), lambda s: bank.validate(s, verify_cards=False))
         super().__init__(app, state, mode, bank=bank.Bank(), option_type=bank.Options)
 
@@ -46,21 +47,41 @@ class FreeDrill(Drill):
                                    13, center=True)))
 
         def media(k, other):
-            return tile(bank.verbs.MEDIA[k],
-                          lambda: self.choose("medium", other if o.medium == "mixed" else "mixed"),
-                          selected=o.medium in (k, "mixed"))
+            def toggle():
+                if o.medium != k:
+                    self.choose("medium", other if o.medium == "mixed" else "mixed")
+            return tile(bank.verbs.MEDIA[k], toggle, selected=o.medium in (k, "mixed"))
 
-        controls.extend([u.row(media("text", "audio"), media("audio", "text")), note("每轮题量", 17, "ink", bold=True, gap=12),
+        try:
+            room = bank.capacity(o, self.room)
+        except ValueError:
+            room = None
+        available = ("准备时核对" if room is None else "可选 100 题以上" if room == max(bank.COUNTS)
+                     else f"可选 {room} 题")
+        count = o.count if room is None else min(room, o.count)
+
+        controls.extend([u.row(media("text", "audio"), media("audio", "text")), u.row(
+                             note("每轮题量", 17, "ink", bold=True, gap=12),
+                             note(available, 14, center=True)),
                          u.row(*(tile(str(n), lambda n=n: self.choose("count", n), selected=n == o.count)
                                  for n in bank.COUNTS)),
-                         u.label("多种合法答案任选一种。题目不足时按实际题量练习。", size=14)])
-        controls += [u.row(link("指定一种变形  ›", self.targets),
-                           link("专项设置", lambda: route_ui.switch(self, settings=True))),
-                     u.row(link("规则讲解", self.guide_menu), link("记录", self.records))]
+                         note("各专项交替出题，同一轮不重复。" if len(bank.topics(o)) > 1 else
+                              "多种合法答案任选一种。同一轮不重复。", 15)])
+        controls += [u.row(link("指定一种变形  ›", self.targets), link("更多选项", self.more))]
         label = "新开一组" if pending else "开始练习"
-        controls.append(footer(f"{label} · {o.count} 题", lambda: self.begin(None, pending),
-                               enabled=bool(bank.topics(o))))
+        if not bank.topics(o):
+            label = "请选择专项"
+        elif not count:
+            label = "当前组合没有可用题目"
+        else:
+            label += f" · {'最多 ' if room is None else ''}{count} 题"
+        controls.append(footer(label, lambda: self.begin(None, pending), enabled=bool(count and bank.topics(o))))
         self.screen("verb_options", *controls, on_back=self.home)
+
+    def more(self):
+        self.screen("verb_options", link("规则讲解", self.guide_menu),
+                    link("专项设置", lambda: route_ui.switch(self, settings=True)),
+                    link("记录", self.records), title="更多选项", on_back=self.setup)
 
     def targets(self):
         controls = []

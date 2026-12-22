@@ -4,7 +4,7 @@ from os.path import commonprefix
 from .. import ui_components as u
 from ..romanization import romanize_kana
 from ..verb_drill.ui import button, row_buttons
-from ..verb_drill.surface import box, footer, link, note, style, switch, tile
+from ..verb_drill.surface import box, footer, link, note, style, roman_switch, tile
 from ..verb_drill.forms import ROWS
 
 # title, two panels (principle, contrast rows, optional explanation, annotated contrast)
@@ -120,22 +120,23 @@ def annotated(raw, size=20):
     return note(text, size, "ink", marks=marks, center=True)
 
 
-def panel(drill, i, page=0, expanded=False, *, roman=True, example_index=0, vowel=0,
+def panel(drill, i, page=0, expanded=False, *, example_index=0, vowel=0,
           practice=None, back=None):
     title, pages = LESSONS[i]
     close = back or drill.setup
-    start = practice or drill.setup
+    start = practice or close
     count = len(pages) + int(i == 0)
 
-    def move(p=page, extra=False, ro=roman, index=example_index, v=vowel):
-        panel(drill, i, p, extra, roman=ro, example_index=index, vowel=v, practice=practice, back=close)
+    def move(p=page, extra=False, index=example_index, v=vowel):
+        panel(drill, i, p, extra, example_index=index, vowel=v, practice=practice, back=close)
 
     def contrast_rows(row):
         jp, _, ro = row.partition("/")
         return [annotated(jp)] + ([annotated(ro, 16)] if roman and ro else [])
 
-    body = [u.row(link("全部讲解", lambda: menu(drill, close, practice)), note(f"{page+1} / {count}", center=True),
-                  switch("罗马音", roman, lambda: move(extra=expanded, ro=not roman)))]
+    roman, toggle = roman_switch(drill, lambda: move(extra=expanded))
+    body = [u.row(link("全部讲解", lambda: menu(drill, close, practice)), note(f"{page+1} / {count}  " + "●" * (page+1) + "○" * (count-page-1), 14, "accent", center=True),
+                  toggle)]
     heading, rule, rows, detail, example = pages[max(0, page - int(i == 0))]
     more = "＋ 展开看规律与例外"
     if not i and not page:
@@ -164,15 +165,21 @@ def panel(drill, i, page=0, expanded=False, *, roman=True, example_index=0, vowe
             role = "target" if j == vowel else "source" if j == 2 else "neutral"
             marks = [[len(caption)-1, len(caption), role]] if roman and role != "neutral" else []
             keys.append(link(caption, lambda j=j: move(v=j), role, marks=marks))
-        pair = stem + "|" + end + "|  →  " + stem + "|" + to + "|" + suffix
+        from ..verb_drill.contrast import reading_ranges
+        equal = "  →  "
+        text = verb + equal + stem + to + suffix
+        pos = len(verb) + len(equal)
+        marks = [[len(stem), len(verb), "source"], [pos+len(stem), pos+len(verb), "target"]]
+        example_rows = [note(text, 25, "ink", center=True, marks=marks,
+                             readings=reading_ranges(text, kana + end + equal + kana + to + suffix))]
         if roman:
-            pair += "/" + sound(end) + "  →  " + sound(to) + romanize_kana(suffix)
+            example_rows.append(annotated(sound(end) + equal + sound(to) + romanize_kana(suffix), 18))
         speech = kana + end + "。" + kana + to + suffix
         body.append(box(note(row[0] + "行 · " + goal + "　　点选下方假名", 14, "ink", bold=True),
-                        u.row(*keys), u.row(box(*contrast_rows(pair), role="plain", weight=5),
+                        u.row(*keys), u.row(box(*example_rows, role="plain", weight=5),
                                             link("听读", lambda: drill.app.speak_text(speech), "ear"))))
         body += [box(note("あいうえお"[vowel] + "段" + (" ＋ " + suffix if suffix else " · 原形"),
-                          16, "accent", bold=True), note(goal + "用「" + to + suffix + "」。"), role="mint"),
+                          16, "accent", bold=True), note(goal + "用「" + to + suffix + "」。", 16), role="mint"),
                  note("橙色是原词尾，绿色是换段后的假名。罗马音只标元音。", 14)]
         more = "为什么叫「五段」？      展开"
         detail = "同一行的五个段对应不同用法。う结尾的动词另看ワ行。"
@@ -189,6 +196,6 @@ def panel(drill, i, page=0, expanded=False, *, roman=True, example_index=0, vowe
     if page:
         body.append(link("上一页", lambda: move(page-1)))
     last = page+1 == count
-    body.append(footer(("开始练习" if practice else "回到练习") if last else "下一页",
-                       start if last else lambda: move(page+1), button("直接练习", start) if not last else None))
+    body.append(footer(("开始练习" if practice else "返回原课" if back and back != drill.setup else "回到练习") if last else "下一页",
+                       start if last else lambda: move(page+1), button("返回原课" if back and back != drill.setup and not practice else "直接练习", start) if not last else None))
     drill.screen("verb_options", *body, title=title, on_back=close)

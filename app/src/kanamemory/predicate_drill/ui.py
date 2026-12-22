@@ -4,7 +4,7 @@ from dataclasses import asdict, replace
 from .. import content_pack, ui_components as u
 from ..verb_drill import runtime, session, track, tutorial
 from ..verb_drill.bank import BLANKS, MEDIA, SCRIPTS
-from ..verb_drill.track_ui import Branch, pair
+from ..verb_drill.track_ui import Branch
 from ..verb_drill.ui import Drill, button, pinned, row_buttons
 from . import progress
 from .bank import Options, installed_bank, source_for
@@ -152,24 +152,23 @@ class PredicateBranch(Branch):
     def setup(self):
         item = self.item
         required = self.units[self.key]
-        lesson = self.lessons.get(self.key)
+        from ..verb_drill import lesson_ui
+        from ..verb_drill.surface import note
+
+        def examples(roman):
+            for target in required:
+                yield note(LABELS[target], 17, "accent", bold=True)
+                for group in progress.BRANCHES[self.section]:
+                    terms = [t for t in self.bank.terms if t.group == group and variants(t, target)]
+                    if not terms:
+                        continue
+                    term = next((t for t in terms if t.word in ("高い", "静か", "学生")), terms[0])
+                    src = variants(term, source_for("auto", target))[0]
+                    dst, *others = variants(term, target)
+                    yield lesson_ui.pair(self, src, dst, roman)
+                    if others:
+                        yield note("也可用 " + "、".join(f.written for f in others), 14)
         controls = []
-        if lesson:
-            label = "重读" if item["read"] else "继续阅读" if item["section"] else "阅读教程"
-            controls.append(button(f"{label} · {lesson['title']}", self.read))
-        controls.append(u.label("词形速查", bold=True))
-        for target in required:
-            controls.append(u.label(LABELS[target], size=16, bold=True))
-            for group in progress.BRANCHES[self.section]:
-                terms = [t for t in self.bank.terms if t.group == group and variants(t, target)]
-                if not terms:
-                    continue
-                term = next((t for t in terms if t.word in ("高い", "静か", "学生")), terms[0])
-                src = variants(term, source_for("auto", target))[0]
-                answers = variants(term, target)
-                dst = answers[0]
-                controls.extend(pair(self.app, src.written, src.kana, dst.written, dst.kana,
-                                     "也可用 " + "、".join(f.written for f in answers[1:]) if len(answers) > 1 else ""))
         total, passed = progress.summary(item, required)
         typed = sum(bool(v & progress.TYPED) for v in item["credits"].values())
         heard = sum(bool(v & progress.HEARD) for v in item["credits"].values())
@@ -180,15 +179,7 @@ class PredicateBranch(Branch):
             missing = [LABELS[t] for t in required if t not in covered]
             if missing:
                 controls.append(u.label("待练 " + "、".join(missing), size=14))
-        controls.append(button("支线目录", self.menu, quiet=True))
-        r = item["practice"]["round"]
-        pending = r and r["pos"] < len(r["keys"])
-        self.add_checks(controls, pending, passed)
-        if passed and self.key != tuple(self.units)[-1]:
-            controls.append(button("下一课", self.next_lesson))
-        label = f"继续练习 · {r['pos']+1}/{len(r['keys'])}" if pending else "开始练习 · 5 题"
-        controls.append(pinned(button(label, self.resume if pending else self.practice, primary=True)))
-        self.screen("verb_chapter", *controls, title=CHAPTERS[self.key], subtitle=self.title + " · 填整个词")
+        lesson_ui.chapter(self, CHAPTERS[self.key], examples, controls, passed)
 
     def chapter_options(self, key=None):
         return Options(groups=progress.BRANCHES[self.section], targets=self.units[key or self.key], count=progress.GOAL,

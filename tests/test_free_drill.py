@@ -110,7 +110,7 @@ def test_mixed_native(learning_app, native_course_screen):
     d.setup()
     assert port.press("全选")
     assert len(d.options.topics) == 9
-    assert port.press("规则讲解") and port.press("ワ行活用")
+    assert port.press("更多选项") and port.press("规则讲解") and port.press("ワ行活用")
     assert port.press("＋ 展开看规律与例外")
     assert port.press("下一页")
     assert port.press("回到练习")

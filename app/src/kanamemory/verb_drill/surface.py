@@ -39,3 +39,12 @@ def tile(name, callback, selected, symbol=""):
 
 def switch(label, enabled, callback):
     return link(label, callback, "switch", on=enabled)
+
+
+def roman_switch(drill, refresh):
+    enabled = getattr(drill.app, "_forms_roman", True)
+
+    def toggle():
+        drill.app._forms_roman = not enabled
+        refresh()
+    return enabled, switch("罗马音", enabled, toggle)
