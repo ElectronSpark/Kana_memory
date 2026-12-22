@@ -108,7 +108,7 @@ internal class KanaNativeControls(
         val specs = (0 until nodes.length()).map { index ->
             val spec = nodes.getJSONObject(index)
             val key = spec.optString("id").ifEmpty { spec.optString("key").ifEmpty { "#$index" } }
-            Bound(key, spec.getString("kind"), spec)
+            Bound(if (spec.has("forms")) "forms:${spec.getJSONObject("forms").optString("role")}:$key" else key, spec.getString("kind"), spec)
         }
         val expected = specs.associate { it.key to it.kind }
         val previous = (0 until parent.childCount).map { parent.getChildAt(it) }
@@ -237,6 +237,7 @@ internal class KanaNativeControls(
                     ?: error("Unknown native UI node type: $kind")
             }
         }
+        spec.optJSONObject("forms")?.let { FormsStyle.apply(result, it, spec) }
         if (spec.optString("kind") !in setOf("text", "ruby")) {
             describe(result, spec, description)
         }

@@ -283,6 +283,7 @@ def test_switch_and_submit_with_optional_tutorial_missing(learning_app, monkeypa
         b.on_press(b)
 
     runtime.open_drill(app, "adjective")
+    click("切换专项")
     click("名词谓语")
     owner = app._verb_drill
     owner.choose("targets", ("nara",))
@@ -291,7 +292,7 @@ def test_switch_and_submit_with_optional_tutorial_missing(learning_app, monkeypa
     click(ZERO)
     click("提交")
     assert owner.state["round"]["results"] == ["correct"]
-    runtime.open_drill(app)
+    runtime.open_drill(app, "noun")
     click("名词谓语支线 · 分课学习与进度")
     app._verb_drill.enter("07")
     assert app.page == "verb_chapter"

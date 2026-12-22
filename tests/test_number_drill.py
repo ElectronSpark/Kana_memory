@@ -180,7 +180,7 @@ def test_android_keypad_and_independent_recovery(learning_app, monkeypatch):
     click("2")
     click("退格")
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == "7"
     click("3")
     click("0")
@@ -190,7 +190,7 @@ def test_android_keypad_and_independent_recovery(learning_app, monkeypatch):
     assert app.store.get_setting(bank.KEY)["round"]["results"] == ["correct"]
     assert app.store.get_setting(session.KEY, None) is None
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("分项记录与读音要点")
     assert any("时刻与分钟　1 / 1" == w.text for w in descendants(app.body))
 

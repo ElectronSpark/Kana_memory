@@ -23,6 +23,7 @@ import kotlin.math.roundToInt
 /** Measured answer layouts. Changing line breaks never reparents an inline editor. */
 internal object NativeAnswerLayout {
     class Flow(context: Context) : ViewGroup(context) {
+        var centered = false
         class Params(val breakBefore: Boolean = false) :
             LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
@@ -127,6 +128,10 @@ internal object NativeAnswerLayout {
             var y = paddingTop
             for (line in lines) {
                 var x = paddingLeft
+                if (centered) {
+                    val used = line.cells.sumOf { it.view.measuredWidth + it.gap }
+                    x += max(0, width - paddingLeft - paddingRight - used) / 2
+                }
                 for ((child, leading, baseline) in line.cells) {
                     x += leading
                     val childTop = y + line.baseline - baseline

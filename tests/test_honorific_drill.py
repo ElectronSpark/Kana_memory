@@ -167,6 +167,7 @@ def test_native_audio_resume_and_grading(learning_app, monkeypatch, value, expec
         b.on_press(b)
 
     runtime.open_drill(app, "contraction")
+    click("切换专项")
     click("敬语")
     click("尊敬专用词")
     click("还原")
@@ -183,7 +184,7 @@ def test_native_audio_resume_and_grading(learning_app, monkeypatch, value, expec
     field.value = value
     field.on_change(field)
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == value
     click("提交" if value else "不知道")
     assert app.page == "verb_result"
@@ -192,6 +193,6 @@ def test_native_audio_resume_and_grading(learning_app, monkeypatch, value, expec
     if expected == "correct":
         assert any("→ 飲んだ" in (w.text or "") for w in descendants(app.body))
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("敬语示例与记录")
     assert any("还原 " + ("1/1" if expected == "correct" else "0/1") in (w.text or "") for w in descendants(app.body))

@@ -14,6 +14,15 @@ LAST = "forms_section_v1"
 
 
 def open_drill(app, section=None):
+    from .route_ui import show
+    drill = controller(app, section)
+    if drill:
+        app._verb_drill = drill
+        drill.setup() if section else show(drill)
+    return drill
+
+
+def controller(app, section=None, *, remember=True):
     selected = section or app.store.get_setting(LAST, "verb")
     try:
         if selected == "derivation":
@@ -42,12 +51,10 @@ def open_drill(app, section=None):
             state = app.store.get_setting(session.KEY, session.empty())
             session.validate(state)
             drill = Drill(app, state, default_mode(app.store))
-        if section:
+        if section and remember:
             app.store.set_setting(LAST, selected)
     except ValueError:
         return app.alert("专项记录无效，已保留原记录。")
-    app._verb_drill = drill
-    app._verb_drill.setup()
     return drill
 
 
@@ -87,7 +94,14 @@ def persist(drill, state, key, practice=None):
     if (old and new and old["id"] == new["id"] and len(new["results"]) == len(old["results"])+1
             and new["results"][-1] != "skip"):
         card = drill.index[old["keys"][old["pos"]]]
-        store.set_setting(key, state, related={mastery.KEY: plan(drill).record(card, new)})
+        profile = plan(drill)
+        data = profile.record(card, new)
+        store.set_setting(key, state, related={mastery.KEY: data})
+        before = profile.evidence(card) or mastery.Evidence()
+        after = data["rules"][mastery.skill(card, drill.section)]
+        if new["id"] not in getattr(drill, "round_proof", {}):
+            drill.round_proof = {new["id"]: {}}
+        drill.round_proof[new["id"]][old["pos"]] = after["independent"] > before.independent
     else:
         store.set_setting(key, state)
 

@@ -33,7 +33,7 @@ public final class KanaRubySpan extends ReplacementSpan {
     private final String ruby;
     private final int offset;
 
-    private KanaRubySpan(String base, String ruby, int offset) {
+    KanaRubySpan(String base, String ruby, int offset) {
         this.base = base;
         this.ruby = ruby;
         this.offset = offset;

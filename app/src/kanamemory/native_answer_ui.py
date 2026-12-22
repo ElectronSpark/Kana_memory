@@ -299,6 +299,15 @@ class _AnswerPage:
         item, dock = self._project(widget, accessibility)
         if item is not None:
             item.update(accessibility)
+            forms = getattr(widget, "_forms_spec", None)
+            if forms:
+                help_text = forms.get("answerHelp")
+                if help_text:
+                    self.actions["forms.help"] = lambda: self.app.alert(help_text)
+                item["forms"] = forms
+                for key in ("weight", "gap", "center", "padding"):
+                    if key in forms:
+                        item[key] = forms[key]
         return item, dock
 
     def _project(self, widget, accessibility):
@@ -340,6 +349,14 @@ class _AnswerPage:
                              selected=meta.get("selected", False), description=_description(widget),
                              size=meta.get("size", 16), study=getattr(widget, "_text_role", "ui") == "study",
                              weight=meta.get("weight", 1), repeatable=meta.get("repeatable", False))
+            if self.name == "verb_question":
+                if meta.get("advance") == "backspace":
+                    item.update(style="quiet", size=14)
+                    return item, []
+                if meta.get("key", "").startswith("spelling.key."):
+                    item.update(size=21, height=55)
+                elif meta.get("key") in ("spelling.mode", "spelling.group"):
+                    item.update(style="quiet", size=14)
             if role := meta.get("advance"):
                 self.advance[role] = item
                 return None, []

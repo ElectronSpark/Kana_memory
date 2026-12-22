@@ -1,0 +1,41 @@
+"""Presentation hints for existing widgets. No actions or storage in native artwork."""
+from .. import ui_components as u
+from .ui import button, pinned
+
+
+def style(widget, role, **data):
+    widget._forms_spec = dict(role=role, **data)
+    return widget
+
+
+def note(text, size=15, role="muted", *, bold=False, **data):
+    return style(u.label(text, size=size, bold=bold), role, **data)
+
+
+def box(*items, role="paper", **data):
+    return style(u.col(*items), role, **data)
+
+
+def link(title, action, role="link", **data):
+    return style(button(title, action, quiet=True), role, **data)
+
+
+def heading(title, label, action):
+    return u.row(note(title, 18, "ink", bold=True, weight=2), link(label, action))
+
+
+def bar(done, total, trying=0):
+    return note(f"{done} / {total}", role="bar", done=done, total=total, trying=trying)
+
+
+def footer(primary, action, secondary=None, *, enabled=True):
+    main = style(button(primary, action, primary=True, enabled=enabled), "main", weight=1.8)
+    return pinned(u.row(secondary, main) if secondary else main)
+
+
+def tile(name, callback, selected, symbol=""):
+    return style(button(name, callback, selected=selected), "tile" if symbol else "option", symbol=symbol)
+
+
+def switch(label, enabled, callback):
+    return link(label, callback, "switch", on=enabled)

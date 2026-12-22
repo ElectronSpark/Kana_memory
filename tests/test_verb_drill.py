@@ -380,9 +380,11 @@ def test_real_editor_and_learning_store(learning_app, monkeypatch):
         return next(w for w in descendants(app.body) if hasattr(w, "kana_question"))
 
     assert app.page == "verb_question"
-    # A second child after a full-width native ruby flow is invisible on a phone.
-    prompt = app.body.children[0]._native_answer["ruby"]
-    assert prompt[-1]["surface"].endswith(drill.index[drill.state["round"]["keys"][0]].label)
+    # The target chip precedes a separate full-width Japanese cue.
+    card = drill.index[drill.state["round"]["keys"][0]]
+    assert app.body.children[1].text.startswith(card.label)
+    prompt = app.body.children[3]._native_answer["ruby"]
+    assert "".join(p["surface"] for p in prompt) == card.prompt
     field = editor()
     field.value = "み"
     field.on_change(field)

@@ -286,6 +286,7 @@ class KanaNativeHost(
         private var actions = emptySet<String>()
         private var inputs = emptySet<String>()
         private var layoutName = ""
+        private var formsPage = false
         val secure: Boolean get() = layoutName == "secure"
         private val pressGuard = NativePressGuard()
         private val controls = KanaNativeControls(activity, sendClick = { id, repeatable ->
@@ -421,6 +422,7 @@ class KanaNativeHost(
             actions = page.getJSONArray("actions").strings()
             inputs = page.getJSONArray("inputs").strings()
             layoutName = page.optString("layout")
+            formsPage = page.optString("route").startsWith("verb_")
             controls.actions = actions
             controls.inputs = inputs
             updateHeader(page)
@@ -471,6 +473,8 @@ class KanaNativeHost(
             val cancel = page.nativeString("header_cancel")
             if (cancel.isNotEmpty() && cancel in actions) {
                 items.put(buttonNode(cancel, "取消", "header"))
+            } else if ("forms.help" in actions) {
+                items.put(buttonNode("forms.help", "怎么答", "header"))
             } else if ("@feedback" in actions) {
                 items.put(buttonNode("@feedback", "反馈", "header").put("description", "反馈当前页面"))
             }
@@ -499,6 +503,7 @@ class KanaNativeHost(
             dockScroll.limit(maxDock)
             val reserve = when {
                 !hasDock || ime -> 0
+                formsPage -> activity.dp(10)
                 tabs.visibility == View.VISIBLE || layoutName == "study" ->
                     ((height - activity.dp(590)) / 8).coerceIn(0, activity.dp(28)) + activity.dp(4)
                 else -> ((height - activity.dp(540)) * 0.42f).toInt().coerceIn(0, activity.dp(104))

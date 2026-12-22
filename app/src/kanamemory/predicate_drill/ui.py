@@ -22,7 +22,7 @@ class PredicateDrill(Drill):
         state = runtime.load_setting(app, self.settings_key, default)
         super().__init__(app, state, mode, bank=installed_bank(), option_type=Options)
 
-    def open_track(self):
+    def open_track(self, *, render=True):
         key = progress.key_for(self.section, "track")
         try:
             data = runtime.load_setting(self.app, key, {"current": "01", "lessons": {}})
@@ -36,7 +36,9 @@ class PredicateDrill(Drill):
             doc = None
             self.app.alert("教程数据不完整，仍可查看速查和练习。")
         branch = PredicateBranch(self, data, doc["lessons"] if doc else {})
-        runtime.enter_track(branch)
+        if render:
+            runtime.enter_track(branch)
+        return branch
 
     def select(self, pool):
         return progress.select(pool, self.options.count, self.rng, plan=runtime.plan(self))
@@ -119,7 +121,7 @@ class PredicateDrill(Drill):
         action = "重新开始" if pending else "开始练习"
         controls.append(pinned(button(f"{action} · 最多 {count} 题", lambda: self.begin(pool, pending),
                                       primary=True, enabled=bool(pool))))
-        self.screen("verb_setup", *controls)
+        self.screen("verb_options", *controls, on_back=self.home)
 
 
 class PredicateBranch(Branch):
@@ -136,30 +138,16 @@ class PredicateBranch(Branch):
     def save(self, state):
         return self.store_item(self.key, progress.record(self.item, state, self.index))
 
-    def enter(self, key):
+    def enter(self, key, *, render=True):
         item = progress.entry(self.progress, key, self.section)
-        if self.store_item(key, track.reading(item, self.lessons.get(key))):
+        saved = self.store_item(key, track.reading(item, self.lessons.get(key)))
+        if saved and render:
             self.setup()
+        return saved
 
     def menu(self):
-        controls = [u.label("每课练 5 个不同读音的词，覆盖本课各目标。两类形容词都适用时各练至少 2 个。", size=15)]
-        done = read = 0
-        for i, (k, required) in enumerate(self.units.items(), 1):
-            raw = progress.entry(self.progress, k, self.section)
-            item = track.reading(raw, self.lessons.get(k))
-            count, passed = progress.summary(item, required)
-            done += passed
-            read += int(k in self.lessons and item["read"])
-            mark = "达标" if passed else f"{min(count, 5)}/5"
-            if k in self.lessons and item["read"]:
-                mark += " · 已读"
-            controls.append(button(f"{i:02d}  {CHAPTERS[k]}　{mark}", lambda k=k: self.enter(k), selected=k == self.key))
-        action = "继续" if self.progress["lessons"] else "开始"
-        controls.append(pinned(button(action + " · " + CHAPTERS[self.key], lambda: self.enter(self.key), primary=True)))
-        summary = f"起步达标 {done}/{len(self.units)}"
-        if self.lessons:
-            summary += f" · 已读 {read}/{len(self.units)}"
-        self.screen("verb_track", *controls, title=self.title + "支线", subtitle=summary)
+        from ..verb_drill.route_ui import timeline
+        timeline(self)
 
     def setup(self):
         item = self.item
@@ -202,8 +190,8 @@ class PredicateBranch(Branch):
         controls.append(pinned(button(label, self.resume if pending else self.practice, primary=True)))
         self.screen("verb_chapter", *controls, title=CHAPTERS[self.key], subtitle=self.title + " · 填整个词")
 
-    def chapter_options(self):
-        return Options(groups=progress.BRANCHES[self.section], targets=self.units[self.key], count=progress.GOAL,
+    def chapter_options(self, key=None):
+        return Options(groups=progress.BRANCHES[self.section], targets=self.units[key or self.key], count=progress.GOAL,
                        script=self.owner.options.script, medium=self.owner.options.medium)
 
     def practice(self):

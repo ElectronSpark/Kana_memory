@@ -1,7 +1,6 @@
 """Android verb drill controller. It owns no course bindings or practice lanes."""
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import asdict, replace
 from random import Random
 
@@ -65,24 +64,43 @@ class Drill:
     def back(self):
         self.setup()
 
-    def open_track(self):
+    def home(self):
+        runtime.open_drill(self.app)
+
+    def open_track(self, *, render=True):
         from .track_ui import open_track
-        open_track(self)
+        return open_track(self, render=render)
 
     def update(self, **values):
         return self.save({**self.state, "round": {**self.state["round"], **values}})
 
-    def screen(self, name, *widgets, subtitle="", identity=None, title=None):
+    def screen(self, name, *widgets, subtitle="", identity=None, title=None, on_back=None):
+        if name == "verb_question":
+            from .surface import note
+            r = self.state["round"]
+            states = "".join({"correct": "c", "skip": "s"}.get(v, "x") for v in r["results"]) + "p"
+            total = len(r["keys"])
+            card = self.index[r["keys"][r["pos"]]]
+            from .question_ui import help_text
+            progress = u.row(note(subtitle, 12, "progress", total=total, states=states, weight=5,
+                                  answerHelp=help_text(card, r)),
+                             note(subtitle, 13, center=True))
+            widgets = (progress, *widgets)
+            if card.script == "audio" and not r["text"]:
+                title = "听音还原" if getattr(card, "card", card).target in ("base", "plain") else "听音练习"
+            else:
+                title = "局部填空" if card.blank in ("tail", "change") else self.title
+            subtitle = ""
+        elif name == "verb_result":
+            title = "作答结果"
+        self.on_back = on_back
         self.view = object()
         self.app.screen(name, title or self.title, *widgets, subtitle=subtitle, answer_id=identity)
 
     def tabs(self):
-        tabs = [button(label, lambda k=k: runtime.open_drill(self.app, k),
-                       selected=self.section == k, enabled=self.section != k)
-                for k, label in runtime.SECTIONS.items()]
         from . import route_ui
-        return u.col(u.row(button("继续专项学习", lambda: route_ui.show(self)),
-                           button("自由练习 · 多选", self.open_free)), *row_buttons(tabs))
+        return u.row(button("切换专项", lambda: route_ui.switch(self, settings=True), quiet=True),
+                     button("自由练习", self.open_free, quiet=True))
 
     def open_free(self):
         from ..free_drill.ui import FreeDrill
@@ -184,7 +202,7 @@ class Drill:
         start = "重新开始" if pending else "开始练习"
         controls.append(pinned(button(f"{start} · {count} 题", lambda: self.begin(pool, pending),
                                       enabled=bool(count), primary=True)))
-        self.screen("verb_setup", *controls)
+        self.screen("verb_options", *controls, on_back=self.home)
 
     def paired_setup(self, guidance, records_title):
         from .paired import COUNTS
@@ -220,7 +238,7 @@ class Drill:
         start = "重新开始" if pending else "开始练习"
         controls.append(pinned(button(f"{start} · {count} 题", lambda: self.begin(pool, pending),
                                       enabled=bool(count), primary=True)))
-        self.screen("verb_setup", *controls)
+        self.screen("verb_options", *controls, on_back=self.home)
 
     def paired_topics(self):
         choices = [button(label, lambda k=k: self.choose("topic", k), selected=self.options.topic == k)
@@ -306,9 +324,10 @@ class Drill:
                 subtitle += " · 再看一次变化规律"
             self.result(card, identity, subtitle)
         elif card.script == "audio" and not r["heard"] and not r["text"]:
-            self.screen("verb_question", u.label("→ " + card.label, size=23, bold=True),
-                        button(self.play_label, self.listen, primary=True),
-                        pinned(u.row(button("改看文字", self.as_text), button("跳过", self.skip))),
+            from .question_ui import prompt
+            self.screen("verb_question", *prompt(self, card, True), button("改看文字", self.as_text),
+                        pinned(u.row(button("反馈", lambda: self.app.begin_page_feedback(), quiet=True),
+                                     button("跳过", self.skip))),
                         subtitle=subtitle, identity=identity)
             if autoplay:
                 self.listen()
@@ -331,24 +350,8 @@ class Drill:
             self.show()
 
     def done(self):
-        r = self.state["round"]
-        totals = Counter(r["results"])
-        missed = Counter(self.index[k].reason for k, result in zip(r["keys"], r["results"])
-                         if result in {"wrong", "unknown", "stem"})
-        controls = [u.label(f"正确 {totals['correct']} / {len(r['keys']) - totals['skip']}", size=24, bold=True),
-                    u.label(f"不知道 {totals['unknown']}　跳过 {totals['skip']}")]
-        if missed:
-            controls.append(u.label("再练一下", bold=True))
-            controls.extend(u.label(rule, size=20, text_role="study") for rule, _ in missed.most_common(2))
-
-        def retry():
-            new = session.retry(self.state, self.index)
-            if new and self.save(new):
-                self.show()
-
-        actions = [button("再练错项", retry)] if missed else []
-        actions.append(self.finish_button())
-        self.screen("verb_done", *controls, pinned(u.row(*actions)), title="本组完成")
+        from .review_ui import summary
+        summary(self)
 
     def finish_button(self):
         return button("新一组", self.setup, primary=True)

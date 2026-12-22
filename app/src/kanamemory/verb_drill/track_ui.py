@@ -10,7 +10,7 @@ from .ui import Drill, button, pinned
 ORDER = tuple(LABELS)
 
 
-def open_track(owner):
+def open_track(owner, *, render=True):
     try:
         progress = runtime.load_track(owner.app)
     except ValueError:
@@ -21,7 +21,10 @@ def open_track(owner):
     except ValueError:
         lessons = {}
         owner.app.alert("教程数据不完整，仍可查看速查和练习。")
-    runtime.enter_track(Branch(owner, progress, lessons))
+    branch = Branch(owner, progress, lessons)
+    if render:
+        runtime.enter_track(branch)
+    return branch
 
 
 def pair(app, source, source_kana, target, target_kana, note=""):
@@ -77,27 +80,15 @@ class Branch(Drill):
             self.setup()
 
     def menu(self):
-        read, done = track.status(self.progress, self.lessons)
-        summary = f"起步达标 {done}/{len(ORDER)}"
-        if self.lessons:
-            summary = f"已读 {read}/{len(ORDER)} · " + summary
-        controls = [u.label("每课答对 5 个不同动词即起步达标。规则复核与自由练习共用，不影响主线。", size=15)]
-        for n, key in enumerate(ORDER, 1):
-            item = track.reading(track.entry(self.progress, key), self.lessons.get(key))
-            mark = ""
-            if key in self.lessons:
-                mark = "已读 · " if item["read"] else "阅读中 · " if item["section"] else ""
-            count = len(item["words"])
-            text = f"{n:02d}   {LABELS[key]}　{mark}{count}/{track.GOAL}"
-            controls.append(button(text, lambda k=key: self.enter(k), selected=key == self.key))
-        action = "继续" if self.progress["lessons"] else "开始"
-        controls.append(pinned(button(f"{action} · {LABELS[self.key]}", lambda: self.enter(self.key), primary=True)))
-        self.screen("verb_track", *controls, title="活用支线", subtitle=summary)
+        from ..verb_drill.route_ui import timeline
+        timeline(self)
 
-    def enter(self, key):
+    def enter(self, key, *, render=True):
         item = track.reading(track.entry(self.progress, key), self.lessons.get(key))
-        if self.store_item(key, item):
+        saved = self.store_item(key, item)
+        if saved and render:
             self.setup()
+        return saved
 
     def setup(self):
         key, item = self.key, self.item
@@ -132,8 +123,8 @@ class Branch(Drill):
         self.screen("verb_chapter", *controls, title=LABELS[key],
                     subtitle=f"活用支线 · 第 {ORDER.index(key)+1} 课")
 
-    def chapter_options(self):
-        return track.options(self.key, self.owner.options)
+    def chapter_options(self, key=None):
+        return track.options(key or self.key, self.owner.options)
 
     def add_checks(self, controls, pending, passed):
         opts = self.chapter_options()

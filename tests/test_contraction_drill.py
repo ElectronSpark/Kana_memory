@@ -144,6 +144,7 @@ def android(learning_app, monkeypatch):
         b.on_press(b)
 
     runtime.open_drill(app, "auxiliary")
+    click("切换专项")
     click("口语缩约")
     return app, click
 
@@ -187,7 +188,7 @@ def test_native_editor_result_resume(android, value, outcome):
     field.value = value
     field.on_change(field)
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == value
     click("提交" if value else "不知道")
     assert app.page == "verb_result"
@@ -196,7 +197,7 @@ def test_native_editor_result_resume(android, value, outcome):
     if value and outcome == "correct":
         assert any("→ " + value in (w.text or "") for w in descendants(app.body))
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("缩约示例与记录")
     assert any("还原 " + ("1/1" if outcome == "correct" else "0/1") in (w.text or "")
                for w in descendants(app.body))

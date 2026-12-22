@@ -228,7 +228,7 @@ def test_android_split_and_audio_recovery(learning_app, monkeypatch, index):
     click("着る")
     click("过去")
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == "着る|past"
     click("提交")
     assert app.page == "verb_result"
@@ -236,7 +236,7 @@ def test_android_split_and_audio_recovery(learning_app, monkeypatch, index):
     assert app.store.get_setting(progress.KEY)["round"]["results"] == ["correct"]
     assert app.store.get_setting(session.KEY, None) is None
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("拆解示例与记录")
     assert any("拆解 1/1" in (w.text or "") for w in descendants(app.body))
 

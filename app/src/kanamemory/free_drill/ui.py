@@ -5,6 +5,8 @@ from collections import Counter
 from .. import ui_components as u
 from ..draft_debounce import create_task_awake
 from ..verb_drill import paired, runtime, session
+from ..verb_drill import route_ui
+from ..verb_drill.surface import footer, heading, link, note, tile
 from ..verb_drill.transform_ui import TransformDrill
 from ..verb_drill.ui import Drill, button, pinned, row_buttons, word
 from . import bank, extensions, guide
@@ -24,8 +26,7 @@ class FreeDrill(Drill):
         o = self.options
         r = self.state["round"]
         pending = bool(r and r["pos"] < len(r["keys"]))
-        controls = [u.row(button("专项设置", lambda: runtime.open_drill(self.app)),
-                          button("规则讲解", self.guide_menu), button("记录", self.records))]
+        controls = []
         if pending:
             controls.append(button(f"继续上次练习 · {r['pos']+1}/{len(r['keys'])}", self.resume))
         if o.focus:
@@ -36,27 +37,30 @@ class FreeDrill(Drill):
             def toggle(k):
                 self.choose("topics", tuple(t for t in bank.SECTIONS if (t in o.topics) != (t == k)))
             all_on = len(o.topics) == len(bank.SECTIONS)
-            controls.append(u.row(u.label(f"练习范围 · 已选 {len(o.topics)} 项", flex=2, bold=True),
-                                  button("清空" if all_on else "全选", lambda: self.choose(
-                                      "topics", () if all_on else tuple(bank.SECTIONS)), quiet=True)))
-            controls.extend(row_buttons([button(name, lambda k=k: toggle(k), selected=k in o.topics)
-                                         for k, name in bank.SECTIONS.items()]))
-        controls.append(button("指定一种变形  ›", self.targets))
-        controls.append(u.label("出题方式 · 可多选", bold=True))
+            controls.append(heading(f"专项 · 已选 {len(o.topics)} 项", "清空" if all_on else "全选",
+                                    lambda: self.choose("topics", () if all_on else tuple(bank.SECTIONS))))
+            controls.extend(row_buttons([tile(name, lambda k=k: toggle(k), k in o.topics, symbol)
+                                         for (k, name), symbol in zip(bank.SECTIONS.items(), route_ui.SYMBOLS)]))
+        controls.append(u.row(note("出题方式", 17, "ink", bold=True, gap=12),
+                              note("文字与声音混合" if o.medium == "mixed" else bank.verbs.MEDIA[o.medium],
+                                   13, center=True)))
 
         def media(k, other):
-            return button(bank.verbs.MEDIA[k],
+            return tile(bank.verbs.MEDIA[k],
                           lambda: self.choose("medium", other if o.medium == "mixed" else "mixed"),
-                          enabled=o.medium != k, selected=o.medium in (k, "mixed"))
+                          selected=o.medium in (k, "mixed"))
 
-        controls.extend([u.row(media("text", "audio"), media("audio", "text")), u.label("题数上限", bold=True),
-                         u.row(*(button(str(n), lambda n=n: self.choose("count", n), selected=n == o.count)
+        controls.extend([u.row(media("text", "audio"), media("audio", "text")), note("每轮题量", 17, "ink", bold=True, gap=12),
+                         u.row(*(tile(str(n), lambda n=n: self.choose("count", n), selected=n == o.count)
                                  for n in bank.COUNTS)),
                          u.label("多种合法答案任选一种。题目不足时按实际题量练习。", size=14)])
-        controls.append(pinned(button("开始练习" if not pending else "新开一组",
-                                      lambda: self.begin(None, pending), primary=True,
-                                      enabled=bool(bank.topics(o)))))
-        self.screen("verb_setup", *controls)
+        controls += [u.row(link("指定一种变形  ›", self.targets),
+                           link("专项设置", lambda: route_ui.switch(self, settings=True))),
+                     u.row(link("规则讲解", self.guide_menu), link("记录", self.records))]
+        label = "新开一组" if pending else "开始练习"
+        controls.append(footer(f"{label} · {o.count} 题", lambda: self.begin(None, pending),
+                               enabled=bool(bank.topics(o))))
+        self.screen("verb_options", *controls, on_back=self.home)
 
     def targets(self):
         controls = []

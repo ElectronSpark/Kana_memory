@@ -53,7 +53,7 @@ class NumberDrill(Drill):
         controls.append(button("分项记录与读音要点", self.records, quiet=True))
         start = "重新开始" if pending else "开始练习"
         controls.append(pinned(button(f"{start} · {count} 题", lambda: self.begin(pool, pending), primary=True)))
-        self.screen("verb_setup", *controls)
+        self.screen("verb_options", *controls, on_back=self.home)
 
     def toggle(self, key):
         groups = self.options.groups

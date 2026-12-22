@@ -179,6 +179,7 @@ def test_android_editor_and_resume(learning_app, monkeypatch, value, outcome):
         b.on_press(b)
 
     runtime.open_drill(app, "compound")
+    click("切换专项")
     click("派生构词")
     click("练习重点 · 综合 ▸")
     click("容易 · やすい")
@@ -197,7 +198,7 @@ def test_android_editor_and_resume(learning_app, monkeypatch, value, outcome):
     field.value = value
     field.on_change(field)
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == value
     click("提交" if value else "不知道")
     assert app.page == "verb_result"
@@ -207,7 +208,7 @@ def test_android_editor_and_resume(learning_app, monkeypatch, value, outcome):
         assert any("着る → 着やすい" in (w.text or "") for w in descendants(app.body))
         assert any("也可用　切りやすい" in (w.text or "") for w in descendants(app.body))
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("构词示例与记录")
     assert any("构词 " + ("1/1" if outcome == "correct" else "0/1") in (w.text or "")
                for w in descendants(app.body))

@@ -68,7 +68,7 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert not port.bridge.dispatch(token, "@feedback", "click", "")
     assert persisted() == first
     runtime.open_drill(app)
-    press_prefix("继续上次练习")
+    press_prefix("继续学习")
     assert persisted() == first
     if fields:
         assert any(n["kind"] == "field" and n["text"] == "あ" for n in port.controls())
@@ -80,7 +80,7 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     answered = persisted()
     assert answered["results"] == ["unknown"] and answered["keys"][:3] == first["keys"][:3]
     runtime.open_drill(app)
-    press_prefix("继续上次练习")
+    press_prefix("继续学习")
     assert port.screen["route"] == "verb_result"
     assert persisted() == answered
     assert port.press("下一题")
@@ -88,3 +88,52 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert second["pos"] == 1 and second["keys"] == answered["keys"] and second["results"] == ["unknown"]
     assert second["draft"] == ""
     assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 0
+
+
+def test_nine_page_route_and_summary(app, native_course_screen, monkeypatch):
+    from kanamemory.verb_drill import track
+    use_builtin_bank("verb", monkeypatch)
+    port = native_course_screen
+    def roles():
+        return [n["forms"]["role"] for n in port.controls() if n.get("forms")]
+    runtime.open_drill(app)
+    assert roles().count("nav") == 3 and "hero" in roles()
+    assert app.store.get_setting(track.KEY, None) is None
+    assert port.press("学习路线") and roles().count("lesson") == 17
+    assert port.press("辞书形") and port.screen["route"] == "verb_chapter"
+    runtime.open_drill(app)
+    assert port.press("看规则  〉")
+    assert port.press("遊ぶ") and port.press("罗马音")
+    assert port.press("为什么叫「五段」？      展开")
+    assert port.press("直接练习")
+    for pos in range(5):
+        assert port.screen["route"] == "verb_question" and "progress" in roles()
+        assert port.press("不知道")
+        assert port.screen["route"] == "verb_result"
+        assert port.press("罗马音")
+        assert port.press("查看结果" if pos == 4 else "下一题")
+    assert "ring" in roles()
+    completed = app.store.get_setting(track.KEY)
+    assert port.press("学习记录  〉") and "bar" in roles()
+    assert port.press("预览明天")
+    runtime.open_drill(app)
+    assert port.press("自由练习") and roles().count("tile") == 9
+    assert port.press("数字") and port.press("100")
+    assert app.store.get_setting(track.KEY) == completed
+    assert app._verb_drill.options.count == 100
+
+
+def test_difference_marks_do_not_change_answer():
+    from kanamemory.verb_drill.contrast import differences, reason
+    assert differences("読んて", "読んで", True) == ([[2, 3, "bad"]], [[2, 3, "target"]])
+    assert "浊点" in reason("んて", "んで", "")
+    assert differences("きた", "きった", True) == ([], [[1, 2, "target"]])
+
+
+def test_shared_final_s_is_not_a_shared_stem():
+    from kanamemory.verb_drill.contrast import row_marks, reading_ranges
+    from kanamemory.verb_drill.forms import Verb, inflect
+    forms = [inflect(Verb("流す", "ながす", "godan"), target) for target in ("masu", "base")]
+    assert row_marks(forms) == [[[1, 2, "source"]], [[1, 2, "target"]]]
+    assert row_marks(forms, True) == [[[6, 7, "source"]], [[5, 6, "target"]]]
+    assert reading_ranges("流します", "ながします") == [[0, 1, "流", "なが"]]

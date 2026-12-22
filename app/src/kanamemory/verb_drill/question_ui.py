@@ -3,7 +3,8 @@ from .. import ui_components as u
 from ..answer_feedback import build_answer_feedback
 from ..answer_input import JapaneseBlank, has_latin
 from ..answer_input_ui import answer_controls, prepare_submission
-from ..spelling_display import build_spelling_comparison
+from . import contrast, mastery
+from .surface import box, link, note, style, switch
 from ..ui_components import mark_native_answer as mark
 from . import session
 from .forms import ruby
@@ -22,20 +23,47 @@ def gap_for(card):
     return parts, prompt
 
 
+def help_text(card, state):
+    c = getattr(card, "card", card)
+    if c.source == "split":
+        return ""
+    if c.script == "audio" and hasattr(c, "width"):
+        return ""
+    if getattr(c, "connector_choices", ()):
+        return "从下方选择接续方式，再提交。"
+    text = "先听原题。可重播，或改看文字。" if c.script == "audio" and not state["text"] else ""
+    return text + {"tail": "只填下划线处的完整词尾，保留前面的部分。",
+                   "change": "只填中间变化的部分，两侧文字已给出。"}.get(
+                       c.blank, "写出要求的完整形式，不加句子。多种合法答案任选一种。")
+
+
+def prompt(drill, card, audio):
+    target = card.label
+    if card.hint:
+        target += " · " + card.hint
+    partial = card.blank in ("tail", "change")
+    goal = ("听一听，写出" if audio else "把词尾改为" if partial else "写出") + card.label
+    if len(card.label) > 8 or "·" in card.label:
+        goal = "听一听，按要求作答" if audio else "按要求作答"
+    body = [note(target, 14, "chip", center=True, gap=18),
+            note(goal, 20, "ink", center=True, bold=True, gap=9)]
+    if audio:
+        body += [link("重播" if drill.state["round"]["heard"] else drill.play_label, drill.listen, "wave"),
+                 note("点按重播" if drill.state["round"]["heard"] else "点按播放", 13, center=True)]
+    else:
+        cue = card.given.kana if drill.state["round"]["text"] else card.prompt
+        kana = card.given.kana if card.script == "ruby" else ""
+        body.append(style(word(drill.app, cue, kana, 34 if len(cue) <= 8 else 25), "plain", center=True))
+    return body
+
+
 def ask(drill, card, identity, subtitle):
     app = drill.app
     r = drill.state["round"]
     status = u.label("", size=13, color=u.MUTED)
-    body = []
     audio = card.script == "audio" and not r["text"]
     cue = card.given.kana if r["text"] else card.prompt
-    target = card.label
-    if card.hint:
-        target += " · " + card.hint
-    if audio:
-        body.append(u.row(button("重播", drill.listen), u.label("→ " + target, size=20, bold=True, flex=1)))
-    else:
-        body.append(word(app, cue, card.given.kana if card.script == "ruby" else "", target=target))
+    body = prompt(drill, card, audio)
     if r["hint"]:
         body.append(word(app, card.verb.word, card.verb.kana, 19))
     gap = gap_for(card)
@@ -81,7 +109,7 @@ def ask(drill, card, identity, subtitle):
         if tools.children:
             tools.clear()
             return
-        actions = [button("跳过", drill.skip)]
+        actions = [button("跳过", drill.skip), button("反馈", lambda: drill.app.begin_page_feedback())]
         if card.allow_hint and not r["hint"]:
             def hint():
                 if drill.update(hint=True):
@@ -93,6 +121,8 @@ def ask(drill, card, identity, subtitle):
                     mark(button("不知道", lambda: submit(reveal=True)), advance="reveal"),
                     mark(button("提交", submit, primary=True), advance="submit", weight=2))
     if choices:
+        if audio:
+            body.append(link("改看文字", drill.as_text))
         def pick(value):
             if active() and drill.update(draft=value if value != r["draft"] else ""):
                 drill.show()
@@ -108,49 +138,78 @@ def ask(drill, card, identity, subtitle):
         u, question, r["draft"], save_field, active, gap=gap, spelling=(r["mode"], r["mode"]),
         saved_script=r["script"], on_script_change=save_field, on_submit=submit,
         submit_control=actions, native_rows=u.current_platform == "android")
+    style(controls[0], "input", center=True, gap=12)
+    if audio:
+        controls.insert(1, link("改看文字", drill.as_text))
     body.extend((*controls, tools, status))
     drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
     view = drill.view
     u.focus_answer(field, active)
 
 
-def result(drill, card, identity, subtitle):
+def result(drill, card, identity, subtitle, roman=True):
     app = drill.app
     r = drill.state["round"]
     outcome = r["results"][-1]
     signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
     answer = card.submitted_form(r["entered"]) if outcome == "correct" else card.result
     body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
-                                  distinguish_reveal=True),
-            word(app, answer.kana if card.shared else answer.written, answer.kana, 27)]
-    if answer.note:
-        body.append(u.label(answer.note, size=14))
-    for other in (card.result, *card.alternatives):
-        text = other.kana if card.shared else other.written
-        if text != (answer.kana if card.shared else answer.written):
-            body.append(word(app, text, other.kana, 20, target=other.note or "常用写法"))
+                                  distinguish_reveal=True)]
+    reason = card.reason if answer == card.result else card.given.kana + " → " + answer.kana
+    if card.target == "base" and card.source == "masu" and not card.shared:
+        kind = getattr(card.item, "kind", "")
+        if kind == "ichidan":
+            reason = "一段动词去掉「ます」，再接「る」。"
+        elif kind in ("godan", "iku", "aru"):
+            reason = f"去掉「ます」，把「{card.given.kana[-3]}」换回「{answer.kana[-1]}」。"
+        else:
+            reason = card.given.kana + " → " + answer.kana
     if outcome in ("stem", "wrong"):
         expected = card.answer
         if card.blank == "whole" and not card.shared and any("一" <= c <= "龯" for c in r["entered"]):
             expected = answer.written
-        body.append(build_spelling_comparison(app, expected, r["entered"], size=21))
-        if outcome == "stem":
-            body.append(u.label("词尾正确，请核对前面的部分。", size=14))
-    reason = card.reason if answer == card.result else card.given.kana + " → " + answer.kana
-    body.append(u.label(reason, size=18, text_role="study"))
-    if getattr(drill, "compare_rule", False) and not card.shared:
-        from .mastery import skill
-        group = skill(drill.index[r["keys"][r["pos"]]])
-        reserved = set(r["keys"][r["pos"]+1:])
-        peer = next((other for other in drill.index.values()
-                     if other.key not in reserved and other.item != card.item and not other.shared
-                     and skill(other) == group and hasattr(other, "result")), None)
+        entered = r["entered"]
+        wrong = card.left + entered + card.right
+        correct = card.left + expected + card.right
+        body.append(box(contrast.comparison(wrong, correct, (entered, expected) if not card.left else
+                                            (card.result.sound + entered + card.right, answer.kana),
+                                            roman, wrong=True)))
+        reason = ("词尾正确，请核对前面的部分。" if outcome == "stem" else
+                  contrast.reason(entered, expected, reason))
+    else:
+        body.append(word(app, answer.kana if card.shared else answer.written, answer.kana, 27))
+    if answer.note:
+        body.append(note(answer.note, 14))
+    for other in (card.result, *card.alternatives):
+        text = other.kana if card.shared else other.written
+        if text != (answer.kana if card.shared else answer.written):
+            body.append(word(app, text, other.kana, 20, target=other.note or "常用写法"))
+    body.append(box(note(reason, 17, "ink", bold=True), role="mint"))
+    if not card.shared:
+        def toggle():
+            if app._verb_drill is drill and drill.state["round"] is r:
+                result(drill, card, identity, subtitle, not roman)
+        body.append(u.row(note("同一条规则", 17, "ink", weight=2, bold=True),
+                          switch("罗马音", roman, toggle)))
+        group = mastery.skill(drill.index[r["keys"][r["pos"]]], drill.section)
+        reserved = {drill.index[k].item for k in r["keys"][r["pos"]+1:]}
+        peer = next((getattr(c, "card", c) for c in drill.index.values()
+                     if c.item not in reserved and c.item != card.item and not c.shared
+                     and mastery.skill(c, drill.section) == group and hasattr(c, "result")), None)
+        def rule(c, target):
+            src = c.given
+            return contrast.comparison(src.written, target.written, (src.kana, target.kana), roman,
+                                       lambda: app.speak_text(src.kana + "。" + target.kana),
+                                       row=(src, target) if getattr(c.item, "kind", "") == "godan"
+                                       and c.target not in mastery.SOUND_CHANGES
+                                       and c.source not in mastery.SOUND_CHANGES else None)
+        pairs = [rule(card, answer)]
         if peer:
-            body.append(u.label("同一规律　" + peer.given.kana + " → " + peer.result.kana,
-                                size=17, text_role="study"))
-    actions = [button("听正确词形", lambda: app.speak_text(answer.kana))]
+            pairs.append(rule(peer, peer.result))
+        body.append(box(*pairs))
+    actions = [link("听正确词形", lambda: app.speak_text(answer.kana))]
     if card.source != "head":
-        actions.insert(0, button("听原题", lambda: app.speak_text(card.given.kana)))
+        actions.insert(0, link("听原题", lambda: app.speak_text(card.given.kana)))
     body.append(u.row(*actions))
     last = r["pos"] + 1 == len(r["keys"])
     body.append(pinned(button("查看结果" if last else "下一题", drill.next_card, primary=True)))

@@ -728,7 +728,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
 
     def _go_back_navigate(self):
         if self.page in VERB_PAGES and self.page != "verb_setup":
-            self._verb_drill.back()
+            drill = self._verb_drill
+            (getattr(drill, "on_back", None) or drill.back)()
             return True
         if self.page in DIAGNOSTIC_PAGES:
             return self.diagnostic_back()

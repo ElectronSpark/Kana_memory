@@ -165,6 +165,7 @@ def android(learning_app, monkeypatch):
         b.on_press(b)
 
     runtime.open_drill(app, "honorific")
+    click("切换专项")
     click("复合词音变")
     return app, click
 
@@ -179,7 +180,7 @@ def test_editor_and_recovery(android, value, expected):
     field.value = value
     field.on_change(field)
     runtime.open_drill(app)
-    click("继续上次练习 · 1/1")
+    click("继续学习")
     assert app._verb_drill.state["round"]["draft"] == value
     click("提交" if value else "不知道")
     assert app.page == "verb_result"
@@ -190,7 +191,7 @@ def test_editor_and_recovery(android, value, expected):
         assert any("→ としどし" in (w.text or "") for w in descendants(app.body))
         assert any("也可用　ねんねん" in (w.text or "") for w in descendants(app.body))
     click("查看结果")
-    click("新一组")
+    click("练习设置")
     click("音变示例与记录")
     assert any("看词读音 " + ("1/1" if expected == "correct" else "0/1") in (w.text or "")
                for w in descendants(app.body))

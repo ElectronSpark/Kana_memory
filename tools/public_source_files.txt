@@ -14,6 +14,8 @@ app/native/java/org/example/kanamemory/KanaSwipeHandler.java
 app/native/java/org/example/kanamemory/KanaTreeCheckBox.java
 app/native/java/org/example/kanamemory/KanaTtsListener.java
 app/native/java/org/example/kanamemory/KanaTextShareActivity.java
+app/native/kotlin/org/example/kanamemory/FormsArt.kt
+app/native/kotlin/org/example/kanamemory/FormsStyle.kt
 app/native/kotlin/org/example/kanamemory/KanaNativeControls.kt
 app/native/kotlin/org/example/kanamemory/KanaNativeHost.kt
 app/native/kotlin/org/example/kanamemory/KanaNativeStudyPage.kt
@@ -438,10 +440,14 @@ app/src/kanamemory/tutor_store.py
 app/src/kanamemory/tutor_ui.py
 app/src/kanamemory/typography.py
 app/src/kanamemory/usage_grammar_curriculum.py
+app/src/kanamemory/verb_drill/contrast.py
 app/src/kanamemory/verb_drill/coverage.py
+app/src/kanamemory/verb_drill/dashboard.py
 app/src/kanamemory/verb_drill/mastery.py
+app/src/kanamemory/verb_drill/review_ui.py
 app/src/kanamemory/verb_drill/route.py
 app/src/kanamemory/verb_drill/route_ui.py
+app/src/kanamemory/verb_drill/surface.py
 app/src/kanamemory/vocabulary_lessons.py
 app/src/kanamemory/voice_policy.py
 app/src/kanamemory/word_interval.py
