@@ -80,7 +80,16 @@ class Drill:
         tabs = [button(label, lambda k=k: runtime.open_drill(self.app, k),
                        selected=self.section == k, enabled=self.section != k)
                 for k, label in runtime.SECTIONS.items()]
-        return u.col(*row_buttons(tabs))
+        return u.col(button("自由练习 · 多选", self.open_free), *row_buttons(tabs))
+
+    def open_free(self):
+        from ..free_drill.ui import FreeDrill
+        try:
+            drill = FreeDrill(self.app, self.mode)
+        except ValueError:
+            return self.app.alert("自由练习记录无效，已保留原记录。")
+        self.app._verb_drill = drill
+        drill.setup()
 
     def choose(self, key, value):
         opts = replace(self.options, **{key: value})

@@ -1,5 +1,8 @@
 """Validate already decoded settings. No database, restore or registry mutation.
 
+    if key == "mixed_forms_v1":
+        from ..free_drill.bank import validate
+        validate(setting)
 Keep the historical validation order. Unknown keys remain extensible, but
 recognised versioned prefixes retain their own exact version and identity rules.
 """

@@ -552,6 +552,12 @@ tests/support/learning_store_fixtures.py
 app/src/kanamemory/answer_result_ui.py
 app/src/kanamemory/answer_furigana.py
 app/src/kanamemory/reading_form_answers.py
+app/src/kanamemory/free_drill/__init__.py
+app/src/kanamemory/free_drill/bank.py
+app/src/kanamemory/free_drill/extensions.py
+app/src/kanamemory/free_drill/guide.py
+app/src/kanamemory/free_drill/ui.py
+app/src/kanamemory/free_drill/vocabulary.py
 app/src/kanamemory/furigana_ui.py
 app/src/kanamemory/learning_dispatch_types.py
 app/src/kanamemory/adaptive_evidence.py
@@ -1551,6 +1557,7 @@ app/src/kanamemory/honorific_drill/__init__.py
 app/src/kanamemory/honorific_drill/forms.py
 app/src/kanamemory/honorific_drill/bank.py
 app/src/kanamemory/honorific_drill/ui.py
+tests/test_free_drill.py
 tests/test_honorific_drill.py
 app/src/kanamemory/verb_drill/transform_ui.py
 app/src/kanamemory/compound_drill/__init__.py

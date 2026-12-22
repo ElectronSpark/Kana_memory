@@ -1,0 +1,162 @@
+"""A mixed round owns its settings, not nine copies of the answer UI."""
+import asyncio
+from collections import Counter
+
+from .. import ui_components as u
+from ..draft_debounce import create_task_awake
+from ..verb_drill import paired, runtime, session
+from ..verb_drill.transform_ui import TransformDrill
+from ..verb_drill.ui import Drill, button, pinned, row_buttons, word
+from . import bank, extensions, guide
+
+
+class FreeDrill(Drill):
+    title = "自由练习"
+    section = "free"
+    settings_key = bank.KEY
+    play_label = "播放原题"
+
+    def __init__(self, app, mode):
+        state = runtime.load_setting(app, bank.KEY, bank.empty(), lambda s: bank.validate(s, verify_cards=False))
+        super().__init__(app, state, mode, bank=bank.Bank(), option_type=bank.Options)
+
+    def setup(self):
+        o = self.options
+        r = self.state["round"]
+        pending = bool(r and r["pos"] < len(r["keys"]))
+        controls = [u.row(button("专项设置", lambda: runtime.open_drill(self.app)),
+                          button("规则讲解", self.guide_menu), button("记录", self.records))]
+        if pending:
+            controls.append(button(f"继续上次练习 · {r['pos']+1}/{len(r['keys'])}", self.resume))
+        if o.focus:
+            controls += [u.label(bank.SECTIONS[extensions.section(o.focus)] + " · " +
+                                 extensions.LABELS[o.focus], bold=True),
+                         button("返回多选", lambda: self.choose("focus", ""))]
+        else:
+            def toggle(k):
+                self.choose("topics", tuple(t for t in bank.SECTIONS if (t in o.topics) != (t == k)))
+            all_on = len(o.topics) == len(bank.SECTIONS)
+            controls.append(u.row(u.label(f"练习范围 · 已选 {len(o.topics)} 项", flex=2, bold=True),
+                                  button("清空" if all_on else "全选", lambda: self.choose(
+                                      "topics", () if all_on else tuple(bank.SECTIONS)), quiet=True)))
+            controls.extend(row_buttons([button(name, lambda k=k: toggle(k), selected=k in o.topics)
+                                         for k, name in bank.SECTIONS.items()]))
+        controls.append(button("指定一种变形  ›", self.targets))
+        controls.append(u.label("出题方式 · 可多选", bold=True))
+
+        def media(k, other):
+            return button(bank.verbs.MEDIA[k],
+                          lambda: self.choose("medium", other if o.medium == "mixed" else "mixed"),
+                          enabled=o.medium != k, selected=o.medium in (k, "mixed"))
+
+        controls.extend([u.row(media("text", "audio"), media("audio", "text")), u.label("题数上限", bold=True),
+                         u.row(*(button(str(n), lambda n=n: self.choose("count", n), selected=n == o.count)
+                                 for n in bank.COUNTS)),
+                         u.label("多种合法答案任选一种。题目不足时按实际题量练习。", size=14)])
+        controls.append(pinned(button("开始练习" if not pending else "新开一组",
+                                      lambda: self.begin(None, pending), primary=True,
+                                      enabled=bool(bank.topics(o)))))
+        self.screen("verb_setup", *controls)
+
+    def targets(self):
+        controls = []
+        for title, keys in (
+            ("动词", extensions.DIRECT), ("特殊动词与敬语", ["exception_" + k for k in extensions.SPECIAL]),
+            ("补助动词 · 构形与还原", extensions.ASPECT),
+            ("な形容词", ["adjective_" + k for k in extensions.FORMAL]),
+            ("名词谓语", ["noun_" + k for k in extensions.FORMAL]),
+        ):
+            controls.append(u.label(title, bold=True))
+            controls.extend(row_buttons([button(extensions.LABELS[k], lambda k=k: self.choose("focus", k),
+                                                selected=self.options.focus == k) for k in keys], 2))
+        self.screen("verb_options", *controls, title="指定一种变形",
+                    subtitle="原有目标可在「专项设置」选择")
+
+    def guide_menu(self):
+        guide.menu(self)
+
+    def records(self):
+        totals = Counter()
+        for key, n in self.state["counts"].items():
+            topic, *_, result = key.split("|")
+            totals[topic, result] += n
+            totals[topic, "all"] += n
+        rows = [u.label(f"{name}　{totals[k, 'correct']} / {totals[k, 'all']}") for k, name in bank.SECTIONS.items()]
+        self.screen("verb_options", *rows, title="自由练习记录", subtitle="答对 / 作答 · 含提示，不含跳过")
+
+    def prepare(self, resume):
+        self.screen("verb_options", u.label("正在核对题面和可接受的答案…"), pinned(button("返回", self.setup)))
+        view, r, o = self.view, self.state["round"], self.options
+
+        async def load():
+            try:
+                if resume:
+                    index = await asyncio.to_thread(self.bank.resume_index, r)
+                    cards = session.resolve(r, index)
+                    bank.check_current(cards[r["pos"]], r)
+                else:
+                    cards = await asyncio.to_thread(self.new_cards, o)
+                    index = {t.key: t for t in cards}
+                    if not cards:
+                        raise ValueError("当前学习包没有可用题目，请调整范围或出题方式。")
+            except Exception as exc:
+                if self.active(view):
+                    self.setup()
+                    self.app.alert(str(exc) if isinstance(exc, ValueError) else "未能准备练习，已保留原进度。")
+                return
+            if self.active(view):
+                if resume or self.save(session.start(self.state, cards, self.mode)):
+                    self.index = index
+                    self.show()
+                else:
+                    self.setup()
+
+        create_task_awake(self.app.loop, load())
+
+    def active(self, view):
+        return self.app._verb_drill is self and self.view is view and self.app.page == "verb_options"
+
+    def new_cards(self, o):
+        return bank.balanced(self.bank.candidates(o, self.rng), o.count, self.rng)
+
+    def begin(self, pool, pending):
+        if pending:
+            return super().begin(pool, True)
+        self.prepare(False)
+
+    def resume(self):
+        self.prepare(True)
+
+    def ask(self, ticket, identity, subtitle):
+        c = ticket.card
+        if ticket.section == "auxiliary" and c.source == "split":
+            from ..auxiliary_drill.ui import AuxiliaryDrill
+            return AuxiliaryDrill.ask(self, c, identity, subtitle)
+        if ticket.section == "number" and c.script == "audio":
+            from ..number_drill.ui import NumberDrill
+            return NumberDrill.ask(self, c, identity, subtitle)
+        super().ask(c, identity, subtitle)
+
+    def result(self, ticket, identity, subtitle):
+        if ticket.section == "auxiliary":
+            from ..auxiliary_drill.ui import AuxiliaryDrill
+            return AuxiliaryDrill.result(self, ticket.card, identity, subtitle)
+        if ticket.section == "number":
+            from ..number_drill.ui import NumberDrill
+            return NumberDrill.result(self, ticket.card, identity, subtitle)
+        if isinstance(ticket.card, paired.TransformCard):
+            return TransformDrill.result(self, ticket.card, identity, subtitle)
+        super().result(ticket.card, identity, subtitle)
+
+    def explanation(self, card, chosen):
+        if self.index[self.state["round"]["keys"][self.state["round"]["pos"]]].section == "compound":
+            from ..compound_drill.ui import CompoundDrill
+            yield from CompoundDrill.explanation(self, card, chosen)
+            return
+        path = card.steps(chosen)
+        yield word(self.app, path[-1].written, path[-1].kana)
+        yield u.label(" → ".join(f.written for f in path), size=18, text_role="study")
+        if isinstance(card, extensions.Card):
+            yield guide.contrast(path[0].kana, path[-1].kana)
+        elif getattr(chosen, "rule", ""):
+            yield u.label(chosen.rule, size=15)
