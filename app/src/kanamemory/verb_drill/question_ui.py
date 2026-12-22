@@ -138,6 +138,16 @@ def result(drill, card, identity, subtitle):
             body.append(u.label("词尾正确，请核对前面的部分。", size=14))
     reason = card.reason if answer == card.result else card.given.kana + " → " + answer.kana
     body.append(u.label(reason, size=18, text_role="study"))
+    if getattr(drill, "compare_rule", False) and not card.shared:
+        from .mastery import skill
+        group = skill(drill.index[r["keys"][r["pos"]]])
+        reserved = set(r["keys"][r["pos"]+1:])
+        peer = next((other for other in drill.index.values()
+                     if other.key not in reserved and other.item != card.item and not other.shared
+                     and skill(other) == group and hasattr(other, "result")), None)
+        if peer:
+            body.append(u.label("同一规律　" + peer.given.kana + " → " + peer.result.kana,
+                                size=17, text_role="study"))
     actions = [button("听正确词形", lambda: app.speak_text(answer.kana))]
     if card.source != "head":
         actions.insert(0, button("听原题", lambda: app.speak_text(card.given.kana)))

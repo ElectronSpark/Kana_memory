@@ -71,14 +71,14 @@ def summary(item, required):
     return total, total >= GOAL and enough and done.issuperset(required)
 
 
-def select(pool, count, rng, credits=()):
+def select(pool, count, rng, credits=(), plan=None):
     # Prefer missing directions and new sounds. A second spelling or another
     # presentation of the same sound cannot fill a short round.
     seen = {k.split("|")[1] for k in credits}
     learned = {k.split("|")[2] for k in credits}
     priority = [c for c in pool if c.target not in learned or c.verb.kana not in seen]
-    ordered = session.choices(priority, count, rng) if credits else []
-    ordered.extend(session.choices(pool, min(len(pool), count * 3), rng))
+    ordered = session.choices(priority, count, rng, plan) if credits else []
+    ordered.extend(session.choices(pool, min(len(pool), count * 3), rng, plan))
     used, selected = set(), []
     while ordered and len(selected) < count:
         valid = [c for c in ordered if session.signature(c) not in used and not (

@@ -839,15 +839,25 @@ class StudyStore:
         row = self._db.execute("SELECT value_json FROM app_setting WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
-    def set_setting(self, key: str, value, *, _allow_reserved: bool = False):
+    def set_setting(self, key: str, value, *, _allow_reserved: bool = False, related=None):
+        """Commit a setting and any dependent records together or leave all unchanged."""
+        rows = [(key, self._encode_setting(key, value, _allow_reserved))]
+        if related is not None:
+            if key in related:
+                raise ValueError("Duplicate setting")
+            rows.extend((k, self._encode_setting(k, v, False)) for k, v in related.items())
+        with self._db:
+            self._db.executemany("INSERT INTO app_setting VALUES (?,?) ON CONFLICT(key) "
+                                 "DO UPDATE SET value_json=excluded.value_json", rows)
+
+    @staticmethod
+    def _encode_setting(key, value, _allow_reserved):
         if not isinstance(key, str) or not key or (key == "scheduler" and not _allow_reserved):
             raise ValueError("A non-reserved setting key is required")
         if key == CONTENT_CONTROLS_SETTING:
             from .progress_backup import validate_content_controls
             value = validate_content_controls(value)
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
-        with self._db:
-            self._db.execute("INSERT INTO app_setting VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
     def get_content_control(self, content_id: str, now: datetime | None = None) -> dict:
         if not isinstance(content_id, str) or not content_id.strip():

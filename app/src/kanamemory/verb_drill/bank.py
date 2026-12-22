@@ -12,6 +12,7 @@ from .lexicon import ALTERNATE_STEMS, HEADS, READINGS, ambiguity_witnesses, para
 MEDIA = {"text": "文字", "audio": "声音", "mixed": "混合"}
 SCRIPTS = {"plain": "原写法", "ruby": "带注音", "kana": "仅假名"}
 BLANKS = {"whole": "整个词", "tail": "补全词尾", "change": "只填变化"}
+FILL_MODES = {"auto": "自动填法", **BLANKS}
 CUES = {"form": "给出词形", "head": "只给汉字"}
 
 
@@ -29,7 +30,7 @@ class Options:
 
     def __post_init__(self):
         for name, choices in (("medium", MEDIA), ("script", SCRIPTS), ("cue", CUES),
-                              ("blank", BLANKS), ("sources", LABELS), ("targets", LABELS), ("groups", GROUPS)):
+                              ("blank", FILL_MODES), ("sources", LABELS), ("targets", LABELS), ("groups", GROUPS)):
             values = getattr(self, name)
             if name in {"sources", "targets", "groups"}:
                 if not isinstance(values, (tuple, list)) or not 0 < len(values) <= len(choices):
@@ -238,6 +239,8 @@ class Bank:
                     tuple(sorted(accepted)), slots, answers[1:], hint, shared)
 
     def cards(self, options):
+        attempts = ((replace(options, blank="tail"), replace(options, blank="whole"))
+                    if options.blank == "auto" else (options,))
         scripts = {"audio": ("audio",), "mixed": (options.script, "audio"),
                    "text": (options.script,)}[options.medium]
         seen = set()
@@ -249,7 +252,10 @@ class Bank:
                     if source == target and options.cue != "head":
                         continue
                     for script in scripts:
-                        card = self._card(v, source, target, script, options)
+                        for attempt in attempts:
+                            card = self._card(v, source, target, script, attempt)
+                            if card is not None:
+                                break
                         if card is None:
                             continue
                         reading = card.given.kana if script == "ruby" else ""

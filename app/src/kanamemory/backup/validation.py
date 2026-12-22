@@ -1,8 +1,5 @@
 """Validate already decoded settings. No database, restore or registry mutation.
 
-    if key == "mixed_forms_v1":
-        from ..free_drill.bank import validate
-        validate(setting)
 Keep the historical validation order. Unknown keys remain extensible, but
 recognised versioned prefixes retain their own exact version and identity rules.
 """
@@ -296,6 +293,12 @@ def _retention_checks(key: str, setting: object) -> None:
 
 
 def _practice(key: str, setting: object) -> None:
+    if key == "mixed_forms_v1":
+        from ..free_drill.bank import validate
+        validate(setting)
+    if key == "forms_evidence_v1":
+        from ..verb_drill.mastery import validate
+        validate(setting)
     if key == "forms_section_v1":
         from ..verb_drill.runtime import SECTIONS
         if not isinstance(setting, str) or setting not in SECTIONS:

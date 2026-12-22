@@ -223,7 +223,7 @@ def test_reader_round_and_free_draft_use_separate_backup_entries(learning_app, t
     assert track.entry(progress, "te")["practice"]["round"]["draft"] == "て"
     assert track.entry(progress, "base")["read"]
     assert app.store.get_setting(session.KEY) == free
-    assert [line for line in app.store._db.iterdump() if track.KEY not in line] == before
+    assert [line for line in app.store._db.iterdump() if track.KEY not in line and "forms_evidence_v1" not in line] == before
     with StudyStore(tmp_path / "restored") as store:
         store.import_backup(app.store.export_backup())
         assert store.get_setting(session.KEY) == free

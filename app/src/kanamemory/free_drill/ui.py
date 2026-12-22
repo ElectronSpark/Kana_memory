@@ -88,15 +88,16 @@ class FreeDrill(Drill):
         self.screen("verb_options", u.label("正在核对题面和可接受的答案…"), pinned(button("返回", self.setup)))
         view, r, o = self.view, self.state["round"], self.options
 
+        plan = runtime.plan(self)
+
         async def load():
             try:
                 if resume:
-                    index = await asyncio.to_thread(self.bank.resume_index, r)
+                    index = await asyncio.to_thread(self.resume_cards, r)
                     cards = session.resolve(r, index)
                     bank.check_current(cards[r["pos"]], r)
                 else:
-                    cards = await asyncio.to_thread(self.new_cards, o)
-                    index = {t.key: t for t in cards}
+                    cards, index = await asyncio.to_thread(self.new_cards, o, plan)
                     if not cards:
                         raise ValueError("当前学习包没有可用题目，请调整范围或出题方式。")
             except Exception as exc:
@@ -116,8 +117,14 @@ class FreeDrill(Drill):
     def active(self, view):
         return self.app._verb_drill is self and self.view is view and self.app.page == "verb_options"
 
-    def new_cards(self, o):
-        return bank.balanced(self.bank.candidates(o, self.rng), o.count, self.rng)
+    def resume_cards(self, r):
+        cards = session.resolve(r, self.bank.resume_index(r))
+        return bank.with_reserves(cards, self.bank.candidates(bank.Options(**r["options"]), self.rng))
+
+    def new_cards(self, o, plan):
+        pool = self.bank.candidates(o, self.rng, plan)
+        cards = bank.balanced(pool, o.count, self.rng, plan)
+        return cards, bank.with_reserves(cards, pool)
 
     def begin(self, pool, pending):
         if pending:
@@ -138,6 +145,18 @@ class FreeDrill(Drill):
         super().ask(c, identity, subtitle)
 
     def result(self, ticket, identity, subtitle):
+        r = self.state["round"]
+        c = ticket.card
+        if (getattr(c.item, "word", "") == "抜け出す"
+                and r["results"][-1] not in ("unknown", "skip")
+                and (r["results"][-1] == "correct") != (c.grade(r["entered"]) == "correct")):
+            last = r["pos"] + 1 == len(r["keys"])
+            self.screen("verb_result", u.label("旧版词类已更正，原记录保留。"),
+                        u.label("抜け出す 是五段动词。", bold=True),
+                        u.label(c.given.kana + " → " + c.answer, size=22, text_role="study"),
+                        pinned(button("查看结果" if last else "下一题", self.next_card, primary=True)),
+                        subtitle=subtitle, identity=identity)
+            return
         if ticket.section == "auxiliary":
             from ..auxiliary_drill.ui import AuxiliaryDrill
             return AuxiliaryDrill.result(self, ticket.card, identity, subtitle)

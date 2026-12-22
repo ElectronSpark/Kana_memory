@@ -38,11 +38,11 @@ def options(key, prefs):
                    sources=("masu",) if key == "base" else ("base",), targets=(key,), hints=True)
 
 
-def start(item, key, prefs, bank, rng, mode):
+def start(item, key, prefs, bank, rng, mode, plan=None):
     opts = options(key, prefs)
     pool = list(bank.cards(opts))
     fresh = [c for c in pool if c.verb.record_key not in item["words"]]
-    cards = session.choices(fresh if len({c.verb for c in fresh}) >= GOAL else pool, GOAL, rng)
+    cards = session.choices(fresh if len({c.verb for c in fresh}) >= GOAL else pool, GOAL, rng, plan)
     state = session.start(dict(item["practice"], options=asdict(opts)), cards, mode, opts)
     return state, {c.key: c for c in pool}
 

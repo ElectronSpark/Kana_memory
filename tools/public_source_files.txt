@@ -74,6 +74,7 @@ app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
 tests/test_bridge_v1.py
+tests/test_forms_drill_schedule.py
 tests/test_route_scope_migration.py
 tests/test_answer_speech.py
 tests/test_answer_furigana.py
@@ -437,6 +438,10 @@ app/src/kanamemory/tutor_store.py
 app/src/kanamemory/tutor_ui.py
 app/src/kanamemory/typography.py
 app/src/kanamemory/usage_grammar_curriculum.py
+app/src/kanamemory/verb_drill/coverage.py
+app/src/kanamemory/verb_drill/mastery.py
+app/src/kanamemory/verb_drill/route.py
+app/src/kanamemory/verb_drill/route_ui.py
 app/src/kanamemory/vocabulary_lessons.py
 app/src/kanamemory/voice_policy.py
 app/src/kanamemory/word_interval.py

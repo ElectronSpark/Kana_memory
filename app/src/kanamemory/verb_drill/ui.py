@@ -9,7 +9,7 @@ from .. import ui_components as u
 from ..furigana_ui import furigana_block
 from ..ui_components import mark_native_answer as mark
 from . import runtime, session
-from .bank import BLANKS, CUES, MEDIA, SCRIPTS, Options, installed_bank
+from .bank import FILL_MODES, CUES, MEDIA, SCRIPTS, Options, installed_bank
 from .forms import GROUPS, LABELS, ruby
 
 
@@ -55,7 +55,7 @@ class Drill:
 
     def save(self, state):
         try:
-            runtime.persist(self.app, state, self.settings_key)
+            runtime.persist(self, state, self.settings_key)
         except Exception:
             self.app.alert("专项进度未保存，请重试。")
             return False
@@ -80,7 +80,9 @@ class Drill:
         tabs = [button(label, lambda k=k: runtime.open_drill(self.app, k),
                        selected=self.section == k, enabled=self.section != k)
                 for k, label in runtime.SECTIONS.items()]
-        return u.col(button("自由练习 · 多选", self.open_free), *row_buttons(tabs))
+        from . import route_ui
+        return u.col(u.row(button("继续专项学习", lambda: route_ui.show(self)),
+                           button("自由练习 · 多选", self.open_free)), *row_buttons(tabs))
 
     def open_free(self):
         from ..free_drill.ui import FreeDrill
@@ -90,6 +92,7 @@ class Drill:
             return self.app.alert("自由练习记录无效，已保留原记录。")
         self.app._verb_drill = drill
         drill.setup()
+        return drill
 
     def choose(self, key, value):
         opts = replace(self.options, **{key: value})
@@ -164,11 +167,15 @@ class Drill:
             controls.append(u.label("只给汉字限文字题，需选原写法或带注音。", size=13))
         if not head:
             controls.append(multi("从", "sources", LABELS))
-        controls.extend((multi("变成", "targets", LABELS), picker("blank", BLANKS),
+        controls.extend((multi("变成", "targets", LABELS), picker("blank", FILL_MODES),
                          button("更多设置 · 组别、提示与题数", self.more_setup, quiet=True)))
+        if opts.blank == "auto":
+            controls.append(u.label("优先补词尾，容易泄露答案时改填整个词。", size=13))
         missing = [GROUPS[g] for g in opts.groups if not any(c.verb.group == g for c in pool)]
         if missing:
             controls.append(u.label("当前组合不含" + "、".join(missing) + "动词", size=13))
+            if not head and (not opts.hints or opts.blank != "auto"):
+                controls.append(button("启用自动填法和类别提示", self.auto_fill, quiet=True))
         unavailable = [LABELS[t] for t in opts.targets if not any(c.target == t for c in pool)]
         if pool and unavailable:
             controls.append(u.label("当前条件无法练习 " + "、".join(unavailable), size=13))
@@ -222,9 +229,15 @@ class Drill:
                                            selected=self.options.topic == "all"),
                     *row_buttons(choices, 2), pinned(button("返回", self.setup)), title="练习重点")
 
+    def auto_fill(self):
+        opts = replace(self.options, hints=True, blank="auto")
+        if self.save({**self.state, "options": asdict(opts)}):
+            self.options = opts
+            self.setup()
+
     def defaults(self):
-        if self.save({**self.state, "options": asdict(Options())}):
-            self.options = Options()
+        if self.save({**self.state, "options": asdict(session.defaults())}):
+            self.options = session.defaults()
             self.setup()
 
     def more_setup(self):
@@ -260,7 +273,7 @@ class Drill:
             self.show()
 
     def select(self, pool):
-        return session.choices(pool, self.options.count, self.rng)
+        return session.choices(pool, self.options.count, self.rng, runtime.plan(self))
 
     def resume(self):
         r = self.state["round"]
@@ -287,6 +300,10 @@ class Drill:
         identity = f"{r['id']}.{r['pos']}"
         subtitle = f"{r['pos']+1} / {len(r['keys'])}"
         if len(r["results"]) > r["pos"]:
+            e = runtime.plan(self).evidence(card)
+            self.compare_rule = bool(e and e.errors >= 2)
+            if self.compare_rule:
+                subtitle += " · 再看一次变化规律"
             self.result(card, identity, subtitle)
         elif card.script == "audio" and not r["heard"] and not r["text"]:
             self.screen("verb_question", u.label("→ " + card.label, size=23, bold=True),

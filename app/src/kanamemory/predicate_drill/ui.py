@@ -39,7 +39,7 @@ class PredicateDrill(Drill):
         runtime.enter_track(branch)
 
     def select(self, pool):
-        return progress.select(pool, self.options.count, self.rng)
+        return progress.select(pool, self.options.count, self.rng, plan=runtime.plan(self))
 
     def options_page(self, key):
         opts = self.options
@@ -156,7 +156,7 @@ class PredicateBranch(Branch):
             controls.append(button(f"{i:02d}  {CHAPTERS[k]}　{mark}", lambda k=k: self.enter(k), selected=k == self.key))
         action = "继续" if self.progress["lessons"] else "开始"
         controls.append(pinned(button(action + " · " + CHAPTERS[self.key], lambda: self.enter(self.key), primary=True)))
-        summary = f"练习达标 {done}/{len(self.units)}"
+        summary = f"起步达标 {done}/{len(self.units)}"
         if self.lessons:
             summary += f" · 已读 {read}/{len(self.units)}"
         self.screen("verb_track", *controls, title=self.title + "支线", subtitle=summary)
@@ -195,19 +195,23 @@ class PredicateBranch(Branch):
         controls.append(button("支线目录", self.menu, quiet=True))
         r = item["practice"]["round"]
         pending = r and r["pos"] < len(r["keys"])
+        self.add_checks(controls, pending, passed)
         if passed and self.key != tuple(self.units)[-1]:
             controls.append(button("下一课", self.next_lesson))
         label = f"继续练习 · {r['pos']+1}/{len(r['keys'])}" if pending else "开始练习 · 5 题"
         controls.append(pinned(button(label, self.resume if pending else self.practice, primary=True)))
         self.screen("verb_chapter", *controls, title=CHAPTERS[self.key], subtitle=self.title + " · 填整个词")
 
-    def practice(self):
-        opts = Options(groups=progress.BRANCHES[self.section], targets=self.units[self.key], count=progress.GOAL,
+    def chapter_options(self):
+        return Options(groups=progress.BRANCHES[self.section], targets=self.units[self.key], count=progress.GOAL,
                        script=self.owner.options.script, medium=self.owner.options.medium)
+
+    def practice(self):
+        opts = self.chapter_options()
         pool = list(self.bank.cards(opts))
         if not pool:
             return self.app.alert("当前词库没有合适的练习。")
-        cards = progress.select(pool, progress.GOAL, self.rng, self.item["credits"])
+        cards = progress.select(pool, progress.GOAL, self.rng, self.item["credits"], runtime.plan(self))
         state = progress.empty(opts)
         state["counts"] = self.state["counts"]
         if self.save(session.start(state, cards, self.mode, opts)):

@@ -1,7 +1,9 @@
 """Optional tutorial and per-lesson rounds, sharing the free drill's answer flow."""
+from dataclasses import asdict
+
 from .. import ui_components as u
 from ..furigana_ui import furigana_block
-from . import runtime, track, tutorial
+from . import coverage, mastery, runtime, session, track, tutorial
 from .forms import LABELS, inflect, ruby
 from .ui import Drill, button, pinned
 
@@ -52,7 +54,7 @@ class Branch(Drill):
             return False
         progress = track.put(self.progress, key, item)
         try:
-            runtime.persist(self.app, progress, self.track_key)
+            runtime.persist(self, progress, self.track_key, item["practice"])
         except Exception:
             self.app.alert("支线进度未保存，请重试。")
             return False
@@ -76,10 +78,10 @@ class Branch(Drill):
 
     def menu(self):
         read, done = track.status(self.progress, self.lessons)
-        summary = f"练习达标 {done}/{len(ORDER)}"
+        summary = f"起步达标 {done}/{len(ORDER)}"
         if self.lessons:
             summary = f"已读 {read}/{len(ORDER)} · " + summary
-        controls = [u.label("每课答对 5 个不同动词，进度独立于自由练习和主线。", size=15)]
+        controls = [u.label("每课答对 5 个不同动词即起步达标。规则复核与自由练习共用，不影响主线。", size=15)]
         for n, key in enumerate(ORDER, 1):
             item = track.reading(track.entry(self.progress, key), self.lessons.get(key))
             mark = ""
@@ -123,15 +125,48 @@ class Branch(Drill):
         else:
             label = "再练 5 题" if attempts else "开始练习 · 5 题"
         controls.append(button("支线目录", self.menu, quiet=True))
+        self.add_checks(controls, pending, count == track.GOAL)
         if count == track.GOAL and ORDER[-1] != key:
             controls.append(button("下一课", self.next_lesson))
         controls.append(pinned(button(label, self.resume if pending else self.practice, primary=True)))
         self.screen("verb_chapter", *controls, title=LABELS[key],
                     subtitle=f"活用支线 · 第 {ORDER.index(key)+1} 课")
 
+    def chapter_options(self):
+        return track.options(self.key, self.owner.options)
+
+    def add_checks(self, controls, pending, passed):
+        opts = self.chapter_options()
+        pool = list(self.bank.cards(opts))
+        plan = runtime.plan(self)
+        total, done, verified, weak, missing = coverage.checks(pool, plan)
+        if not total:
+            return
+        status = "起步达标" if passed else "起步中"
+        controls.append(u.label(f"{status} · 规则独答 {done}/{total} · 隔日换词 {verified}", size=15))
+        if weak:
+            controls.append(u.label(f"{weak} 项待巩固，原达标进度保留。", size=14))
+        if pending or not passed:
+            return
+        cards = coverage.supplement(missing, plan, self.rng)
+        if cards:
+            labels = []
+            for card in cards:
+                row = mastery.family(card)
+                labels.append(coverage.NAMES.get(row, row) + " " + card.label)
+            controls.append(button(f"补练 {len(cards)} 题 · " + "、".join(labels),
+                                   lambda: self.supplement(opts, cards, pool)))
+        controls.append(u.label("按当前出题方式统计。用键盘独答，隔日换词再确认。补练可跳过。", size=14))
+
+    def supplement(self, opts, cards, pool):
+        state = dict(self.state, options=asdict(opts))
+        if self.save(session.start(state, cards, self.mode, opts)):
+            self.index = {c.key: c for c in pool}
+            self.show()
+
     def practice(self):
         try:
-            state, index = track.start(self.item, self.key, self.owner.options, self.bank, self.rng, self.mode)
+            state, index = track.start(self.item, self.key, self.owner.options, self.bank, self.rng, self.mode, runtime.plan(self))
         except ValueError:
             self.app.alert("当前词库没有可用的练习。")
             return

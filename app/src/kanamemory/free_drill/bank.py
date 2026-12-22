@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from random import Random
 
 from ..verb_drill import bank as verbs, session
+from ..verb_drill.mastery import skill
 from ..predicate_drill import bank as predicates
 from ..number_drill import bank as numbers
 from ..auxiliary_drill import bank as auxiliary
@@ -97,7 +98,7 @@ def stream(section, o, complete=False):
     return topic_cards(section, o.medium, complete=complete)
 
 
-def balanced(pool, count, rng):
+def balanced(pool, count, rng, plan=None):
     """Rotate sections and rules. Changing display mode never buys another copy."""
     queues = defaultdict(list)
     for t in pool:
@@ -109,7 +110,7 @@ def balanced(pool, count, rng):
     for _ in range(min(count, sum(room.values()))):
         key = min((k for k in order if quotas[k] < room[k]), key=quotas.get)
         quotas[key] += 1
-    batches = [session.choices(queues[k], quotas[k], rng) for k in order]
+    batches = [session.choices(queues[k], quotas[k], rng, plan) for k in order]
     chosen = []
     for i in range(count):
         for batch in batches:
@@ -120,8 +121,20 @@ def balanced(pool, count, rng):
     return chosen
 
 
+def with_reserves(cards, pool):
+    """Keep only a few unused examples per selected direction in memory."""
+    index = {c.key: c for c in cards}
+    slots = {skill(c): 4 for c in cards if not c.shared}
+    for c in pool:
+        key = skill(c)
+        if slots.get(key) and c.key not in index:
+            index[c.key] = c
+            slots[key] -= 1
+    return index
+
+
 class Bank:
-    def candidates(self, o, rng=None):
+    def candidates(self, o, rng=None, plan=None):
         rng = rng or Random()
         result = []
         for section in topics(o):
@@ -131,7 +144,19 @@ class Bank:
             for c in stream(section, o):
                 buckets[c.target, c.script].append(c)
             for group in buckets.values():
-                result.extend(Ticket(section, c) for c in rng.sample(group, min(len(group), o.count)))
+                chosen = rng.sample(group, min(len(group), o.count))
+                if plan and plan.rules and len(group) > o.count:
+                    # Sampling a large paradigm must not evict small weak families.
+                    wanted = {}
+                    for c in group:
+                        ticket = Ticket(section, c)
+                        evidence = plan.evidence(ticket)
+                        if evidence and (evidence.errors or evidence.due(plan.day)):
+                            key = skill(ticket)
+                            if key not in wanted or plan.cooldown(ticket) < plan.cooldown(wanted[key]):
+                                wanted[key] = ticket
+                    result.extend(t for t in wanted.values() if t.card not in chosen)
+                result.extend(Ticket(section, c) for c in chosen)
         return result
 
     def resume_index(self, r, complete=False):
@@ -180,5 +205,6 @@ def check_current(ticket, r):
             root, tags = auxiliary.decode(value)
             if root and root not in c.roots():
                 raise ValueError("无效的拆解")
-    if len(r["results"]) > r["pos"] and r["results"][-1] == "correct" and c.grade(r["entered"]) != "correct":
+    if (len(r["results"]) > r["pos"] and r["results"][-1] == "correct"
+            and c.grade(r["entered"]) != "correct" and not extensions.legacy_answer(c, r["entered"])):
         raise ValueError("作答与判定不一致")

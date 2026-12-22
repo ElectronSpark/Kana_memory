@@ -5,6 +5,7 @@ from collections import Counter
 from dataclasses import asdict
 from secrets import token_hex
 
+from . import mastery
 from .bank import Options
 from .forms import ORIGINAL
 from ..spelling_input import MODES
@@ -15,8 +16,12 @@ RESULTS = {"correct", "wrong", "unknown", "stem", "skip"}
 REVISION = 2
 
 
+def defaults():
+    return Options(blank="auto", hints=True)
+
+
 def empty():
-    return {"options": asdict(Options()), "round": None, "counts": {}}
+    return {"options": asdict(defaults()), "round": None, "counts": {}}
 
 
 def validate(s, option_type=Options):
@@ -53,37 +58,47 @@ def validate(s, option_type=Options):
         raise ValueError("活用练习记录无效。") from None
 
 
-def choices(pool, count, rng):
-    """Cover rules before frequency; a text/audio pair counts only once."""
+def choices(pool, count, rng, plan=None):
+    """Balance goals and media first, then rotate rules, avoiding recent words."""
     buckets = {}
     for card in pool:
-        buckets.setdefault((card.rule, card.script), []).append(card)
+        buckets.setdefault((mastery.skill(card), card.script), []).append(card)
+    sizes = {key: len(items) for key, items in buckets.items()}
     for items in buckets.values():
         rng.shuffle(items)
-    picked, seen, used = [], set(), Counter()
+        if plan:
+            items.sort(key=plan.cooldown, reverse=True)
+    picked, seen, used, covered = [], set(), Counter(), set()
     while buckets and len(picked) < count:
         candidates = []
-        for (rule, script), items in list(buckets.items()):
+        for key, items in list(buckets.items()):
             while items and signature(items[-1]) in seen:
                 items.pop()
             if not items:
-                del buckets[rule, script]
+                del buckets[key]
                 continue
-            if picked and items[-1].item == picked[-1].item:
-                alt = next((i for i, c in enumerate(items)
-                            if c.item != picked[-1].item and signature(c) not in seen), None)
+            if used[items[-1].item]:
+                alt = next((i for i in reversed(range(len(items))) if not used[items[i].item]
+                            and signature(items[i]) not in seen), None)
                 if alt is not None:
                     items[-1], items[alt] = items[alt], items[-1]
             c = items[-1]
+            group = getattr(c.item, "group", "")
+            core = group in ("godan", "ichidan") and group not in covered and (
+                getattr(c, "section", "verb") == "verb" and getattr(c, "card", c).source in ("base", "masu"))
+            rank = plan.priority(c, len(picked)) if plan else (0, 0)
             candidates.append(((bool(picked and c.item == picked[-1].item),
-                                used[c.target], used[c.script], used[c.rule],
-                                used[c.item], rng.random()), items))
+                                not core, used[c.target], used[c.script], bool(used[c.item]),
+                                used[key[0]], rank, plan.cooldown(c) if plan else 0,
+                                rng.random() / min(3, sizes[key]), used[c.item]), key))
         if not candidates:
             break
-        card = min(candidates, key=lambda pair: pair[0])[1].pop()
+        key = min(candidates)[1]
+        card = buckets[key].pop()
         picked.append(card)
         seen.add(signature(card))
-        used.update((card.target, card.script, card.rule, card.item))
+        covered.add(getattr(card.item, "group", ""))
+        used.update((card.target, card.script, key[0], card.item))
     return picked
 
 
@@ -124,7 +139,7 @@ def submit(state, index, value, *, reveal=False, skip=False):
         aid = "hint" if r["hint"] or card.hint or r["text"] else "normal"
         key = "|".join((card.source, card.rule, card.blank, cue, aid, r["mode"], outcome))
         counts = {**counts, key: counts.get(key, 0) + 1}
-    if outcome in ("wrong", "unknown"):
+    if outcome in ("wrong", "unknown", "stem"):
         _repair(r, index, card)
     result = {**state, "round": r, "counts": counts}
     return advance(result) if skip else result
@@ -136,28 +151,46 @@ def _repair(r, index, card):
     i = r["pos"]
     if i + 3 >= len(keys) or card.shared:
         return
-    candidates = range(i + 3, min(i + 6, len(keys)))
+    section = getattr(card, "section", None)
+    candidates = [j for j in range(i+3, len(keys))
+                  if getattr(index[keys[j]], "section", None) == section][:3]
+    if not candidates:
+        return
+    match = mastery.skill(card)
+
+    def fits(c):
+        return (c.item != card.item and not c.shared and c.script == card.script
+                and mastery.skill(c) == match)
+
+    if any(fits(index[keys[j]]) for j in candidates):
+        return
     used = {signature(index[k]) for k in keys}
     targets = Counter(index[k].target for k in keys)
     sources = Counter(index[k].source for k in keys)
     for at in candidates:
-        if index[keys[at]].rule == card.rule and index[keys[at]].item != card.item:
-            return
-    for at in candidates:
+        old = index[keys[at]]
         neighbors = {index[keys[j]].item for j in (at-1, at+1) if j < len(keys)}
+        if old.script != card.script or old.shared:
+            continue
         for j in range(at+1, len(keys)):
             other = index[keys[j]]
-            if other.rule == card.rule and other.item not in neighbors | {card.item}:
+            if fits(other) and other.item not in neighbors:
                 keys[at], keys[j] = keys[j], keys[at]
                 r["keys"] = keys
                 return
-        old = index[keys[at]]
-        if (old.script != card.script or (old.target != card.target and targets[old.target] < 2)
-                or (old.source != card.source and sources[old.source] < 2)):
+        if section is not None:
+            # Mixed practice selects sections, not individual targets. Trade only
+            # within the same section and direction and keep at least one contrast.
+            if old.card.source != card.card.source:
+                continue
+            if (old.target != card.target and targets[old.target] == 1 and
+                    len({index[k].target for k in keys if index[k].section == section}) <= 2):
+                continue
+        elif ((old.target != card.target and targets[old.target] < 2)
+              or (old.source != card.source and sources[old.source] < 2)):
             continue
         for other in index.values():
-            if (other.rule == card.rule and other.script == card.script and other.source == card.source
-                    and other.item not in neighbors | {card.item} and signature(other) not in used):
+            if fits(other) and other.item not in neighbors and signature(other) not in used:
                 keys[at] = other.key
                 r["keys"] = keys
                 return

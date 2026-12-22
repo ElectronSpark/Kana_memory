@@ -403,7 +403,7 @@ def test_real_editor_and_learning_store(learning_app, monkeypatch):
     field.on_change(field)
     click("提交")
     assert app.store.get_setting(session.KEY)["round"]["results"] == ["unknown", "correct"]
-    assert [line for line in db.iterdump() if session.KEY not in line] == before
+    assert [line for line in db.iterdump() if session.KEY not in line and "forms_evidence_v1" not in line] == before
 
 
 def test_audio_failure_stale_callback_and_replay(monkeypatch):

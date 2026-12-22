@@ -106,6 +106,25 @@ def append(f, suffix, trim=0):
     return form(f.written[:len(f.written)-trim] + suffix, f.kana[:len(f.kana)-trim] + suffix)
 
 
+def legacy_answer(card, value):
+    """Recognise an already scored 1.0.30 result only. Never extend live grading."""
+    if (getattr(card.item, "word", "") != "抜け出す"
+            or card.source not in ("convert", "base")):
+        return False
+    old = Verb("抜け出す", "ぬけだす", "ichidan")
+    if card.source == "convert" and card.target in DIRECT:
+        src, trim, suffix, _ = DIRECT[card.target]
+        previous = append(inflect(old, src), suffix, trim)
+    elif card.source == "base":
+        previous = inflect(old, card.target)
+    else:
+        return False
+    allowed = {previous.written, previous.kana}
+    if card.blank == "tail" and card.target == "ba":
+        allowed.add(previous.tail)
+    return normalize(value) in allowed
+
+
 def specials():
     for word in ("いらっしゃる", "おっしゃる", "くださる", "なさる"):
         v = Verb(word, word, "honorific")

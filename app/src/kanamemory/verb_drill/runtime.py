@@ -1,7 +1,10 @@
 """Own the device dependencies, keeping course and drill persistence disjoint."""
 from ..answer_autoplay import schedule_manual_audio
 from ..spelling_input import default_mode
-from . import session, track
+from ..app_clock import utc_now
+from ..arrangement.model import Orientation
+from ..arrangement.services.preferences import ArrangementPreferences
+from . import mastery, session, track
 
 
 SECTIONS = {"verb": "动词", "adjective": "形容词", "noun": "名词谓语",
@@ -45,6 +48,7 @@ def open_drill(app, section=None):
         return app.alert("专项记录无效，已保留原记录。")
     app._verb_drill = drill
     app._verb_drill.setup()
+    return drill
 
 
 def load_setting(app, key, default, validator=None):
@@ -68,8 +72,29 @@ def load_track(app):
     return progress
 
 
-def persist(app, state, key=session.KEY):
-    app.store.set_setting(key, state)
+def plan(drill):
+    store = drill.app.store
+    data = store.get_setting(mastery.KEY, mastery.empty())
+    mastery.validate(data)
+    return mastery.Plan(data, drill.section, store.study_day(utc_now()).toordinal(),
+                        ArrangementPreferences(store).orientation() is Orientation.BREADTH)
+
+
+def persist(drill, state, key, practice=None):
+    store = drill.app.store
+    old = drill.state["round"]
+    new = (practice or state)["round"]
+    if (old and new and old["id"] == new["id"] and len(new["results"]) == len(old["results"])+1
+            and new["results"][-1] != "skip"):
+        card = drill.index[old["keys"][old["pos"]]]
+        store.set_setting(key, state, related={mastery.KEY: plan(drill).record(card, new)})
+    else:
+        store.set_setting(key, state)
+
+
+def recommendations(drill, profile):
+    from .route import catalogue
+    return catalogue(drill.app.store, profile)
 
 
 def listen(drill):
