@@ -766,6 +766,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         value = self.diagnostics().get(context["episode"])
         answer_role = learning_text_role(q, "answer")
         prompt_role = learning_text_role(q, "prompt")
+        from .answer_playback import AnswerPlayback, answer_playback
         model = _ret_rt.service(self).build_diagnostic_result(
             value,
             row,
@@ -782,7 +783,9 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
             else answer_furigana_block(self, q, size=20, text_role=learning_text_role(q, "answer"))
         )
         near_widget = near_miss_block(self, q, model.viewed_result, text_role=answer_role)
-        text = model.audio_text
+        playback = (AnswerPlayback(model.audio_text) if value.get("material_id") and q.get("family") == "word"
+                    else answer_playback(q, model.audio_text))
+        text = playback.manual
 
         def expose_answer_audio():
             abilities = {(q["target_id"], q["ability"])}
@@ -848,7 +851,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
         )
         self.screen("diagnostic_feedback", "检查结果", *children)
         view_token = self._page_token
-        if autoplay_answer(self, text, "diagnostic:" + row["id"]):
+        if autoplay_answer(self, playback.keyword, "diagnostic:" + row["id"]):
             expose_answer_audio()
 
     def finish_diagnostic(self, identity):

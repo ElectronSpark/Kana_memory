@@ -503,6 +503,7 @@ class DeckTexts:
     explanation: str = ""
     audio_text: str = ""
     result_audio_text: str = ""
+    result_autoplay_text: str | None = field(default=None, kw_only=True)
     option_labels: tuple[tuple[str, str], ...] = ()
     reorder_cue_index: int | None = None
     reorder_all_required: bool = field(default=False, kw_only=True)

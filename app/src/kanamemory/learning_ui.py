@@ -1882,7 +1882,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 self._learning_guide_result.add(*self._learning_guide_pass_controls())
             self._reveal_learning_guide_result()
             return
-        speaker = self._learning_answer_speaker(guide, guided=True)
+        from .answer_playback import answer_playback
+        playback = answer_playback(guide, self._learning_answer_audio_text(guide))
+        speaker, sentence = self._learning_answer_speakers(guide, playback, guided=True)
+        if sentence:
+            speaker = u.col(speaker, sentence)
         if correct:
             context = getattr(self, "_learning_guide_context", {})
             if context.get("question") is guide:
@@ -1912,7 +1916,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         # The result is already attached to the visible guide. Its introduction
         # identity survives rebuilding this page, so returning cannot replay it.
         if self.page == "learning_guide":
-            autoplay_answer(self, self._learning_answer_audio_text(guide),
+            autoplay_answer(self, playback.keyword,
                 ("learning-guide", teaching.item(self).get("introduction_id") or teaching.item(self)["id"],
                  guide["id"]))
         if guide.get("practice"):
@@ -2960,19 +2964,24 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         append_notes(self, u, rows, 'question', question, page='learning_feedback')
         return rows
 
-    def _learning_answer_speaker(self, question, *, guided=False, visible=None):
-        """One post-answer control; never changes attempts or listening credit."""
-        text = self._learning_answer_audio_text(question)
-        if not text:
-            return None
+    def _learning_answer_speakers(self, question, playback, *, guided=False, visible=None):
+        """Both replays are bound to the visible result, never to a later question."""
         page = "learning_guide" if guided else "learning_feedback"
 
-        def play(widget=None, **kwargs):
-            if (self.page == page and course_answer_runtime.shown_question(self, guided) is question
-                    and (visible is None or visible())):
-                self.speak_text(text)
+        def replay(text):
+            def play(widget=None, **kwargs):
+                if (self.page == page and course_answer_runtime.shown_question(self, guided) is question
+                        and (visible is None or visible())):
+                    self.speak_text(text)
+            return play
 
-        return u.speaker_button(play, "朗读答案对应的日语")
+        speaker = sentence = None
+        if playback.keyword:
+            speaker = u.speaker_button(replay(playback.keyword), "朗读答案对应的日语")
+        if playback.sentence:
+            sentence = u.button("听整句", replay(playback.sentence), compact=True, font_size=13)
+            u.mark_native_answer(sentence, repeatable=True)
+        return (speaker, sentence) if speaker else (sentence, None)
 
     def _learning_entered_reading_speaker(self, play, compare, *, selected=False, lesson_reading=False):
         return u.reading_comparison(play, compare, selected=selected, lesson_reading=lesson_reading)

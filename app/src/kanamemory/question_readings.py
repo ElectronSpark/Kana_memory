@@ -497,6 +497,26 @@ def prompt_readings(question, known_ids, *, furigana=True):
     return [(start, end, reading) for start, end, reading in spans if not _GAP.search(shown[start:end])]
 
 
+def fixed_stems(question, before):
+    """The exact stem before the gap, optionally with its anchored reading. Results only."""
+    stem = re.search(r"([一-鿿々]+)([ぁ-ゖ]{0,5})$", before)
+    if not stem:
+        return ()
+    spellings = [stem[0]]
+    # Some target readings are intentionally hidden before submission. After
+    # grading we can use the verified span of this exact, unchanged prompt.
+    entry = question_entry(question)
+    located = entry and entry["fields"].get("prompt")
+    if located and located[0] == question.get("prompt"):
+        for start, end, reading, _ in located[1]:
+            if (start, end) == stem.span(1):
+                return [stem[0], reading + stem[2]]
+    for start, end, reading in prompt_readings(question, set()):
+        if (start, end) == stem.span(1):
+            spellings.append(reading + stem[2])
+    return spellings
+
+
 def _complete_option_spans(text, spans):
     """A partial reading can single out an option, even inside a compound."""
     cursor = 0

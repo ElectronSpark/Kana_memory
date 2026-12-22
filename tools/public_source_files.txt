@@ -22,6 +22,7 @@ app/native/kotlin/org/example/kanamemory/KanaNativeStudyPage.kt
 app/native/kotlin/org/example/kanamemory/NativeAnswerLayout.kt
 app/native/res/xml/kana_data_extraction_rules.xml
 app/pyproject.toml
+app/src/kanamemory/answer_playback.py
 app/src/kanamemory/backup_activity.py
 app/src/kanamemory/__init__.py
 app/src/kanamemory/__main__.py
@@ -75,6 +76,7 @@ app/src/kanamemory/ai_ui.py
 app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
+tests/test_answer_playback.py
 tests/test_bridge_v1.py
 tests/test_forms_drill_schedule.py
 tests/test_forms_review.py

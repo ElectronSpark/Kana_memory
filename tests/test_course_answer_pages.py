@@ -1029,7 +1029,7 @@ def test_the_page_functions_take_only_a_model_handed_in_controls_and_one_callbac
         "reading_instead_page": "check, *, active, on_record, on_continue",
         "feedback_page": ("model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction, "
                           "near_miss=None, entered_speaker=None, replays=(), chunks=None, listen_recall=None, "
-                          "on_cover=None, on_recheck=None"),
+                          "on_cover=None, on_recheck=None, sentence=None"),
         "feedback_detail_page": "model: DetailModel, *, rows: Sequence, on_action: OnAction",
         "reading_recheck_page": "check, *, compose, on_submit, on_recognition, on_return, active, "
                                 "system_japanese=False, on_play=None, on_compare=None, on_hide_audio=None, on_draft=None"}

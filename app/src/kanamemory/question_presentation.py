@@ -819,10 +819,44 @@ def reviewed_partial_completion_cue(question, practice=None):
     return None
 
 
+def reviewed_completion_word(question):
+    """Only reconstruct a word from task pieces checked against this exact gap."""
+    task = question.get("task")
+    if not isinstance(task, str) or not has_public_prompt(question):
+        return ""
+    if reviewed_partial_completion_cue(question):
+        if match := _INITIAL_COMPLETION_TASK.fullmatch(task):
+            return match["reading"] if question["answer"] + match["suffix"] == match["reading"] else ""
+        parts = _segment_parts(question)
+        return "".join(parts) if parts else ""
+    if "已给出" not in task:
+        return ""
+    gap = _ONE_GAP.search(question["prompt"])
+    if not gap:
+        return ""
+    before, after = question["prompt"][:gap.start()], question["prompt"][gap.end():]
+    target = _writing_target(question, allow_cue=True)
+    family = target[0] if target and target[1]["start"] == gap.start() and target[1]["end"] == gap.end() else ""
+    if task in _INFLECTION_GAP_CUES or family == "partial_segment_completion":
+        if match := re.search(r"词尾「([ぁ-ゖ]+)」已给出", task):
+            return question["answer"] + match[1] if after.startswith(match[1]) else ""
+        # Earlier segmented tasks describe the missing morae without quoting the
+        # three parts. Only take a complete, punctuation-delimited kana phrase.
+        left = re.search(r"(?:^|[：、。])([ぁ-ゖ]*)$", before)
+        right = re.match(r"([ぁ-ゖ]*)(?:[。、！？]|$)", after)
+        if left and right and "缺失" in task:
+            return left[1] + question["answer"] + right[1]
+    return ""
+
+
 def reviewed_segment_parts(question):
     """The three authored pieces around a validated gap, for post-answer practice only."""
     if not reviewed_partial_completion_cue(question):
         return None
+    return _segment_parts(question)
+
+
+def _segment_parts(question):
     match = _SEGMENT_COMPLETION_TASK.fullmatch(question["task"])
     if not match:
         return None

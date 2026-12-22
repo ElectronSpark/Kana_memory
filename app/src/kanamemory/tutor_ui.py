@@ -670,7 +670,9 @@ class TutorUIMixin:
         current = _tutor_rt.current(self)
         q, row_id = current["question"], current["id"]
         pitch = is_pitch_question(q)
-        text = self._learning_answer_audio_text(q)
+        from .answer_playback import answer_playback
+        playback = answer_playback(q, self._learning_answer_audio_text(q))
+        text = playback.manual
         answer = (
             answer_diagram(self, q, reveal=True)
             if pitch
@@ -711,7 +713,7 @@ class TutorUIMixin:
         # Reopening frozen feedback is another answer exposure even when the
         # automatic speaker deduplicates playback after returning to this page.
         self.tutor_store().mark_exposed(q["target_id"])
-        autoplay_answer(self, text, ("tutor", row_id))
+        autoplay_answer(self, playback.keyword, ("tutor", row_id))
 
     def finish_tutor_question(self, widget=None, *, row_id=None, **kwargs):
         current = _tutor_rt.current(self)

@@ -492,7 +492,7 @@ def _feedback_explanation(model, children, more, *, has_correction, pair=False):
 
 def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction,
                   near_miss=None, entered_speaker=None, replays=(), chunks=None, listen_recall=None,
-                  on_cover=None, on_recheck=None) -> list:
+                  on_cover=None, on_recheck=None, sentence=None) -> list:
     """作答结果. On Android, keep save and rating controls separate from optional panels.
 
     The reduced probe result never builds any supplementary content.
@@ -505,6 +505,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             children.append(u.row(answer_label, speaker) if speaker else answer_label)
         elif speaker is not None:
             children.append(u.row(speaker))
+        if sentence:
+            children.append(sentence)
         if model.reduced_note:
             children.append(u.label(model.reduced_note, size=13, color=u.MUTED))
         ratings = _ratings(model, on_action)
@@ -525,6 +527,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if model.accepted_gap or (phone and model.answer_kind == ANSWER_LABEL and feedback_state(model.result) == "incorrect"):
         children.append(u.label("参考答案", size=14, color=u.MUTED))
     children.append(u.row(answer, speaker) if speaker and not pinned else answer)
+    if sentence and not pinned:
+        children.append(sentence)
     if reply := model.reply_label:
         children.append(u.label(f"看选项前的短答 · {reply}。本题按选择计分。", size=14, color=u.MUTED))
         if model.reply_example:
@@ -632,7 +636,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
             more.append(check_reading)
         tools = u.row(_button(model.tutor, on_action, compact=True, flex=1, font_size=13),
                       _button(model.detail, on_action, compact=True, flex=1, font_size=13),
-                      *([speaker] if speaker else []), margin_top=10)
+                      *(control for control in (speaker, sentence) if control is not None), margin_top=10)
         for action in tools.children:
             u.mark_native_answer(action, style="quiet")
     else:

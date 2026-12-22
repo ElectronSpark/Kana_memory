@@ -190,7 +190,9 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
         result = row["result"]
         answer_role = learning_text_role(q, "answer")
         prompt_role = learning_text_role(q, "prompt")
-        text = self._learning_answer_audio_text(q)
+        from .answer_playback import answer_playback
+        playback = answer_playback(q, self._learning_answer_audio_text(q))
+        text = playback.manual
         model = _ret_rt.service(self).build_check_result(
             q,
             result,
@@ -218,4 +220,4 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
         )
         self.screen("retention_feedback", "检查结果", *children)
         self.retention_checks().expose_many([{"id": q["target_id"], "abilities": [q["ability"]]}], "feedback")
-        autoplay_answer(self, text, "retention:" + row["id"])
+        autoplay_answer(self, playback.keyword, "retention:" + row["id"])

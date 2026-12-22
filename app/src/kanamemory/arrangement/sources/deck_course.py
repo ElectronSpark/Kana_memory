@@ -152,6 +152,7 @@ class CourseDeckLane:
         from ...answer_furigana import answer_cells, answer_pitch
         from ...answer_result_ui import answer_text
         from ...question_presentation import has_public_prompt
+        from ...answer_playback import answer_playback
         from ...question_support import course_answer_audio_text
         from ...result_explanations import shown_course_explanation, shown_option_notes
         from ...word_blocks import reorder_cue_index, reorder_filled_prompt, reorder_labels, requires_all_blocks
@@ -169,7 +170,7 @@ class CourseDeckLane:
         )
         learning = getattr(self, "_learning", None)
         lookup_item = getattr(learning, "get_item", None) if learning is not None else None
-        result_audio = course_answer_audio_text(shown_dict, lookup_item=lookup_item)
+        playback = answer_playback(shown_dict, course_answer_audio_text(shown_dict, lookup_item=lookup_item))
 
         def build_explanation(picked=None, shown=dict(shown_dict)):
             return "\n\n".join(part for part in (shown_course_explanation(shown),
@@ -197,7 +198,7 @@ class CourseDeckLane:
                          # As on the course question page: a question with audio is heard (播放题目), its
                          # prompt text is not shown (prompt_rows draws none for it).
                          audio_text=str(question.get("audio_text") or ""),
-                         result_audio_text=result_audio,
+                         result_audio_text=playback.manual, result_autoplay_text=playback.keyword,
                          # Design 12 N12: the task as the course question page shows it, read when it is shown.
                          cue=lambda shown=dict(question): self.cue(shown),
                          prompt_view=lambda shown=dict(question): self.prompt_rows(shown))

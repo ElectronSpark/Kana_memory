@@ -3884,6 +3884,29 @@ def test_reviewed_example_reorder_keeps_the_prompt_and_refuses_a_partial_answer(
     assert app.learning_store.get_question(q["id"])["result"]["correct"]
 
 
+@pytest.mark.parametrize("picked", ["ます", "ません"])
+def test_native_choice_autoplays_the_completed_word_and_replays_the_sentence_on_request(
+        app, native_course_screen, picked, monkeypatch):
+    port = native_course_screen
+    q = course(app, "ending", "grammar_cloze", prompt="李さんは食べ（　）。",
+               choices=["ます", "ません"], answer="ます", strict=True)
+    replay = []
+    monkeypatch.setattr(app, "speak_text", replay.append)
+    plays = course_line.record_answer_autoplay(monkeypatch)
+    ask(app, q["kind"])
+    assert not plays and not any(n.get("text") == "听整句" for n in port.controls())
+    assert port.press(picked)
+    port.bridge.refresh()
+    assert port.screen["route"] == "learning_feedback"
+    assert [call.args[0] for call in plays] == ["食べます"]
+    saved = app.learning_store.get_question(q["id"])
+    assert saved["result"]["correct"] == (picked == "ます")
+    assert port.press("朗读答案对应的日语")
+    assert port.press("听整句")
+    assert replay == ["食べます", "李さんは食べます。"]
+    assert app.learning_store.get_question(q["id"]) == saved
+
+
 @pytest.mark.parametrize("entered", ["たって", "ても"])
 def test_native_cloze_feedback_keeps_a_distinct_completion_on_reopen(app, native_course_screen, entered, monkeypatch):
     import json
@@ -3913,6 +3936,8 @@ def test_native_cloze_feedback_keeps_a_distinct_completion_on_reopen(app, native
         else:
             assert "你的答案已接受" not in texts and "参考答案" not in texts
         assert port.press("朗读答案对应的日语")
+        assert spoken[-1] == "ても"
+        assert port.press("听整句")
         assert spoken[-1] == app._learning_answer_audio_text(q) and "たって" not in spoken[-1]
         assert app.learning_store.get_question(q["id"]) == saved
 

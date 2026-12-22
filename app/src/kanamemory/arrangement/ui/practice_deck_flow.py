@@ -155,4 +155,8 @@ class DeckFlow:
         self._page(model.header, lambda live: pages.deck_result_page(
             model, on_next=live(self._question), on_leave=live(self._leave), on_play=live(self._speak)))
         if model.scored and model.audio_text and self._autoplay_answer is not None:
-            self._autoplay_answer(model.audio_text, ("practice-deck-answer", id(self), outcome.card.number))
+            cue = outcome.card.texts.result_autoplay_text
+            if cue is None:
+                cue = model.audio_text
+            if cue:
+                self._autoplay_answer(cue, ("practice-deck-answer", id(self), outcome.card.number))

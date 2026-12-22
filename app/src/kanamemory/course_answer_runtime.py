@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 import sqlite3
 
 from .answer_autoplay import autoplay_answer, stop_playback
+from .answer_playback import answer_playback
 from .draft_notice_runtime import notices
 from .course_line import answer_display
 from .course_line.answer import CourseAnswering, RATING_NUMBERS
@@ -534,19 +535,20 @@ def show_feedback(app, result):
         if visible():
             return run_answer_action(app, action, widget)
 
+    question = model.question
+    can_speak = not model.reduced or _reduced_audio_safe(app, question)
+    audio = app._learning_answer_audio_text(question) if can_speak else ""
+    playback = answer_playback(question, audio)
+    speaker, sentence = app._learning_answer_speakers(question, playback, visible=visible)
     if model.reduced:
-        question = model.question
-        can_speak = _reduced_audio_safe(app, question)
-        speaker = app._learning_answer_speaker(question, visible=visible) if can_speak else None
         body = app.screen(model.page, model.title,
                           *answer_pages.feedback_page(model, answer=None, speaker=speaker, near_miss=None, notes=(),
-                                                      on_action=on_result_action),
+                                                      on_action=on_result_action, sentence=sentence),
                           subtitle=progress)
         mounted = practice_page_guard(app, model.page, body)
         if can_speak:
-            autoplay_answer(app, app._learning_answer_audio_text(question), ("learning", question["id"]))
+            autoplay_answer(app, playback.keyword, ("learning", question["id"]))
         return
-    question = model.question
     generation = 0
     display_experience = None
 
@@ -560,11 +562,9 @@ def show_feedback(app, result):
             display_experience(value)
         stop_playback(app)
 
-    speaker = app._learning_answer_speaker(question, visible=visible)
     answer = app._learning_answer_control(model, speaker)
     near_miss = app._learning_near_miss_block(model)
     notes = app._learning_feedback_notes(question)
-    audio = app._learning_answer_audio_text(question)
     entered_speaker = None
     listen_recall = None
     replays = ()
@@ -675,7 +675,7 @@ def show_feedback(app, result):
             app.show_learning_reading_recheck(question_id, on_checked=checked)
 
     rows = answer_pages.feedback_page(model, answer=answer, speaker=speaker, near_miss=near_miss, notes=notes,
-                                      on_recheck=open_check,
+                                      on_recheck=open_check, sentence=sentence,
                                       on_action=on_result_action, entered_speaker=entered_speaker,
                                       replays=replays, chunks=chunks, listen_recall=listen_recall, on_cover=on_cover)
     from .practice_round import operation_sample
@@ -712,7 +712,7 @@ def show_feedback(app, result):
         rows.append(panel)
     body = app.screen(model.page, model.title, *rows, subtitle=progress)
     mounted = practice_page_guard(app, model.page, body)
-    autoplay_answer(app, audio, ("learning", question["id"]))
+    autoplay_answer(app, playback.keyword, ("learning", question["id"]))
 
 
 def sentence_history_lookup(app, question):

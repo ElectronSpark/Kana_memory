@@ -1383,7 +1383,9 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
         # Like every result page (design 11 section 7, rule 9): the Japanese shown after the answer carries
         # kana. A generated question has no reading entry, so only its target word and course words that the
         # course reads one way are marked; the comparisons below keep the plain strings.
-        audio_text = self._learning_answer_audio_text(question)
+        from .answer_playback import answer_playback
+        playback = answer_playback(question, self._learning_answer_audio_text(question))
+        audio_text = playback.manual
         answer_block = answer_furigana_block(
             self,
             question,
@@ -1438,7 +1440,7 @@ class AIUIMixin(MaterialReferenceUIMixin, MaterialStudyUIMixin, RetentionCheckUI
             on_finish=lambda: self.finish_ai_question(question_id=qid),
         )
         self.screen("ai_feedback", "训练反馈", *children)
-        autoplay_answer(self, audio_text, ("ai", qid))
+        autoplay_answer(self, playback.keyword, ("ai", qid))
 
     def finish_ai_question(self, widget=None, *, question_id=None, **kwargs):
         cur = _ai_rt.current(self)

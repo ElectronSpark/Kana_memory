@@ -753,30 +753,10 @@ def substitution_checks(question, entered):
     return tuple(checks)
 
 
-def _fixed_stems(question, before):
-    """The exact stem before the gap, optionally with its anchored reading."""
-    stem = re.search(r"([一-鿿々]+)([ぁ-ゖ]{0,5})$", before)
-    if not stem:
-        return ()
-    from ..question_readings import prompt_readings, question_entry
-
-    spellings = [stem[0]]
-    # Some target readings are intentionally hidden before submission. After
-    # grading we can use the verified span of this exact, unchanged prompt.
-    entry = question_entry(question)
-    located = entry and entry["fields"].get("prompt")
-    if located and located[0] == question.get("prompt"):
-        for start, end, reading, _ in located[1]:
-            if (start, end) == stem.span(1):
-                return [stem[0], reading + stem[2]]
-    for start, end, reading in prompt_readings(question, set()):
-        if (start, end) == stem.span(1):
-            spellings.append(reading + stem[2])
-    return spellings
-
-
 def _ending_feedback(question, original, entered, answers):
     """Contrast literal endings only. Never infer a conjugation class from a spelling."""
+    from ..question_readings import fixed_stems
+
     source = re.fullmatch(r"([一-鿿々]+)([ぁ-ゖ]+)", original)
     if not source:
         return None
@@ -790,7 +770,7 @@ def _ending_feedback(question, original, entered, answers):
     # Recognise a kana spelling only when both the prompt annotation and the
     # reviewed alternatives support the same unchanged part.
     before = question["prompt"].partition(original)[0]
-    for stem in _fixed_stems(question, before + base):
+    for stem in fixed_stems(question, before + base):
         if stem + new not in answers:
             continue
         if entered == stem + old:
@@ -1124,7 +1104,8 @@ def scope_feedback(question, result):
     if _includes_fixed_text(parts, entered, answers):
         return "你写了整句。这题只输入括号里的部分。"
     ending = re.match(r"(?:でした|です|ます|ました)(?=[。、！？\s]|$)", after)
-    stems = _fixed_stems(question, before)
+    from ..question_readings import fixed_stems
+    stems = fixed_stems(question, before)
     for answer in answers:
         if ending and entered == answer + ending[0]:
             return f"空后已有「{ending[0]}」，只输入空里的部分。"

@@ -30,6 +30,8 @@ PREFS = "learning_preferences_v1"
 PROMPT_PREFS = "prompt_display_v1"
 RIGHT, WRONG = "正在读书", "已经结束"
 PROMPT = "今、本を読んでいます。"
+FOCUS = dict(schema_version=1, reviewed=True, task_family="grammar_in_context", context_id="reading",
+             scaffold="recognition", background_ids=[], target_spans=[dict(start=4, end=10, quote="読んでいます")])
 EXPLANATION = "合成结果说明"
 MUTED = "#58716A"
 PLAIN = {"prompt_furigana_visible": False, "prompt_accent_visible": False, "audio_used": False}
@@ -48,7 +50,8 @@ RATING_ROWS = [("row", "", {}), ("button", "再学一次", {"flex": 1, "multilin
 SAVE = [("button", "保存并继续", {"primary": True})]
 SPEAKER = ("button", "🔊", {"compact": True, "width": 52, "height": 52, "font_size": 16, "margin_left": 6,
                            "margin_bottom": 0})
-ANSWER_ROW = [("row", "", {}), ("label", RIGHT, {"size": 20, "text_role": "ui", "bold": False, "flex": 1}), SPEAKER]
+ANSWER_LABEL = [("row", "", {}), ("label", RIGHT, {"size": 20, "text_role": "ui", "bold": False, "flex": 1})]
+ANSWER_ROW = [*ANSWER_LABEL, ("button", "听整句", {"compact": True, "font_size": 13})]
 ENTERED_WRONG = [("row", "", {}), ("label", "我的回答：", {"size": 12, "color": MUTED, "width": 84.0}),
                  ("label", WRONG, {"size": 12, "color": MUTED, "flex": 1, "text_role": "ui"})]
 
@@ -626,7 +629,7 @@ def test_b_a_question_handed_out_early_is_submitted_with_the_early_permit(learni
 def test_c_speech_is_stopped_after_grading_and_before_the_plan_and_the_record(learning_app, monkeypatch):
     """Order of one submit: stop speech, ask the plan, record, draw the result page, play the answer."""
     app = learning_app
-    q = asked(app)
+    q = asked(app, practice=FOCUS)
     log = course_line.record_speech_stops(app, monkeypatch)
     course_line.record_prompt_plans(monkeypatch, log=log)
     course_line.record_store_calls(app, monkeypatch, "submit", log=log)
@@ -635,7 +638,7 @@ def test_c_speech_is_stopped_after_grading_and_before_the_plan_and_the_record(le
     course_line.press(app, RIGHT)
     assert [call.name for call in log] == ["stop", "prompt_plan", "submit", "screen", "autoplay"]
     assert log[3].args == ("learning_feedback", "作答结果")
-    assert log[4].args == (PROMPT, ("learning", q["id"]))
+    assert log[4].args == ("読んでいます", ("learning", q["id"]))
 
 
 def test_c_a_locked_database_on_submit_writes_nothing_and_the_same_press_works_afterwards(
@@ -1478,7 +1481,7 @@ def test_e_a_device_failure_shows_that_it_is_not_counted(learning_app, monkeypat
         ("label", "…", {"size": 30, "color": "#52616B", "bold": True, "text_align": "center", "margin_bottom": 0,
                         "width": 52.0}),
         ("label", "未评分", {"size": 13, "color": "#52616B", "flex": 1, "margin_bottom": 0}),
-        *ANSWER_ROW, ("label", EXPLANATION, {}), *HELP_ROW,
+        *ANSWER_LABEL, SPEAKER, ("label", EXPLANATION, {}), *HELP_ROW,
         ("label", "这题暂不计入复习。", {"size": 13, "color": MUTED}), *SAVE]
 
 
@@ -1777,11 +1780,11 @@ def test_meaning_dialogue_keeps_standard_word_audio_and_both_turns_optional(lear
 
 
 def test_e_the_speaker_reads_the_answer_only_on_its_own_result_page(learning_app, monkeypatch):
-    """🔊 on the result page speaks the answer's Japanese; the same control pressed after the page was left
-    says nothing."""
+    """An unmarked sentence is opt-in and its replay expires with the result."""
     app = learning_app
     answered(app, monkeypatch)
-    speaker = course_line.press(app, "🔊")
+    assert not app.platform.play.await_count
+    speaker = course_line.press(app, "听整句")
     assert app.speak_text.call_args_list == [((PROMPT,), {})]
     app.page = "learning_question"
     speaker.on_press(speaker)
@@ -1917,7 +1920,7 @@ def test_f_back_from_the_detail_page_restores_the_result_and_asks_for_no_other_q
     """返回结果 goes back to the very result page (same controls, same texts) without asking the line for
     another question, without a store write and without playing the answer again."""
     app = use_real_detail_back(learning_app)
-    q = answered(app, monkeypatch)
+    q = answered(app, monkeypatch, practice=FOCUS)
     before, body = course_line.texts(app), app.content_slot.children[0]
     view = course_line.result_view(app)
     log = course_line.watch(app, monkeypatch, names=course_line.HAND_BACKS[1:] + ("show_learning_question",))
@@ -2427,18 +2430,18 @@ def test_g_the_answer_is_played_once_per_question_in_a_process(learning_app, mon
     next question's answer plays."""
     app = learning_app
     plays = course_line.record_answer_autoplay(monkeypatch)
-    q = answered(app, monkeypatch)
+    q = answered(app, monkeypatch, practice=FOCUS)
     stored = app.learning_store.get_question(q["id"])
     app.show_learning_feedback(stored["result"])
     app.learning_store = LearningStore(app.store)
     app.show_learning_question({"question": stored, "draft": stored["draft"], "result": stored["result"]})
     assert app.page == "learning_feedback"
-    assert [call.args for call in plays] == [(PROMPT, ("learning", q["id"]))] * 3
+    assert [call.args for call in plays] == [("読んでいます", ("learning", q["id"]))] * 3
     assert [call.result for call in plays] == [True, False, False]
-    assert app.platform.play.await_args_list == [((PROMPT,), {})]
-    second = asked(app, "two")
+    assert app.platform.play.await_args_list == [(("読んでいます",), {})]
+    second = asked(app, "two", practice=FOCUS)
     course_line.press(app, RIGHT)
-    assert plays[-1].args == (PROMPT, ("learning", second["id"])) and app.platform.play.await_count == 2
+    assert plays[-1].args == ("読んでいます", ("learning", second["id"])) and app.platform.play.await_count == 2
 
 
 # --- h. main-specific result page blocks (probe-first reduced page, option notes, known-wrong, near-miss) ---
