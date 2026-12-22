@@ -199,3 +199,4 @@ def panel(drill, i, page=0, expanded=False, *, example_index=0, vowel=0,
     body.append(footer(("开始练习" if practice else "返回原课" if back and back != drill.setup else "回到练习") if last else "下一页",
                        start if last else lambda: move(page+1), button("返回原课" if back and back != drill.setup and not practice else "直接练习", start) if not last else None))
     drill.screen("verb_options", *body, title=title, on_back=close)
+    drill.bind_pages(page, count, move)

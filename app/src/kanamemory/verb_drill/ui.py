@@ -50,6 +50,7 @@ class Drill:
         self.index = {}
         self.options = option_type(**self.state["options"])
         self.view = None
+        self.round_back = None
         self.rng = Random()
 
     def save(self, state):
@@ -66,6 +67,20 @@ class Drill:
 
     def home(self):
         runtime.open_drill(self.app)
+
+    def bind_pages(self, position, count, move):
+        """Only browse real pages. Starting practice and finishing a lesson require a tap."""
+        from .. import swipe_runtime
+        view = self.view
+
+        def step(direction):
+            target = position + direction
+            if self.view is not view or self.app._verb_drill is not self or not 0 <= target < count:
+                return False
+            move(target)
+            return self.view is not view
+
+        swipe_runtime.bind(self.app, step if count > 1 else None)
 
     def open_track(self, *, render=True):
         from .track_ui import open_track
@@ -93,6 +108,10 @@ class Drill:
             subtitle = ""
         elif name == "verb_result":
             title = "作答结果"
+        if name in ("verb_question", "verb_result"):
+            on_back = on_back or self.round_back
+        elif name in ("verb_done", "verb_chapter", "verb_track"):
+            self.round_back = None
         self.on_back = on_back
         self.view = object()
         self.app.screen(name, title or self.title, *widgets, subtitle=subtitle, answer_id=identity)

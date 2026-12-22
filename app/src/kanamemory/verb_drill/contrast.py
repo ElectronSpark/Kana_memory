@@ -89,10 +89,12 @@ def comparison(a, b, sounds, roman, play=None, *, wrong=False, row=None, tails=N
         return differences(x, y, wrong)
     left, right = highlight(a, b)
     columns = [[], []]
+    # The listen button takes one full-width character from each column.
+    size = 26 if max(len(a), len(b)) <= (4 if play else 5) else 20
     for i, (s, marks) in enumerate(((a, left), (b, right))):
         if wrong:
             columns[i].append(note(("你的答案", "正确答案")[i], 13, center=True))
-        columns[i].append(note(s, 26 if max(len(a), len(b)) <= 5 else 20, "ink", center=True,
+        columns[i].append(note(s, size, "ink", center=True,
                                marks=marks, readings=[] if wrong else reading_ranges(s, sounds[i])))
     if roman:
         x, y = map(romanize_kana, sounds)

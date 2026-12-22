@@ -5,6 +5,7 @@ import json
 import pytest
 
 from kanamemory.backup.validation import validate_setting
+from kanamemory.swipe_runtime import handle_swipe
 from kanamemory.verb_drill import runtime
 from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.learning_fixtures import learning_app  # noqa: F401
@@ -70,6 +71,10 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     runtime.open_drill(app)
     press_prefix("继续学习")
     assert persisted() == first
+    assert port.bridge.dispatch(port.screen["token"], "@back", "click", "")
+    assert port.screen["route"] == "verb_setup"
+    press_prefix("继续学习")
+    assert persisted() == first
     if fields:
         assert any(n["kind"] == "field" and n["text"] == "あ" for n in port.controls())
     token = port.screen["token"]
@@ -79,7 +84,8 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert not port.bridge.dispatch(token, reveal["id"], "click", "")
     answered = persisted()
     assert answered["results"] == ["unknown"] and answered["keys"][:3] == first["keys"][:3]
-    runtime.open_drill(app)
+    app.go_back()
+    assert port.screen["route"] == "verb_setup"
     press_prefix("继续学习")
     assert port.screen["route"] == "verb_result"
     assert persisted() == answered
@@ -88,6 +94,48 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert second["pos"] == 1 and second["keys"] == answered["keys"] and second["results"] == ["unknown"]
     assert second["draft"] == ""
     assert app.store._db.execute("SELECT count(*) FROM learning_event").fetchone()[0] == 0
+
+
+def test_rule_swipes_and_chapter_shortcuts(app, native_course_screen, monkeypatch):
+    from kanamemory.swipe_navigation import SwipeNavigator
+    from kanamemory.verb_drill import track
+
+    use_builtin_bank("verb", monkeypatch)
+    port = native_course_screen
+    app._swipe_navigator = SwipeNavigator(cooldown_seconds=0)
+    runtime.open_drill(app)
+    assert port.press("看规则  〉") and port.press("全部讲解") and port.press("て・た形")
+    assert port.press("＋ 展开看规律与例外") and port.press("罗马音")
+    assert not handle_swipe(app, -1)
+    old = app.content_slot.children[0]._swipe_step
+    assert handle_swipe(app, 1)
+    assert any(n.get("text") == "く・ぐ变成い" for n in port.controls())
+    assert not handle_swipe(app, 1)
+    assert not old(1)
+    assert handle_swipe(app, -1)
+    assert any(n.get("text") == "先分三组" for n in port.controls())
+    assert app._forms_roman is False
+    assert port.press("下一页") and handle_swipe(app, -1)
+    assert port.press("返回原课")
+    assert not handle_swipe(app, 1)
+    app.go_back()
+    assert port.screen["route"] == "verb_setup"
+    assert app.store.get_setting(track.KEY, None) is None
+    assert port.press("继续学习") and port.screen["route"] == "verb_question"
+    assert not handle_swipe(app, 1)
+    app.go_back()
+    assert port.screen["route"] == "verb_setup"
+    assert port.press("学习路线")
+    resume = next(n["text"] for n in port.controls() if n.get("text", "").startswith("继续 · "))
+    assert port.press(resume) and port.press("不知道")
+    progress = app.store.get_setting(track.KEY)
+    app.go_back()
+    assert port.screen["route"] == "verb_track"
+    assert port.press("辞书形") and port.press("继续练习 · 1/5")
+    assert port.screen["route"] == "verb_result"
+    app.go_back()
+    assert port.screen["route"] == "verb_chapter"
+    assert app.store.get_setting(track.KEY) == progress
 
 
 def test_nine_page_route_and_summary(app, native_course_screen, monkeypatch):
@@ -139,6 +187,16 @@ def test_difference_marks_do_not_change_answer():
     assert differences("きた", "きった", True) == ([], [[1, 2, "target"]])
 
 
+@pytest.mark.parametrize("word, audio, size", [("到着します", True, 20), ("到着します", False, 26),
+                                              ("します", True, 26)])
+def test_comparison_reserves_space_for_play(app, native_course_screen, word, audio, size):
+    from kanamemory.verb_drill.contrast import comparison
+    sound = "とうちゃくします" if word == "到着します" else word
+    row = comparison(word, "する", (sound, "する"), True, app.speak_text if audio else None)
+    assert row.children[0].children[0].style.font_size == size
+    assert row.children[2].children[0].style.font_size == size
+
+
 def test_shared_final_s_is_not_a_shared_stem():
     from kanamemory.verb_drill.contrast import row_marks, reading_ranges
     from kanamemory.verb_drill.forms import Verb, inflect
@@ -149,7 +207,7 @@ def test_shared_final_s_is_not_a_shared_stem():
 
 
 def test_audio_rule_retry_stays_in_chapter(app, native_course_screen, monkeypatch):
-    from kanamemory.verb_drill import mastery, review_ui, route, session, track
+    from kanamemory.verb_drill import mastery, session, track
     from kanamemory.verb_drill.bank import Options
     port = native_course_screen
     use_builtin_bank("verb", monkeypatch)
@@ -179,6 +237,32 @@ def test_audio_rule_retry_stays_in_chapter(app, native_course_screen, monkeypatc
     assert child.item["words"] == branch.item["words"]
     assert all(mastery.skill(child.index[k]) == mastery.skill(cards[0])
                for k in child.state["round"]["keys"])
-    review_ui.records(child, route.Step("verb", "base"))
+    app.go_back()
+    assert any(n.get("text") == "预览明天" for n in port.controls())
     assert not any(n.get("text") == "针对练习" for n in port.controls())
     assert after == app.store.get_setting(track.KEY)
+
+
+def test_tutorial_swipe_persists_position_but_does_not_finish(app, native_course_screen, monkeypatch):
+    from kanamemory.swipe_navigation import SwipeNavigator
+    from kanamemory.verb_drill import tutorial
+
+    use_builtin_bank("verb", monkeypatch)
+    sections = [dict(heading=str(i), body="讲解", examples=[]) for i in range(3)]
+    monkeypatch.setattr(tutorial, "installed", lambda: {"base": dict(title="辞书形", sections=sections)})
+    port = native_course_screen
+    app._swipe_navigator = SwipeNavigator(cooldown_seconds=0)
+    runtime.open_drill(app)
+    assert port.press("学习路线") and port.press("辞书形")
+    assert port.press("阅读教程 · 辞书形")
+    assert not handle_swipe(app, -1)
+    assert handle_swipe(app, 1) and handle_swipe(app, 1)
+    assert not handle_swipe(app, 1)
+    assert not app._verb_drill.item["read"]
+    assert handle_swipe(app, -1)
+    app.go_back()
+    assert port.press("继续阅读 · 辞书形")
+    assert app._verb_drill.item["section"] == 1
+    assert handle_swipe(app, 1) and port.press("读完本课")
+    assert app._verb_drill.item["read"]
+    assert not handle_swipe(app, 1)

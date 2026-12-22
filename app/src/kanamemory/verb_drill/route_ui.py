@@ -15,11 +15,14 @@ def resolve(owner, step):
     return drill
 
 
-def open_step(owner, step, *, inspect=False):
+def open_step(owner, step, *, inspect=False, back=None):
     drill = resolve(owner, step)
     if not drill:
         return
     owner.app._verb_drill = drill
+    # A shortcut skips setup. Return through the live controller with its updated progress.
+    if not inspect and (step.chapter or step.resume):
+        drill.round_back = (lambda: back(drill)) if back else drill.home
     if step.chapter:
         if not drill.enter(step.chapter, render=False):
             owner.app._verb_drill = owner
@@ -82,7 +85,8 @@ def timeline(branch, *, full=False):
         branch.owner.setup()
     controls.append(link("专项设置", settings))
     controls.append(footer("继续 · " + chapters[key].name,
-                           lambda: open_step(branch, route.Step(branch.section, key))))
+                           lambda: open_step(branch, route.Step(branch.section, key),
+                                             back=lambda active: timeline(active, full=full))))
     branch.screen("verb_track", *controls, title="学习路线", on_back=branch.home)
 
 

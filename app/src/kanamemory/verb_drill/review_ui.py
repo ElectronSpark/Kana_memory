@@ -62,13 +62,16 @@ def records(owner, step, back=None):
             lines.append(note("暂无到期规则，可继续下一课。"))
         owner.screen("verb_options", *lines, title="预览明天", on_back=lambda: records(owner, step, back))
 
-    target = practice_target(owner, focus) if focus else None
+    def revisit(active):
+        records(active, step)
+
+    target = practice_target(owner, focus, revisit) if focus else None
     controls.append(footer("预览明天", preview, button("针对练习" if target else "现在试练",
-                                                      target or (lambda: open_step(owner, step)))))
+                                                      target or (lambda: open_step(owner, step, back=revisit)))))
     owner.screen("verb_options", *controls, title="学习记录", on_back=close)
 
 
-def practice_target(owner, focus):
+def practice_target(owner, focus, revisit):
     """Use an ordinary short lesson round. Never replace a pending lesson."""
     from dataclasses import replace
     from ..predicate_drill import progress
@@ -97,6 +100,7 @@ def practice_target(owner, focus):
         cards = session.choices(matches, 3, branch.rng, profile)
         branch.app._verb_drill = branch
         if branch.enter(chapter, render=False):
+            branch.round_back = lambda: revisit(branch)
             branch.supplement(opts, cards, pool)
         else:
             branch.app._verb_drill = owner
@@ -170,6 +174,7 @@ def summary(drill, *, expanded=False):
     def retry():
         new = session.retry(drill.state, drill.index)
         if new and drill.save(new):
+            drill.round_back = drill.home
             drill.show()
     body.append(footer("结束练习", drill.home, button(f"重练 {missed} 题", retry) if missed else None))
     drill.screen("verb_done", *body, title="本轮小结", on_back=drill.home)

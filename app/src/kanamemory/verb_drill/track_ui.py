@@ -176,3 +176,4 @@ class Branch(Drill):
                               lambda: move(pos+1), primary=True))
         controls.append(pinned(u.row(*actions)))
         self.screen("verb_read", *controls, title=lesson["title"], subtitle=f"第 {pos+1}/{len(sections)} 节")
+        self.bind_pages(pos, len(sections), move)

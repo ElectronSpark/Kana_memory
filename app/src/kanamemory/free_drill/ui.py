@@ -24,6 +24,7 @@ class FreeDrill(Drill):
         super().__init__(app, state, mode, bank=bank.Bank(), option_type=bank.Options)
 
     def setup(self):
+        self.round_back = None
         o = self.options
         r = self.state["round"]
         pending = bool(r and r["pos"] < len(r["keys"]))
@@ -110,7 +111,9 @@ class FreeDrill(Drill):
         self.screen("verb_options", *rows, title="自由练习记录", subtitle="答对 / 作答 · 含提示，不含跳过")
 
     def prepare(self, resume):
-        self.screen("verb_options", u.label("正在核对题面和可接受的答案…"), pinned(button("返回", self.setup)))
+        cancel = self.round_back or self.setup
+        self.screen("verb_options", u.label("正在核对题面和可接受的答案…"),
+                    pinned(button("返回", cancel)), on_back=cancel)
         view, r, o = self.view, self.state["round"], self.options
 
         plan = runtime.plan(self)
