@@ -444,6 +444,60 @@ def test_native_recent_reviews_leave_room_for_lesson_and_first_check(path_app, m
     assert app.store._db.execute("SELECT COUNT(*) FROM learning_event").fetchone()[0] == len(old) + count + 1
 
 
+@pytest.mark.parametrize("mode", ["resume", "later", "fresh_first", "skip", "review_only", "depth"])
+def test_interrupted_intro_gets_a_lesson_turn_among_recent_reviews(path_app, monkeypatch, mode):
+    from kanamemory.arrangement.model import Focus, Tilt
+
+    app = _native_path(path_app, monkeypatch, breadth=mode != "depth")
+    if mode == "review_only":
+        app.study_arrangement().focus.change(Focus(Tilt.ONLY_REVIEW))
+    old = _early_words(app, 28, first_at=NOW - timedelta(days=3), prefix="reviews")
+    interrupted = _enroll_words(app, 2, prefix="opened")
+    for word in interrupted[:1] if mode == "later" else interrupted:
+        app.learning_store.mark_instruction_exposed(word["id"], now=NOW)
+    if mode == "later":
+        _native_start(app)
+        assert app.page == "learning_intro"
+        _press(app, "稍后再学")
+        assert app.page == "home"
+    app._test_clock[0] += timedelta(hours=1)
+    assert not app.store.queries.untaught_course_ids()
+    fresh = _enroll_words(app, 1, prefix="unseen") if mode == "fresh_first" else []
+    targets = {w["id"] for w in interrupted + fresh}
+    opened, checked = [], []
+    draw = app._draw_learning_intro
+
+    def show(step, *args, **kwargs):
+        opened.append(step.item["id"])
+        return draw(step, *args, **kwargs)
+
+    monkeypatch.setattr(app, "_draw_learning_intro", show)
+    _native_start(app)
+    if mode == "skip":
+        app._guide_skipped_ids = targets
+    if fresh:
+        assert opened == [fresh[0]["id"]]
+    elif mode != "later":
+        assert not opened  # A resumed lesson is not a brand-new opening.
+    expected = targets if mode in ("resume", "later", "fresh_first") else set()
+    for count in range(20 if expected else 7):
+        if app.page == "learning_intro":
+            assert len(opened) == len(checked) + 1
+            _teach_through_intro(app)
+        assert app.page == "learning_question"
+        q = _cs.course_question(app)
+        if q["target_id"] in targets:
+            assert q["target_id"] == opened[len(checked)]
+            checked.append(q["target_id"])
+        app._test_clock[0] += timedelta(seconds=10)
+        app.submit_learning_answer(q["answer"], question_id=q["id"])
+        _press(app, "记住了")
+        if expected and set(checked) == expected:
+            break
+    assert set(opened) == expected and checked == opened and len(checked) == len(expected)
+    assert app.store._db.execute("SELECT COUNT(*) FROM learning_event").fetchone()[0] == len(old) + count + 1
+
+
 def test_waiting_lesson_uses_completed_tasks_and_respects_tilt():
     from kanamemory.arrangement.model import ClockEvent, Tilt, Unit
     from kanamemory.arrangement.rules.shares import lesson_due

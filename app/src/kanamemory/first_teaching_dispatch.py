@@ -646,7 +646,7 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
             if eligible and promote_head(lane, head):
                 return requested
 
-    course = _fresh_course(learning, fresh, enabled_kinds, now, projection, skipped, scope, lines)
+    course = _course_instruction(learning, fresh, enabled_kinds, now, projection, skipped, scope, lines)
     kana = probe(store, kana_kinds, now, new_only=True, **_kana_scoped(scope)) if kana_kinds else None
     if kana and kana["type"] != "introduction":
         kana = None
@@ -659,9 +659,9 @@ def opening_lesson(store, learning, *, enabled_kinds, kana_kinds, now, projectio
                         "dispatch_priority": (2.5, 0)}
 
 
-def _fresh_course(learning, fresh, enabled, now, projection, skipped, scope, lines):
+def _course_instruction(learning, lessons, enabled, now, projection, skipped, scope, lines):
     def read(only=None):
-        eligible = fresh if only is None else fresh.intersection(only)
+        eligible = lessons if only is None else lessons.intersection(only)
         if not eligible:
             return None
         head = learning.current(enabled, now=now, fair_new=True, teaching_only=True,
@@ -677,7 +677,7 @@ def _fresh_course(learning, fresh, enabled, now, projection, skipped, scope, lin
 
 def waiting_lesson(store, learning, *, enabled, now, projection, skipped, scope, lines,
                    allow_fresh, block_open, hold_word):
-    """A due first check of a taught lesson, otherwise one genuinely unseen lesson.
+    """A due first check, otherwise an interrupted or unseen first lesson.
 
     Probe only the enrolled pool. The ordinary teaching read enforces spacing,
     eligibility and the frozen round. An old lesson's new skill cannot take this turn.
@@ -702,8 +702,16 @@ def waiting_lesson(store, learning, *, enabled, now, projection, skipped, scope,
     if not head:
         if not allow_fresh or block_open():
             return None
-        fresh = pending.intersection(store.queries.untaught_course_ids(rows))
-        head = _fresh_course(learning, fresh, enabled, now, projection, skipped, scope, lines)
+        lessons = pending.intersection(store.queries.untaught_course_ids(rows))
+        # Opening an explanation removes it from the unseen pool, but leaving
+        # before practice does not start the first-check clock. Resume it on
+        # an earned turn only, never as a fresh opening or an added ability.
+        shown = pending - lessons
+        lessons.update(r["content_id"] for r in rows
+                       if r["content_id"] in shown and r["stage"] in ("intro", "guide")
+                       and not r["guided_at_utc"] and not dict(r).get("instruction_scope")
+                       and json.loads(r["checkpoint_json"] or "{}").get("instruction_exposed_at_utc"))
+        head = _course_instruction(learning, lessons, enabled, now, projection, skipped, scope, lines)
         if not head or (hold_word and hold_word(head)):
             return None
     if not promote(store, course_id=head["question"]["id"]):
