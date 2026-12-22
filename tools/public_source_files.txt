@@ -1569,3 +1569,11 @@ tests/test_drill_word_admission.py
 tests/support/native_answer_screen.py
 tests/test_native_drill_sessions.py
 tests/test_native_intro_audio.py
+app/src/kanamemory/content_links.py
+app/src/kanamemory/reading_binding.py
+tools/check_teaching_links.py
+tests/test_choice_sense_hints.py
+tests/test_content_links.py
+tests/test_retired_glosses.py
+tests/test_selection_explanation.py
+tests/test_spread_window.py

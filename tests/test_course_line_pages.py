@@ -83,7 +83,7 @@ def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
     assert fields(model.Diagnostic) == [("episode_id", MISSING)]
     assert fields(model.Wait) == [("due", None), ("adaptive_intake", False), ("difficult_count", 0),
                                   ("intake_mode", ""), ("active_count", 0), ("due_first", False),
-                                  ("initial_recall_wait", False), ("pending_exchange", False)]
+                                  ("initial_recall_wait", False), ("pending_exchange", False), ("exposure_wait", False)]
     assert fields(model.Prerequisite) == [("content", MISSING), ("due", None), ("taught", ()), ("readable", ())]
     assert fields(model.Teach) == [("content", MISSING)]
     assert fields(model.Ask) == [("current", MISSING)]

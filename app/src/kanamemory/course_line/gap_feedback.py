@@ -225,7 +225,7 @@ def _with_pair_notes(check, question, *, required=False):
 
 def reading_instead(question):
     """A local visual exercise for an unheard question. Never submit it to the course."""
-    from ..learning_questions import has_single_choice_answer
+    from ..learning_questions import ambiguous_sound_question, has_single_choice_answer
     from ..question_sentences import reading_transcript
     from ..question_kinds import grammar_audio_meaning as heard
     from ..question_kinds.vocab_choice import AUDIO_MEANING_PROMPT
@@ -242,7 +242,8 @@ def reading_instead(question):
     if kind == "vocab_audio_word":
         if (question.get("prompt") != AUDIO_PROMPT or task != AUDIO_TASK
                 or not re.fullmatch(r"[ぁ-ゖァ-ヺー]{1,32}", text)
-                or any(text == option for option in question.get("choices", ()))):
+                or any(text == option for option in question.get("choices", ()))
+                or ambiguous_sound_question(question, for_selection=True)):
             return None
         cue = "看读音，选出对应的词"
     elif heard.chinese_instruction(text):
@@ -314,6 +315,8 @@ def heard_word_recheck(question, result, item):
             or not isinstance(audio, str) or not re.fullmatch(r"[ぁ-ゖァ-ヺー]{1,32}", audio)
             or question.get("prompt") != sound.AUDIO_PROMPT or question.get("task") != sound.AUDIO_TASK
             or learning_questions.withdrawn_task(question)
+            # A saved variant can still be graded without being safe to offer again.
+            or learning_questions.ambiguous_sound_question(question, for_selection=True)
             or not learning_questions.matches_current_word_template(item, question)):
         return None
     check = _choice_contrast(question, result, "选刚才听到的词", "", audio, focus="听音选词")

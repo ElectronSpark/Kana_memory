@@ -547,7 +547,7 @@ def retired_practice_variants(item, templates):
         rows = templates.get(kind)
         if isinstance(rows, (list, tuple)) and rows:
             result.update((kind, n) for n, raw in enumerate(rows) if isinstance(raw, Mapping)
-                          and sound_questions.ambiguous_sound_choices(kind, raw, _word_pool()))
+                          and sound_questions.ambiguous_sound_choices(kind, raw, _word_pool(), for_selection=True))
     entries = practice_retirements().get(item.get('id'), {})
     if not entries:
         return _with_retired_twins(result, templates)
@@ -969,6 +969,10 @@ def reviewed_practice_context(question):
                                          if key not in _RESULT_ONLY_CONTEXT_KEYS}
 
 
+def has_unscored_alternatives(question):
+    return bool((answer_source.question_row(question) or {}).get("accepted_unscored"))
+
+
 def scoring_changed(question):
     """A locally replaced answer set supersedes the core variant's aliases and distractor notes."""
     edit = question.get("local_edit")
@@ -1271,7 +1275,7 @@ def reviewed_answer_form(question):
             if isinstance(context.get(key), str) and context[key].strip()}
 
 
-def _reviewed_context(question):
+def _reviewed_context(question, *, omissions_only=False):
     source = question.get("practice_source")
     if (not isinstance(source, dict)
             or set(source) != {"schema_version", "item_fingerprint", "template_sha256"}
@@ -1287,6 +1291,16 @@ def _reviewed_context(question):
             or question.get("revision") != record.get("item_revision")
             or question.get("content_id") != cid):
         return None
+    if omissions_only:
+        # Most questions have no erratum. Don't scan templates or load retirements for them.
+        sha = source["template_sha256"]
+        if not isinstance(sha, str):
+            return None
+        context = record.get("contexts", {}).get(sha)
+        if not isinstance(context, dict) or not context.get("omit_auto_glosses"):
+            return None
+        if sha not in practice_retirements().get(cid, {}).get(source["item_fingerprint"], {}).get(kind, ()):
+            return None
     raw = next((r for r in record.get("templates", {}).get(kind, [])
                 if _template_fingerprint(r) == source["template_sha256"]), None)
     if raw is None:
@@ -1314,7 +1328,20 @@ def _reviewed_context(question):
             or question.get("alternative_answers", []) != raw.get("alternative_answers", [])):
         return None
     context = record.get("contexts", {}).get(source["template_sha256"])
-    return deepcopy(context) if isinstance(context, dict) else None
+    if isinstance(context, dict):
+        if omissions_only:
+            return context["omit_auto_glosses"]
+        return deepcopy({k: v for k, v in context.items() if k != "omit_auto_glosses"})
+    return None
+
+
+def retired_gloss_omissions(question):
+    """Read only reviewed, positional errata for an exact, frozen, retired template."""
+    if (not isinstance(question, dict) or question.get("ai_generated") or question.get("local_edit")
+            or question.get("personal_content_revision") or question.get("personal_rubric")):
+        return ()
+    rows = _reviewed_context(question, omissions_only=True)
+    return rows if isinstance(rows, list) else ()
 
 
 @content_cache
@@ -1386,7 +1413,7 @@ def sound_variants(item, kind, known_ids=None):
 
     def available_bank():
         return [(n, raw) for n, raw in enumerate(bank)
-                if not sound_questions.ambiguous_sound_choices(kind, raw, _word_pool())]
+                if not sound_questions.ambiguous_sound_choices(kind, raw, _word_pool(), for_selection=True)]
 
     if not bank or known_ids is None:
         return available_bank()
@@ -1412,12 +1439,13 @@ def _known_words(known):
     return count
 
 
-def ambiguous_sound_question(question, *, selected=None):
+def ambiguous_sound_question(question, *, selected=None, for_selection=False):
     """The saved choices now contain another valid reading or spelling in the catalogue."""
     kind = question.get("kind")
     return (isinstance(kind, str) and kind in SOUND_KINDS and not question.get("personal_rubric")
             and not question.get("ai_generated")
-            and sound_questions.ambiguous_sound_choices(kind, question, _word_pool(), selected=selected))
+            and sound_questions.ambiguous_sound_choices(kind, question, _word_pool(), selected=selected,
+                                                       for_selection=for_selection))
 
 
 def withdrawn_task(question):
@@ -1476,7 +1504,7 @@ def retired_queued_question(item, question):
     if not isinstance(kind, str) or type(variant) is not int or variant < 0:
         return False
     if kind in SOUND_KINDS:
-        if ambiguous_sound_question(question):
+        if ambiguous_sound_question(question, for_selection=True):
             return True
         if sound_questions.is_known_variant(variant):
             return False
@@ -2655,6 +2683,10 @@ def grade_learning_answer(question: dict, answer, *, reading_forms: bool = True,
         visible = grader.visible_answer(question, normal)
         if visible is not None:
             return visible
+    if answer_overlay.accepted_without_credit(policy, question, answer, normal):
+        from .assessment_policy import UNRESOLVED_REASON_MESSAGES
+        return {"status": "unresolved", "correct": None, "scorable": False,
+                "unresolved_reason": "accepted_unscored", "message": UNRESOLVED_REASON_MESSAGES["accepted_unscored"]}
     accepted = {normal(x) for x in question.get("accepted_answers", [question["answer"]])}
     cue = reorder_cue(question)
     if cue:

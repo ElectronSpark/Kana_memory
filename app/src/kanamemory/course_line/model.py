@@ -70,6 +70,7 @@ class Wait:
     due_first: bool = False
     initial_recall_wait: bool = False
     pending_exchange: bool = False
+    exposure_wait: bool = False
 
 
 @dataclass(frozen=True)

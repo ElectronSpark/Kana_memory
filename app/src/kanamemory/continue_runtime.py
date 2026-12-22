@@ -1477,6 +1477,20 @@ def decide(app, K, pending, now, read, service, prepared_kana, *, scope=_UNREAD,
                               intake=intake, allow_intake=allow_intake)
     if pending_open and isinstance(step, (CourseItem, KanaItem)):
         record_opening(app.store, free=opening)
+    if isinstance(step, CourseItem) and not intent and not getattr(serve, "learned_only", False):
+        head = step.selected_current or normal_course or {}
+        qid = (head.get("question") or {}).get("id")
+        priority = head.get("dispatch_priority")
+        cause = None
+        if breadth and protected and head.get("first_teaching_protected"):
+            if head.get("type") == "instruction":
+                cause = "opening" if opening else "lesson"
+            elif head.get("type") == "question":
+                cause = "check"
+        elif priority and priority[0] == 3 and not head.get("day0_practice"):
+            cause = "breadth_review" if breadth else "depth_review"
+        if cause and qid:
+            step = _replace(step, selection=(qid, cause))
     return step
 
 
@@ -1560,6 +1574,7 @@ def perform(app, step, *, K=None, read=None) -> bool:
         return bool(StudyPathRuntimeMixin._show_consolidation(app, step.items, show))
     if isinstance(step, CourseItem):
         app.continue_learning(**({} if step.selected_current is None else {"_selected_current": step.selected_current}),
+                              **({"_selection": step.selection} if step.selection else {}),
                               _projection=read)
         if step.hold_notice is not None:
             _path.place_enrollment_notice(app, step.hold_notice)

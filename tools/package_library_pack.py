@@ -481,7 +481,7 @@ def package(resources, output, *, library_id=rules.CORE_LIBRARY_ID, library_vers
     if extension == (library_id == rules.CORE_LIBRARY_ID):
         raise ValueError("The core library id is reserved for core packs and required for them")
     teaching_db = resources / "teaching_content.sqlite3"
-    metadata = validate_pack(teaching_db)
+    metadata = validate_pack(teaching_db, deep=True)
     if stamp_resources is not None:
         # Checked before anything is written: the stamp folder must hold the teaching database being packed.
         import stamp_bundled_library as bundled_stamp_tool

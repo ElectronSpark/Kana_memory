@@ -79,15 +79,16 @@ from .content_pack import QUESTION_READINGS, load_namespace
 from .question_kinds import (REGISTRY, grammar_audio_meaning, grammar_cloze, grammar_production, vocab_choice, vocab_context,
                              vocab_text)
 from . import word_sound_questions as sound
+from . import reading_binding
+
+_KANJI = reading_binding._KANJI
+binding_issues = reading_binding.binding_issues
 
 # Absent in demo builds and in packs built before the readings tool: then nothing below adds kana.
 _READINGS = load_namespace(QUESTION_READINGS, {})
 
-_KANJI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]")
-_READING = re.compile(r"[ぁ-ゖー]{1,40}")
 # The gap and placeholder shapes of question_support._GAP (this module may not import it).
 _GAP = re.compile(r"[_＿□■◯○]|[（(\[【]\s*[）)\]】]|（[①-⑥1-6]）|［[1-6]］|\{[^}]*\}|<[^>]*>|\.\.\.|…")
-_MAX_IDS = 60
 # A derived variant (a heard twin) has the prompt, answer and variant number of its source: its source's entry.
 _ENTRY_KINDS = REGISTRY.derived()
 _SOUND_ABILITIES = frozenset({"reading", "listening"})
@@ -247,64 +248,6 @@ def hides_card_reading(question):
     return _Rules(question, ()).gives_away
 
 
-def _checked_spans(text, spans, id_count):
-    if not isinstance(text, str) or not isinstance(spans, list):
-        return None
-    result, cursor = [], 0
-    for span in spans:
-        if not isinstance(span, (list, tuple)) or len(span) != 4:
-            return None
-        start, end, reading, ref = span
-        if (type(start) is not int or type(end) is not int or type(ref) is not int
-                or not cursor <= start < end <= len(text) or not -1 <= ref < id_count
-                or not isinstance(reading, str) or not _READING.fullmatch(reading)
-                or not _KANJI.search(text[start:end])):
-            return None
-        result.append((start, end, reading, ref))
-        cursor = end
-    return tuple(result)
-
-
-def _checked(entry, raw):
-    """The entry with tuple spans bound to their raw strings; None when any part breaks the format."""
-    if not isinstance(entry, Mapping) or set(entry) - {"ids", "fields", "options"}:
-        return None
-    ids, fields, options = entry.get("ids", []), entry.get("fields", {}), entry.get("options", {})
-    if (not isinstance(ids, list) or len(ids) > _MAX_IDS or any(not isinstance(cid, str) or not cid for cid in ids)
-            or not isinstance(fields, Mapping) or not isinstance(options, Mapping)):
-        return None
-    result = {"ids": tuple(ids), "fields": {}, "options": {}}
-    for name, spans in fields.items():
-        text = raw.get(name) if isinstance(name, str) else None
-        spans = _checked_spans(text, spans, len(ids))
-        if spans is None:
-            return None
-        result["fields"][name] = (text, spans)
-    for text, spans in options.items():
-        spans = _checked_spans(text, spans, len(ids))
-        if spans is None:
-            return None
-        result["options"][text] = spans
-    return result
-
-
-def binding_issues(entry, raw):
-    """Diagnose a rejected reading record without returning any question or option text."""
-    if _checked(entry, raw) is not None:
-        return ()
-    if not isinstance(entry, Mapping) or _checked({"ids": entry.get("ids", [])}, raw) is None:
-        return ("entry",)
-    count = len(entry.get("ids", []))
-    fields, options = entry.get("fields", {}), entry.get("options", {})
-    if not isinstance(fields, Mapping) or not isinstance(options, Mapping):
-        return ("entry",)
-    issues = [name if name in {"task", "prompt", "hint", "answer", "feedback"} else "field"
-              for name, spans in fields.items() if _checked_spans(raw.get(name), spans, count) is None]
-    if any(_checked_spans(text, spans, count) is None for text, spans in options.items()):
-        issues.append("options")
-    return tuple(issues) or ("entry",)
-
-
 def _locate(question, target_id, templates):
     """(sha256, lesson revision, prompt, answer, checked entry) of the question's raw template, or None."""
     from .learning_content import get_learning_item
@@ -319,7 +262,7 @@ def _locate(question, target_id, templates):
     # source, including the original task rather than the listening cue.
     _, original = source_template(question["kind"], raw)
     lookup = sha if original is raw else template_fingerprint(original)
-    return sha, lesson.get("revision"), raw.get("prompt"), raw.get("answer"), _checked(templates.get(lookup), original)
+    return sha, lesson.get("revision"), raw.get("prompt"), raw.get("answer"), reading_binding._checked(templates.get(lookup), original)
 
 
 # (namespace, question key, located) of the last question: one display asks for it several times.

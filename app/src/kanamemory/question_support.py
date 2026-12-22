@@ -57,7 +57,8 @@ def _added_answer_forms(question):
     """Accepted answers the effective answer policy adds to the question's own (an overlay row, T8)."""
     from .answer_policy.source import policy_for
     try:
-        accepted = policy_for(question).accepted
+        policy = policy_for(question)
+        accepted = (*policy.accepted, *(policy.row or {}).get("accepted_unscored", ()))
     except (ValueError, KeyError, TypeError, AttributeError):
         return []
     own = set(question.get('accepted_answers', ()) or ()) | {question.get('answer')}
@@ -137,6 +138,24 @@ def gloss_reveals(surface, meaning, reading, value, japanese=True):
         return True
     sounds = {_hint_sound(word) for word in theirs} - {""}
     return bool(sound and sound in sounds)
+
+
+def _gives_unique_sense(question, hint):
+    """A whole dictionary sense in a gloss can identify just the correct option."""
+    if question.get("kind") not in _MEANING_KINDS or not isinstance(hint, str):
+        return False
+    answer, choices = question.get("answer"), question.get("choices")
+    if not isinstance(answer, str) or not isinstance(choices, (list, tuple)) or answer not in choices:
+        return False
+    others = [_hint_normal(v) for v in choices if isinstance(v, str) and v != answer]
+    if not others:
+        return False
+    # Split synonyms, not sentences into arbitrary n-grams. A single shared
+    # character or a term common to distractors is not a sufficient signal.
+    text = _hint_normal(hint)
+    return any(len(term) >= 2 and _KANJI.search(term) and term in text
+               and not any(term in other for other in others)
+               for term in map(_hint_normal, re.split(r"[；;/／、]", answer)))
 
 
 def _background_span_safe(span, protected):
@@ -802,18 +821,22 @@ def unmet_requirement_glosses(question, known_ids, *, requires=None):
         if cid not in known:
             candidates.append((cid, title, reading, shown))
     candidates.sort(key=lambda row: (-len(row[1]), row[0]))
+    from .learning_questions import retired_gloss_omissions
+    omissions = retired_gloss_omissions(question) if candidates and question.get("practice_source") else ()
     results = []
     for cid, title, reading, shown in candidates:
         if len(glosses[title]) != 1:
             continue
         start = _find_word_in_prompt(prompt, title)
         end = start + len(title)
+        if [cid, start, end, title] in omissions:
+            continue
         if (start < 0 or _GAP.search(title)
                 or any(span["start"] < end and start < span["end"] for span in (*targets, *results))):
             continue
         normal = _hint_normal(title)
         gloss, sound = _hint_normal(shown), _hint_sound(reading)
-        if not gloss or len(shown) > 80:
+        if not gloss or len(shown) > 80 or _gives_unique_sense(question, shown):
             continue
         if any((other := _hint_normal(value)) and (
                 normal in other or other in normal or gloss in other or other in gloss
@@ -914,6 +937,14 @@ def learning_question_display(question):
         return display
     context = (_practice_background_context(display) if display.get("practice_source")
                else _background_context(display))
+    if context.get("background_glosses") or context.get("context_hint"):
+        context = dict(context)
+        context["background_glosses"] = [
+            part for part in context.get("background_glosses", ())
+            if not _gives_unique_sense(display, part.get("meaning"))
+        ]
+        if _gives_unique_sense(display, context.get("context_hint")):
+            context.pop("context_hint")
     if context.get("background_glosses") or context.get("context_hint"):
         return {**display, **{key: value for key, value in context.items() if value}}
     if "background_glosses" in display:

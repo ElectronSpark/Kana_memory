@@ -77,6 +77,11 @@ def source_for(source, target):
     return "pol" if target in {"base", "plain", "before"} else "plain"
 
 
+def required_role(term, target):
+    """Part of the task when the adjective and noun take different endings."""
+    return GROUPS[term.group] if term.word in DUAL and target in {"before", "you"} else ""
+
+
 def _visible(form, script):
     if script in ("kana", "audio"):
         return form.kana
@@ -134,9 +139,7 @@ class Bank:
                 if not frame:
                     continue
                 answers, slots = frame
-                hint = ""
-                if opts.hints or (term.word in DUAL and target in {"before", "you"}):
-                    hint = GROUPS[term.group]
+                hint = GROUPS[term.group] if opts.hints else required_role(term, target)
                 for script in scripts:
                     visible = _visible(sources[0], script)
                     peers = self.peers(source, script)[visible]

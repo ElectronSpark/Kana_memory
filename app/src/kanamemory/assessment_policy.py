@@ -39,6 +39,7 @@ MESSAGES = {
 }
 # Saved `unresolved_reason` codes from grading a non-strict text mismatch.
 UNRESOLVED_REASON_MESSAGES = {
+    "accepted_unscored": "这个答法可以成立，但没有检验本课目标。本次不调整复习间隔。",
     "latin_in_kana": "请用假名作答。本题暂不计入复习。",
     "particle_ha_typed_wa": "对照示范核对「わ」和「は」。罗马音输入 ha 可写出「は」。本题暂不计入复习。",
     "particle_wo_typed_o": "对照示范核对「お」和「を」。罗马音输入 wo 可写出「を」。本题暂不计入复习。",

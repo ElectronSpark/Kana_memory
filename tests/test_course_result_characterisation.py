@@ -377,6 +377,38 @@ def test_heard_word_contrast_requires_a_unique_reading_and_the_same_options(lear
     assert not questions.unique_sound_option_reading("別")
 
 
+def test_heard_word_rechecks_apply_draw_rules_even_for_restorable_variants(monkeypatch):
+    from kanamemory import learning_questions as questions, word_sound_questions as sound
+    from kanamemory.course_line.gap_feedback import heard_word_recheck, reading_instead
+
+    lesson = item("word:s5-synthetic:kata", family="word", title="方", reading="かた", meaning="位",
+                  abilities=["listening"], instruction={"rule": "敬称", "example": "方"})
+    words = [("形", "かたち"), ("川", "かわ"), ("彼", "かれ"), ("傘", "かさ")]
+    pool = sound.word_pool([lesson, *(dict(id=t, title=t, reading=r) for t, r in words)])
+    monkeypatch.setattr(questions, "_word_pool", lambda: pool)
+    titles = [title for title, _ in sound._audio_candidates(lesson, pool)]
+
+    def restored(foil):
+        variant = sound._encode([titles.index(t) for t in (foil, "川", "彼")])
+        return questions.build_learning_question(lesson, sound.AUDIO_WORD, variant=variant)
+
+    wrong = dict(outcome="incorrect", correct=False, answered_text="形",
+                 presentation=dict(audio_used=True, options_before_audio=False))
+    old = restored("形")
+    assert questions.matches_current_word_template(lesson, old)
+    assert questions.grade_learning_answer(old, "形")["status"] == "incorrect"
+    assert not heard_word_recheck(old, wrong, lesson)
+    assert reading_instead(old) is None
+    other = dict(wrong, answered_text="川")
+    assert not heard_word_recheck(old, other, lesson)
+    safe = restored("傘")
+    assert heard_word_recheck(safe, other, lesson)
+    assert reading_instead(safe).options == tuple(safe["choices"])
+    for played, early in ((False, False), (True, True)):
+        result = dict(other, presentation=dict(audio_used=played, options_before_audio=early))
+        assert not heard_word_recheck(safe, result, lesson)
+
+
 def test_audio_word_contrast_waits_for_its_own_playback_and_never_submits_again(learning_app, monkeypatch):
     import asyncio
     from kanamemory import answer_autoplay

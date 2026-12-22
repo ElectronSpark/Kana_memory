@@ -134,6 +134,11 @@ def lesson_forms(content_id):
     """overlay.LessonForms of a word lesson (its title, spellings and reading), or None."""
     from ..learning_content import learning_item_view
     item = learning_item_view(content_id) if isinstance(content_id, str) else None
+    return forms_from_item(item)
+
+
+def forms_from_item(item):
+    """Use the supplied catalogue row, including in isolated authoring and deep checks."""
     if not isinstance(item, Mapping) or item.get("family") != "word":
         return None
     spellings = item.get("spellings")
@@ -141,6 +146,25 @@ def lesson_forms(content_id):
     reading = item.get("reading")
     return overlay.LessonForms(tuple(v for v in written if isinstance(v, str) and v.strip()),
                                reading if isinstance(reading, str) else "")
+
+
+def credit_issues(question, row, *, item=None):
+    """Authoring and deep checks for answers that would otherwise silently lose their role."""
+    from ..learning_questions import typed_answer_normal
+
+    if question.get("input_mode") != "text":
+        return ["accepted_unscored needs a typed template"]
+    normal = typed_answer_normal(question)
+    policy = overlay.effective(question, row, lesson=forms_from_item(item), normal=normal)
+    seen, problems = set(), []
+    for form in row["accepted_unscored"]:
+        key = normal(form)
+        if question.get("kind") in overlay.SCRIPT_FOLD_KINDS:
+            key = overlay.fold_katakana(key)
+        if key in seen or not overlay.accepted_without_credit(policy, question, form, normal):
+            problems.append(f"accepted_unscored conflicts after normalization: {form}")
+        seen.add(key)
+    return problems
 
 
 _NO_ROW = object()

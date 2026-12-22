@@ -7,7 +7,7 @@ Pure: no Toga, no store, no app object; store-side values are typed ``object``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import TypeAlias
@@ -18,6 +18,8 @@ class CourseItem:
     """The course line (continue_learning) serves its next item."""
 
     selected_current: dict | None = None   # the protected or share-promoted head; None: the line chooses
+    # The line may choose again. A stale explanation must not follow the replacement.
+    selection: tuple | None = field(default=None, compare=False, kw_only=True)
     hold_notice: dict | None = None        # design 12 G3: one-shot thorough-mode hold notice on the reached page
 
 

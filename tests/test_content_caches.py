@@ -116,6 +116,7 @@ CACHES = {
     "word_sound_questions.py::_cohort_rows": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_pool_meta": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_spelling_sounds": "keyed by the complete pool, including every attested reading",
+    "word_sound_questions.py::_distractor_sounds": "complete pool and task kind plus fixed spelling rules",
     "word_sound_questions.py::_other_spelling_sounds": "computed only from the complete pool supplied as its key",
     "word_sound_questions.py::_ranked_rows": "pure function of its arguments (the pool is an argument)",
     "word_sound_questions.py::_ranked_order": "pure function of its arguments (the pool is an argument)",

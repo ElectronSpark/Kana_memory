@@ -3252,6 +3252,7 @@ class LearningStore:
         review_day, daily_counts = reviews_today(self.store, now, course=True, projection=projection)
         waiting, blocked, dependencies = [], [], {}
         initial_waits = set()
+        exposure_waits = set()
         blocked_material = []
         ready_ids = projection.ready_ids() if projection is not None else independent_ready_ids(self)
         exposure_times = (projection.exposure_times(now) if projection is not None
@@ -3538,6 +3539,8 @@ class LearningStore:
             due = self.effective_question_due(row, q, now, exposure_times=exposure_times)
             if due and datetime.fromisoformat(due) > now and q["result"] is None:
                 waiting.append(due)
+                if exposure_times.get(row["content_id"]) == due:
+                    exposure_waits.add(due)
                 continue
             if result["dispatch_priority"][0] == REVIEW_TIER and not q["result"]:
                 if now.timestamp() - result["dispatch_priority"][1] >= BACKLOG_SECONDS:
@@ -3599,6 +3602,7 @@ class LearningStore:
             nearest = min(waiting)
             return {"type": "waiting", "due_at_utc": nearest,
                     **({"initial_recall_wait": True} if nearest in initial_waits else {}),
+                    **({"exposure_wait": True} if nearest in exposure_waits else {}),
                     "counts": self.counts(enabled_kinds, now, projection=projection)}
         counts = self.counts(enabled_kinds, now, projection=projection)
         if counts.get('diagnostic'):

@@ -4,7 +4,7 @@ import re
 
 from ..spelling_input import KEYBOARD
 from ..verb_drill import session, tutorial
-from .bank import Options, source_for
+from .bank import Options, required_role, source_for
 from .forms import CHAPTERS, GROUPS, RULES, TERMS, targets, variants
 
 BRANCHES = {"adjective": ("i", "na"), "noun": ("n",)}
@@ -45,7 +45,11 @@ def record(item, state, index):
             and new["results"][-1] == "correct" and not old["hint"] and not old["text"]):
         card = index[old["keys"][old["pos"]]]
         mask = PRACTISED
-        if new["mode"] == KEYBOARD and not card.hint:
+        # TYPED verifies production of the whole form within the assigned role.
+        options = old["options"]
+        if (new["mode"] == KEYBOARD and options.get("hints") is False
+                and options.get("blank") == card.blank == "whole"
+                and card.hint == required_role(card.verb, card.target)):
             mask |= TYPED
         if card.script == "audio" and old["heard"]:
             mask |= HEARD

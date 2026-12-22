@@ -63,7 +63,7 @@ MISSING = dataclasses.MISSING
 
 
 def test_the_steps_are_frozen_values_with_their_fields_and_defaults():
-    assert fields(model.CourseItem) == [("selected_current", None), ("hold_notice", None)]
+    assert fields(model.CourseItem) == [("selected_current", None), ("selection", None), ("hold_notice", None)]
     assert fields(model.KanaItem) == [("first_teaching_targets", None), ("prepared", None), ("preserve_audio", False),
                                       ("hold_notice", None)]
     assert fields(model.ExtraOr) == [("fallback", MISSING)]

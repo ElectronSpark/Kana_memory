@@ -11,7 +11,7 @@ from kanamemory.backup.validation import validate_setting
 from kanamemory.predicate_drill import progress, ui
 from kanamemory.predicate_drill.bank import Bank, Options, ZERO
 from kanamemory.predicate_drill.forms import GROUPS, RULES, TERMS, Term, bind, variants
-from kanamemory.spelling_input import KEYBOARD
+from kanamemory.spelling_input import KEYBOARD, TABLE, TAP
 from kanamemory.verb_drill import runtime, session, track
 from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.fake_ui import View, descendants
@@ -190,6 +190,68 @@ def test_every_slot_can_be_entered_and_every_direction_exists():
                 text = c.left + ("" if slot == ZERO else slot) + c.right
                 assert c.grade(text) == "correct"
     assert found == RULES.keys()
+
+
+@pytest.mark.parametrize("chapter,word,target,role", (
+    ("07", "得意", "before", "な形容词"), ("17", "親切", "you", "な形容词"), ("07", "嫌い", "before", ""),
+))
+def test_whole_word_credit_on_resume_respects_assigned_role(chapter, word, target, role):
+    data = {"current": chapter, "lessons": {}}
+    item = progress.entry(data, chapter, "adjective")
+    c = card(word, target)
+    assert c.hint == role
+    item["practice"] = session.start(item["practice"], [c], KEYBOARD)
+    data = json.loads(json.dumps(track.put(data, chapter, item)))
+    validate_setting(progress.key_for("adjective", "track"), data)
+    item = data["lessons"][chapter]
+    state = item["practice"]
+    index = BANK.resume_index(state["round"])
+    assert index[c.key].hint == role
+    saved = session.submit(state, index, c.answer)
+    done = progress.record(item, saved, index)
+    key = progress.credit_key(c)
+    assert done["credits"] == {key: progress.PRACTISED | progress.TYPED}
+    assert progress.record(done, session.submit(saved, index, c.answer), index) == done
+    # Reopening an old result must not upgrade a pre-existing practice-only credit.
+    legacy = dict(done, credits={key: progress.PRACTISED})
+    assert progress.record(legacy, session.advance(saved), index)["credits"] == legacy["credits"]
+
+
+@pytest.mark.parametrize("mode,flags,expected", (
+    (KEYBOARD, {"heard": True}, progress.PRACTISED | progress.TYPED | progress.HEARD),
+    (TAP, {"heard": True}, progress.PRACTISED | progress.HEARD),
+    (TABLE, {"heard": True}, progress.PRACTISED | progress.HEARD),
+    (KEYBOARD, {"heard": True, "hint": True}, 0),
+    (KEYBOARD, {"text": True}, 0),
+))
+def test_required_role_does_not_override_assistance_or_audio(mode, flags, expected):
+    c = card("得意", "you", medium="audio")
+    state = session.start(progress.empty(Options(targets=("you",), medium="audio")), [c], mode)
+    state["round"].update(flags)
+    index = {c.key: c}
+    item = dict(practice=state, credits={})
+    result = progress.record(item, session.submit(state, index, c.answer), index)
+    assert result["credits"] == ({progress.credit_key(c): expected} if expected else {})
+
+
+def test_only_mandatory_role_on_an_unaided_whole_word_can_count_as_typed():
+    c = card("得意", "before")
+    state = session.start(progress.empty(Options(targets=("before",))), [c], KEYBOARD)
+    for candidate, options in (
+        (c, {"hints": True}), (c, {"hints": 0}), (c, {"blank": "tail"}),
+        (replace(c, hint="名词"), {}), (replace(card("静か", "before"), hint=c.hint), {}),
+        (card("得意", "before", blank="tail"), {"blank": "tail"}),
+    ):
+        current = session.start(state, [candidate], KEYBOARD)
+        current["round"]["options"] = {**current["round"]["options"], **options}
+        index = {candidate.key: candidate}
+        result = session.submit(current, index, candidate.answer)
+        saved = progress.record(dict(practice=current, credits={}), result, index)
+        assert saved["credits"] == {progress.credit_key(candidate): progress.PRACTISED}
+    index = {c.key: c}
+    for action in ({}, {"reveal": True}, {"skip": True}):
+        result = session.submit(state, index, "とくいの", **action)
+        assert not progress.record(dict(practice=state, credits={}), result, index)["credits"]
 
 
 def test_audio_fallback_does_not_grant_credit():

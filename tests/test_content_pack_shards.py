@@ -386,3 +386,27 @@ def test_reuse_pack_matches_cold_build_and_rejects_tampered_base(tmp_path):
     with pytest.raises(ContentPackError):
         _BUILDER.build(source, bad_out, profile="demo", reuse_pack=fresh_base)
     assert not bad_out.exists()
+
+
+@pytest.mark.parametrize("layout", ["legacy", "sharded"])
+def test_partial_rebuild_rechecks_crosslinks_and_preserves_installed_db(tmp_path, layout):
+    from kanamemory.learning_questions import template_fingerprint
+    template = dict(prompt="昨日は（　）。", answer="食べた", input_mode="text")
+    src, dest = tmp_path / "source", tmp_path / "test.db"
+    source = deepcopy(PRACTICE)
+    source["items"]["word:a"]["templates"] = {"vocab_usage": [template]}
+    _write(src, "varied_practice", source)
+    _BUILDER.build(src, dest, layout=layout, profile="demo")
+    old = dest.read_bytes()
+    def update(sha):
+        table = {"schema_version": 1, "items": {"word:a": {"vocab_usage": {sha: {"fields": {"prompt": [[0, 99, "きのう", -1]]}}}}}}
+        _write(src, "question_readings", table)
+        _BUILDER.build(src, dest, layout=layout, profile="demo",
+                       reuse_pack=dest if layout == "sharded" else None)
+    with pytest.raises(ContentPackError, match="prompt"):
+        update(template_fingerprint(template))
+    assert dest.read_bytes() == old
+    update("0" * 64)
+    rows = []
+    validate_pack(dest, deep=True, deep_namespaces=set(), link_review=rows)
+    assert {"unmatched_source", "missing_reading"} <= {r["reason"] for r in rows}

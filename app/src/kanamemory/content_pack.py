@@ -224,8 +224,7 @@ def validate_question_dependencies(value):
     """The whole optional namespace (v1): {"schema_version": 1, "items": {id: entry}}.
 
     Missing items are legal (their templates are fallback questions). The
-    namespace is not in PERSONAL_REQUIRED_NAMESPACES; whether a referenced id
-    exists in the catalogue is a content-build report, not a pack check.
+    namespace is optional. Only the deep full-library check resolves catalogue references.
     """
     if (not isinstance(value, Mapping) or set(value) != {"schema_version", "items"}
             or type(value["schema_version"]) is not int or value["schema_version"] != 1
@@ -320,8 +319,7 @@ def validate_question_readings(value):
     """The whole optional namespace (v1): {"schema_version": 1, "items": {id: item}}.
 
     Missing items and templates are legal (nothing is annotated). Never in
-    PERSONAL_REQUIRED_NAMESPACES; whether a referenced id exists and whether a
-    span matches its template are content-build checks, not pack checks.
+    PERSONAL_REQUIRED_NAMESPACES. Deep checks also bind spans to the original strings.
     """
     if (not isinstance(value, Mapping) or set(value) != {"schema_version", "items"}
             or type(value["schema_version"]) is not int or value["schema_version"] != 1
@@ -1132,7 +1130,7 @@ def _decode_payload(payload, sha, size):
         raise ContentPackError("Invalid teaching namespace") from error
 
 
-def validate_pack(path, *, deep=False, deep_namespaces=None):
+def validate_pack(path, *, deep=False, deep_namespaces=None, link_review=None):
     """Require a complete, supported, intact pack before opening learner state.
 
     Version 2: the manifest checksum covers each shard's sha256 and size; this
@@ -1168,6 +1166,9 @@ def validate_pack(path, *, deep=False, deep_namespaces=None):
                                 _validate_shard_value(name, key, _decode_payload(raw, sha, size))
                             elif not isinstance(raw, bytes) or len(raw) != size or shard_digest(raw) != sha:
                                 raise ContentPackError("Teaching content shard checksum mismatch")
+                    from . import content_links
+                    content_links.inspect(connection, namespaces, complete=metadata["profile"] == "personal",
+                                          review=link_review)
                 return {**metadata, "namespace_count": len(namespaces),
                         "shard_count": sum(len(entry[2]) for entry in namespaces.values())}
             documents = list(connection.execute("SELECT name,payload_json FROM namespace ORDER BY name"))
@@ -1178,8 +1179,12 @@ def validate_pack(path, *, deep=False, deep_namespaces=None):
             digest = hashlib.sha256(json.dumps(documents, ensure_ascii=False).encode("utf-8")).hexdigest()
             if digest != metadata.get("content_sha256"):
                 raise ContentPackError("Teaching content checksum mismatch")
+            if deep:
+                from . import content_links
+                content_links.inspect(connection, None, complete=metadata["profile"] == "personal",
+                                      review=link_review)
             return {**metadata, "namespace_count": len(documents)}
-    except (sqlite3.Error, TypeError, ValueError, RecursionError) as error:
+    except (sqlite3.Error, TypeError, ValueError, RecursionError, AttributeError, KeyError) as error:
         if isinstance(error, ContentPackError):
             raise
         raise ContentPackError("Invalid teaching content pack") from error

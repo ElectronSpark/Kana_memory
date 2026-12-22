@@ -11,6 +11,14 @@ from datetime import datetime
 def _grade(snapshot, answered_text, outcome, correct, assisted):
     spelling_diagnosis = {}
     from ..learning_questions import scoring_changed
+    if outcome in {"correct", "incorrect"} and snapshot.get("input_mode") == "text":
+        # A client-supplied boolean must not turn a reviewed alternative into
+        # retrieval evidence. The store freezes the same reason as the grader.
+        from ..learning_questions import has_unscored_alternatives
+        if has_unscored_alternatives(snapshot):
+            from ..learning_questions import grade_learning_answer
+            if grade_learning_answer(snapshot, answered_text).get("unresolved_reason") == "accepted_unscored":
+                return "unresolved", None, {}
     if (snapshot.get("bridge_key") or scoring_changed(snapshot)) and outcome in {"correct", "incorrect", "unresolved"}:
         from ..learning_questions import grade_learning_answer
         result = grade_learning_answer(snapshot, answered_text)

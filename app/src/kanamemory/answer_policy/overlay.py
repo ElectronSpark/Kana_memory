@@ -9,6 +9,7 @@ template_fingerprint). A row corrects the answer policy of an INSTALLED template
 a new template). A row holds at least one of:
     strict       true or false: replaces the template's strict
     accepted     [text, ...]: answers accepted besides the template's own
+    accepted_unscored  [text, ...]: reviewed typed alternatives outside the target, no credit
     known_wrong  [{"answer": text, "feedback": text}, ...]: answers judged wrong, each with its feedback
     fold         true: the Chinese hint of the question waits behind the hint button
 A row whose sha names no installed template is never read (the lookup starts from the template).
@@ -27,7 +28,7 @@ import unicodedata
 
 NAMESPACE = "answer_overlay"
 SCHEMA_VERSION = 1
-ROW_FIELDS = ("strict", "accepted", "known_wrong", "fold")
+ROW_FIELDS = ("strict", "accepted", "known_wrong", "fold", "accepted_unscored")
 # The typed grammar kinds whose typed answer may use either kana script (rule T7).
 SCRIPT_FOLD_KINDS = frozenset({"grammar_cloze", "grammar_transform", "targeted_correction",
                                "controlled_sentence_production"})
@@ -60,11 +61,16 @@ def validate_row(row):
         raise OverlayError("Invalid answer overlay strict")
     if "fold" in row and row["fold"] is not True:
         raise OverlayError("Invalid answer overlay fold")
-    if "accepted" in row:
-        values = row["accepted"]
+    for field_name in ("accepted", "accepted_unscored"):
+        if field_name not in row:
+            continue
+        values = row[field_name]
         if (not isinstance(values, list) or not 0 < len(values) <= MAX_ANSWERS
                 or any(not _text(v, MAX_TEXT) for v in values) or len(set(values)) != len(values)):
             raise OverlayError("Invalid answer overlay accepted answers")
+    unscored = set(row.get("accepted_unscored", ()))
+    if unscored.intersection(row.get("accepted", ())):
+        raise OverlayError("Conflicting credit for the same answer")
     if "known_wrong" in row:
         values = row["known_wrong"]
         if not isinstance(values, list) or not 0 < len(values) <= MAX_KNOWN_WRONG:
@@ -75,7 +81,7 @@ def validate_row(row):
                 raise OverlayError("Invalid answer overlay known-wrong entry")
         if len({entry["answer"] for entry in values}) != len(values):
             raise OverlayError("Invalid answer overlay known-wrong answers")
-        if set(row.get("accepted", ())) & {entry["answer"] for entry in values}:
+        if (set(row.get("accepted", ())) | unscored) & {entry["answer"] for entry in values}:
             raise OverlayError("An answer overlay row accepts one of its known-wrong answers")
     return row
 
@@ -207,6 +213,23 @@ def view(question: Mapping, policy: AnswerPolicy):
     result.update(strict=policy.strict, accepted_answers=list(policy.accepted),
                   known_wrong=list(policy.known_wrong))
     return result
+
+
+def accepted_without_credit(policy, question, value, normal):
+    """Only an explicit template-bound text alternative can waive target credit."""
+    if not policy or not policy.row or question.get("input_mode") != "text":
+        return False
+    forms = policy.row.get("accepted_unscored")
+    if not forms:
+        return False
+    fold = question.get("kind") in SCRIPT_FOLD_KINDS
+
+    def key(s):
+        return fold_katakana(normal(s)) if fold else normal(s)
+
+    entered = key(value)
+    return bool(entered and any(key(s) == entered for s in forms)
+                and all(key(s) != entered for s in (*policy.accepted, *policy.known_wrong, question["answer"])))
 
 
 def row_feedback(policy: AnswerPolicy, value: str, normal) -> str:

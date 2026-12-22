@@ -155,6 +155,69 @@ def test_another_sense_of_a_spelling_can_make_a_distractor_correct(pool, monkeyp
             assert sound.audio_word_template_count(TARGET, current) == len(lq.sound_variants(TARGET, kind))
 
 
+@pytest.mark.parametrize("title,reading,foil", [
+    ("形", "かたち", "かた"), ("戸", "と", "こ"), ("背", "せ", "せい"),
+    ("丸い", "まるい", "まあるい"), ("思い切り", "おもいきり", "おもいっきり"),
+])
+def test_context_free_reading_foils_only_affect_new_draws(pool, monkeypatch, title, reading, foil):
+    target = lesson("entry", title, reading)
+    words = [target, lesson("foil", "別語", foil), *ITEMS]
+    catalogue = sound.word_pool(words)
+    monkeypatch.setattr(lq, "_word_pool", lambda: catalogue)
+    kind = sound.READING_CHOICE
+    options, _ = sound._reading_options(target, catalogue)
+    index = options.index(foil)
+    number = sound._encode([index] + [n for n in range(3) if n != index][:2])
+    old = lq.build_learning_question(target, kind, variant=number)
+    assert foil in old["choices"] and lq.retired_queued_question(target, old)
+    assert not lq.retired_queued_question(target, dict(old, personal_rubric=True))
+    assert foil not in sound.word_readings(target)
+    assert lq.grade_learning_answer(old, foil)["status"] == "incorrect"
+    assert lq.grade_learning_answer(old, old["answer"])["correct"]
+    bank = sound.reading_choice_templates(target, catalogue)
+    available = lq.sound_variants(target, kind)
+    assert available == [(n, raw) for n, raw in enumerate(bank) if foil not in raw["choices"]]
+    assert len(available) == sound.reading_choice_template_count(target, catalogue)
+    for known in (set(), {w["id"] for w in words}):
+        draws = lq.sound_variants(target, kind, known)
+        assert draws
+        for n, raw in draws:
+            assert foil not in raw["choices"]
+            assert lq.variant_template(target, kind, n) == raw
+    assert lq.build_learning_question(target, kind, variant=number) == old
+
+
+def test_context_free_listening_uses_original_positions_and_only_known_safe_words(pool, monkeypatch):
+    target = lesson("entry", "方", "かた")
+    words = [target, lesson("foil", "形", "かたち"), *ITEMS]
+    catalogue = sound.word_pool(words)
+    monkeypatch.setattr(lq, "_word_pool", lambda: catalogue)
+    kind = sound.AUDIO_WORD
+    titles = [t for t, _ in sound._audio_candidates(target, catalogue)]
+    number = sound._encode([titles.index(t) for t in ("形", "火", "目")])
+    old = lq.build_learning_question(target, kind, variant=number)
+    assert lq.retired_queued_question(target, old)
+    assert set(old["choices"]) == {"方", "形", "火", "目"}
+    assert lq.grade_learning_answer(old, "形")["status"] == "incorrect"
+    assert not lq.sound_variants(target, kind, {"foil", "c", "d"})
+    [(n, raw)] = lq.sound_variants(target, kind, {"foil", "c", "d", "e"})
+    assert distractors(raw) == {"火", "目", "手"}
+    assert lq.variant_template(target, kind, n) == raw
+    initial = lq.sound_variants(target, kind, set())
+    assert len(initial) == sound.audio_word_template_count(target, catalogue) > 0
+    assert all("形" not in raw["choices"] for _, raw in initial)
+    assert lq.build_learning_question(target, kind, variant=number) == old
+
+
+@pytest.mark.parametrize("prompt,answer,other", [
+    ("人数", "にんずう", "にんすう"), ("背中", "せなか", "せいなか"),
+    ("軽い", "かるい", "かあるい"), ("形", "かたち", "かだち"),
+])
+def test_context_free_filter_does_not_suppress_similar_sounds(prompt, answer, other):
+    raw = dict(prompt=prompt, answer=answer, choices=[other, answer])
+    assert not sound.ambiguous_sound_choices(sound.READING_CHOICE, raw, POOL, for_selection=True)
+
+
 def test_a_group_equal_to_a_bank_variant_keeps_the_bank_number():
     everyone = {item["id"] for item in ITEMS}
     variants = sound.known_audio_word_variants(TARGET, POOL, everyone)

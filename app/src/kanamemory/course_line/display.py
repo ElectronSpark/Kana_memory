@@ -210,7 +210,28 @@ def exchange_wait_model() -> WaitModel:
                      home=_button(HOME, CourseActionKind.HOME))
 
 
-def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False,
+def queue_note(head, selection, *, refill):
+    """Presentation only. Never infer why a replacement was selected from its predecessor."""
+    if head.get("draft") or head.get("result") or head.get("day0_practice"):
+        return ""
+    if refill:
+        return "上轮已答完，仍有已选新内容可学，已自动接续。"
+    if not selection or selection[0] != (head.get("question") or {}).get("id"):
+        return ""
+    if head.get("type") == "instruction":
+        if (head.get("content", {}).get("checkpoint") or {}).get("instruction_exposed_at_utc"):
+            return ""
+        return {"opening": "广度优先，先学一项已选的新内容。",
+                "lesson": "广度优先，在复习之间穿插一项新内容。"}.get(selection[1], "")
+    if selection[1] == "check" and head.get("content", {}).get("stage") in ("bridge", "check"):
+        return "广度优先，讲解后的间隔已到，先试着独立回想。"
+    if (head.get("dispatch_priority") or (None,))[0] == 3:
+        return {"breadth_review": "广度优先，穿插复习已学内容。",
+                "depth_review": "深度优先，优先巩固到期内容。"}.get(selection[1], "")
+    return ""
+
+
+def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool = False, exposure: bool = False,
                difficult_count: int = 0, intake_mode: str = "", active_count: int = 0,
                due_first: bool = False, initial_recall: bool = False) -> WaitModel:
     """The model of 稍后继续 (or 马上开始 when ``short``); ``when`` is the due label (None: no due time)."""
@@ -238,6 +259,8 @@ def wait_model(when: str | None, *, short: bool = False, adaptive_intake: bool =
                          when=WAIT_NO_DUE if when is None else when, note=SHORT_WAIT_TEXT,
                          check=None, settings=None, home=_button(HOME, CourseActionKind.HOME), short=True)
     note = ("刚学完，隔一会儿再试着回想。" if initial_recall else "") + WAIT_NOTE
+    if exposure and not initial_recall:
+        note = "刚看过相关内容，先隔一会儿再独立回想。" + WAIT_NOTE
     return WaitModel(page=WAIT_PAGE, title=WAIT_TITLE, when=WAIT_NO_DUE if when is None else when, note=note,
                      check=_button(CHECK, CourseActionKind.CHECK_WAIT),
                      settings=_button(KIND_SETTINGS, CourseActionKind.LEARNING_SETTINGS),

@@ -302,12 +302,30 @@ def _spelling_sounds(pool):
     return {title: frozenset(keys) for title, keys in by_title.items()}
 
 
-def ambiguous_sound_choices(kind, question, pool, *, selected=None):
-    """Check displayed choices, independent of the current rank of a stored variant."""
+# Whole spellings with other dictionary readings outside the lesson pool.
+# A bare prompt supplies no sense. Expressive forms are poor reading foils,
+# but do not license the unmarked spelling as an answer to an audio prompt.
+_OTHER_READINGS = {"形": ("かた", "かたち"), "戸": ("こ", "と"), "背": ("せ", "せい")}
+_EXPRESSIVE_READINGS = {"丸い": ("まあるい",), "思い切り": ("おもいっきり",)}
+
+
+@lru_cache(maxsize=8)
+def _distractor_sounds(pool, kind):
+    """Exclude only at selection. Do not change ranking, encoded positions or scoring."""
+    sounds = _spelling_sounds(pool).copy()
+    extra = _OTHER_READINGS | _EXPRESSIVE_READINGS if kind == READING_CHOICE else _OTHER_READINGS
+    for title, readings in extra.items():
+        sounds[title] = sounds.get(title, frozenset()).union(map(_sound_key, readings))
+    return sounds
+
+
+def ambiguous_sound_choices(kind, question, pool, *, selected=None, for_selection=False):
+    """Saved responses use only catalogue evidence. New draws also avoid ambiguous foils."""
     choices, answer = question.get("choices"), question.get("answer")
     if not isinstance(choices, (list, tuple)) or not isinstance(answer, str) or answer not in choices:
         return False
-    sounds = _spelling_sounds(pool if isinstance(pool, tuple) else tuple(pool))
+    pool = pool if isinstance(pool, tuple) else tuple(pool)
+    sounds = _distractor_sounds(pool, kind) if for_selection else _spelling_sounds(pool)
     other = (value for value in choices if isinstance(value, str) and value != answer
              and (selected is None or value == selected))
     if kind == AUDIO_WORD and isinstance(question.get("audio_text"), str):
@@ -396,7 +414,7 @@ def audio_word_templates(item: Mapping, pool) -> list[dict]:
 
 @lru_cache(maxsize=8)
 def _other_spelling_sounds(pool):
-    return frozenset(key for keys in _spelling_sounds(pool).values() if len(keys) > 1 for key in keys)
+    return frozenset(key for keys in _distractor_sounds(pool, AUDIO_WORD).values() if len(keys) > 1 for key in keys)
 
 
 def audio_word_template_count(item: Mapping, pool) -> int:
@@ -407,7 +425,8 @@ def audio_word_template_count(item: Mapping, pool) -> int:
     sound, attested = _sound_key(normal_reading(item["reading"])), word_readings(item)
     pool = pool if isinstance(pool, tuple) else tuple(pool)
     if sound in _other_spelling_sounds(pool):
-        return sum(not ambiguous_sound_choices(AUDIO_WORD, raw, pool) for raw in audio_word_templates(item, pool))
+        return sum(not ambiguous_sound_choices(AUDIO_WORD, raw, pool, for_selection=True)
+                   for raw in audio_word_templates(item, pool))
     needed = AUDIO_VARIANTS * (OPTION_COUNT - 1)
     seen: set[str] = set()
     for _, identity, title, _, others, other_sound, _, _ in _pool_meta(bank_pool(item, pool)):
@@ -573,8 +592,9 @@ def reading_choice_template_count(item: Mapping, pool) -> int:
     sound = _sound_key(normal_reading(item["reading"]))
     # For a spelling with multiple sounds, ambiguity depends on the actual
     # ranked choices. Hand-built pools need not have normalized readings.
-    if not isinstance(pool, _WordPool) or _spelling_sounds(pool).get(item["title"], frozenset()) - {sound}:
-        return sum(not ambiguous_sound_choices(READING_CHOICE, raw, pool)
+    attested_sounds = _distractor_sounds(pool, READING_CHOICE).get(item["title"], frozenset())
+    if not isinstance(pool, _WordPool) or attested_sounds - {sound}:
+        return sum(not ambiguous_sound_choices(READING_CHOICE, raw, pool, for_selection=True)
                    for raw in reading_choice_templates(item, pool))
     usable = _usable_reading(item)
     seen = set(_invented_readings(item, usable))
@@ -739,7 +759,7 @@ def known_audio_word_variants(item: Mapping, pool, known_ids) -> list[tuple[int,
     known = frozenset(known_ids)
     size = OPTION_COUNT - 1
     # Keep the full ranking for rebuilding old snapshots. Filter positions only at selection time.
-    sounds = _spelling_sounds(pool)
+    sounds = _distractor_sounds(pool, AUDIO_WORD)
     heard = _sound_key(normal_reading(item["reading"]))
     positions = {}
     matching = set()
@@ -769,7 +789,7 @@ def known_reading_choice_variants(item: Mapping, pool, known_ids) -> list[tuple[
         return None
     pool = pool if isinstance(pool, tuple) else tuple(pool)
     known = frozenset(known_ids)
-    attested = _spelling_sounds(pool).get(item["title"], ())
+    attested = _distractor_sounds(pool, READING_CHOICE).get(item["title"], ())
     valid = _usable_reading(item)
     invented = _invented_readings(item, valid)
     positions = {value: index for index, value in enumerate(invented)}

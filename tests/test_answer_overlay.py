@@ -78,6 +78,48 @@ def status(question, answer):
     return grade_learning_answer(question, answer)["status"]
 
 
+@pytest.mark.parametrize("kind,reference,other", [
+    ("grammar_cloze", "に基づき", "をもとに"),
+    ("grammar_cloze", "にしても", "としても"),
+    ("vocab_recall", "さっそく", "すぐ"),
+    ("vocab_reading", "じゅうぶん", "じっぷん"),
+    ("vocab_recall", "ひく", "はじく"),
+])
+def test_accepted_unscored_requires_the_specific_template(catalogue, kind, reference, other):
+    from datetime import datetime, timezone
+    from kanamemory.learning.submission import prepare_result
+
+    target = TE if kind == "grammar_cloze" else DAME
+    raw = dict(RECALL, answer=reference, accepted_answers=[reference], strict=True)
+    q = built(raw, target, kind, practice=True)
+    catalogue(raw, {"accepted_unscored": [other]}, kind=kind, target=target, sha="0" * 64)
+    assert not grade_learning_answer(q, other).get("unresolved_reason") == "accepted_unscored"
+    catalogue(raw, {"accepted_unscored": [other]}, kind=kind, target=target)
+    assert status(q, reference) == "correct"
+    result = grade_learning_answer(q, other)
+    assert result["status"] == "unresolved" and result["correct"] is None
+    assert result["unresolved_reason"] == "accepted_unscored" and not result["scorable"]
+    assert other in question_support._protected_answer_forms(q)
+    for flag in (True, False, None):
+        saved = prepare_result(q, {}, answered_text=other, correct=flag, assisted=False,
+                               outcome=None, presentation=None, duration_ms=0, now=datetime.now(timezone.utc))
+        assert saved["outcome"] == "unresolved" and saved["unresolved_reason"] == "accepted_unscored"
+    catalogue(raw, {"accepted": [other]}, kind=kind, target=target)
+    assert status(q, other) == "correct"
+
+
+@pytest.mark.parametrize("row", [
+    {"accepted_unscored": "すぐ"}, {"accepted_unscored": []}, {"accepted_unscored": ["すぐ", "すぐ"]},
+    {"accepted_unscored": ["すぐ"], "accepted": ["すぐ"]},
+    {"accepted_unscored": ["すぐ"], "known_wrong": [{"answer": "すぐ", "feedback": "错"}]},
+])
+def test_credit_cannot_be_ambiguous(row):
+    from kanamemory.answer_policy.overlay import OverlayError, validate_row
+
+    with pytest.raises(OverlayError):
+        validate_row(row)
+
+
 # ---------------------------------------------------------------- T1/T2: one effective policy, both kinds of template
 
 @pytest.mark.parametrize("practice", [False, True], ids=["catalogue", "practice"])

@@ -41,6 +41,8 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
         accessible_name = caption
     if structure_error:
         caption = accessible_name = "语序有误 · 本次未评分"
+    elif state == "ungraded" and result.get("unresolved_reason") == "accepted_unscored":
+        caption = accessible_name = "答法可接受 · 本次未评分"
     elif not result.get("assisted") and not result.get("revealed"):
         # Distinguish a spelling mistake from a reading mistake in the same signal.
         if state in {"incorrect", "ungraded"}:

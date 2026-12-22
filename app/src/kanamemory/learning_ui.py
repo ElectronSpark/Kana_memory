@@ -1249,6 +1249,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         from .course_runtime import decide_course, perform_course
         step = decide_course(self, restart_finished=widget is not None,
                              selected_current=kwargs.get("_selected_current"),
+                             **({"selection": kwargs["_selection"]} if kwargs.get("_selection") else {}),
                              projection=kwargs.get("_projection"))
         return perform_course(self, step)
 
@@ -1725,6 +1726,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                                          active=lambda: active() and not handed_off, on_cover=cover)
         from .home_runtime import course_progress_subtitle
         title = "快速回顾" if compact else "初次学习"
+        head = teaching.head(self) or {}
+        if not compact and (head.get("content") or {}).get("id") == item.get("id") and head.get("queue_note"):
+            children.append(u.label(head["queue_note"], size=13, color=u.MUTED))
         self.screen("learning_intro", title, *children, subtitle=course_progress_subtitle(self))
 
     def finish_read_only_lesson(self, item):

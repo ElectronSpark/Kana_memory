@@ -80,6 +80,44 @@ def run(tool, tmp_path, lines, *, existing=None, found=None):
 T_SHA, C_SHA, R_SHA, P_SHA = (template_fingerprint(raw) for raw in (TYPED, CHOICE, RECALL, PLAIN_RECALL))
 
 
+def test_lesson_reading_conflict_uses_checked_lesson_without_installed_pack():
+    from kanamemory.answer_policy.source import credit_issues
+    word = dict(family="word", title="山", spellings=["山岳"], reading="やま")
+    row = {"accepted_unscored": ["やま"]}
+    q = dict(input_mode="text", kind="vocab_recall", answer="山")
+    assert credit_issues(q, row, item=word)
+    assert credit_issues(dict(q, answer="山岳"), row, item=word)
+    assert not credit_issues(dict(q, answer="丘"), row, item=word)
+    assert not credit_issues(dict(q, kind="vocab_usage"), row, item=word)
+    assert not credit_issues(q, {"accepted_unscored": ["おか"]}, item=word)
+
+
+def test_unscored_column_round_trip_and_legacy_header(table_tool, tmp_path):
+    table = tmp_path / "credit.tsv"
+    path = tmp_path / "teaching"
+    path.mkdir()
+
+    def apply(credit, *, sha=T_SHA, kind="grammar_transform", added="", wrong=""):
+        cols = [sha, TE, kind, "", added, wrong, ""]
+        header = HEADER.rstrip("\n") + "\taccepted_unscored\n"
+        table.write_text(header + "\t".join([*cols, credit]) + "\n", encoding="utf8")
+        return table_tool.build([table], path, templates=templates())
+
+    result = apply("をもとに")
+    assert not result["refusals"]
+    table_tool.write(result["namespace"], path)
+    existing, _ = run(table_tool, tmp_path, [[T_SHA, TE, "grammar_transform", "", "", "", ""]])
+    assert existing["namespace"]["items"][TE]["grammar_transform"][T_SHA]["accepted_unscored"] == ["をもとに"]
+    assert not apply("")["namespace"]["items"]
+    for bad in ("タベテ", "たべって", "をもとに｜ヲモトニ"):
+        assert apply(bad)["refusals"]
+    assert apply("をもとに", sha=C_SHA, kind="grammar_cloze")["refusals"]
+    assert apply("をもとに", added="ヲモトニ")["refusals"]
+    assert apply("をもとに", wrong="ヲモトニ=>違います")["refusals"]
+    table_tool.gloss["value"] = [("言葉", "をもとに")]
+    assert apply("をもとに")["refusals"]
+
+
 @pytest.mark.parametrize("line, problem", [
     ([T_SHA[:11], TE, "grammar_transform", "1", "", "", ""], "12 to 64 lowercase hex"),
     (["0" * 64, TE, "grammar_transform", "1", "", "", ""], "unknown template sha"),

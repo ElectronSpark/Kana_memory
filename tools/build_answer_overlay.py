@@ -24,7 +24,9 @@ judge accepts; fold on a question without a folded hint; an added typed form a g
 namespace document answer_overlay.json in the content source directory (--teaching, default
 data/content_packs/full/teaching, where question_readings.json is kept): the rows of the listed
 templates are replaced, other rows are kept, and rows whose template no longer exists are reported and
-removed. Never writes anywhere else.
+removed. Optional accepted_unscored uses the same separator as accepted_add.
+Omit the column to preserve existing non-credit forms, or explicitly leave it
+blank to remove them. Never writes anywhere else.
 """
 from __future__ import annotations
 
@@ -91,8 +93,13 @@ def read_table(path):
     for number, values in enumerate(rows[1:], start=2):
         if not any(value.strip() for value in values):
             continue
+        if header.count("accepted_unscored") > 1:
+            raise TableError(f"{path}: duplicate accepted_unscored")
+        if "accepted_unscored" in header and len(values) <= header.index("accepted_unscored"):
+            raise TableError(f"{path}:{number}: missing accepted_unscored cell")
         values = values + [""] * (len(header) - len(values))
-        result.append((number, {name: values[header.index(name)].strip() for name in COLUMNS}))
+        result.append((number, {name: values[header.index(name)].strip()
+                                for name in (*COLUMNS, "accepted_unscored") if name in header}))
     return result
 
 
@@ -116,7 +123,7 @@ def _question(item, kind, variant):
     return build_learning_question(item, kind, variant=variant)
 
 
-def check_row(fields, templates):
+def check_row(fields, templates, *, existing=None):
     """(sha, content id, kind, row or None to remove, [problems]) of one table row."""
     sha, problem = _resolve(fields["sha"], templates)
     if problem:
@@ -150,6 +157,17 @@ def check_row(fields, templates):
         row["accepted"] = added
     if wrong:
         row["known_wrong"] = wrong
+    if "accepted_unscored" in fields:
+        unscored = _split(fields["accepted_unscored"])
+    else:
+        previous = (existing or {}).get(item["id"], {}).get(kind, {}).get(sha, {})
+        unscored = previous.get("accepted_unscored", [])
+    if unscored:
+        row["accepted_unscored"] = unscored
+        try:
+            overlay.validate_row(row)
+        except overlay.OverlayError as exc:
+            problems.append(str(exc))
     if problems:
         return sha, item.get("id"), kind, None, problems
     mode = raw.get("input_mode", "choice")
@@ -164,15 +182,18 @@ def check_row(fields, templates):
     except (ValueError, KeyError, TypeError) as error:
         return sha, item.get("id"), kind, None, [*problems, f"the template does not build: {error}"]
     problems.extend(_policy_problems(question, row, added, wrong))
+    if unscored:
+        from kanamemory.answer_policy.source import credit_issues
+        problems.extend(credit_issues(question, row, item=item))
     if reorder and (added or wrong):
         problems.extend(_reorder_problems(question, added, wrong))
     if row.get("fold"):
         from kanamemory.question_presentation import question_presentation
         if not question_presentation(question)["folded_hint"]:
             problems.append("fold on a question without a folded hint")
-    if added and typed:
+    if (added or unscored) and typed:
         from kanamemory.question_support import glosses_showing
-        for surface, text in glosses_showing(question, added):
+        for surface, text in glosses_showing(question, [*added, *unscored]):
             problems.append(f"a gloss of the question shows an added answer: {surface} {text}")
     return sha, item.get("id"), kind, (row or None), problems
 
@@ -272,7 +293,7 @@ def build(tables, teaching, *, templates=None):
     listed = set()
     for table in tables:
         for number, fields in read_table(table):
-            sha, content_id, kind, row, problems = check_row(fields, templates)
+            sha, content_id, kind, row, problems = check_row(fields, templates, existing=items)
             if problems:
                 refusals.extend(f"{table}:{number}: {problem}" for problem in problems)
                 continue

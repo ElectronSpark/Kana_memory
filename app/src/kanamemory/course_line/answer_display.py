@@ -114,7 +114,7 @@ def practice_reason(current, *, day0=False, early=False, started=False):
         return "之前在句子里认对了这个词。这次单独看词，试试还能不能想起意思。"
     priority = current.get("dispatch_priority")
     if not isinstance(priority, (tuple, list)) or not priority or type(priority[0]) is not int:
-        return None
+        return current.get("queue_note") if not started else None
     if priority[0] == 1 and started and current.get("result") is None:
         return "上次的输入已保留。接着做完这道题，提交后再评分。"
     if priority[0] == 2:
@@ -131,7 +131,9 @@ def practice_reason(current, *, day0=False, early=False, started=False):
                 return "这道复习题上次已经打开，继续完成它。"
             if anchor != question_id and current.get("operation_group_resume") is False:
                 return "这道题已到期，和上一题的操作相同。放在一起练，少切换一次。"
-        return "已到复习时间。即使上次答对，也会隔一段时间再练。"
+        return current.get("queue_note") or "已到复习时间。即使上次答对，也会隔一段时间再练。"
+    if current.get("queue_note") and not started:
+        return current["queue_note"]
     return None
 
 

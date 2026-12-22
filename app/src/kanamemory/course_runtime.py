@@ -77,7 +77,7 @@ def _operation_head_still_eligible(app, selected, question, enabled_kinds):
     ) is not None
 
 
-def decide_course(app, *, restart_finished, selected_current=None, projection=None):
+def decide_course(app, *, restart_finished, selected_current=None, projection=None, selection=None):
     """Prepare the round and the queue and settle on the learner's next course step; returns it (a CourseStep).
 
     ``restart_finished``: a press restarts a finished round. ``selected_current``: the head the continue
@@ -181,6 +181,8 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
                                    intent=intent)
             if first is not None:
                 current = first[1]
+                if not intent and current.get("type") == "instruction":
+                    selection = current["question"]["id"], "opening"
     # A withdrawn task form or an unstarted, unassisted retired variant is never shown while a current
     # task can take its place: one the queue pass has not reached (its time budget, a round sealed earlier)
     # is exchanged here. One that already has a started draft, help/reveal, or cannot be exchanged stays.
@@ -211,6 +213,10 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
                                              **({"skip_teaching_ids": skipped} if skipped else {}), **scope)
     seal(app.store)
     from . import course_teaching_runtime as teaching
+    if current and current.get("type") in ("question", "instruction"):
+        note = display.queue_note(current, selection, refill=getattr(app.store, "_goal_refilling", False))
+        if note:
+            current = {**current, "queue_note": note}
     teaching.set_head(app, current)
     from .practice_round import note_course_head
     note_course_head(app.store, None)
@@ -246,7 +252,8 @@ def decide_course(app, *, restart_finished, selected_current=None, projection=No
                     difficult_count=current.get("intake_difficult_count", 0),
                     intake_mode=current.get("intake_mode", ""), active_count=current.get("intake_active_count", 0),
                     due_first=bool(current.get("intake_due_first")),
-                    initial_recall_wait=bool(current.get("initial_recall_wait")))
+                    initial_recall_wait=bool(current.get("initial_recall_wait")),
+                    exposure_wait=bool(current.get("exposure_wait")))
     if current["type"] == "prerequisite":
         # Design 12 Q3 (breadth first): a prerequisite already taught is met, not waiting.
         from .learning_dependencies import TAUGHT
@@ -444,7 +451,7 @@ def perform_course(app, step):
         from .extra_practice_runtime import extra_button_rows
         next_content = app.learning_next_content_controls()
         extra = extra_button_rows(app)
-        model = display.wait_model(when, initial_recall=step.initial_recall_wait)
+        model = display.wait_model(when, initial_recall=step.initial_recall_wait, exposure=step.exposure_wait)
         app.screen(model.page, model.title,
                    *line_pages.wait_page(model, next_content_rows=next_content, extra_rows=extra,
                                          on_action=on_action))
