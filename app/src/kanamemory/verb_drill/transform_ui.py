@@ -66,6 +66,5 @@ class TransformDrill(Drill):
         if card.audio_prompt:
             actions.insert(0, button("听原题", lambda: self.app.speak_text(card.audio_prompt)))
         body.append(u.row(*actions))
-        last = r["pos"] + 1 == len(r["keys"])
-        body.append(pinned(button("查看结果" if last else "下一题", self.next_card, primary=True)))
+        body.append(pinned(button(self.next_label(r), self.next_card, primary=True)))
         self.screen("verb_result", *body, identity=identity, subtitle=subtitle)

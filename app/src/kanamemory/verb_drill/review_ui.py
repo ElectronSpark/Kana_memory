@@ -66,9 +66,42 @@ def records(owner, step, back=None):
         records(active, step)
 
     target = practice_target(owner, focus, revisit) if focus else None
+    if back is None:
+        controls.append(link("重置整个活用支线…", lambda: confirm_reset(owner, step)))
     controls.append(footer("预览明天", preview, button("针对练习" if target else "现在试练",
                                                       target or (lambda: open_step(owner, step, back=revisit)))))
     owner.screen("verb_options", *controls, title="学习记录", on_back=close)
+
+
+def confirm_reset(owner, step):
+    pending, totals, passed, _, _ = runtime.route_inventory(owner)
+    data = runtime.load_course(owner)
+    total = sum(n for _, n in totals.values())
+
+    def cancel():
+        records(owner, step)
+
+    def reset():
+        app = owner.app
+        if app._verb_drill is not owner or owner.view is not view or app.page != "verb_options":
+            return
+        try:
+            runtime.reset_progress(owner)
+        except Exception:
+            app.alert("重置失败，原进度已保留。请重试。")
+            return
+        owner.home()
+
+    owner.screen("verb_options",
+                 note("从第一课「ます形」重新开始？", 21, "ink", bold=True),
+                 note(f"已学 {len(data['done'])} 组规则 · 已达标 {len(passed)}/{total} 课"),
+                 note(f"未完成 {len(pending) + sum(bool(data[k]) for k in ('learn', 'last', 'review'))} 轮"),
+                 box(note("清除整个「形式与变化」支线", 17, "bad", bold=True),
+                     note("包括全部专项和自由练习的阅读进度、作答记录、规则掌握情况、待复习项和未完成的草稿。")),
+                 note("保留主线、假名学习记录和练习设置。此操作无法撤销。", 16, "ink"),
+                 button("确认重置整个支线", reset),
+                 footer("取消", cancel), title="重置活用支线", on_back=cancel)
+    view = owner.view
 
 
 def practice_target(owner, focus, revisit):

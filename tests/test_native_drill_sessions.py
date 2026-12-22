@@ -69,11 +69,11 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert not port.bridge.dispatch(token, "@feedback", "click", "")
     assert persisted() == first
     runtime.open_drill(app)
-    press_prefix("继续学习")
+    press_prefix("继续分课练习")
     assert persisted() == first
     assert port.bridge.dispatch(port.screen["token"], "@back", "click", "")
     assert port.screen["route"] == "verb_setup"
-    press_prefix("继续学习")
+    press_prefix("继续分课练习")
     assert persisted() == first
     if fields:
         assert any(n["kind"] == "field" and n["text"] == "あ" for n in port.controls())
@@ -86,7 +86,7 @@ def test_native_drill_reopen_draft_reveal_and_next(app, native_course_screen, se
     assert answered["results"] == ["unknown"] and answered["keys"][:3] == first["keys"][:3]
     app.go_back()
     assert port.screen["route"] == "verb_setup"
-    press_prefix("继续学习")
+    press_prefix("继续分课练习")
     assert port.screen["route"] == "verb_result"
     assert persisted() == answered
     assert port.press("下一题")
@@ -127,7 +127,7 @@ def test_rule_swipes_and_chapter_shortcuts(app, native_course_screen, monkeypatc
     app.go_back()
     assert port.screen["route"] == "verb_setup"
     assert app.store.get_setting(track.KEY, None) is None
-    assert port.press("继续学习") and port.screen["route"] == "verb_question"
+    assert port.press("继续分课练习") and port.screen["route"] == "verb_question"
     assert not handle_swipe(app, 1)
     app.go_back()
     assert port.screen["route"] == "verb_setup"
@@ -279,3 +279,86 @@ def test_tutorial_swipe_persists_position_but_does_not_finish(app, native_course
     assert handle_swipe(app, 1) and port.press("读完本课")
     assert app._verb_drill.item["read"]
     assert not handle_swipe(app, 1)
+
+
+
+def test_forms_reset_is_scoped_atomic_and_keeps_options(app, native_course_screen):
+    import sqlite3
+    from kanamemory.free_drill import bank as mixed
+    from kanamemory.verb_drill import mastery, route, track
+
+    store = app.store
+    owner = runtime.controller(app, "verb", remember=False)
+    options = {}
+    for section, key, track_key in route.progress_keys():
+        drill = runtime.controller(app, section, remember=False) if section != "free" else None
+        state = drill.state if drill else mixed.empty()
+        if section == "free":
+            state["options"]["count"] = 50
+        options[key] = state["options"]
+        store.set_setting(key, dict(state, counts={"example": 3}))
+        if track_key:
+            store.set_setting(track_key, {"current": route.chapters(section)[-1], "lessons": {}})
+    assert len(options) == 10
+    store.set_setting(mastery.KEY, {"rules": {}, "recent": ["よむ"]})
+    store.set_setting(runtime.LAST, "number")
+    store.set_setting("unrelated_drill_v1", {"counts": {"keep": 1}})
+
+    def settings():
+        return dict(store._db.execute("SELECT key, value_json FROM app_setting"))
+
+    before = settings()
+    store._db.execute("""CREATE TEMP TRIGGER stop_reset BEFORE UPDATE ON app_setting
+                         WHEN NEW.key='noun_predicate_track_v1'
+                         BEGIN SELECT RAISE(ABORT,'test'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        runtime.reset_progress(owner)
+    assert settings() == before
+    store._db.execute("DROP TRIGGER stop_reset")
+    runtime.reset_progress(owner)
+    changed = {mastery.KEY}
+    assert store.get_setting(mastery.KEY) == mastery.empty()
+    for section, key, track_key in route.progress_keys():
+        data = store.get_setting(key)
+        validate_setting(key, data)
+        assert not data["counts"] and data["round"] is None
+        assert data["options"] == json.loads(json.dumps(options[key]))
+        changed.add(key)
+        if track_key:
+            data = store.get_setting(track_key)
+            validate_setting(track_key, data)
+            assert not data["lessons"] and data["current"] == route.chapters(section)[0]
+            changed.add(track_key)
+    assert track.KEY in changed and len(changed) == 14
+    after = settings()
+    assert {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)} == changed
+
+
+def test_forms_reset_cancel_confirm_and_stale_click(app, native_course_screen, monkeypatch):
+    from kanamemory.verb_drill import mastery, track
+    port = native_course_screen
+    use_builtin_bank("verb", monkeypatch)
+    runtime.open_drill(app)
+    assert port.press("继续分课练习") and port.press("不知道") and port.press("下一题")
+    assert app._verb_drill.update(draft="よみ")
+    app.go_back()
+    assert port.press("学习记录")
+    old = app.store.get_setting(track.KEY)
+    assert old["lessons"]["masu"]["practice"]["round"]["draft"] == "よみ"
+    assert app.store.get_setting(mastery.KEY)["rules"]
+    assert port.press("重置整个活用支线…")
+    token = port.screen["token"]
+    action = next(n["id"] for n in port.controls() if n.get("text") == "确认重置整个支线")
+    assert port.press("取消")
+    assert not port.bridge.dispatch(token, action, "click", "")
+    assert port.press("重置整个活用支线…")
+    app.go_back()
+    assert app.store.get_setting(track.KEY) == old
+    assert port.press("重置整个活用支线…") and port.press("确认重置整个支线")
+    assert port.screen["route"] == "verb_setup"
+    assert not app.store.get_setting(track.KEY)["lessons"]
+    assert app.store.get_setting(mastery.KEY) == mastery.empty()
+    assert port.press("继续分课练习")
+    r = app._verb_drill.state["round"]
+    assert app._verb_drill.key == "masu" and not r["results"] and not r["draft"]
+    assert r["id"] != old["lessons"]["masu"]["practice"]["round"]["id"]

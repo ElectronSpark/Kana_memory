@@ -293,6 +293,9 @@ def _retention_checks(key: str, setting: object) -> None:
 
 
 def _practice(key: str, setting: object) -> None:
+    if key == "forms_course_v1":
+        from ..free_drill.course import validate
+        validate(setting)
     if key == "mixed_forms_v1":
         from ..free_drill.bank import validate
         validate(setting)

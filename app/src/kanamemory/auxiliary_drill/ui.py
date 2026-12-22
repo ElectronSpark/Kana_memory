@@ -118,6 +118,5 @@ class AuxiliaryDrill(Drill):
                     body.append(word(self.app, other.form.written, other.form.kana, 19,
                                      target=other.form.note or "也可用"))
         body.append(button("听完整词形", lambda: self.app.speak_text(f.kana)))
-        last = r["pos"] + 1 == len(r["keys"])
-        body.append(pinned(button("查看结果" if last else "下一题", self.next_card, primary=True)))
+        body.append(pinned(button(self.next_label(r), self.next_card, primary=True)))
         self.screen("verb_result", *body, identity=identity, subtitle=subtitle)

@@ -228,7 +228,7 @@ def test_android_split_and_audio_recovery(learning_app, monkeypatch, index):
     click("着る")
     click("过去")
     runtime.open_drill(app)
-    click("继续学习")
+    click("继续分课练习")
     assert app._verb_drill.state["round"]["draft"] == "着る|past"
     click("提交")
     assert app.page == "verb_result"

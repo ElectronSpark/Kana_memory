@@ -198,7 +198,7 @@ def test_android_editor_and_resume(learning_app, monkeypatch, value, outcome):
     field.value = value
     field.on_change(field)
     runtime.open_drill(app)
-    click("继续学习")
+    click("继续分课练习")
     assert app._verb_drill.state["round"]["draft"] == value
     click("提交" if value else "不知道")
     assert app.page == "verb_result"

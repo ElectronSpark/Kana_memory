@@ -45,8 +45,15 @@ app/src/kanamemory/bridge_dispatch.py
 app/src/kanamemory/bridge_evidence.py
 app/src/kanamemory/bridge_exposure.py
 app/src/kanamemory/bridge_tasks.py
+app/src/kanamemory/free_drill/course.py
+app/src/kanamemory/free_drill/course_menu.py
+app/src/kanamemory/free_drill/course_ui.py
+app/src/kanamemory/free_drill/curriculum.py
+app/src/kanamemory/free_drill/rule_bank.py
 app/src/kanamemory/free_drill/rule_cards.py
+app/src/kanamemory/free_drill/rule_pages.py
 app/src/kanamemory/free_drill/te_ta.py
+app/src/kanamemory/free_drill/teaching.py
 app/src/kanamemory/free_drill/topic_ui.py
 app/src/kanamemory/learning_probe.py
 app/src/kanamemory/material_workflow.py
@@ -81,6 +88,7 @@ app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
 tests/test_answer_playback.py
 tests/test_bridge_v1.py
+tests/test_forms_course.py
 tests/test_forms_drill_schedule.py
 tests/test_forms_path.py
 tests/test_forms_review.py

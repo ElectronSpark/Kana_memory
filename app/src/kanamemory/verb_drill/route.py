@@ -114,21 +114,29 @@ def pending_step(section, state):
     return Step(section, focus=opts.get("focus", ""), resume=True, topic="" if topic == "all" else topic)
 
 
+def progress_keys():
+    """Only the rounds and chapters projected onto this route, including mixed practice."""
+    from ..free_drill import bank
+    yield "free", bank.KEY, None
+    for section in SECTIONS:
+        if section in progress.BRANCHES:
+            yield section, progress.key_for(section, "drill"), progress.key_for(section, "track")
+        else:
+            yield section, section + "_drill_v1", track.KEY if section == "verb" else None
+
+
 def inventory(store, plan):
     """Read one snapshot. Topic exposure is distinct from a passed chapter or an independent answer."""
-    from ..free_drill import bank
     unfinished, totals, passed, media = [], {}, set(), {}
-    for section in ("free", *SECTIONS):
-        key = (bank.KEY if section == "free" else progress.key_for(section, "drill")
-               if section in BRANCHES[1:] else section + "_drill_v1")
+    for section, key, chapters_key in progress_keys():
         state = store.get_setting(key, {})
         if pending(state):
             unfinished.append(pending_step(section, state))
         media[section] = state.get("options", {}).get("medium", "mixed" if section == "free" else "text")
-        if section not in BRANCHES:
+        if not chapters_key:
             continue
         verb = section == "verb"
-        data = store.get_setting(track.KEY if verb else progress.key_for(section, "track"), {"lessons": {}})
+        data = store.get_setting(chapters_key, {"lessons": {}})
         units = {k: (k,) for k in LABELS} if verb else progress.lessons(section)
         done = 0
         for key, targets in units.items():

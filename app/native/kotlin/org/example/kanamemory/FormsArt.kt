@@ -6,7 +6,8 @@ import org.json.JSONObject
 import kotlin.math.min
 
 /** Decorative layers only. Text, actions and accessibility stay on native widgets. */
-internal class FormsArt(val role: String, val model: JSONObject, val density: Float) : Drawable() {
+internal class FormsArt(val role: String, val model: JSONObject, val density: Float,
+                        private val fontScale: Float = 1f) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val green = Color.rgb(18, 126, 108)
     private val grey = Color.rgb(225, 235, 231)
@@ -59,6 +60,10 @@ internal class FormsArt(val role: String, val model: JSONObject, val density: Fl
                 shape("d7f1e5", 313,29,269,85,285,102)
                 shape("9bddcc", 231,75,254,77,285,102)
                 shape("ffd687", 213,87,230,75,228,82)
+                // Keep white lettering legible where a long heading reaches the paper plane.
+                if (17f + model.optInt("textWidth") * fontScale > w * .55f) {
+                    c.drawColor(Color.argb(195, 7, 73, 64))
+                }
             }
             "bar", "progress" -> {
                 val states = model.optString("states")

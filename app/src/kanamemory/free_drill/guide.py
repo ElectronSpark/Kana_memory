@@ -4,7 +4,7 @@ from os.path import commonprefix
 from .. import ui_components as u
 from ..romanization import romanize_kana
 from ..verb_drill.ui import button, row_buttons
-from ..verb_drill.surface import box, footer, link, note, roman_switch, tile
+from ..verb_drill.surface import box, footer, link, note, pager, roman_switch, tile
 from ..verb_drill.forms import ROWS
 
 from . import te_ta
@@ -70,8 +70,8 @@ def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
         return [annotated(jp)] + ([annotated(ro, 16)] if roman and ro else [])
 
     roman, toggle = roman_switch(drill, lambda: move(extra=expanded, reveal=revealed))
-    body = [u.row(link("全部讲解", lambda: menu(drill, close, practice)), note(f"{page+1} / {count}  " + "●" * (page+1) + "○" * (count-page-1), 14, "accent", center=True),
-                  toggle)]
+    body = [pager("guide." + title, page, count, move),
+            u.row(link("全部讲解", lambda: menu(drill, close, practice)), toggle)]
     if parallel:
         body.extend(te_ta.table(drill, page, roman, move, verb))
         more, detail, extra = te_ta.MORE[page]
@@ -164,11 +164,8 @@ def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
         check.append(link("收起答案" if revealed else "核对答案",
                           lambda: move(extra=expanded, reveal=not revealed)))
         body.append(box(*check))
-    if page:
-        body.append(link("上一页", lambda: move(page-1)))
-    last = page+1 == count
-    body.append(footer(("开始练习" if practice else "返回原课" if back and back != drill.setup else "回到练习") if last else "下一页",
-                       start if last else lambda: move(page+1), button("返回原课" if back and back != drill.setup and not practice else "直接练习", start) if not last else None))
+    action = "开始练习" if practice else "返回原课" if back and back != drill.setup else "回到练习"
+    body.append(footer(action, start))
     drill.screen("verb_options", *body, title=title, on_back=close)
     drill.bind_pages(page, count, move)
 

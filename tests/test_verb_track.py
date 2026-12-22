@@ -193,14 +193,14 @@ def test_reader_round_and_free_draft_use_separate_backup_entries(learning_app, t
     check_native()
     click("阅读教程 · 辞书形")
     check_native()
-    click("下一节")
+    click("下一页")
     back()
     runtime.open_drill(app)
     app._verb_drill.open_track()
     click("辞书形")
     click("继续阅读 · 辞书形")
     assert "飲む" in text_of(app.body)
-    click("下一节")
+    click("下一页")
     click("读完本课")
     click("开始练习 · 5 题")
     edit("よ")
@@ -232,7 +232,7 @@ def test_reader_round_and_free_draft_use_separate_backup_entries(learning_app, t
     back()
     back()
     assert app.page == "verb_setup"
-    click(next(w.text for w in descendants(app.body) if (w.text or "").startswith("继续学习 · 动词")))
+    click(next(w.text for w in descendants(app.body) if (w.text or "").startswith("继续分课练习 · 动词")))
     assert field().value == "み"
 
 

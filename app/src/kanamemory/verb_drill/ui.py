@@ -89,12 +89,18 @@ class Drill:
     def update(self, **values):
         return self.save({**self.state, "round": {**self.state["round"], **values}})
 
+    def question_span(self, r):
+        return 0, len(r["keys"])
+
+    def next_label(self, r):
+        return "查看结果" if r["pos"] + 1 == len(r["keys"]) else "下一题"
+
     def screen(self, name, *widgets, subtitle="", identity=None, title=None, on_back=None):
         if name == "verb_question":
             from .surface import note
             r = self.state["round"]
-            states = "".join({"correct": "c", "skip": "s"}.get(v, "x") for v in r["results"]) + "p"
-            total = len(r["keys"])
+            start, total = self.question_span(r)
+            states = "".join({"correct": "c", "skip": "s"}.get(v, "x") for v in r["results"][start:]) + "p"
             card = self.index[r["keys"][r["pos"]]]
             from .question_ui import help_text
             progress = u.row(note(subtitle, 12, "progress", total=total, states=states, weight=5,
@@ -335,7 +341,8 @@ class Drill:
             return self.done()
         card = self.index[r["keys"][r["pos"]]]
         identity = f"{r['id']}.{r['pos']}"
-        subtitle = f"{r['pos']+1} / {len(r['keys'])}"
+        start, total = self.question_span(r)
+        subtitle = f"{r['pos']-start+1} / {total}"
         if len(r["results"]) > r["pos"]:
             e = runtime.plan(self).evidence(card)
             self.compare_rule = bool(e and e.errors >= 2)

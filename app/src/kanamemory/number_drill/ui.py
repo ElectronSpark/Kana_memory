@@ -148,6 +148,5 @@ class NumberDrill(Drill):
         if r["text"]:
             body.append(u.label("已改看假名，本题不计入独立答题记录。", size=14))
         body.append(button("听读音", lambda: self.app.speak_text(sound)))
-        last = r["pos"] + 1 == len(r["keys"])
-        body.append(pinned(button("查看结果" if last else "下一题", self.next_card, primary=True)))
+        body.append(pinned(button(self.next_label(r), self.next_card, primary=True)))
         self.screen("verb_result", *body, identity=identity, subtitle=subtitle)

@@ -177,9 +177,10 @@ class Branch(Drill):
             if self.store_item(self.key, updated):
                 self.setup() if done else self.read()
 
-        actions = [button("上一节", lambda: move(pos-1))] if pos else []
-        actions.append(button("读完本课" if pos+1 == len(sections) else "下一节",
-                              lambda: move(pos+1), primary=True))
-        controls.append(pinned(u.row(*actions)))
-        self.screen("verb_read", *controls, title=lesson["title"], subtitle=f"第 {pos+1}/{len(sections)} 节")
+        from .surface import pager
+        if len(sections) > 1:
+            controls.insert(0, pager(self.section + "." + self.key, pos, len(sections), move))
+        if pos+1 == len(sections):
+            controls.append(pinned(button("读完本课", lambda: move(pos+1), primary=True)))
+        self.screen("verb_read", *controls, title=lesson["title"])
         self.bind_pages(pos, len(sections), move)

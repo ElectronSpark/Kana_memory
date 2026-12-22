@@ -38,6 +38,12 @@ def word(card):
     return str(getattr(item, "kana", item))[:128]
 
 
+def independent_input(card, r):
+    return (r["mode"] == KEYBOARD and not r["hint"] and not r["text"] and r["replays"] <= 1
+            and not card.shared and getattr(card, "card", card).source != "split"
+            and not getattr(card, "connector_choices", ()))
+
+
 @dataclass(frozen=True)
 class Evidence:
     day: int = 0
@@ -72,9 +78,7 @@ class Evidence:
         if outcome != "correct":
             return replace(row, errors=self.errors+1, last_error=outcome, proof="", proof_day=0, transfers=0)
         # The required class disambiguates the prompt. It is not an answer hint.
-        if (row.mode != KEYBOARD or row.hint or row.fallback or row.replays > 1
-                or card.shared or getattr(card, "card", card).source == "split"
-                or getattr(card, "connector_choices", ())):
+        if not independent_input(card, r):
             return replace(row, helped=self.helped+1,
                            errors=self.errors if row.hint else max(0, self.errors-1))
         transfer = self.proof_day and day > self.proof_day and item != self.proof

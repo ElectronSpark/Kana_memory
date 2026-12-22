@@ -178,11 +178,10 @@ class FreeDrill(Drill):
         if (getattr(c.item, "word", "") == "抜け出す"
                 and r["results"][-1] not in ("unknown", "skip")
                 and (r["results"][-1] == "correct") != (c.grade(r["entered"]) == "correct")):
-            last = r["pos"] + 1 == len(r["keys"])
             self.screen("verb_result", u.label("旧版词类已更正，原记录保留。"),
                         u.label("抜け出す 是五段动词。", bold=True),
                         u.label(c.given.kana + " → " + c.answer, size=22, text_role="study"),
-                        pinned(button("查看结果" if last else "下一题", self.next_card, primary=True)),
+                        pinned(button(self.next_label(r), self.next_card, primary=True)),
                         subtitle=subtitle, identity=identity)
             return
         if ticket.section == "auxiliary":

@@ -33,6 +33,18 @@ def footer(primary, action, secondary=None, *, enabled=True):
     return pinned(u.row(secondary, main) if secondary else main)
 
 
+def pager(book, page, count, move):
+    """The native host animates only adjacent renders of the same book."""
+    def arrow(title, delta):
+        btn = link(title, lambda: move(page + delta), "link")
+        btn.enabled = 0 <= page + delta < count
+        return btn
+    dots = "".join("●" if n == page else "○" for n in range(count))
+    center = note(f"{page+1} / {count}\n{dots}", 12, "accent", center=True, weight=2)
+    return style(u.row(arrow("上一页", -1), center, arrow("下一页", 1)),
+                 "pager", book=book, page=page)
+
+
 def tile(name, callback, selected, symbol=""):
     return style(button(name, callback, selected=selected), "tile" if symbol else "option", symbol=symbol)
 

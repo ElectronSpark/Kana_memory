@@ -111,6 +111,30 @@ def route_inventory(drill):
     return inventory(drill.app.store, plan(drill))
 
 
+def load_course(drill):
+    from ..free_drill import course
+    data = drill.app.store.get_setting(course.KEY)
+    if data is None:
+        return course.previous(plan(drill))
+    course.validate(data, verify_cards=False)
+    return data
+
+
+def reset_progress(drill):
+    """Clear the branch in one commit, retaining preferences and all unrelated settings."""
+    from .route import chapters, progress_keys
+    store = drill.app.store
+    from ..free_drill import course
+    changes = {course.KEY: course.empty()} if store.get_setting(course.KEY) is not None else {}
+    for section, key, track_key in progress_keys():
+        state = store.get_setting(key)
+        if state is not None:
+            changes[key] = dict(session.empty(), options=state["options"])
+        if track_key and store.get_setting(track_key) is not None:
+            changes[track_key] = {"current": chapters(section)[0], "lessons": {}}
+    store.set_setting(mastery.KEY, mastery.empty(), related=changes)
+
+
 def recommendations(drill, profile):
     from .route import catalogue
     return catalogue(drill.app.store, profile)

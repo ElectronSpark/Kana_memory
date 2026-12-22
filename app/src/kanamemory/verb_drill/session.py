@@ -24,7 +24,7 @@ def empty():
     return {"options": asdict(defaults()), "round": None, "counts": {}}
 
 
-def validate(s, option_type=Options):
+def validate(s, option_type=Options, *, retry_last=False):
     """Check backup structure without loading the device's current teaching pack."""
     try:
         if not isinstance(s, dict) or set(s) != FIELDS or not isinstance(s["counts"], dict):
@@ -45,7 +45,7 @@ def validate(s, option_type=Options):
         keys, pos, results = r["keys"], r["pos"], r["results"]
         if (not isinstance(keys, list) or not 1 <= len(keys) <= opts.count
                 or any(not isinstance(k, str) or not 1 <= len(k) <= 128 for k in keys)
-                or len(keys) != len(set(keys)) or type(pos) is not int or not 0 <= pos <= len(keys)
+                or len(keys) - int(retry_last) != len(set(keys)) or type(pos) is not int or not 0 <= pos <= len(keys)
                 or not isinstance(results, list) or not pos <= len(results) <= min(len(keys), pos+1)
                 or not all(x in RESULTS for x in results)
                 or type(r["version"]) is not int or not isinstance(r["id"], str) or len(r["id"]) != 16
@@ -139,7 +139,8 @@ def submit(state, index, value, *, reveal=False, skip=False):
         aid = "hint" if r["hint"] or card.hint or r["text"] else "normal"
         key = "|".join((card.source, card.rule, card.blank, cue, aid, r["mode"], outcome))
         counts = {**counts, key: counts.get(key, 0) + 1}
-    if outcome in ("wrong", "unknown", "stem"):
+    # Guided trials have a one-to-one correspondence with the lesson pages.
+    if outcome in ("wrong", "unknown", "stem") and not r["options"].get("guided"):
         _repair(r, index, card)
     result = {**state, "round": r, "counts": counts}
     return advance(result) if skip else result

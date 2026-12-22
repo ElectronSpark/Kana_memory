@@ -240,6 +240,5 @@ def result(drill, card, identity, subtitle, expanded=None):
     if card.source != "head":
         actions.insert(0, link("听原题", lambda: app.speak_text(card.given.kana)))
     body.append(u.row(*actions))
-    last = r["pos"] + 1 == len(r["keys"])
-    body.append(pinned(button("查看结果" if last else "下一题", drill.next_card, primary=True)))
+    body.append(pinned(button(drill.next_label(r), drill.next_card, primary=True)))
     drill.screen("verb_result", *body, subtitle=subtitle, identity=identity)

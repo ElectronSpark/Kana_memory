@@ -56,7 +56,8 @@ internal object FormsStyle {
             else -> null
         }
         if (role in art) {
-            view.background = FormsArt(role, f, context.resources.displayMetrics.density)
+            view.background = FormsArt(role, f, context.resources.displayMetrics.density,
+                                       context.resources.configuration.fontScale)
         } else if (bg != null) {
             view.background = GradientDrawable().apply {
                 setColor(bg)

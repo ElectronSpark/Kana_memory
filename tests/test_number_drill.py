@@ -180,7 +180,7 @@ def test_android_keypad_and_independent_recovery(learning_app, monkeypatch):
     click("2")
     click("退格")
     runtime.open_drill(app)
-    click("继续学习")
+    click("继续分课练习")
     assert app._verb_drill.state["round"]["draft"] == "7"
     click("3")
     click("0")

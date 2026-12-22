@@ -108,6 +108,7 @@ class KanaNativeHost(
     }
 
     private fun mount(scene: Scene, page: JSONObject, retained: Retained?, backdrop: Scene?, close: String) {
+        val previous = active
         scene.token = page.getString("token")
         scene.update(page)
         if (legacyState == null) {
@@ -124,6 +125,7 @@ class KanaNativeHost(
         updateSecureFlag(scene.secure)
         scene.armPressGuard(if (retained == null) page.optInt("guard_ms") else 0)
         container.addView(scene.root, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (retained == null && backdrop == null) scene.slideFrom(previous)
         if (retained == null) {
             val position = rootScroll.position(scene.route, page.optBoolean("restore_root_scroll", true))
             if (position != null) scene.restoreRootScroll(position)
@@ -349,6 +351,23 @@ class KanaNativeHost(
         fun flushEditor() = controls.publishFocused(root.findFocus())
 
         fun forgetSensitive() = controls.forgetSensitive(root)
+
+        private val pager = page.optJSONArray("body")?.optJSONObject(0)?.optJSONObject("forms")
+            ?.takeIf { forms -> forms.optString("role") == "pager" }
+
+        fun slideFrom(previous: Scene?) {
+            val next = pager ?: return
+            val old = previous?.pager ?: return
+            if (old.optString("book") != next.optString("book")) return
+            val delta = next.optInt("page") - old.optInt("page")
+            if (kotlin.math.abs(delta) != 1) return
+            if (android.os.Build.VERSION.SDK_INT >= 26 &&
+                !android.animation.ValueAnimator.areAnimatorsEnabled()) return
+            scroll.translationX = delta * container.width * 0.28f
+            scroll.alpha = 0.52f
+            scroll.animate().translationX(0f).alpha(1f).setDuration(180L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
 
         fun swipeTarget(): View? = scroll.takeIf { shade.visibility != View.VISIBLE && backdrop == null }
 

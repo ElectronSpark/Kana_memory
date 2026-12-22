@@ -149,20 +149,24 @@ def interpretations(chain, form):
             yield tuple(role if k == "can" else k for k in tags)
 
 
-def steps(item, tags, final):
+def stages(item, tags, final):
     """Rebuild intermediate words with the same generator, following the submitted spelling."""
-    path = [item.word]
+    previous = item.word
     for i in range(1, len(tags)):
         partial = tags[:i]
         if ("respect" in partial or partial[:2] == ("cause", "can")):
             partial = tuple("passive" if k in {"can", "respect"} else k for k in partial)
         options = forms_for(item, partial)
         match = max(options, key=lambda f: _common(f.written, final.written))
-        if match.written != path[-1]:
-            path.append(match.written)
-    if path[-1] != final.written:
-        path.append(final.written)
-    return " → ".join(path)
+        if match.written != previous:
+            yield tags[:i], match
+            previous = match.written
+    if previous != final.written:
+        yield tags, final
+
+
+def steps(item, tags, final):
+    return " → ".join([item.word, *(f.written for _, f in stages(item, tags, final))])
 
 
 def _common(a, b):
