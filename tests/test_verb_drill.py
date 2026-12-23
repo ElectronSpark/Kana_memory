@@ -380,10 +380,10 @@ def test_real_editor_and_learning_store(learning_app, monkeypatch):
         return next(w for w in descendants(app.body) if hasattr(w, "kana_question"))
 
     assert app.page == "verb_question"
-    # The target chip precedes a separate full-width Japanese cue.
+    # The goal chip sits between the Japanese cue and the editor.
     card = drill.index[drill.state["round"]["keys"][0]]
-    assert app.body.children[1].text.startswith(card.label)
-    prompt = app.body.children[3]._native_answer["ruby"]
+    assert app.body.children[3].text.startswith(card.label)
+    prompt = app.body.children[2]._native_answer["ruby"]
     assert "".join(p["surface"] for p in prompt) == card.prompt
     field = editor()
     field.value = "み"

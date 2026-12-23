@@ -218,7 +218,8 @@ def validate(state, *, verify_cards=True):
         return
     if verify_cards:
         cards = session.resolve(r, Bank().resume_index(r, complete=True))
-        if len(set(map(session.signature, cards))) != len(cards):
+        # Old saved rounds may contain both directions of a regular pair.
+        if len(set(map(session.directed_signature, cards))) != len(cards):
             raise ValueError("重复的自由练习题")
         if r["pos"] < len(cards):
             check_current(cards[r["pos"]], r)

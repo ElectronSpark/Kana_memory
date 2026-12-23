@@ -7,7 +7,7 @@ from secrets import token_hex
 
 from . import mastery
 from .bank import Options
-from .forms import ORIGINAL
+from .forms import NEGATIVE, ORIGINAL, POLITE, Verb
 from ..spelling_input import MODES
 
 KEY = "verb_drill_v1"
@@ -102,8 +102,19 @@ def choices(pool, count, rng, plan=None):
     return picked
 
 
-def signature(c):
+def directed_signature(c):
     return c.item, c.source, c.target
+
+
+def signature(c):
+    """Collapse reversible drills only during selection. Evidence stays directional."""
+    if isinstance(c.item, Verb) and c.item.kind in ("godan", "ichidan"):
+        card = getattr(c, "card", c)
+        a, b = sorted((card.source, card.target))
+        if ((a in POLITE and b in POLITE) or (a in NEGATIVE and b in NEGATIVE)
+                or (a, b) in (("base", "masu"), ("ta", "te"))):
+            return c.item, a, b
+    return directed_signature(c)
 
 
 def start(state, cards, mode, options=None):

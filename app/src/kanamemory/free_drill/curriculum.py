@@ -128,6 +128,10 @@ def units():
 
 UNITS = units()
 GROUPS = {g.key: g for unit in UNITS.values() for g in unit}
+# The regular inverse of ます is taught alongside the forward rule. Keep
+# both old group IDs playable, including saved drafts and explicit reviews.
+OPTIONAL = frozenset(("verb.base.godan", "verb.base.ichidan"))
+ROUTE = tuple(key for key in GROUPS if key not in OPTIONAL)
 
 
 def classify(section, card):

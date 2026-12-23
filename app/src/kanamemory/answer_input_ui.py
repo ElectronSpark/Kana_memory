@@ -206,7 +206,7 @@ def _short_gap(gap):
 
 def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
                     saved_script=None, on_script_change=None, submit_control=None, spelling=None,
-                    native_rows=False):
+                    native_rows=False, tap_undo_last=False):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
@@ -552,7 +552,8 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         bar, menu, pad = course_pad(u, field, state, spec, edit=edit, active=active,
                                     changed=original_change, script=script, refresh_preview=refresh_preview,
                                     scope=scope, public="".join(public_characters(question)),
-                                    actions=[] if inline else actions, inline_erase=erase if inline else None)
+                                    actions=[] if inline else actions, inline_erase=erase if inline else None,
+                                    tap_undo_last=tap_undo_last)
         # Deferred inline controls must remain top-level for compatibility mounting.
         return field, [*answer_widgets, note_slot, typed, bar, menu, *(actions if inline else []), pad]
     if not native:

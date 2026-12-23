@@ -29,11 +29,11 @@ def example(step):
     return fallback
 
 
-def show(owner, step, back, practice=None):
-    from . import guide
+def show(owner, step, back, practice=None, level=0):
+    from . import clue_rules, clue_ui, curriculum, guide
 
-    def refresh():
-        show(owner, step, back, practice)
+    def refresh(depth=level):
+        show(owner, step, back, practice, depth)
     roman, switch = roman_switch(owner, refresh)
     body = [u.row(link("全部讲解", lambda: guide.menu(owner, back=refresh)), switch),
             note(step.title, 20, "ink", bold=True)]
@@ -62,5 +62,11 @@ def show(owner, step, back, practice=None):
                 body.append(note("同一题面还可接受　" + " ／ ".join(others), 16, "ink"))
         if step.section != "compound":
             body.append(note("先找没变的部分，再看词尾。还原时按题面指定的方向作答。"))
+    if c:
+        section = bank.extensions.section(step.focus) if step.focus else step.section
+        slot = curriculum.classify(section, c)
+        if slot:
+            clue = clue_rules.lesson(curriculum.GROUPS[slot[0]], c.item)
+            body.extend(clue_ui.disclosure(clue, roman, level, refresh))
     body.append(footer("进入练习设置" if practice else "返回", practice or back))
     owner.screen("verb_options", *body, title="本组变化", on_back=back)

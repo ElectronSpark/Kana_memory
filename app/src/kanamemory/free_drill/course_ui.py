@@ -6,9 +6,17 @@ from ..draft_debounce import create_task_awake
 from ..verb_drill import runtime, session
 from ..verb_drill.surface import box, footer, link, note, roman_switch
 from ..verb_drill.ui import Drill
-from . import bank, course, guide, rule_bank, rule_pages, teaching
-from .curriculum import GROUPS
+from . import bank, clue_rules, clue_ui, course, guide, rule_bank, rule_pages, teaching
+from .curriculum import GROUPS, SOUNDS
 from .ui import FreeDrill
+
+
+def example_title(group):
+    # The comparison directly below already shows both endings. Keep the
+    # sound change together there instead of splitting it across header lines.
+    if group.section == "verb" and group.target == "te" and group.variant in SOUNDS:
+        return "五段 · " + "・".join(group.endings)
+    return group.title
 
 
 def open_group(owner, groups=None, *, slot="learn"):
@@ -83,12 +91,10 @@ class Guided(FreeDrill):
         if self.app._verb_drill is not self:
             return False
         bundle = self.data[self.slot] or self.bundle
-        if view:
-            bundle = dict(bundle, view=view)
         base = {**self.data, self.slot: bundle}
         before, r = self.state["round"], state["round"]
         assessed = state
-        if before and len(r["results"]) > len(before["results"]):
+        if before and len(r["results"]) > len(before["results"]) and r["results"][-1] != "skip":
             card = self.index[before["keys"][before["pos"]]]
             # A previewed answer can be recalled but cannot prove independent transfer.
             shown = before["pos"] < self.trials and not bundle["examples"][before["pos"]]
@@ -100,6 +106,8 @@ class Guided(FreeDrill):
                                 self.index, self.rng, runtime.plan(self))
             state = dict(state, round=r)
         updated = course.advance(base, self.slot, state)
+        if view:
+            updated[self.slot] = dict(updated[self.slot], view=view)
         try:
             runtime.persist(self, updated, course.KEY, assessed)
         except Exception:
@@ -139,26 +147,44 @@ class Guided(FreeDrill):
         if self.save(self.state, view=view):
             self.present()
 
+    def trial_footer(self, label, view):
+        bundle = self.data[self.slot]
+
+        def jump():
+            if self.data[self.slot] is not bundle:
+                return
+            if self.save(course.jump_to_mix(bundle, self.index), view="question"):
+                self.present()
+
+        shortcut = link("直接合练", jump, weight=1) if course.can_jump(bundle) else None
+        return footer(label, lambda: self.enter(view), shortcut)
+
     def overview(self, back=None):
         body = [note(self.group.title, 22, "ink", bold=True),
                 box(note(rule_pages.overview(self.group), 18, "ink"), role="mint")]
         if back:
             action = footer("返回", back)
         else:
-            if self.trials > 1:
+            if course.can_jump(self.data[self.slot]):
+                count = len(self.state["round"]["keys"]) - self.trials
+                body.append(note(f"可逐个试做 {self.trials} 个词尾，也可跳过试做，直接合练 {count} 题。"))
+            elif self.trials > 1:
                 body.append(note(f"共 {self.trials} 个例子，每看一个就试做一题。"))
-            action = footer("看第一个例子" if self.trials > 1 else "看例子", lambda: self.enter("example"))
+            action = self.trial_footer("看第一个例子" if self.trials > 1 else "看例子", "example")
         body.append(link("全部讲解", lambda: guide.menu(self, lambda: self.overview(back))))
         self.screen("verb_options", *body, action, title=self.group.unit, on_back=back or self.home)
 
-    def example(self):
+    def example(self, level=0):
         r = self.state["round"]
         pos = r["pos"]
         key = r["keys"][pos]
         sample = self.index.get(self.bundle["examples"][self.order.index(key)])
-        roman, toggle = roman_switch(self, self.example)
+        def refresh():
+            self.example(level)
+
+        roman, toggle = roman_switch(self, refresh)
         body = [u.row(note(f"例子 {pos+1} / {self.trials}", 16, "accent", bold=True),
-                      link("看规律", lambda: self.overview(self.example)), toggle)]
+                      link("看规律", lambda: self.overview(refresh)), toggle)]
         if teaching.recall(self.group):
             body.append(note("先记住这几组对应，收起后再凭记忆作答。", 16, "accent"))
             cards = [self.index[k] for k in r["keys"]]
@@ -170,8 +196,12 @@ class Guided(FreeDrill):
         else:
             body.extend(rule_pages.detail(self, self.group, self.index[key], sample, roman))
             action = "换个词试试" if sample else "试一试"
-        self.screen("verb_options", *body, footer(action, lambda: self.enter("question")),
-                    title=self.group.title, on_back=self.home)
+        clue = clue_rules.lesson(self.group, (sample or self.index[key]).item)
+        # A static contrast must not supply the whole answer of a fresh trial.
+        reserved = self.index[key].slots if sample and level else ()
+        body.extend(clue_ui.disclosure(clue, roman, level, self.example, reserved=reserved))
+        self.screen("verb_options", *body, self.trial_footer(action, "question"),
+                    title=example_title(self.group), on_back=(lambda: self.example(level - 1)) if level else self.home)
 
     def complete(self):
         r = self.state["round"]
@@ -184,7 +214,7 @@ class Guided(FreeDrill):
         contrast = self.group.variant in rule_bank.CONTRASTS
         text = ("接下来把特例和普通变化放在一起辨认。" if contrast else
                 "接下来换一批新词，把刚才的变化混在一起练。")
-        if correct < self.trials:
+        if correct + skipped < self.trials:
             text = "合练会优先巩固刚才没答对的变化。"
         self.screen("verb_options", note("本组试做结束", 23, "ink", bold=True),
                     box(note(self.group.title, 18, "ink"), note(summary), role="mint"),
@@ -205,8 +235,11 @@ class Guided(FreeDrill):
         n = r["results"].count("correct")
         if self.trials:
             score = r["results"][self.trials:].count("correct")
-            body = [note(f"合练答对 {score} / {len(r['keys'])-self.trials} 题", 22, "ink", bold=True),
-                    note(f"试做答对 {n-score} / {self.trials} 题")]
+            body = [note(f"合练答对 {score} / {len(r['keys'])-self.trials} 题", 22, "ink", bold=True)]
+            skipped = r["results"][:self.trials].count("skip")
+            if skipped < self.trials:
+                summary = f"试做答对 {n-score} / {self.trials-skipped} 题"
+                body.append(note(summary + (f" · 跳过 {skipped} 题" if skipped else "")))
         else:
             body = [note(f"答对 {n} / {len(r['keys'])} 题", 22, "ink", bold=True)]
         misses = course.missed_keys(r)

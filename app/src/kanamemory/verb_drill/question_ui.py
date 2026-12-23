@@ -139,10 +139,11 @@ def ask(drill, card, identity, subtitle):
         drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
         view = drill.view
         return
+    guided_verb = r["options"].get("guided", False) and drill.index[r["keys"][r["pos"]]].section == "verb"
     field, controls = answer_controls(
         u, question, r["draft"], save_field, active, gap=gap, spelling=(r["mode"], r["mode"]),
         saved_script=r["script"], on_script_change=save_field, on_submit=submit,
-        submit_control=actions, native_rows=u.current_platform == "android")
+        submit_control=actions, native_rows=u.current_platform == "android", tap_undo_last=guided_verb)
     style(controls[0], "input", center=True, gap=3 if audio else 9)
     body.extend((*controls, tools, status))
     drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)

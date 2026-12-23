@@ -68,11 +68,11 @@ def topic(key, verb=None):
     return ("五段换段", 0) if verb else ("动词分类", 0)
 
 
-def short(drill, key, start, close, *, resume=False, returning=False, card=None, answer=None):
-    from ..free_drill import guide, te_ta
+def short(drill, key, start, close, *, resume=False, returning=False, card=None, answer=None, level=0):
+    from ..free_drill import clue_rules, clue_ui, guide, te_ta
 
-    def refresh():
-        short(drill, key, start, close, resume=resume, returning=returning, card=card, answer=answer)
+    def refresh(depth=level):
+        short(drill, key, start, close, resume=resume, returning=returning, card=card, answer=answer, level=depth)
     roman, switch = roman_switch(drill, refresh)
     verb = card.item if card else None
     title, page = topic(key, verb)
@@ -101,6 +101,9 @@ def short(drill, key, start, close, *, resume=False, returning=False, card=None,
                 items.append(note("其他词形　" + "、".join(others)))
     else:
         items += [note(RULES[key], 18, "ink", bold=True), box(*verb_examples(drill, key, roman))]
+    if verb:
+        kind = "kureru" if verb.word == "くれる" and key == "imperative" else verb.kind
+        items.extend(clue_ui.disclosure(clue_rules.verb(key, kind, verb.kana[-1]), roman, level, refresh))
     items.append(link("展开 · " + title, lambda: guide.panel(
         drill, title, page, back=refresh, verb=verb, vowel={"masu": 1, "base": 2}.get(key, 0), reverse=key == "base")))
     if title == "动词分类":

@@ -22,6 +22,32 @@ def get(word, target="te"):
     return next(c for c in POOL if c.verb.word == word and c.target == target)
 
 
+@pytest.mark.parametrize("a,b", [("base", "masu"), ("te", "ta"), ("nai", "nakatta"), ("masu", "masen")])
+def test_regular_inverse_is_one_pick_but_two_skills(a, b):
+    opts = Options(sources=(a, b), targets=(a, b), blank="whole", hints=True)
+    pool = [c for c in BANK.cards(opts) if c.verb.word in ("読む", "食べる")]
+    assert len(pool) == 4
+    chosen = session.choices(pool, 4, Random(3))
+    assert len(chosen) == 2 and {c.verb.word for c in chosen} == {"読む", "食べる"}
+    assert len({mastery.skill(c) for c in pool}) == 4
+    assert len(session.choices([c for c in pool if c.source == b], 4, Random(3))) == 2
+
+
+def test_keep_special_and_ambiguous_inverses_and_restore_old_mixed_pair():
+    opts = Options(sources=("base", "masu", "te"), targets=("base", "masu", "te"), blank="whole")
+    pool = list(BANK.cards(opts))
+    for word, target in (("する", "masu"), ("読む", "te")):
+        cards = [c for c in pool if c.verb.word == word and {c.source, c.target} == {"base", target}]
+        assert len(cards) == len(session.choices(cards, 2, Random(2))) == 2
+    options = mixed.Options(("verb",), "text", 10)
+    pair = [mixed.Ticket("verb", c) for c in mixed.stream("verb", options, True)
+            if c.item.word == "読む" and c.blank == "whole" and {c.source, c.target} == {"base", "masu"}]
+    assert len(pair) == 2 and len(mixed.balanced(pair, 2, Random(1))) == 1
+    saved = session.start(mixed.empty(), pair, "tap", options)
+    mixed.validate(saved)
+    assert session.resolve(saved["round"], mixed.Bank().resume_index(saved["round"], True)) == pair
+
+
 def evidence(plan, c, result="correct", **flags):
     r = session.start(session.empty(), [c], "keyboard")["round"]
     return plan.record(c, dict(r, results=[result], **flags))

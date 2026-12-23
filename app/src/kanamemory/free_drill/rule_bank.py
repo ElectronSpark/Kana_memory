@@ -118,7 +118,9 @@ def mix(group, rows, trials, examples, rng, plan, missed=()):
     for _ in range(3 - int(bool(retry))):
         if not extra:
             break
-        targets = {v.card.target for v in trials + fresh}
+        # Multi-ending groups can jump directly to the mix. Cover て and た
+        # in the mix itself, even if neither trial was attempted.
+        targets = {v.card.target for v in (fresh if group.target == "te" and group.endings else trials + fresh)}
         covered = {ending(v) for v in fresh}
 
         def priority(c):
@@ -144,7 +146,7 @@ def mix(group, rows, trials, examples, rng, plan, missed=()):
 def adapt(group, r, n, examples, index, rng, plan):
     """Change only the unseen tail, once at the trial boundary."""
     trials = [index[k] for k in r["keys"][:n]]
-    missed = [t for t, result in zip(trials, r["results"]) if result != "correct"]
+    missed = [t for t, result in zip(trials, r["results"]) if result not in ("correct", "skip")]
     if not missed:
         return r
     if teaching.recall(group):

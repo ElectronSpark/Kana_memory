@@ -203,14 +203,17 @@ class PredicateBranch(Branch):
         return button("查看本课进度", self.setup, primary=True)
 
 
-def predicate_rule(drill, card, answer, back):
+def predicate_rule(drill, card, answer, back, level=0):
     """Explain the actual accepted form, including the alternatives for this exact card."""
     from .forms import endings
-    from ..free_drill import guide
+    from ..free_drill import clue_rules, clue_ui, guide
     from ..verb_drill.lesson_ui import pair
     from ..verb_drill.surface import box, footer, link, note, roman_switch
 
-    roman, switch = roman_switch(drill, lambda: predicate_rule(drill, card, answer, back))
+    def refresh(depth=level):
+        predicate_rule(drill, card, answer, back, depth)
+
+    roman, switch = roman_switch(drill, refresh)
     term = card.item
     group = GROUPS[term.group]
     body = [u.row(note(group, 17, "accent", bold=True), switch),
@@ -224,7 +227,9 @@ def predicate_rule(drill, card, answer, back):
     if others:
         body.append(note("也可用 " + "、".join(dict.fromkeys(others))))
     title = "いい与よい" if special else "谓语接续"
+    clue = clue_rules.predicate(card.target, "いい" if special else term.group)
+    body.extend(clue_ui.disclosure(clue, roman, level, refresh))
     body += [link("基础对照 · " + title, lambda: guide.panel(
-        drill, title, int(card.target == "before"), back=lambda: predicate_rule(drill, card, answer, back))),
+        drill, title, int(card.target == "before"), back=refresh)),
         footer("返回作答结果", back)]
     drill.screen("verb_options", *body, title=LABELS[card.target], on_back=back)

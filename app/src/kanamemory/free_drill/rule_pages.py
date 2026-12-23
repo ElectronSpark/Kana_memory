@@ -78,12 +78,16 @@ HONORIFICS = {
 
 def overview(g):
     t, v = g.target, g.variant
+    if g.section == "verb" and t == "base" and v == "irregular":
+        return "します还原成する，来ます还原成来る。单听きます也可能是着ます，要看写法和动词类别。"
     if g.section in ("verb", "adjective") and v in SPECIAL:
         return SPECIAL[v]
     if g.section == "verb" and t in forms.LABELS:
         if v in SOUNDS:
             return "・".join(v) + "结尾共用「" + SOUNDS[v] + "」。て与た成对学，で对应だ。"
         if v == "ichidan":
+            if t == "masu":
+                return "一段动词去る接ます。反过来，去掉ます再补る。比如見る ↔ 見ます。"
             if t == "base":
                 return "一段动词去掉ます，加回る。只凭る不能判断类别，注意题目标出的词类。"
             if t == "te":
@@ -93,7 +97,7 @@ def overview(g):
             tail = forms.inflect(lesson_ui.MODELS[1], t).tail
             return f"一段动词去掉最后的る，接「{tail}」。前面的音不变。"
         if t == "masu":
-            return "辞书形是词典里的原形。五段动词只换最后一个假名，沿同一行换到い段，再加ます。"
+            return "辞书形是词典里的原形。五段动词把最后一个假名换到同行い段，再加ます。反过来，去掉ます，换回同行う段。"
         if t == "base":
             return "去掉ます，把它前面的い段音换回同行的う段音。这里先练五段动词。"
         if t in forms.POLITE:

@@ -7,7 +7,8 @@ from ..verb_drill.ui import button, row_buttons
 from ..verb_drill.surface import box, footer, link, note, pager, roman_switch, tile
 from ..verb_drill.forms import ROWS
 
-from . import te_ta
+from . import clue_rules, clue_ui, te_ta
+from .clue_ui import annotated
 from .rule_cards import LESSONS, RECALL
 
 ORDER = ("动词分类", "五段换段", "た行与さ行", "特殊动词", "肯否与时态", "ワ行活用",
@@ -42,17 +43,6 @@ def menu(drill, back=None, practice=None):
                  title="规则讲解", on_back=close)
 
 
-def annotated(raw, size=20):
-    text = ""
-    marks = []
-    for i, token in enumerate(raw.split("|")):
-        if i % 2:
-            kind = "source" if ("→" in raw and "→" not in text) or ("・" in raw and "・" not in text) else "target"
-            marks.append([len(text), len(text)+len(token), kind])
-        text += token
-    return note(text, size, "ink", marks=marks, center=True)
-
-
 def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
           practice=None, back=None, verb=None, reverse=False, revealed=False):
     pages = LESSONS[title]
@@ -64,10 +54,6 @@ def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
 
     def move(p=page, extra=False, index=example_index, v=vowel, reveal=False):
         panel(drill, title, p, extra, example_index=index, vowel=v, practice=practice, back=close, verb=verb, reverse=reverse, revealed=reveal)
-
-    def contrast_rows(row):
-        jp, _, ro = row.partition("/")
-        return [annotated(jp)] + ([annotated(ro, 16)] if roman and ro else [])
 
     roman, toggle = roman_switch(drill, lambda: move(extra=expanded, reveal=revealed))
     body = [pager("guide." + title, page, count, move),
@@ -146,12 +132,18 @@ def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
                                      center=True, weight=1) for j, ch in enumerate(line[0]))))
         for row in rows:
             jp = row.split("/")[0].replace("|", "").replace("→", "。").replace("　", " ")
-            body.append(box(u.row(box(*contrast_rows(row), role="plain", weight=5),
+            body.append(box(u.row(box(*clue_ui.lines(row, roman), role="plain", weight=5),
                                   link("听读", lambda jp=jp: drill.app.speak_text(jp), "ear"))))
-    body.append(link("收起补充" if expanded else "＋ " + more, lambda: move(extra=not expanded)))
+    def expand(level):
+        move(extra=level, reveal=revealed)
+
+    clue = None if chart else clue_rules.GUIDES[title][page]
+    supplement = ()
     if expanded:
-        examples = [te_ta.triple(extra, roman)] if parallel else contrast_rows(example)
-        body.append(box(note(detail, 16, "ink"), *examples, role="mint"))
+        examples = [te_ta.triple(extra, roman)] if parallel else clue_ui.lines(example, roman)
+        supplement = (note(detail, 16, "ink"), *examples)
+    shown = () if parallel or chart else (*rows, example)
+    body.extend(clue_ui.disclosure(clue, roman, expanded, expand, caption=more, extra=supplement, shown=shown))
     if parallel or page + 1 == count:
         if parallel:
             test = te_ta.RECALL[page]
@@ -160,7 +152,7 @@ def panel(drill, title, page=0, expanded=False, *, example_index=0, vowel=0,
             cue, answer = RECALL[title]
         check = [note("试一试", 14, "accent"), note(cue, 18, "ink", bold=True)]
         if revealed:
-            check.extend([te_ta.triple(test, roman)] if parallel else contrast_rows(answer))
+            check.extend([te_ta.triple(test, roman)] if parallel else clue_ui.lines(answer, roman))
         check.append(link("收起答案" if revealed else "核对答案",
                           lambda: move(extra=expanded, reveal=not revealed)))
         body.append(box(*check))

@@ -135,7 +135,7 @@ class TapPad:
 
 
 def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_preview, scope, public, actions,
-               inline_erase=None):
+               inline_erase=None, tap_undo_last=False):
     """Own only input controls. Preview, submission and persistence remain with the answer field."""
     from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana
     from .kana_keyboard_ui import key_table
@@ -243,6 +243,9 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
             bar.tools.add(script)
             if inline:
                 bar.tools.add(mark(u.button("⌫", inline_erase, compact=True, flex=1), repeatable=True))
+        if tap_undo_last:
+            # Reorder the existing Android buttons only. Other modes use the live tool row.
+            mark(bar.row, children=(bar.toggle, pad.more, bar.clear, pad.undo) if bar.mode == TAP else None)
         if bar.mode != TABLE and actions:
             holder.add(*actions)
         bar.refresh()

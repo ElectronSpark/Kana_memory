@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from ..verb_drill import mastery, session
 from . import bank, rule_bank, teaching
-from .curriculum import GROUPS, classify
+from .curriculum import GROUPS, ROUTE, SOUNDS, classify
 
 KEY = "forms_course_v1"
 
@@ -48,7 +48,7 @@ def next_key(data):
     if data["learn"]:
         return data["learn"]["groups"][0]
     completed = set(data["done"])
-    return next((k for k in GROUPS if k not in completed), None)
+    return next((k for k in ROUTE if k not in completed), None)
 
 
 @dataclass(frozen=True)
@@ -123,6 +123,24 @@ def progress(bundle):
     return "合练", pos - count, len(r["keys"]) - count
 
 
+def can_jump(bundle):
+    """Skip only parallel kana trials, never a distinct irregular verb or an open answer."""
+    group = GROUPS[bundle["groups"][0]]
+    n = len(bundle["examples"])
+    r = bundle["practice"]["round"]
+    return (group.section == "verb" and (group.variant == "godan" or group.variant in SOUNDS) and n > 1
+            and r["pos"] < n < len(r["keys"]) and stage(bundle) in ("overview", "example"))
+
+
+def jump_to_mix(bundle, index):
+    if not can_jump(bundle):
+        raise ValueError("当前不能跳过试做。")
+    state = bundle["practice"]
+    for _ in range(state["round"]["pos"], len(bundle["examples"])):
+        state = session.submit(state, index, "", skip=True)
+    return state
+
+
 def advance(data, slot, state):
     bundle = data[slot]
     r = state["round"]
@@ -140,7 +158,8 @@ def advance(data, slot, state):
 
 def missed_keys(r):
     """Count attempts separately, but show each missed transformation only once."""
-    return list(dict.fromkeys(k for k, result in zip(r["keys"], r["results"]) if result != "correct"))
+    return list(dict.fromkeys(k for k, result in zip(r["keys"], r["results"])
+                              if result not in ("correct", "skip")))
 
 
 def record(data, ticket, r):

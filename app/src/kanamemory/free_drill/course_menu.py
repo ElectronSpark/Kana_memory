@@ -4,7 +4,7 @@ from ..verb_drill import runtime
 from ..verb_drill.surface import bar, box, footer, link, note
 from ..verb_drill.ui import button
 from . import course, course_ui
-from .curriculum import GROUPS, UNITS
+from .curriculum import GROUPS, OPTIONAL, ROUTE, UNITS
 
 
 def directory(owner, unit=None):
@@ -14,8 +14,12 @@ def directory(owner, unit=None):
     rows = []
     if unit is None:
         for name, groups in UNITS.items():
-            n = sum(g.key in done for g in groups)
-            rows.append(link(f"{name}　{n}/{len(groups)}", lambda k=name: directory(owner, k)))
+            keys = {g.key for g in groups}
+            main, extra = keys - OPTIONAL, keys & OPTIONAL
+            count = f"{len(main & done)}/{len(main)}"
+            if extra:
+                count += f" · 选练 {len(extra & done)}/{len(extra)}"
+            rows.append(link(f"{name}　{count}", lambda k=name: directory(owner, k)))
         close = owner.home
     else:
         def close():
@@ -23,6 +27,8 @@ def directory(owner, unit=None):
 
         for g in UNITS[unit]:
             label = course.label(data, g.key) if g.key in done else "当前" if g.key == next_key else "学习"
+            if g.key in OPTIONAL:
+                label = "选练" if label == "学习" else "选练 · " + label
             rows.append(link(g.title + "　·　" + label, lambda k=g.key: course_ui.open_group(owner, [k])))
         rows.append(footer("全部单元", close))
     owner.screen("verb_track", *rows, title=unit or "规则单元", on_back=close)
@@ -32,23 +38,27 @@ def home(owner):
     data = runtime.load_course(owner)
     topic = GROUPS.get(course.next_key(data))
     done = data["done"]
-    total = len(GROUPS)
-    name = topic.title if topic else "全部规则已学过"
+    total = len(ROUTE)
+    count = len(set(done) - OPTIONAL)
+    name = topic.title if topic else "主线规则已学完"
     desc = topic.unit if topic else "综合复习"
     if topic:
-        unit = UNITS[topic.unit]
-        desc += f"   ·   第 {unit.index(topic)+1}/{len(unit)} 组"
+        unit = [g for g in UNITS[topic.unit] if g.key not in OPTIONAL]
+        desc += "   ·   选练" if topic.key in OPTIONAL else f"   ·   第 {unit.index(topic)+1}/{len(unit)} 组"
     if data["learn"]:
         bundle = data["learn"]
-        label, pos, count = course.progress(bundle)
+        label, pos, size = course.progress(bundle)
         detail = {"overview": "先看规律，再跟着例子试做", "complete": "试做结束 · 待合练",
-                  "example": f"例子 {pos+1} / {count}"}.get(course.stage(bundle), f"{label} {pos+1} / {count}")
+                  "example": f"例子 {pos+1} / {size}"}.get(course.stage(bundle), f"{label} {pos+1} / {size}")
     else:
         detail = "看规律 → 逐例试做 → 合练" if topic else "可回到单元重学任意规则"
+    progress = f"已学 {count} / {total} 组"
+    if len(done) > count:
+        progress += f" · 另已选练 {len(done)-count} 组"
     hero = box(note(desc, 14, "badge"), note(name, 24, "white", bold=True),
-               note(detail, 15, "white", gap=8), note(f"已学 {len(done)} / {total} 组", 14, "white"),
+               note(detail, 15, "white", gap=8), note(progress, 14, "white"),
                role="hero", textWidth=max(24 * len(name), 14 * len(desc.replace(" ", ""))))
-    rows = [hero, bar(len(done), total)]
+    rows = [hero, bar(count, total)]
     if done:
         weak = sum(course.label(data, k) == "待巩固" for k in done)
         solo = sum(course.label(data, k) == "有独立答对" for k in done)

@@ -46,6 +46,10 @@ app/src/kanamemory/bridge_dispatch.py
 app/src/kanamemory/bridge_evidence.py
 app/src/kanamemory/bridge_exposure.py
 app/src/kanamemory/bridge_tasks.py
+app/src/kanamemory/free_drill/clue_cards.py
+app/src/kanamemory/free_drill/clue_patterns.py
+app/src/kanamemory/free_drill/clue_rules.py
+app/src/kanamemory/free_drill/clue_ui.py
 app/src/kanamemory/free_drill/course.py
 app/src/kanamemory/free_drill/course_menu.py
 app/src/kanamemory/free_drill/course_ui.py
