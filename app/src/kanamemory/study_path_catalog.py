@@ -641,6 +641,7 @@ def study_path_records(kana_rows, learning_items=None, extra_items=()):
         if item["id"] not in catalogue:
             extras[item["id"]] = deepcopy(item)
     records, depths, stage_of = [], {}, {}
+    elective_counts = {}
     topics = None
     for cid in order:
         item = catalogue[cid]
@@ -650,6 +651,18 @@ def study_path_records(kana_rows, learning_items=None, extra_items=()):
         deps = item.get("depends_on", [])
         stage = max([route[0], *(stage_of[d] for d in deps)])
         depths[cid] = 1 + max((depths[d] for d in deps), default=-1)
+        if item.get("optional") is True:
+            stage = max(stage, _REFERENCE_STAGE)
+            # Keep optional lessons out of required units, including after a
+            # library becomes bundled and no longer has an extension owner.
+            _, unit, title, topic = route
+            if item["family"] == "word":
+                group = (unit, topic, depths[cid])
+                number = elective_counts.get(group, 0)
+                elective_counts[group] = number + 1
+                if number >= 7:
+                    topic = f"{topic}（{number // 7 + 1}）"
+            route = (stage, "elective:" + unit, title, topic)
         stage_of[cid] = stage
         entry = {
             "id": cid, "kind": "learning", "content_id": cid, "title": item["title"],

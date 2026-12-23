@@ -578,9 +578,13 @@ class StudyPathService:
         effective = getattr(self, "_route_catalogue", None)
         return frozenset(str(row[2]) for row in getattr(effective, "refused_routes", ()) or ())
 
-    def _routes_state(self):
-        from .study_routes import routes_state
-        return routes_state(self.store.get_setting(ROUTES_SETTING, None))
+    def _routes_state(self, *, raw=False):
+        from .content_library_rules import INTEGRATED_CURRICULUM
+        from .study_routes import integrated_routes, routes_state
+        state = routes_state(self.store.get_setting(ROUTES_SETTING, None))
+        if not raw and any(row["library_id"] == INTEGRATED_CURRICULUM for row in state["routes"].values()):
+            return integrated_routes(state, self.route_set(), INTEGRATED_CURRICULUM)
+        return state
 
     def route_set(self):
         """This service's RouteSet; library and personal routes are built once.
@@ -589,9 +593,10 @@ class StudyPathService:
         and recorded as a content_library/read diagnostic event.
         """
         if self._route_set is None:
-            from .study_routes import build_route_set
+            from .content_library_rules import INTEGRATED_CURRICULUM
+            from .study_routes import build_route_set, integrated_routes
             from . import diagnostic_events
-            state = self._routes_state()
+            state = self._routes_state(raw=True)
             local = [(rid, row["spec"]) for rid, row in sorted(state["routes"].items())
                      if row["source"] == "local" and "spec" in row]
             rows, token = self._library_route_rows()
@@ -600,6 +605,7 @@ class StudyPathService:
                                         kana_rows=kana_rows, extra_items=saved, cache_token=token)
             for error in route_set.errors:
                 diagnostic_events.record_error("content_library", "read", error)
+            integrated_routes(state, route_set, INTEGRATED_CURRICULUM)
             self._route_enabled = {rid: row["enabled"] for rid, row in state["routes"].items()}
             self._route_set = route_set
         return self._route_set

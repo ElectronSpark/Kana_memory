@@ -435,6 +435,12 @@ class ContentLibraryService:
             if notice is not None:
                 self._write_bundled_notice(notice)
             changed = True
+        absorbed = rules.integrated_curriculum(registry)
+        if absorbed and absorbed["enabled"] and (loaded is None or rules.integrated_curriculum(loaded)):
+            absorbed["enabled"] = False
+            if absorbed["state"] == "pending_restart":
+                absorbed["state"] = "ready"
+            changed = True
         for entry in registry["libraries"]:
             if entry["source"]["kind"] != "file":
                 # The bundled core after switching back to bundled: settled once this process serves it.
@@ -735,6 +741,8 @@ class ContentLibraryService:
             seen = status.get(entry["library_id"])
             if entry["state"] == "damaged":
                 check = "校验失败，已视为停用" + (f"：{seen['reason']}" if seen and seen.get("reason") else "")
+            elif entry is rules.integrated_curriculum(registry):
+                check = "已整合至核心内容库"
             elif entry["state"] == "pending_restart":
                 check = "重启后生效"
             elif bundled:
@@ -1362,6 +1370,8 @@ class ContentLibraryService:
             raise ValueError("没有这个内容库。")
         if library_id == rules.CORE_LIBRARY_ID:
             raise ValueError("核心库始终启用。")
+        if enabled and entry is rules.integrated_curriculum(registry):
+            raise ValueError("此扩展已整合至核心内容库，无需重复启用。")
         if entry["enabled"] == bool(enabled) and not (enabled and entry["state"] == "damaged"):
             return entry
         entry["enabled"] = bool(enabled)

@@ -54,6 +54,7 @@ REGISTRY_VERSION = 1
 MIRROR_FILE = "content_libraries.json"
 LIBRARIES_DIRECTORY = "libraries"
 CORE_LIBRARY_ID = "kanamemory.core"
+INTEGRATED_CURRICULUM = "kanamemory.optional.curriculum_complete"
 PACK_FORMAT = "kanamemory-library-pack"
 PACK_VERSION = 1
 NAMESPACE_FORMAT = "kanamemory-teaching-namespace"
@@ -566,10 +567,25 @@ def registry_entry(registry, library_id):
     return next((entry for entry in registry["libraries"] if entry["library_id"] == library_id), None)
 
 
+def integrated_curriculum(registry):
+    """Return only the legacy extension superseded by the selected, healthy core."""
+    extra = registry_entry(registry, INTEGRATED_CURRICULUM)
+    core = registry_entry(registry, CORE_LIBRARY_ID)
+    if not extra or not core or core["state"] == "damaged":
+        return None
+    version = library_version_key(extra["library_version"], "date")
+    base = library_version_key(core["library_version"], "date")
+    if version and version <= (20261217, 1) and base and base >= (20261223, 1):
+        return extra
+    return None
+
+
 def effective_entries(registry):
     """Enabled, undamaged libraries in priority order; the core library first."""
     order = {library_id: index for index, library_id in enumerate(registry["priority"])}
-    entries = [entry for entry in registry["libraries"] if entry["enabled"] and entry["state"] != "damaged"]
+    absorbed = integrated_curriculum(registry)
+    entries = [entry for entry in registry["libraries"]
+               if entry is not absorbed and entry["enabled"] and entry["state"] != "damaged"]
     return sorted(entries, key=lambda entry: order[entry["library_id"]])
 
 

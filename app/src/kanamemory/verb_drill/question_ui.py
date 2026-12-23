@@ -48,8 +48,7 @@ def prompt(drill, card, audio):
         goal = "听一听，" + goal
     elif drill.state["round"]["text"]:
         goal = "已看文字 · 本题不验证听力"
-    body = [note(target, 14, "chip", center=True, gap=18),
-            note(goal, 20, "ink", center=True, bold=True, gap=9)]
+    body = [note(goal, 20, "ink", center=True, bold=True, gap=18)]
     if audio:
         heard = drill.state["round"]["heard"]
         body.append(link("重播" if heard else drill.play_label, drill.listen, "wave"))
@@ -61,6 +60,9 @@ def prompt(drill, card, audio):
         cue = card.given.kana if drill.state["round"]["text"] else card.prompt
         kana = card.given.kana if card.script == "ruby" else ""
         body.append(style(word(drill.app, cue, kana, 39 if len(cue) <= 8 else 27), "plain", center=True, gap=18))
+    if drill.state["round"].get("hint"):
+        body.append(word(drill.app, card.verb.word, card.verb.kana, 19))
+    body.append(note(target, 14, "chip", center=True, gap=9))
     return body
 
 
@@ -71,8 +73,6 @@ def ask(drill, card, identity, subtitle):
     audio = card.script == "audio" and not r["text"]
     cue = card.given.kana if r["text"] else card.prompt
     body = prompt(drill, card, audio)
-    if r["hint"]:
-        body.append(word(app, card.verb.word, card.verb.kana, 19))
     gap = gap_for(card)
     visible = cue + "".join(gap[0])
     choices = getattr(card, "connector_choices", ())
@@ -143,7 +143,7 @@ def ask(drill, card, identity, subtitle):
         u, question, r["draft"], save_field, active, gap=gap, spelling=(r["mode"], r["mode"]),
         saved_script=r["script"], on_script_change=save_field, on_submit=submit,
         submit_control=actions, native_rows=u.current_platform == "android")
-    style(controls[0], "input", center=True, gap=3 if audio else 20)
+    style(controls[0], "input", center=True, gap=3 if audio else 9)
     body.extend((*controls, tools, status))
     drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
     view = drill.view

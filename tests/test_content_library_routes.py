@@ -41,6 +41,40 @@ LIB = "author.n3"
 GOOD = "route:author.n3:n3"
 
 
+def test_integrated_extension_respects_version_and_preserves_files():
+    old = rules.INTEGRATED_CURRICULUM
+    core = dict(library_id=CORE, library_version="20261223.1", enabled=True, state="ready")
+    ext = dict(library_id=old, library_version="20261217.1", enabled=True, state="ready")
+    registry = {"libraries": [core, ext], "priority": [CORE, old]}
+    assert rules.effective_entries(registry) == [core]
+    assert ext["enabled"] and len(registry["libraries"]) == 2
+    core["library_version"] = "20261222.1"
+    assert rules.effective_entries(registry) == [core, ext]
+    core["library_version"] = "20261223.1"
+    ext["library_version"] = "20261217.2"
+    assert rules.effective_entries(registry) == [core, ext]
+
+
+def test_integrated_route_keeps_selection_and_section_progress():
+    old = f"route:{rules.INTEGRATED_CURRICULUM}:optional_complete_44"
+    new = f"route:{CORE}:optional_complete_44"
+    state = study_routes.with_route_sections(study_routes.default_routes_state(), old, [old + "#a"],
+                                             source="library", library_id=rules.INTEGRATED_CURRICULUM,
+                                             now_utc="2026-12-23")
+    state["active_route"] = old
+    def migrate(saved, available):
+        return study_routes.integrated_routes(saved, available, rules.INTEGRATED_CURRICULUM)
+
+    assert migrate(study_routes.routes_state(state), {old, new}) == state
+    assert migrate(study_routes.routes_state(state), set()) == state
+    state = study_routes.with_route_sections(state, new, [new + "#b"], source="library",
+                                             library_id=CORE, now_utc="2026-12-23")
+    updated = migrate(study_routes.routes_state(state), {new})
+    assert study_routes.validate_routes_state(updated)["active_route"] == new
+    assert updated["routes"][new]["added_sections"] == [new + "#b", new + "#a"]
+    assert old not in updated["routes"] and old in state["routes"]
+
+
 def _tool():
     spec = importlib.util.spec_from_file_location("package_library_pack", ROOT / "tools" / "package_library_pack.py")
     module = importlib.util.module_from_spec(spec)

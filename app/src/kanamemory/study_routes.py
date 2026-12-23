@@ -518,6 +518,30 @@ def annotate_core_route(path):
 # ---------------------------------------------------------------- study_routes_v1 helpers (WP-R2)
 # Pure transforms of the setting value; the owning Store/service writes it.
 
+def integrated_routes(state, available, legacy_library):
+    """Translate legacy route references only when their core counterparts loaded."""
+    rows = state["routes"]
+    for old in tuple(rows):
+        if rows[old]["library_id"] != legacy_library or old in available:
+            continue
+        new = f"route:{CORE_LIBRARY_ID}:{parse_route_id(old)[1]}"
+        if new not in available:
+            continue
+        previous = rows[old]
+        current = rows.get(new, previous)
+        sections = [new + sid[len(old):] if sid.startswith(old + "#") else sid
+                    for sid in previous["added_sections"]]
+        if new in rows:
+            sections = list(dict.fromkeys([*current["added_sections"], *sections]))
+        if len(sections) > MAX_ROUTE_ENTRIES:
+            continue
+        rows[new] = dict(current, library_id=CORE_LIBRARY_ID, added_sections=sections)
+        del rows[old]
+        if state["active_route"] == old:
+            state["active_route"] = new
+    return state
+
+
 def routes_state(value):
     """The validated study_routes_v1 value; None (no key) is the default state."""
     return default_routes_state() if value is None else validate_routes_state(value)

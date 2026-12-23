@@ -100,6 +100,11 @@ def test_guided_navigation_and_isolation(learning_app, native_course_screen, ful
     assert port.press("换个词试试")
     assert port.screen["route"] == "verb_question"
     drill = app._verb_drill
+    card = drill.index[drill.state["round"]["keys"][0]].card
+    from kanamemory.verb_drill.question_ui import prompt
+    parts = prompt(drill, card, False)
+    assert parts[-2]._forms_spec["role"] == "plain"
+    assert parts[-1]._forms_spec["role"] == "chip" and parts[-1].text.startswith(card.label)
     assert drill.index[drill.state["round"]["keys"][0]].item.kana.endswith("う")
     assert not handle_swipe(app, 1)
     assert app._verb_drill.update(draft="あ")
