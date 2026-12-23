@@ -71,12 +71,16 @@ def next_history(path, ledger):
     return dict(version=1, active=current, retired=sorted(banned | (active.keys() - current.keys())))
 
 
-def compile_index(path, abilities, card, *, retired=(), existing=None, legacy=None):
+def compile_index(path, abilities, card, *, retired=(), existing=None, legacy=None, archived=None):
+    archived = archived or {}
     items = defaultdict(lambda: dict(profiles=[], listening=[]))
     ordinary, held, exposed = set(), {}, set()
     for table, key, row in sources(path):
         target, ability = row['target'], row['ability']
-        require(ability in abilities.get(target, ()) and all(abilities.get(b) for b in row['background']),
+        historical = (table == 'profiles' and not row['holdout'] and abilities.get(target) == []
+                      and ability in archived.get(target, ()))
+        require((historical or ability in abilities.get(target, ()))
+                and all(abilities.get(b) or (abilities.get(b) == [] and archived.get(b)) for b in row['background']),
                 f'unknown target, ability or background {key}')
         if table == 'profiles':
             q = card(*key)
@@ -95,7 +99,7 @@ def compile_index(path, abilities, card, *, retired=(), existing=None, legacy=No
         if row['holdout']:
             require(focus and focus.isdisjoint(exposed), f'held sentence exposed {key}')
             held.update({s: (group, key) for s in focus})
-        else:
+        elif not historical:
             ordinary.add(group)
         exposed.update(parts)
         items[target][table].append(row)
@@ -127,13 +131,25 @@ def rebuild(path, documents, resources, *, retired=(), existing=None, ledger=Non
     with content_pack.bundled_resources(resources), content_pack.shard_reads():
         # Both imports initialize the catalogue. A clean checkout has no bundled lessons
         # until the newly assembled teaching database is in scope.
-        from kanamemory import learning_questions as questions
+        from kanamemory import learning_questions as questions, pronunciation_curriculum, sound_lessons
         from kanamemory.learning_content import learning_items
 
         catalogue = {it['id']: it for it in learning_items()}
+        # A sound demonstration can still be taught as background. Keep its
+        # original question bindings verifiable for saved answers, without
+        # restoring any live ability, listening target or holdout lead.
+        archived = {}
+        for original in pronunciation_curriculum.pronunciation_items():
+            target = original['id']
+            item = catalogue.get(target)
+            if item and not item['abilities'] and item.get('sound_mode') in ('demo', 'context', 'optional'):
+                if sound_lessons.lesson(item) and sound_lessons.lesson(original):
+                    archived[target] = original['abilities']
 
         def card(target, kind, variant):
             item = catalogue[target]
+            if target in archived:
+                item = dict(item, abilities=archived[target])
             templates = questions.practice_templates(item)
             if (kind not in questions.question_kinds(item, templates=templates)
                     or variant >= (len(templates.get(kind, ())) or 2)
@@ -152,7 +168,8 @@ def rebuild(path, documents, resources, *, retired=(), existing=None, ledger=Non
                                 item, kind, variant=variant, templates=table)
 
         payload = compile_index(path, {k: i['abilities'] for k, i in catalogue.items()}, card,
-                                retired=retired, existing=existing, legacy=legacy if ledger is not None else None)
+                                retired=retired, existing=existing, legacy=legacy if ledger is not None else None,
+                                archived=archived)
     dest = documents / (spec.NAMESPACE + '.json')
     document = content_pack.namespace_document(spec.NAMESPACE, payload)
     with TemporaryDirectory(dir=resources) as tmp:

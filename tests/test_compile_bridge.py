@@ -59,6 +59,34 @@ def test_invalid_increments_are_not_partially_accepted(tmp_path, change):
         compile_index(folder, ABILITIES, lambda *_: CARD)
 
 
+def test_demonstration_keeps_exact_profile_and_can_be_taught_as_background(tmp_path):
+    folder = tmp_path / "bridge"
+    write_bank(folder)
+    active = {**ABILITIES, "word:test": []}
+    past = {"word:test": ["reading"]}
+    index = compile_index(folder, active, lambda *_: CARD, archived=past)
+    assert index["items"]["word:test"]["profiles"] == [PROFILE]
+    assert active["word:test"] == []
+    with pytest.raises(ValueError, match="stale binding"):
+        compile_index(folder, active, lambda *_: dict(CARD, answer="くも"), archived=past)
+    for unknown in ({}, {"word:test": ["use"]}):
+        with pytest.raises(ValueError, match="unknown target"):
+            compile_index(folder, active, lambda *_: CARD, archived=unknown)
+    with pytest.raises(ValueError, match="unknown target"):
+        compile_index(folder, {"grammar:test": ["understanding"]}, lambda *_: CARD, archived=past)
+
+
+def test_historical_profile_cannot_enable_listening_or_a_holdout(tmp_path):
+    folder = tmp_path / "bridge"
+    write_bank(folder)
+    with pytest.raises(ValueError, match="unknown target"):
+        compile_index(folder, {**ABILITIES, "grammar:test": []}, lambda *_: CARD, archived=ABILITIES)
+    held = tmp_path / "held"
+    write_bank(held, profile=dict(PROFILE, holdout=True))
+    with pytest.raises(ValueError, match="unknown target"):
+        compile_index(held, {**ABILITIES, "word:test": []}, lambda *_: CARD, archived=ABILITIES)
+
+
 def test_retired_or_reassigned_key_cannot_return(tmp_path):
     folder = tmp_path / "bridge"
     write_bank(folder)
