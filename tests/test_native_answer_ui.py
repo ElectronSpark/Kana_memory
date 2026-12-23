@@ -6,7 +6,8 @@ from toga.sources import ListSource
 
 from kanamemory import multi_cloze, multi_cloze_ui
 from kanamemory.native_answer_ui import answer_page, ruby_nodes
-from kanamemory.spelling_input_ui import TapPad
+from kanamemory.spelling_input import TAP
+from kanamemory.spelling_input_ui import ModeBar, TapPad
 from kanamemory.ui_components import clear_native_editor_composition, mark_native_answer as mark
 from support.multi_cloze_support import Node, question
 
@@ -295,13 +296,22 @@ def test_native_multigap_uses_current_bank_and_pins_existing_submit_callback():
 def test_tap_keyboard_uses_repeated_mora_and_undo_returns_to_the_extra_group():
     app = SimpleNamespace(page="learning_question")
     answer = [""]
+
+    def edit(text):
+        answer[0] = text
+        bar.refresh()
+
+    bar = ModeBar(widgets(), TAP, active=lambda: True, occupied=lambda: answer[0],
+                  select=lambda mode: None, clear=lambda: edit(""))
     deck = SimpleNamespace(panel=lambda text, more: ("びょ", "い", "う", "え", "お", "か") if more
                            else ("あ", "き", "く", "け", "こ", "さ"))
-    pad = TapPad(widgets(), deck, active=lambda: True, value=lambda: answer[0],
-                 edit=lambda text: answer.__setitem__(0, text))
+    pad = TapPad(widgets(), deck, active=lambda: True, value=lambda: answer[0], edit=edit)
+    bar.reset_tools()
+    bar.tools.add(pad.tools)
     submit = mark(Button(text="提交"), advance="submit")
-    source = answer_page(app, "learning_question", (pad.tools, pad.panel, submit), answer_id="word")
+    source = answer_page(app, "learning_question", (bar.row, pad.panel, submit), answer_id="word")
     initial = source()
+    assert all(action(initial, key) not in initial.actions for key in ("退格", "清空"))
     a = action(initial, "あ")
     assert next(node for node in read(initial.dock) if node.get("id") == a)["repeatable"]
     initial.actions[a]()
@@ -315,9 +325,15 @@ def test_tap_keyboard_uses_repeated_mora_and_undo_returns_to_the_extra_group():
     assert answer == ["ああびょ"]
     settle = source()
     assert settle.dock[-1]["pin"]
-    assert [item["text"] for item in settle.dock[-1]["children"]] == ["提交", "退格"]
+    assert [item["text"] for item in settle.dock[-1]["children"]] == ["提交", "清空"]
+    tools = [n for n in read(settle.dock[:1]) if n["kind"] == "button"]
+    assert [n["text"] for n in tools] == ["点选拼写", "换一组", "退格"]
+    assert tools[-1]["repeatable"]
     settle.actions[action(settle, "退格")]()
     assert answer == ["ああ"] and action(source(), "びょ")
+    current = source()
+    current.actions[action(current, "清空")]()
+    assert answer == [""]
 
 
 def test_editor_identity_and_utf16_selection_survive_same_question_redraw():

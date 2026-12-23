@@ -1265,7 +1265,7 @@ def learning_text_role(question, field="prompt"):
     Unknown question families conservatively keep the instruction typeface.
     """
     kind = question.get("kind") if isinstance(question, Mapping) else None
-    if kind in {"pronunciation_rule", "pronunciation_application"}:
+    if kind in {"pronunciation_rule", "pronunciation_application", "pronunciation_listen"}:
         roles = question.get("text_roles", {})
         key = "answer" if field in {"answer", "choice", "input"} else field
         role = roles.get(key) if isinstance(roles, Mapping) else None

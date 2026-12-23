@@ -88,7 +88,8 @@ def course(app, suffix, kind="grammar_meaning", *, draft=None, **fields):
     learning.advance_instruction(cid, "intro_done", now=now - timedelta(days=2))
     learning.advance_instruction(cid, "guide_correct", now=now - timedelta(days=2))
     fields.setdefault("choices", list(CHOICES))
-    learning.append_questions(question(cid, qid, kind=kind, family="grammar", feedback="合成结果", **fields),
+    fields.setdefault("feedback", "合成结果")
+    learning.append_questions(question(cid, qid, kind=kind, family="grammar", **fields),
                               now=now - timedelta(days=1))
     if draft is not None:
         learning.save_draft(qid, draft)
@@ -258,7 +259,10 @@ def test_android_unknown_is_in_dock_and_records_reveal(app, native_course_screen
     reveal, = [node for node in buttons if node["text"] == "不知道"]
     assert reveal["enabled"] and reveal["style"] != "primary"
     if mode == "tap":
-        assert [node["text"] for node in buttons][-4:] == ["更多", "不知道", "提交", "退格"]
+        assert [node["text"] for node in buttons][-4:] == ["更多", "不知道", "提交", "清空"]
+        toolbar, = [row for row in port.screen["dock"]
+                    if any(b["text"] == "换一组" for b in dock_buttons([row]))]
+        assert [b["text"] for b in dock_buttons([toolbar])] == ["点选拼写 ▾", "换一组", "退格"]
         assert port.press("し")
     if mode == "keyboard":
         assert port.press("更多")
@@ -270,6 +274,55 @@ def test_android_unknown_is_in_dock_and_records_reveal(app, native_course_screen
     result = app.learning_store.get_question(q["id"])["result"]
     assert result["assisted"] and result["outcome"] == "revealed"
     assert not port.bridge.dispatch(token, reveal["id"], "click", "")
+
+
+@pytest.mark.parametrize("entered", ["", "ど"])
+def test_native_reveal_shows_the_completed_dialogue_and_keeps_unscored_recall(
+        app, native_course_screen, entered, monkeypatch):
+    from json import dumps
+
+    port = native_course_screen
+    prompt = "A：ありがとうございます。\nB：（　）いたしまして。"
+    explanation = prompt.replace("（　）", "どう") + "\n开头是带长音的两拍「どう」。"
+    start = prompt.index("（　）")
+    meta = dict(schema_version=1, reviewed=True, scaffold="retrieval", task_family="partial_segment_completion",
+                context_id="thanks", background_ids=[], target_spans=[dict(start=start, end=start+3, quote="（　）")])
+    q = course(app, "thanks", "vocab_usage", input_mode="text", prompt=prompt, choices=[], practice=meta,
+               task="按「どう｜いたし｜まして」三段结构，只填入开头缺失的 2 个平假名（注意长音）。",
+               answer="どう", accepted_answers=["どう"], feedback=explanation)
+
+    def texts():
+        port.bridge.refresh()
+        return [node["text"] for node in port.controls() if node.get("text")]
+
+    ask(app, q["kind"])
+    assert explanation not in texts()
+    if entered:
+        field = next(n for n in port.controls() if n["kind"] == "field" and n.get("answer"))
+        assert port.bridge.dispatch(port.screen["token"], field["id"], "edit",
+                                    dumps({"text": entered, "composing_start": -1}))
+    assert port.press("不知道")
+    saved = app.learning_store.get_question(q["id"])
+    assert saved["result"]["outcome"] == "revealed" and saved["result"]["answered_text"] == entered
+    for reopened in (False, True):
+        if reopened:
+            ask(app, q["kind"])
+        shown = texts()
+        assert "已显示答案" in shown[0] and "回答错误" not in "".join(shown)
+        assert shown.index("参考答案") < shown.index("どう") < shown.index(explanation) < shown.index("收起讲解")
+        assert shown.count(explanation) == 1 and "听整句" in shown
+        assert ("我的回答：" in shown) == bool(entered)
+        assert not entered or entered in shown
+        assert port.press("收起讲解") and explanation not in texts()
+        assert port.press("展开讲解") and texts().count(explanation) == 1
+        assert port.press("遮住答案再想一次")
+        hidden = texts()
+        assert prompt in hidden and "どう" not in "".join(hidden) and "保存并继续" not in hidden
+        assert port.press("核对并返回结果") and texts() == shown
+        assert app.learning_store.get_question(q["id"]) == saved and not app.learning_store.history()
+    course_line.record_entries(app, monkeypatch, real=False, names=("_queue_learning_questions", "continue_learning"))
+    assert port.press("保存并继续")
+    assert len(app.learning_store.history()) == 1
 
 
 @pytest.mark.parametrize("mode", ["text", "reorder", "multi_cloze"])
@@ -3967,6 +4020,12 @@ def test_native_closed_bank_refuses_a_partial_submit_without_losing_the_draft(ap
             port.bridge.refresh()
     result = app.learning_store.get_question(q["id"])["result"]
     assert result["outcome"] == ("revealed" if reveal else "correct")
+    if reveal:
+        port.bridge.refresh()
+        assert port.press("遮住答案再排一次")
+        port.bridge.refresh()
+        assert port.press("返回结果")
+        assert app.learning_store.get_question(q["id"])["result"] == result
 
 
 @pytest.mark.parametrize("legacy", [False, True])

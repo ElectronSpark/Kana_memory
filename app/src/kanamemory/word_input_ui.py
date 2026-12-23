@@ -115,7 +115,7 @@ def word_pad(app, u, question, label, keyboard, conversion):
     def render():
         nonlocal pad, restoring
         body.clear()
-        bar.tools.clear()
+        bar.reset_tools()
         practice.replace_session(app, word_input_mode=bar.mode)
         if bar.mode == TAP:
             if pad is None:

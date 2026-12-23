@@ -5,6 +5,7 @@ from .content_pack import load_namespace
 _CONTENT = load_namespace('pronunciation_curriculum', {})
 REVISION = _CONTENT.get('REVISION', '')
 TRACK = _CONTENT.get('TRACK', '')
+SOUND_LESSONS = _CONTENT.get('SOUND_LESSONS', {})
 TUFS = _CONTENT.get('TUFS', '')
 SOURCES = _CONTENT.get('SOURCES', {})
 _ITEMS = _CONTENT.get('_ITEMS', [])

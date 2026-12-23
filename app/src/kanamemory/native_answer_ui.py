@@ -263,7 +263,7 @@ class _AnswerPage:
         except UnsupportedControl:
             return None
         if self.advance:
-            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "reveal", "submit", "backspace")
+            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "reveal", "submit", "backspace", "clear")
                                                         if role in self.advance]))
         # The platform uses the dock's natural size, which allows the body to
         # scroll on a short display. Large multi-row forms remain in the body.
@@ -350,7 +350,9 @@ class _AnswerPage:
                              size=meta.get("size", 16), study=getattr(widget, "_text_role", "ui") == "study",
                              weight=meta.get("weight", 1), repeatable=meta.get("repeatable", False))
             if self.name == "verb_question":
-                if meta.get("advance") == "backspace":
+                if meta.get("advance") == "clear":
+                    return item, []
+                if meta.get("advance") == "backspace" or meta.get("key") == "spelling.undo":
                     item.update(style="quiet", size=14)
                     return item, []
                 if meta.get("key", "").startswith("spelling.key."):

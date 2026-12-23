@@ -139,7 +139,7 @@ def order_recall(question, result, structure_error):
                and not result.get("assisted") and not result.get("revealed"))
     if not (correct or (outcome == "incorrect" and result.get("correct") is False and not result.get("assisted"))
             or (outcome == "unresolved" and structure_error == SENTENCE_END_ERROR)
-            or (outcome == "revealed" and result.get("revealed") is True)):
+            or outcome == "revealed"):
         return None
     fixed = reorder_cue_index(question)
     if fixed is None and not requires_all_blocks(question):

@@ -109,6 +109,8 @@ _add(grammar_audio_meaning.KIND, "听句辨义", "grammar", "understanding", add
      template_provider=grammar_audio_meaning.templates, presenter=grammar_meaning.PRESENTATION,
      snapshot_finisher=grammar_audio_meaning.finish,
      **_OPT_IN_LISTENING)
+_add(pronunciation.LISTEN_KIND, "听音辨词", "pronunciation", "application", needs_audio=True,
+     added_at_version=4, snapshot_finisher=pronunciation.finish)
 # Experimental kinds: named only, never issued, no ability or label yet.
 # Families are descriptive; no derived table includes experimental kinds.
 for _kind, _family in (("free_writing_translation", "word"), ("situational_dialogue", "word"),

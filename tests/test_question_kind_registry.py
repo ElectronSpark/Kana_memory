@@ -24,7 +24,7 @@ FROZEN_WORD_KINDS = (*FROZEN_AUTHORED_WORD_KINDS, "vocab_audio_word", "vocab_rea
 FROZEN_LEGACY_GRAMMAR_KINDS = ("grammar_meaning", "grammar_cloze", "grammar_transform",
                                "grammar_reorder", "targeted_correction", "controlled_sentence_production")
 FROZEN_GRAMMAR_KINDS = (*FROZEN_LEGACY_GRAMMAR_KINDS, "grammar_audio_meaning")
-FROZEN_PRONUNCIATION_KINDS = ("pronunciation_rule", "pronunciation_application")
+FROZEN_PRONUNCIATION_KINDS = ("pronunciation_rule", "pronunciation_application", "pronunciation_listen")
 FROZEN_KIND_LABELS = {
     "vocab_meaning": "看词辨义", "vocab_audio_meaning": "听词辨义",
     "vocab_reading": "写出读法", "vocab_recall": "根据含义想词",
@@ -36,13 +36,13 @@ FROZEN_KIND_LABELS = {
     "controlled_sentence_production": "按要求造句",
     "pronunciation_rule": "读音规则辨析", "pronunciation_application": "读音规则应用",
     "vocab_audio_word": "听词选词", "vocab_reading_choice": "看词选读音",
-    "vocab_context_choice": "读句选词", "grammar_audio_meaning": "听句辨义",
+    "vocab_context_choice": "读句选词", "grammar_audio_meaning": "听句辨义", "pronunciation_listen": "听音辨词",
 }
 FROZEN_EXPERIMENTAL_KINDS = ("free_writing_translation", "situational_dialogue",
                              "pitch_discrimination", "shadowing_read_aloud", "spoken_recall")
 FROZEN_OPT_IN_LISTENING_KINDS = {"vocab_audio_meaning", "listening_comprehension", "grammar_audio_meaning"}
 FROZEN_LISTENING_KINDS = {"vocab_audio_meaning", "listening_comprehension", "vocab_audio_word",
-                          "grammar_audio_meaning"}
+                          "grammar_audio_meaning", "pronunciation_listen"}
 FROZEN_TEXT_KINDS = {"vocab_reading", "vocab_recall", "grammar_transform",
                      "targeted_correction", "controlled_sentence_production"}
 FROZEN_DEFAULT_KINDS = (
@@ -50,11 +50,11 @@ FROZEN_DEFAULT_KINDS = (
     "vocab_zh_ja_contrast", "reading_comprehension", "vocab_audio_word", "vocab_reading_choice",
     "vocab_context_choice", "grammar_meaning", "grammar_cloze", "grammar_transform",
     "grammar_reorder", "targeted_correction", "controlled_sentence_production",
-    "pronunciation_rule", "pronunciation_application")
+    "pronunciation_rule", "pronunciation_application", "pronunciation_listen")
 FROZEN_SOUND_PREFERENCE_VERSION = "sound_kinds_version"
 FROZEN_KINDS_ADDED_AT = {1: ("vocab_audio_word", "vocab_reading_choice"), 2: ("vocab_context_choice",),
-                         3: ("grammar_audio_meaning",)}
-FROZEN_PREFERENCE_VERSION = 3
+                         3: ("grammar_audio_meaning",), 4: ("pronunciation_listen",)}
+FROZEN_PREFERENCE_VERSION = 4
 FROZEN_KIND_ABILITIES = {
     "vocab_meaning": "understanding", "vocab_audio_meaning": "listening",
     "vocab_reading": "reading", "vocab_recall": "use", "vocab_orthography": "use",
@@ -65,7 +65,7 @@ FROZEN_KIND_ABILITIES = {
     "targeted_correction": "application", "controlled_sentence_production": "application",
     "pronunciation_rule": "understanding", "pronunciation_application": "application",
     "vocab_audio_word": "listening", "vocab_reading_choice": "reading",
-    "vocab_context_choice": "use", "grammar_audio_meaning": "understanding",
+    "vocab_context_choice": "use", "grammar_audio_meaning": "understanding", "pronunciation_listen": "application",
 }
 
 
@@ -348,6 +348,7 @@ FROZEN_HOOKS = {
     "targeted_correction": {"builder", "presenter", "input_mode_policy"},
     "controlled_sentence_production": {"builder", "presenter", "input_mode_policy"},
     "pronunciation_rule": {"snapshot_finisher"}, "pronunciation_application": {"snapshot_finisher"},
+    "pronunciation_listen": {"snapshot_finisher"},
     "vocab_audio_word": {"template_provider", "presenter"},
     "vocab_reading_choice": {"template_provider", "presenter"},
     "vocab_context_choice": {"template_provider", "presenter"},

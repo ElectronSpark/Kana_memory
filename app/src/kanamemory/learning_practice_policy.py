@@ -1080,6 +1080,9 @@ def select_practice_plan(item, ability, kinds, state, history, *, templates=None
                                         history, item["revision"], state["bridge_active"], state.get("bridge_seen"))
     if not candidates:
         return None
+    if item.get("domain") == "pronunciation" and ability == "application":
+        heard = [c for c in candidates if c["kind"] == "pronunciation_listen"]
+        candidates = heard or candidates
     bank_size = len(candidates)
     observations = []
     transfer_start = 0

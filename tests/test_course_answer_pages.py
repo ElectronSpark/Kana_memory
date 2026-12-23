@@ -931,6 +931,29 @@ def test_android_short_choice_feedback_and_ungraded_explanation_are_visible_befo
             assert "两个选项的不同" not in first
 
 
+@pytest.mark.parametrize("pinned", [True, False])
+def test_android_reveal_keeps_primary_notes_and_annotated_example_above_clips(fake_ui, monkeypatch, pinned):
+    from support.fake_ui import descendants, text_of
+
+    monkeypatch.setattr(component_ui, "current_platform", "android")
+    monkeypatch.setattr(component_ui, "has_answer_dock", lambda: pinned)
+    explanation = "今（いま）、本（ほん）を読（よ）んでいます。\n正在读书。\n动作还在进行。"
+    spans = (dict(start=0, end=1, quote="今"),)
+    model = page_model(result=dict(outcome="revealed", assisted=True, correct=False), entered="",
+                       explanation=explanation, explanation_highlights=spans, option_notes="正解说明",
+                       extra_option_notes="其他说明", ratings=None, save=SAVE)
+    rows = answer_pages.feedback_page(model, answer=View(text="正在读书"), speaker=None, notes=[],
+                                      on_action=lambda *_: None, replays=(lambda _: None,) * 2)
+    page = View(*rows)
+    visible = text_of(page)
+    assert visible.index("参考答案") < visible.index("正解说明") < visible.index(explanation) < visible.index("听第 1 段")
+    assert "其他说明" not in visible and "我的回答" not in visible and "保存并继续" in visible
+    assert next(w for w in descendants(page) if w.text == explanation)._example_highlights == spans
+    other = next(b for b in buttons(rows) if b.text.startswith("其他选项说明"))
+    other.on_press(other)
+    assert "其他说明" in text_of(page) and text_of(page).count(explanation) == 1
+
+
 def test_android_action_prompt_requires_an_independent_wrong_answer(fake_ui, monkeypatch):
     from support.fake_ui import text_of
 
@@ -942,6 +965,7 @@ def test_android_action_prompt_requires_an_independent_wrong_answer(fake_ui, mon
         rows = answer_pages.feedback_page(model, answer=View(text="答案"), speaker=None, notes=[],
                                           on_action=lambda *_: None)
         assert ("回想刚才听到的内容" in text_of(View(*rows))) == (not change)
+        assert (model.explanation in text_of(View(*rows))) == bool(change.get("revealed"))
 
 
 def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_ui, monkeypatch):

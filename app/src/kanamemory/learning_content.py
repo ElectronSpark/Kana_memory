@@ -367,6 +367,8 @@ def _extend_catalogue():
     catalogue = {item["id"]: item for item in [*new_grammar, *_ITEMS.values()]}
     from .course_prerequisites import apply_course_prerequisites
     apply_course_prerequisites(catalogue)
+    from . import sound_lessons
+    sound_lessons.apply(catalogue)
     ordered = validate_catalog(catalogue)
     _ITEMS.clear()
     _ITEMS.update((identity, catalogue[identity]) for identity in ordered)

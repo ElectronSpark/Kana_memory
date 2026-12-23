@@ -21,6 +21,14 @@ class ModeBar:
         mark(self.clear, style="quiet")
         self.refresh()
 
+    def reset_tools(self):
+        self.tools.clear()
+        # In tap mode keep both group switching and undo beside the mode
+        # picker. Only clear moves to the pinned submit row.
+        tap = self.mode == TAP
+        mark(self.tools, layout_args={"weight": 2} if tap else {})
+        mark(self.clear, advance="clear" if tap else None)
+
     def refresh(self):
         locked = bool(self._occupied())
         self.toggle.enabled = not locked
@@ -76,7 +84,7 @@ class TapPad:
         self.more = u.button("换一组", self._swap, compact=True, flex=1, font_size=12)
         mark(self.more, key="spelling.group", repeatable=True, same_caption=True)
         self.undo = u.button("退格", self._undo, compact=True, flex=1, font_size=12)
-        mark(self.undo, advance="backspace", style="secondary", weight=1, repeatable=True)
+        mark(self.undo, key="spelling.undo", style="secondary", weight=1, repeatable=True)
         self.tools = u.row(self.more, self.undo)
         self._history = []
         self.refresh()
@@ -200,7 +208,7 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
     def render():
         nonlocal pad
         holder.clear()
-        bar.tools.clear()
+        bar.reset_tools()
         field.spelling_keys = None
         field.spelling_mode = bar.mode
         if field.readonly != (bar.mode != KEYBOARD):

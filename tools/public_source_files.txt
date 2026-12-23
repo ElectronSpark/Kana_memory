@@ -414,6 +414,8 @@ app/src/kanamemory/romanization.py
 app/src/kanamemory/selection_layout.py
 app/src/kanamemory/sentence_annotation_ui.py
 app/src/kanamemory/sentence_annotations.py
+app/src/kanamemory/sound_lesson_ui.py
+app/src/kanamemory/sound_lessons.py
 app/src/kanamemory/spelling_display.py
 app/src/kanamemory/structured_lesson_ui.py
 app/src/kanamemory/structured_lessons.py
@@ -1172,6 +1174,7 @@ tests/test_question_dependency_gate.py
 tests/test_content_gaps.py
 tests/test_cognate_class_selection.py
 tests/test_sound_known_variants.py
+tests/test_sound_lessons.py
 app/src/kanamemory/content_library_index.py
 tests/test_content_library_index.py
 tests/test_content_library_lazy.py

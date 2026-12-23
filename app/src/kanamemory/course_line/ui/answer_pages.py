@@ -441,8 +441,8 @@ def _recall_panel(model, result_rows, after_hint, listen_recall, on_cover, group
     return panel
 
 
-def _feedback_explanation(model, children, more, *, has_correction, pair=False):
-    """On a phone, keep one short, complete explanation above the progression controls."""
+def _feedback_explanation(model, children, more, *, has_correction, expanded, pair=False):
+    """Keep a short takeaway visible. Reveals also show the full example in place."""
     explanation = options = None
     if model.explanation:
         explanation = u.label(model.explanation)
@@ -485,6 +485,12 @@ def _feedback_explanation(model, children, more, *, has_correction, pair=False):
             body.add(*rows)
             widget.text = "收起讲解"
 
+    if expanded:
+        # The completed sentence may occur only in the explanation. Keep it
+        # next to the answer, above the spacer and the individual audio clips.
+        body.add(*rows)
+        children.extend((body, u.button("收起讲解", toggle, compact=True)))
+        return
     if pair:
         return u.button("展开讲解", toggle, compact=True, flex=1, multiline=True), body
     more.extend((u.button("展开讲解", toggle, compact=True), body))
@@ -524,7 +530,9 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if model.accepted_gap:
         children.append(u.row(u.label("你的答案已接受", size=14, color=u.MUTED),
                               u.label(model.accepted_gap, size=20, bold=True, flex=1, text_role=model.answer_role)))
-    if model.accepted_gap or (phone and model.answer_kind == ANSWER_LABEL and feedback_state(model.result) == "incorrect"):
+    state = feedback_state(model.result)
+    revealed = state == "assisted" and (model.result.get("outcome") == "revealed" or model.result.get("revealed") is True)
+    if model.accepted_gap or (phone and model.answer_kind == ANSWER_LABEL and (state == "incorrect" or revealed)):
         children.append(u.label("参考答案", size=14, color=u.MUTED))
     children.append(u.row(answer, speaker) if speaker and not pinned else answer)
     if sentence and not pinned:
@@ -557,7 +565,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     if model.needs_teaching is not None:
         children.append(u.label(model.needs_teaching, size=14, color=u.MUTED))
     if model.entered_shown is not None and near_miss is None:
-        if model.question.get("bridge_key") and feedback_state(model.result) == "incorrect":
+        if model.question.get("bridge_key") and state == "incorrect":
             expected, actual = model.question["answer"], model.entered_shown
             start = 0
             end = len(actual)
@@ -608,7 +616,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
 
         more.extend([u.button("分拍听读", toggle, compact=True), panel])
     pair = pinned and model.extra_option_notes is not None and not u.narrow_controls()
-    alongside = _feedback_explanation(model, children, more, pair=pair, has_correction=bool(
+    alongside = _feedback_explanation(model, children, more, pair=pair, expanded=revealed, has_correction=bool(
         model.known_wrong or model.practice_hint or model.diagnosis or model.unresolved
         or model.needs_teaching or near_miss is not None))
     if model.extra_option_notes is not None:

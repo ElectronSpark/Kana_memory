@@ -130,6 +130,14 @@ def with_rechecks(case: FeedbackCase, practice: Practice, *, known_wrong, lookup
     if not case.allow_recheck:
         return practice
     question, result = case.question, case.result
+    if (result.get("outcome") == "revealed" and case.eligible and not question.get("requires_audio")
+            and not result.get("initial_diagnostic") and not result.get("diagnostic_needs_teaching")):
+        # A public cue can be replayed without attributing a mistake to an unfinished answer.
+        from ..question_presentation import reviewed_partial_completion_cue
+        from .gap_feedback import correction_recall, reviewed_error_retry
+        if cue := reviewed_partial_completion_cue(question):
+            return replace(practice, retry=(cue, question["prompt"]))
+        return replace(practice, retry=reviewed_error_retry(question), correction=correction_recall(question))
     originally_unresolved, rated = case.originally_unresolved, case.rated
     correct, assisted = result.get("correct", False), result.get("assisted", False)
     checks, practice_hint, diagnosis = practice.checks, practice.hint, practice.diagnosis

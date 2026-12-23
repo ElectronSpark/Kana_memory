@@ -142,6 +142,8 @@ def stored_enabled_kinds(raw):
     listening = any(kind in OPT_IN_LISTENING_KINDS for kind in enabled if isinstance(kind, str))
     added = [kind for version, kinds in sorted(KINDS_ADDED_AT.items()) if version > saved for kind in kinds
              if listening or kind not in OPT_IN_LISTENING_KINDS]
+    if "pronunciation_application" not in enabled or not any(k in LISTENING_KINDS for k in enabled if isinstance(k, str)):
+        added = [k for k in added if k != "pronunciation_listen"]
     return list(dict.fromkeys([*enabled, *added]))
 
 
@@ -543,6 +545,9 @@ def retired_practice_variants(item, templates):
     if item.get('ai_generated') or not isinstance(templates, dict):
         return frozenset()
     result = set(_cognate_mapping_variants(item, templates))
+    if item.get("domain") == "pronunciation":
+        from .sound_lessons import superseded
+        result.update(superseded(item, templates))
     for kind in SOUND_KINDS:
         rows = templates.get(kind)
         if isinstance(rows, (list, tuple)) and rows:
@@ -1741,6 +1746,9 @@ def _template_view(item, *, kinds=None, copy_templates=True):
     result = _reviewed_templates(item, kinds=kinds, copy_templates=copy_templates)
     if result is None:
         return None
+    if item.get("domain") == "pronunciation":
+        from .sound_lessons import extend
+        extend(item, result, requested, _template_fingerprint)
     if ((requested is None or _vocab_choice.AUDIO_MEANING_KIND in requested)
             and not result.get(_vocab_choice.AUDIO_MEANING_KIND)
             and result.get(_vocab_choice.MEANING_KIND)):
@@ -2353,8 +2361,7 @@ def build_learning_question(content_id, kind=None, *, variant=0, guided=False, i
         multi_cloze.validate_snapshot(result)
     if support.get("background_support_version"):
         result["background_support_version"] = support["background_support_version"]
-    # Kind-specific snapshot fields (question_kinds/pronunciation: every task of
-    # a pronunciation lesson tests a reading, so it drops audio and names roles).
+    # Only the reviewed listening kind may speak a pronunciation stimulus.
     finisher = KIND_REGISTRY.get(kind).snapshot_finisher
     if finisher is not None:
         finisher(result, raw, target)

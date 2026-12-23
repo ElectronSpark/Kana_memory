@@ -85,7 +85,7 @@ KIND_LABELS = {
     "reading_comprehension": "短篇理解", "listening_comprehension": "短句听力", "controlled_sentence_production": "受控造句",
     "pronunciation_rule": "读音规则辨析", "pronunciation_application": "读音规则应用",
     AUDIO_WORD_KIND: "听词选词", READING_CHOICE_KIND: "看词选读音", CONTEXT_CHOICE_KIND: "读句选词",
-    "grammar_audio_meaning": "听句辨义",
+    "grammar_audio_meaning": "听句辨义", "pronunciation_listen": "听音辨词",
 }
 KIND_GROUPS = {
     "理解与辨析": {"vocab_meaning", "vocab_zh_ja_contrast", "grammar_meaning", "reading_comprehension"},
@@ -100,7 +100,8 @@ KIND_GROUPS = {
     "句子重组": {"grammar_reorder"},
     "语法填空（部分需键入）": {"grammar_cloze"},
     "语法改写与造句": {"grammar_transform", "targeted_correction", "controlled_sentence_production"},
-    "读音规则": set(PRONUNCIATION_KINDS),
+    "读音规则": set(PRONUNCIATION_KINDS) - {"pronunciation_listen"},
+    "听音辨词": {"pronunciation_listen"},
 }
 
 
@@ -608,6 +609,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         reading_widgets = self.learning_reading_rows(item)
         origin_widgets = origin_labels(item)
         teaching_widget = teaching_block(u, item, speak=self.speak_text, **card)
+        from . import sound_lesson_ui, sound_lessons
+        sound = sound_lessons.lesson(item)
+        links = sound_lesson_ui.links(u, item, self.speak_text)
+        if sound:
+            teaching_widget = u.col(sound_lesson_ui.card(u, sound, self.speak_text,
+                beats=item["id"] == "pronunciation:mora"), teaching_widget)
+        elif links:
+            teaching_widget = u.col(teaching_widget, *links)
         kanji_supplement_widgets = (
             _views_rt.build_word_script_supplement_widgets(self, item.get("title"))
             if item.get("family") == "word"
@@ -758,7 +767,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if item.get("instruction_status") == "instruction_missing":
             self.alert("这个读法与义项的材料尚不完整，暂不加入学习。")
             return
-        if item.get("domain") == "pronunciation" and not set(PRONUNCIATION_KINDS) & set(self.learning_preferences()["enabled"]):
+        if (item.get("domain") == "pronunciation" and item.get("abilities")
+                and not set(PRONUNCIATION_KINDS) & set(self.learning_preferences()["enabled"])):
             # Existing explicit settings stay authoritative. Enrollment offers
             # a targeted opt-in instead of silently enabling unrelated kinds.
             children = _detail_pages.build_pronunciation_opt_in_page(
@@ -1629,9 +1639,12 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         instruction = item.get("instruction", {})
         compact = bool(familiarity and familiarity.get("route") == "compact"
                        and familiarity.get("diagnostic_state") != "needs_teaching")
+        from . import sound_lesson_ui, sound_lessons
+        sound = sound_lessons.lesson(item)
         heading = word_heading(self, item, speak)
         children = [heading if heading is not None else
-                    u.label(item["title"], size=25, bold=True, color=u.GREEN, text_role=lesson_title_role(item))]
+                    u.label(sound["title"] if sound else item["title"], size=25, bold=True,
+                            color=u.GREEN, text_role=lesson_title_role(item))]
         if heading is None and item.get("reading"):
             children.append(u.row(u.label(self.learning_reading_label(item), size=18, flex=1, text_role="study"),
                 *([] if item.get('personal_reading', {}).get('pending') else [u.speaker_button(lambda w: speak(item["reading"]))])))
@@ -1647,7 +1660,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
 
         grammar_first_view = (u.current_platform == "android" and not compact and not focused
                               and not item.get("ai_generated") and line_of(item.get("family"), item.get("domain")) == GRAMMAR)
-        if grammar_first_view:
+        if sound:
+            children.append(sound_lesson_ui.card(u, sound, speak, beats=item["id"] == "pronunciation:mora"))
+            pitch = self.pronunciation_pitch_examples(item)
+            if pitch is not None:
+                children.append(pitch)
+            children.append(sound_lesson_ui.fold(u, "发音详解", lambda: teaching_block(u, item, speak=speak, **card)))
+        elif grammar_first_view:
             lesson_ready = False
 
             def intro_example_rows(example, *, show_translation=True):
@@ -1690,7 +1709,9 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             advance = u.button("开始练习", on_page(begin), primary=True)
         advance.enabled = lesson_ready
         children.append(advance)
-        if not grammar_first_view and (not compact or focused):
+        if not sound:
+            children.extend(sound_lesson_ui.links(u, item, speak))
+        if not sound and not grammar_first_view and (not compact or focused):
             children.append(
                 self.example_cards(
                     item,
@@ -1699,7 +1720,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     **({"defer_until": active, "speak": speak} if u.current_platform == "android" else {}),
                 )
             )
-        if focused:
+        if focused and not sound:
             explanation = u.col()
             def toggle_explanation(widget):
                 if explanation.children:
@@ -1709,16 +1730,17 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     explanation.add(teaching_block(u, item, speak=speak, **card))
                     widget.text = '收起讲解'
             children.extend([u.button('展开讲解', on_page(toggle_explanation), compact=True), explanation])
-        pitch = self.pronunciation_pitch_examples(item)
-        if pitch is not None:
-            children.append(pitch)
-        audio = self.pronunciation_audio_examples(item, rendered=children)
+        audio = None if sound else self.pronunciation_audio_examples(item, rendered=children)
+        if not sound:
+            pitch = self.pronunciation_pitch_examples(item)
+            if pitch is not None:
+                children.append(pitch)
         if audio is not None:
             children.append(audio)
         if not grammar_first_view and instruction.get("prerequisite"):
             children.append(u.button("还不熟悉接续？", on_page(self.show_learning_prerequisite), compact=True))
         children.append(u.button("稍后再学", on_page(self.leave_learning)))
-        if not grammar_first_view:
+        if not grammar_first_view and not sound:
             children.append(original_notes(u, item, **card))
         if u.current_platform == "android" and item["family"] == "word":
             from .structured_lesson_ui import word_intro_recall
@@ -1994,7 +2016,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         status_label, answer_id=q["id"])
             return
 
-        if q.get("bridge_key") and not answer_session(self).audio_ok:
+        listen_first = bool(q.get("bridge_key")) or q["kind"] == "pronunciation_listen"
+        if listen_first and not answer_session(self).audio_ok:
             course_listening_runtime.before_options(binding, current, u)
             answering.presented(answer_session(self))
             LearningUIMixin._autoplay_learning_prompt(self, q)
@@ -2080,7 +2103,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if (not script and "answer" not in state and gap_view[0] == "补一处 · 片假名"
                     and not answering.system_japanese()):
                 script = "katakana"
-        elif q.get("bridge_key"):
+        elif listen_first:
             task = [u.label(course_listening_runtime.task_label(q), size=16, bold=True)]
         elif compact_practice:
             from .question_instruction_ui import instruction_layout, instruction_view
@@ -2411,7 +2434,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             u.focus_answer(answer_input, current_page)
         if current_page():
             course_answer_runtime.observe_question_time(self, q, "ready")
-        if not q.get("bridge_key"):
+        if not listen_first:
             LearningUIMixin._autoplay_learning_prompt(self, q)
         if u.current_platform == "android" and current_page() and public_prompt:
             course_answer_runtime.observe_reading(self, q, shown=True)

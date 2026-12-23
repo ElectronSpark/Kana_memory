@@ -19,6 +19,7 @@ COURSE = {
     "targeted_correction": "correct the marked error",
     "controlled_sentence_production": "constrained sentence production",
     "pronunciation_rule": "reading rule; includes pitch identification",
+    "pronunciation_listen": "hear a Japanese sound contrast and choose a word",
     "pronunciation_application": "reading rule application; includes whole-sentence pitch/segmentation",
 }
 NATIVE = {
