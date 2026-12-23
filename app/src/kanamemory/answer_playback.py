@@ -5,6 +5,8 @@ import re
 from typing import NamedTuple
 
 from .answer_speech import clean_utterance
+from .reading_alignment import accepted_reading, contextual_sentence, count_group, gap_reading
+from .result_readings import reading_target
 
 
 class AnswerPlayback(NamedTuple):
@@ -92,7 +94,19 @@ def _gap_audio(question, gaps, values, standard):
     for (start, end), value in zip(gaps, values):
         pos = start + shift
         shift += len(value) - (end - start)
-        word = clean_utterance(_gap_word(sentence, pos, pos + len(value), plan))
+        word = _gap_word(sentence, pos, pos + len(value), plan)
+        if len(gaps) == 1 and (kana := gap_reading(question, value)):
+            if group := count_group(sentence, pos, value, plan):
+                left, right, word = group
+                voiced = sentence[:left] + word + sentence[right:]
+            elif word in (value, value + "です"):
+                voiced = contextual_sentence(sentence, pos, pos + len(value), kana)
+                word = kana
+            else:
+                voiced = sentence
+            if standard == clean_utterance(sentence):
+                standard = clean_utterance(voiced)
+        word = clean_utterance(word)
         if not word or _END.search(word):
             return AnswerPlayback(sentence=standard)
         # A standalone kana would otherwise be pronounced as a kana name.
@@ -102,7 +116,7 @@ def _gap_audio(question, gaps, values, standard):
     return _pair("、".join(words), standard)
 
 
-def answer_playback(question, standard: str) -> AnswerPlayback:
+def answer_playback(question, standard: str, *, result=None) -> AnswerPlayback:
     """Split the existing safe answer audio. Neither a submitted answer nor feedback is a speech source."""
     from .learning_practice_policy import practice_metadata_view
     from .learning_questions import LISTENING_KINDS, PRONUNCIATION_KINDS
@@ -133,6 +147,19 @@ def answer_playback(question, standard: str) -> AnswerPlayback:
     if kind in {"vocab_reading", "vocab_reading_choice", "vocab_recall", "vocab_meaning",
                 "vocab_orthography", "vocab_zh_ja_contrast"}:
         context = clean_utterance(prompt) if japanese and _END.search(prompt) and not question.get("guided") else ""
+        variant = accepted_reading(question, result)
+        if variant:
+            standard = variant
+        if context and kind in {"vocab_reading", "vocab_reading_choice", "vocab_meaning"}:
+            mark = reading_target(question)
+            exact = kind != "vocab_meaning"
+            if mark and not exact:
+                from .learning_content import learning_item_view
+                cid = question.get("target_id")
+                item = learning_item_view(cid) if isinstance(cid, str) else None
+                exact = item and mark[2] == item["title"] and standard == item["reading"]
+            if mark and exact and re.fullmatch("[ぁ-ゖァ-ヺー]+", standard) and re.search("[一-鿿]", mark[2]):
+                context = clean_utterance(contextual_sentence(prompt, mark[0], mark[1], standard))
         return _pair(standard, context)
 
     if kind in {"grammar_transform", "grammar_meaning", "reading_comprehension"}:

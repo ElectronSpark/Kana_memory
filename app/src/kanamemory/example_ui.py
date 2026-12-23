@@ -184,8 +184,10 @@ class ExampleUIMixin(LexicalExampleUIMixin):
             view.clear()
             if playable:
                 play = self.speak_text if speak is None else speak
-                speaker = u.speaker_button(lambda w: play(spoken), description="朗读例句：" + text)
-                speaker._example_audio_text = spoken
+                voice = (getattr(block, "_example_speech", text)
+                         if not corrected and spoken == text else spoken)
+                speaker = u.speaker_button(lambda w: play(voice), description="朗读例句：" + text)
+                speaker._example_audio_text = voice
                 view.add(u.speaker_row(u.col(block, flex=1), speaker))
             else:
                 view.add(block)

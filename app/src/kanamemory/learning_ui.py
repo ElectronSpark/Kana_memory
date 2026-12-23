@@ -1677,6 +1677,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             children.append(self._example_content(item, grammar_card, active=active, pending_text="讲解与例句准备中…"))
         elif not focused:
             children.append(teaching_block(u, item, compact=compact, speak=speak, **card))
+        elif focused_reading:
+            from .structured_lessons import lesson_view
+            readings = lesson_view(item).get("reading_note")
+            if readings:
+                children.append(u.label(readings, size=16))
         if item.get("introduction_id") and item.get("read_only"):
             # J6 R1: a lesson that is only read: no guide, no question; 「知道了」 completes it.
             children.append(u.label(READ_ONLY_LINE, size=14, color=u.MUTED))
@@ -2914,7 +2919,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                                       saved_script=(draft or {}).get("script"), on_script_change=changed)
         return field, keys, confirm
 
-    def _learning_answer_control(self, model, speaker):
+    def _learning_answer_control(self, model, speaker, *, reference_play=None):
         """The answer of a result page as a control: the right spelling against the entered one, the learner's
         accepted pitch contour, the pitch diagram revealed, or the answer furigana block."""
         if speaker and u.has_answer_dock():
@@ -2924,6 +2929,16 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         if q.get("bridge_key"):
             from .answer_result_ui import listening_evidence
             return listening_evidence(self, u, q)
+        from .reading_alignment import accepted_reading
+        if reading := accepted_reading(q, model.result):
+            reference = answer_furigana_block(self, q, size=18, text_role="study", flex=1)
+            if reference_play:
+                reference = u.row(reference, u.button("听参考读法", reference_play, compact=True, font_size=13))
+            return u.col(u.label("你的读法也正确", size=14, color=u.MUTED),
+                         u.label(reading, size=22, bold=True, text_role="study"),
+                         u.label("参考读法", size=14, color=u.MUTED),
+                         reference,
+                         flex=1 if speaker else 0)
         if model.answer_kind == ANSWER_COMPARISON:
             from .spelling_display import build_spelling_comparison
             return build_spelling_comparison(self, q["answer"], model.entered,

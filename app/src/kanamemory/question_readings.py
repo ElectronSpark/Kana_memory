@@ -507,7 +507,10 @@ def fixed_stems(question, before):
     # grading we can use the verified span of this exact, unchanged prompt.
     entry = question_entry(question)
     located = entry and entry["fields"].get("prompt")
-    if located and located[0] == question.get("prompt"):
+    if located and located[0] != question.get("prompt"):
+        # A previous revision's offsets cannot authorize a stem in this prompt.
+        return spellings
+    if located:
         for start, end, reading, _ in located[1]:
             if (start, end) == stem.span(1):
                 return [stem[0], reading + stem[2]]

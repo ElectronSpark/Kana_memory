@@ -27,6 +27,10 @@ def validate_illustration(value):
         raise ValueError('Illustration fields must be an object')
     if not safe_text(description) or not description.strip() or len(description) > 600:
         raise ValueError('Illustration needs a bounded accessibility description')
+    if template == 'seven-lights':
+        from . import lesson_art_weekdays
+        lesson_art_weekdays.validate_fields(template, fields)
+        return lesson_art_weekdays.render
     from . import lesson_art_context, lesson_art_events, lesson_art_places
 
     for module in (lesson_art_context, lesson_art_events, lesson_art_places):

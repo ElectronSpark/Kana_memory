@@ -538,7 +538,7 @@ def show_feedback(app, result):
     question = model.question
     can_speak = not model.reduced or _reduced_audio_safe(app, question)
     audio = app._learning_answer_audio_text(question) if can_speak else ""
-    playback = answer_playback(question, audio)
+    playback = answer_playback(question, audio, result=None if model.reduced else model.result)
     speaker, sentence = app._learning_answer_speakers(question, playback, visible=visible)
     if model.reduced:
         body = app.screen(model.page, model.title,
@@ -562,7 +562,14 @@ def show_feedback(app, result):
             display_experience(value)
         stop_playback(app)
 
-    answer = app._learning_answer_control(model, speaker)
+    from .reading_alignment import accepted_reading
+    if speaker and playback.keyword != audio and accepted_reading(question, model.result):
+        def reference_play(_widget):
+            if visible():
+                app.speak_text(audio)
+        answer = app._learning_answer_control(model, speaker, reference_play=reference_play)
+    else:
+        answer = app._learning_answer_control(model, speaker)
     near_miss = app._learning_near_miss_block(model)
     notes = app._learning_feedback_notes(question)
     entered_speaker = None

@@ -1693,7 +1693,8 @@ def course_answer_audio_text(question: dict, *, lookup_item=None) -> str:
                 voice = _marked_spelling_voice(question, answer)
                 if voice:
                     return clean_utterance(voice)
-            return clean_utterance(item["reading"])
+            from .result_readings import marked_reading
+            return clean_utterance(marked_reading(question, item) or item["reading"])
     prompt = str(question.get("prompt") or "").strip()
     parts = _plain_prompt_parts(question, prompt)
     japanese = [text for text, role in parts if role == "study"]

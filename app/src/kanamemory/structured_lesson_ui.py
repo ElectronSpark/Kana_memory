@@ -175,14 +175,46 @@ def teaching_block(u, item, *, compact=False, speak=None, question=None, furigan
                 break
     diagrams = ([diagram_widget(u, diagram, speak=speak)]
                 if diagram and not compact and not duplicate_pitch else [])
+    extras = []
+    if not compact and question is None and view.get("authored") and item.get("family") == "word":
+        from .lesson_diagrams_words_sounds import WEEKDAY_STORY
+        panel = _weekday_panel(u, item, WEEKDAY_STORY)
+        if panel is not None:
+            extras.append(panel)
     result = u.col(lesson_label(u, readings.text("focus", view["focus"]), size=18, margin_bottom=12),
                    *diagrams,
-                   *[block_widget(u, block, index, readings) for index, block in enumerate(blocks)])
+                   *[block_widget(u, block, index, readings) for index, block in enumerate(blocks)], *extras)
     result._lesson_view = view
     result._feedback_fragment = {"kind": "teaching_plan", "target_id": item.get("id"),
         "content_revision": item.get("revision"), "item_snapshot": deepcopy(item),
         "plan": deepcopy(view), "compact": compact, "visible_block_count": len(blocks)}
     return result
+
+
+def _weekday_panel(u, item, story):
+    """Optional shared cultural note. Keep canvases out of the initial layout and answer hints."""
+    from .lesson_diagram_ui import diagram_widget
+    from .lesson_art_weekdays import story_for
+
+    sections = story_for(story, item)
+    if not sections:
+        return None
+    title, diagrams = sections
+    body = u.col()
+
+    def toggle(button):
+        if body.children:
+            body.clear()
+            button.text = title
+        else:
+            for diagram in diagrams:
+                # Use normal, reflowable text for the longer historical notes.
+                figure = {k: v for k, v in diagram.items() if k != "caption"}
+                body.add(diagram_widget(u, figure))
+                body.add(u.label(diagram["caption"], size=16, margin_bottom=14))
+            button.text = "收起七曜图解"
+
+    return u.col(u.button(title, toggle, compact=True, multiline=True, height=48), body)
 
 
 def original_notes(u, item, *, furigana=True, known_ids=None):

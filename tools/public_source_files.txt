@@ -23,6 +23,7 @@ app/native/kotlin/org/example/kanamemory/NativeAnswerLayout.kt
 app/native/res/xml/kana_data_extraction_rules.xml
 app/pyproject.toml
 app/src/kanamemory/answer_playback.py
+app/src/kanamemory/reading_alignment.py
 app/src/kanamemory/backup_activity.py
 app/src/kanamemory/__init__.py
 app/src/kanamemory/__main__.py
@@ -87,6 +88,7 @@ app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
 app/src/kanamemory/answer_speech.py
 tests/test_answer_playback.py
+tests/test_reading_alignment.py
 tests/test_bridge_v1.py
 tests/test_forms_course.py
 tests/test_forms_drill_schedule.py
@@ -344,6 +346,7 @@ app/src/kanamemory/pitch_alignment.py
 app/src/kanamemory/pitch_alignment_canvas.py
 app/src/kanamemory/lesson_art.py
 app/src/kanamemory/lesson_art_context.py
+app/src/kanamemory/lesson_art_weekdays.py
 app/src/kanamemory/lesson_art_senses.py
 app/src/kanamemory/lesson_art_streets.py
 app/src/kanamemory/lesson_art_events.py
@@ -1525,6 +1528,7 @@ tests/test_native_form_recovery.py
 tests/test_lesson_art.py
 tests/test_lesson_art_relations.py
 tests/test_lesson_art_sequences.py
+tests/test_lesson_art_weekdays.py
 tests/test_lesson_series.py
 tests/test_lesson_word_scenes.py
 tests/test_native_static_annotations.py
@@ -1607,6 +1611,7 @@ tests/test_native_intro_audio.py
 app/src/kanamemory/content_links.py
 app/src/kanamemory/reading_binding.py
 tools/check_teaching_links.py
+tools/check_reading_alignment.py
 tests/test_choice_sense_hints.py
 tests/test_content_links.py
 tests/test_retired_glosses.py

@@ -83,6 +83,45 @@ def _add(pairs, text, spans):
         pairs.setdefault(text[start:end], reading)
 
 
+def reading_target(question):
+    practice = question.get("practice")
+    spans = practice.get("target_spans") if isinstance(practice, Mapping) else None
+    if isinstance(spans, (tuple, list)) and len(spans) == 1 and isinstance(spans[0], Mapping):
+        span = spans[0]
+        a, b = span.get("start"), span.get("end")
+        prompt = question.get("prompt") or ""
+        if (type(a) is int and type(b) is int and 0 <= a < b <= len(prompt)
+                and prompt[a:b] == span.get("quote")):
+            return a, b, prompt[a:b]
+    return None
+
+
+def marked_reading(question, item):
+    """An explicitly written kana target outranks the dictionary default only here."""
+    if item and question.get("kind") == "vocab_meaning" and (mark := reading_target(question)):
+        kana = mark[2]
+        if re.fullmatch("[ぁ-ゖァ-ヺー]+", kana) and kana in (item.get("accepted_readings") or ()):
+            return kana
+    return ""
+
+
+def marked_feedback(question, item, line):
+    kana = marked_reading(question, item)
+    title = item.get("title") or ""
+    if not kana or not re.fullmatch("[一-鿿々]+", title):
+        return []
+    a, b, _ = reading_target(question)
+    prompt = question["prompt"]
+    # Dialogue lines in the explanation are sometimes joined with a full-width space.
+    text = prompt[:a] + title + prompt[b:]
+    if line == text.replace("\n", "　") or line == text:
+        return [(a, a + len(title), kana)]
+    start = text.rfind("\n", 0, a) + 1
+    if line == text[start:].split("\n", 1)[0] and text.splitlines().count(line) == 1:
+        return [(a - start, a - start + len(title), kana)]
+    return []
+
+
 def known_pairs(question):
     """{kanji word as written: kana}, from the sources of the module text, first source wins."""
     pairs = {}
@@ -642,6 +681,10 @@ def annotate_explanation(question, text, line_record=None):
             spans = [(a, b, corrections.get((a, b), kana)) for a, b, kana in spans]
         spans = _prefer_located(line, spans, [span for span in located if allowed(*span[:2])])
         spans = _prefer_located(line, spans, option_spans)
+        if isinstance(question, Mapping) and question.get("kind") == "vocab_meaning":
+            mark = marked_feedback(question, _lesson(question.get("target_id")), line)
+            if mark:
+                spans = _prefer_located(line, spans, mark)
         if segments:
             spans = sorted([*spans, *(added for added in sentence_line_spans(line, segments)
                                       if not any(start < added[1] and added[0] < end for start, end, _ in spans)

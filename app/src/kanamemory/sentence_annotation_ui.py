@@ -265,6 +265,9 @@ def build_sentence_block(app, text, *, highlight_spans=(), links=(), on_select=N
         u.mark_native_answer(result, annotation_cells=tuple(native_cells))
     result._sentence_original_text = text
     result._sentence_annotation_plan = plan
+    if isinstance(source, Mapping) and plan.get("aligned"):
+        from .reading_alignment import example_speech
+        result._example_speech = example_speech(text, source)
     result._example_highlights = highlights
     result._example_link_regions = regions
     result._example_select = on_select
