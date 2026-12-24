@@ -4,6 +4,7 @@ import unicodedata
 from copy import deepcopy
 
 from .card_quote_readings import CardReadings, drop_kana_echo
+from .lesson_notes import corrected_sections
 from .structured_lessons import grammar_intro_details, grammar_intro_selection, lesson_view, original_sections
 from .typography import configure_study_ranges
 
@@ -220,7 +221,7 @@ def _weekday_panel(u, item, story):
 def original_notes(u, item, *, furigana=True, known_ids=None):
     """Secondary, local expansion; never changes navigation or study progress. furigana, known_ids: as
     teaching_block's."""
-    sections = original_sections(item)
+    sections = corrected_sections(item, original_sections(item))
     readings = CardReadings(item.get("id"), furigana=furigana, known_ids=known_ids)
     body = u.col()
     opened = [False]

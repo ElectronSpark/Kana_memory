@@ -298,10 +298,18 @@ def example_source_view(item):
     return item
 
 
+def _card_plan(plan):
+    # Supplementary notes have their own binding. They must neither invalidate an
+    # exact main-card review nor enter the general view or its feedback.
+    return {k: v for k, v in plan.items() if k != "notes_errata"} if "notes_errata" in plan else plan
+
+
 def reviewed_plan(item_id, plan):
+    plan = _card_plan(plan)
     entry = _course_review().get("plans", {}).get(item_id)
-    return (deepcopy(entry["replacement"]) if entry and fingerprint(plan) == entry["before_sha256"]
-            else deepcopy(plan))
+    if entry and fingerprint(plan) == entry["before_sha256"]:
+        plan = _card_plan(entry["replacement"])
+    return deepcopy(plan)
 
 
 def reviewed_question(question):
