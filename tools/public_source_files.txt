@@ -1626,3 +1626,5 @@ tests/test_content_links.py
 tests/test_retired_glosses.py
 tests/test_selection_explanation.py
 tests/test_spread_window.py
+tests/test_answer_transition.py
+tests/test_verdict_accessibility.py
