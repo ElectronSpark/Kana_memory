@@ -3962,6 +3962,43 @@ def test_native_choice_autoplays_the_completed_word_and_replays_the_sentence_on_
     assert app.learning_store.get_question(q["id"]) == saved
 
 
+@pytest.mark.parametrize("picked", ["百", "千"])
+def test_native_quantity_keeps_answer_ruby_and_binds_replay_to_its_context(
+        app, native_course_screen, monkeypatch, picked):
+    from kanamemory import answer_furigana, sentence_annotations
+    port = native_course_screen
+    q = course(app, "number", "vocab_context_choice", prompt="六（　）人です。",
+               choices=["百", "千"], answer="百", strict=True)
+    monkeypatch.setattr(answer_furigana, "answer_form", lambda *a, **kw: ("百", [(0, 1, "ひゃく")]))
+    row = dict(start=0, end=3, surface="六百人", reading="ろっぴゃくにん")
+    plan = dict(text="六百人です。", status="precomputed", segments=[row])
+    original = sentence_annotations.sentence_annotation_plan
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan",
+                        lambda text: plan if text == plan["text"] else original(text))
+    replays = []
+    monkeypatch.setattr(app, "speak_text", replays.append)
+    plays = course_line.record_answer_autoplay(monkeypatch)
+    ask(app, q["kind"])
+    caption = "六百人・ろっぴゃくにん"
+    assert caption not in str(port.screen) and port.press(picked)
+    port.bridge.refresh()
+    saved = app.learning_store.get_question(q["id"])
+    assert saved["result"]["correct"] == (picked == "百")
+    assert [call.args[0] for call in plays] == ["ろっぴゃくにん"]
+    for reopened in (False, True):
+        if reopened:
+            ask(app, q["kind"])
+            port.bridge.refresh()
+        assert "ひゃく" in str(port.screen["body"])
+        pair, = [n for n in port.screen["body"] if caption in str(n)]
+        label, speaker = pair["children"]
+        assert label["text"] == caption and speaker["kind"] == "button"
+        assert speaker["compact"] and speaker["text"] == "朗读答案对应的日语"
+        assert port.press("朗读答案对应的日语") and port.press("听整句")
+        assert replays[-2:] == ["ろっぴゃくにん", "ろっぴゃくにんです。"]
+        assert app.learning_store.get_question(q["id"]) == saved
+
+
 @pytest.mark.parametrize("entered", ["たって", "ても"])
 def test_native_cloze_feedback_keeps_a_distinct_completion_on_reopen(app, native_course_screen, entered, monkeypatch):
     import json

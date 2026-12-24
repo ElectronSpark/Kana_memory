@@ -7,6 +7,8 @@ from .result_readings import reading_target
 
 _KANA = re.compile("[ぁ-ゖァ-ヺー]+")
 _NUMBER = re.compile("[一二三四五六七八九十百千万]+")
+_COUNTER = re.compile("[日人円時月分個冊回歳本枚匹年階台杯]")
+_QUANTITY = re.compile(_NUMBER.pattern + _COUNTER.pattern)
 _CONTEXT = {
     "一日": {"いちにち", "ついたち"}, "十分": {"じゅうぶん", "じゅっぷん", "じっぷん"},
     "一人": {"ひとり"}, "二人": {"ふたり"}, "七つ": {"ななつ"}, "七月": {"しちがつ"},
@@ -58,20 +60,35 @@ def gap_reading(question, word):
 
 def contextual_sentence(prompt, a, b, reading):
     """Replace one marked word without splitting a following counter or an adjacent compound."""
+    if _COUNTER.fullmatch(prompt[a:b]) and _NUMBER.fullmatch(prompt[max(0, a-1):a]):
+        return prompt
     if _NUMBER.fullmatch(prompt[a:b]) and (re.match("[一-鿿々]", prompt[b:]) or _NUMBER.fullmatch(prompt[max(0, a-1):a])):
         return prompt
     return prompt[:a] + reading + prompt[b:]
 
 
+def marked_sentence(prompt, mark, reading):
+    """Keep the short answer isolated. Only expand its quantity in full-sentence playback."""
+    a, b, word = mark
+    text = contextual_sentence(prompt, a, b, reading)
+    if text == prompt and (_NUMBER.fullmatch(word) or _COUNTER.fullmatch(word)):
+        from .sentence_annotations import sentence_annotation_plan
+        if group := count_group(prompt, a, word, sentence_annotation_plan(prompt)):
+            left, right, kana = group
+            return prompt[:left] + kana + prompt[right:]
+    return text
+
+
 def count_group(sentence, start, value, plan):
-    """Use the entire anchored quantity when a gap splits a voiced or geminated number."""
-    if not _NUMBER.fullmatch(value):
+    """Bind either part of a split quantity to one whole, attested reading."""
+    if plan.get("status") != "precomputed" or plan.get("text") != sentence:
         return None
     for part in plan.get("segments", ()):
         a, b = part["start"], part["end"]
         word, kana = part["surface"], part.get("reading")
-        if (a <= start and start + len(value) <= b and word != value and sentence[a:b] == word
-                and re.fullmatch("[一二三四五六七八九十百千万]+(?:日|人|円|時|月|分|個|冊|回|歳)", word)
+        if (0 <= a <= start and start + len(value) <= b <= len(sentence)
+                and word != value and sentence[a:b] == word and _QUANTITY.fullmatch(word)
+                and not _NUMBER.fullmatch(sentence[max(0, a-1):a])
                 and kana and _KANA.fullmatch(kana) and part.get("review_status") != "pending"):
             return a, b, kana
     return None

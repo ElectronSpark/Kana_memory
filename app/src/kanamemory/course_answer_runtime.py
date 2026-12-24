@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 import sqlite3
 
 from .answer_autoplay import autoplay_answer, stop_playback
-from .answer_playback import answer_playback
+from .answer_playback import answer_cue
 from .draft_notice_runtime import notices
 from .course_line import answer_display
 from .course_line.answer import CourseAnswering, RATING_NUMBERS
@@ -538,7 +538,7 @@ def show_feedback(app, result):
     question = model.question
     can_speak = not model.reduced or _reduced_audio_safe(app, question)
     audio = app._learning_answer_audio_text(question) if can_speak else ""
-    playback = answer_playback(question, audio, result=None if model.reduced else model.result)
+    playback, group = answer_cue(question, audio, result=None if model.reduced else model.result)
     speaker, sentence = app._learning_answer_speakers(question, playback, visible=visible)
     if model.reduced:
         body = app.screen(model.page, model.title,
@@ -682,6 +682,7 @@ def show_feedback(app, result):
             app.show_learning_reading_recheck(question_id, on_checked=checked)
 
     rows = answer_pages.feedback_page(model, answer=answer, speaker=speaker, near_miss=near_miss, notes=notes,
+                                      spoken_group=f"{group}・{playback.keyword}" if group else "",
                                       on_recheck=open_check, sentence=sentence,
                                       on_action=on_result_action, entered_speaker=entered_speaker,
                                       replays=replays, chunks=chunks, listen_recall=listen_recall, on_cover=on_cover)

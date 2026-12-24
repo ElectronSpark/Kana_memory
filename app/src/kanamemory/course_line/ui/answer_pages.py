@@ -498,7 +498,7 @@ def _feedback_explanation(model, children, more, *, has_correction, expanded, pa
 
 def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_action: OnAction,
                   near_miss=None, entered_speaker=None, replays=(), chunks=None, listen_recall=None,
-                  on_cover=None, on_recheck=None, sentence=None) -> list:
+                  on_cover=None, on_recheck=None, sentence=None, spoken_group="") -> list:
     """作答结果. On Android, keep save and rating controls separate from optional panels.
 
     The reduced probe result never builds any supplementary content.
@@ -535,7 +535,12 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     revealed = state == "assisted" and (model.result.get("outcome") == "revealed" or model.result.get("revealed") is True)
     if model.accepted_gap or (phone and model.answer_kind == ANSWER_LABEL and (state == "incorrect" or revealed)):
         children.append(u.label("参考答案", size=14, color=u.MUTED))
-    children.append(u.row(answer, speaker) if speaker and not pinned else answer)
+    if spoken_group and speaker:
+        group = u.label(spoken_group, size=18, text_role="study", flex=1)
+        children.extend((answer, u.speaker_row(group, speaker)))
+        speaker = None
+    else:
+        children.append(u.row(answer, speaker) if speaker and not pinned else answer)
     if sentence and not pinned:
         children.append(sentence)
     if reply := model.reply_label:

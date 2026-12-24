@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from kanamemory.answer_playback import answer_playback
+from kanamemory.answer_playback import answer_cue, answer_playback
 from kanamemory.question_support import course_answer_audio_text
 from kanamemory.reading_alignment import accepted_reading, example_speech
 from kanamemory.result_readings import marked_feedback
@@ -95,3 +95,58 @@ def test_bound_voiced_number_beats_the_standalone_digit(monkeypatch):
     plan = dict(text="六百人です。", status="precomputed", segments=[row], word_boundaries=[[0, 3]])
     monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda text: plan)
     assert answer_playback(q, plan["text"]) == ("ろっぴゃくにん", "ろっぴゃくにんです。")
+
+
+@pytest.mark.parametrize("group,part,reading,connected", [
+    ("三百六十五日", "百", "ひゃく", "さんびゃくろくじゅうごにち"),
+    ("八百人", "百", "ひゃく", "はっぴゃくにん"),
+    ("一本", "本", "ほん", "いっぽん"),
+    ("四月", "月", "がつ", "しがつ"),
+    ("九時", "時", "じ", "くじ"),
+    ("二分", "分", "ふん", "にふん"),
+    ("四人", "人", "にん", "よにん"),
+    ("二十日", "日", "にち", "はつか"),
+])
+def test_quantity_caption_and_replays_use_only_the_gap_occurrence(monkeypatch, group, part, reading, connected):
+    from kanamemory import answer_furigana, sentence_annotations
+    prefix = "前は四日、今は"
+    text = prefix + group + "です。"
+    q = question(prefix + group.replace(part, "（　）") + "です。", "（　）", "vocab_usage", part)
+    monkeypatch.setattr(answer_furigana, "answer_form", lambda _: (part, [(0, 1, reading)]))
+    row = dict(start=len(prefix), end=len(prefix) + len(group), surface=group, reading=connected)
+    first = dict(start=2, end=4, surface="四日", reading="よっか")
+    plan = dict(text=text, status="precomputed", segments=[first, row])
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: plan)
+    cue = answer_cue(q, text)
+    assert cue.group == group and cue.playback == (connected, prefix + connected + "です。")
+    assert not answer_cue(q, "").group
+    for invalid in (dict(review_status="pending"), dict(start=0), dict(surface="別"), dict(reading="")):
+        plan["segments"] = [first, dict(row, **invalid)]
+        assert not answer_cue(q, text).group
+    plan.update(segments=[row], status="fallback")
+    assert not answer_cue(q, text).group
+    plan.update(status="precomputed", text="別の文。")
+    assert not answer_cue(q, text).group
+
+
+def test_marked_day_keeps_its_answer_but_does_not_break_the_whole_date(monkeypatch):
+    from kanamemory import sentence_annotations
+    q = question("十七日です。", "日", "vocab_reading", "にち")
+    row = dict(start=0, end=3, surface="十七日", reading="じゅうしちにち")
+    plan = dict(text=q["prompt"], status="precomputed", segments=[row])
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: plan)
+    assert answer_cue(q, "にち").group == ""
+    assert answer_playback(q, "にち") == ("にち", "じゅうしちにちです。")
+    plan["status"] = "fallback"
+    assert answer_playback(q, "にち") == ("にち", q["prompt"])
+
+
+def test_do_not_infer_number_readings_in_non_numbers(monkeypatch):
+    from kanamemory import answer_furigana, sentence_annotations
+    q = question("日（　）語です。", "（　）", "vocab_usage", "本")
+    monkeypatch.setattr(answer_furigana, "answer_form", lambda _: ("本", [(0, 1, "ほん")]))
+    row = dict(start=0, end=3, surface="日本語", reading="にほんご")
+    plan = dict(text="日本語です。", status="precomputed", segments=[row], word_boundaries=[[0, 3]])
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: plan)
+    cue = answer_cue(q, plan["text"])
+    assert not cue.group and cue.playback.keyword == "日本語"

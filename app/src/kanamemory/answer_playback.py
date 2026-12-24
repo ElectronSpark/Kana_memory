@@ -5,7 +5,7 @@ import re
 from typing import NamedTuple
 
 from .answer_speech import clean_utterance
-from .reading_alignment import accepted_reading, contextual_sentence, count_group, gap_reading
+from .reading_alignment import accepted_reading, contextual_sentence, count_group, gap_reading, marked_sentence
 from .result_readings import reading_target
 
 
@@ -19,6 +19,11 @@ class AnswerPlayback(NamedTuple):
         return self.sentence or self.keyword
 
 
+class AnswerCue(NamedTuple):
+    playback: AnswerPlayback
+    group: str = ""
+
+
 _END = re.compile(r"[。！？!?\n]")
 _POLITE = re.compile(r"ませんでした|ません|ました|ましょう|ます")
 _TAIL = re.compile(rf"[いきぎしちにびみりえけげせてねべめれ]?(?:{_POLITE.pattern})"
@@ -27,12 +32,12 @@ _STEM = re.compile(r"[一-鿿々]+[ぁ-ゖ]{0,4}$")
 _PARTICLES = {"は": "わ", "へ": "え", "を": "お"}
 
 
-def _pair(word, sentence):
+def _pair(word, sentence, group=""):
     if not word or _END.search(word) or len(word) > 24:
-        return AnswerPlayback(sentence=sentence or word)
+        return AnswerCue(AnswerPlayback(sentence=sentence or word))
     if sentence.rstrip("。！？!?") == word:
         sentence = ""
-    return AnswerPlayback(word, sentence)
+    return AnswerCue(AnswerPlayback(word, sentence), group)
 
 
 def _gap_word(sentence, start, end, plan):
@@ -90,6 +95,7 @@ def _gap_audio(question, gaps, values, standard):
     if plan.get("status") != "precomputed" or plan.get("text") != sentence:
         plan = {}
     words = []
+    surface = ""
     shift = 0
     for (start, end), value in zip(gaps, values):
         pos = start + shift
@@ -98,6 +104,7 @@ def _gap_audio(question, gaps, values, standard):
         if len(gaps) == 1 and (kana := gap_reading(question, value)):
             if group := count_group(sentence, pos, value, plan):
                 left, right, word = group
+                surface = sentence[left:right]
                 voiced = sentence[:left] + word + sentence[right:]
             elif word in (value, value + "です"):
                 voiced = contextual_sentence(sentence, pos, pos + len(value), kana)
@@ -108,15 +115,19 @@ def _gap_audio(question, gaps, values, standard):
                 standard = clean_utterance(voiced)
         word = clean_utterance(word)
         if not word or _END.search(word):
-            return AnswerPlayback(sentence=standard)
+            return AnswerCue(AnswerPlayback(sentence=standard))
         # A standalone kana would otherwise be pronounced as a kana name.
         if question.get("kind") == "grammar_cloze":
             word = _PARTICLES.get(word, word)
         words.append(word)
-    return _pair("、".join(words), standard)
+    return _pair("、".join(words), standard, surface)
 
 
 def answer_playback(question, standard: str, *, result=None) -> AnswerPlayback:
+    return answer_cue(question, standard, result=result).playback
+
+
+def answer_cue(question, standard: str, *, result=None) -> AnswerCue:
     """Split the existing safe answer audio. Neither a submitted answer nor feedback is a speech source."""
     from .learning_practice_policy import practice_metadata_view
     from .learning_questions import LISTENING_KINDS, PRONUNCIATION_KINDS
@@ -125,10 +136,10 @@ def answer_playback(question, standard: str, *, result=None) -> AnswerPlayback:
     from .question_support import _ANSWER_GAP, learning_text_role
 
     if not standard:
-        return AnswerPlayback()
+        return AnswerCue(AnswerPlayback())
     kind = question.get("kind")
     if kind == "grammar_reorder" or question.get("input_mode") == "reorder":
-        return AnswerPlayback(sentence=standard)
+        return AnswerCue(AnswerPlayback(sentence=standard))
     if kind in LISTENING_KINDS or kind in PRONUNCIATION_KINDS or not has_public_prompt(question):
         return _pair(standard, "")
     if is_cloze_question(question):
@@ -159,7 +170,7 @@ def answer_playback(question, standard: str, *, result=None) -> AnswerPlayback:
                 item = learning_item_view(cid) if isinstance(cid, str) else None
                 exact = item and mark[2] == item["title"] and standard == item["reading"]
             if mark and exact and re.fullmatch("[ぁ-ゖァ-ヺー]+", standard) and re.search("[一-鿿]", mark[2]):
-                context = clean_utterance(contextual_sentence(prompt, mark[0], mark[1], standard))
+                context = clean_utterance(marked_sentence(prompt, mark, standard))
         return _pair(standard, context)
 
     if kind in {"grammar_transform", "grammar_meaning", "reading_comprehension"}:
