@@ -34,8 +34,13 @@ def feedback_page(
     on_rate: Callable[[int | None], object],
 ) -> list:
     """Build the widget list for the kana or word-spelling feedback screen."""
+    # Lookup and exposure also set the assisted flag. Only a result with
+    # no submitted text shows the answer in place of the learner's attempt.
+    info = model.feedback_info
+    if model.assisted and not model.answered_text.strip():
+        info = {**info, "revealed": True}
     heading = answer_heading(
-        build_answer_feedback(model.feedback_info, reference=model.expected_answer),
+        build_answer_feedback(info, reference=model.expected_answer),
         audio_text=model.audio_text,
         audio_caption=model.audio_caption,
         on_speak=on_speak,

@@ -691,3 +691,71 @@ def test_fixed_result_never_accumulates_reviews_or_expands_reduced_probes(app, a
     bridge.refresh()
     assert not result.dock
     assert len(app.host.page["dock"]) == int(allowed)
+
+
+def test_restored_verdict_remains_readable_without_replaying_or_mutating_the_page(app):
+    app.page = "learning_feedback"
+    bridge = app._native_ui
+    bridge.verdict_touch = True
+    app.host.verdictTouch = app.events.append
+    label = node("text", "status", style="result_correct", description="回答正确", live="polite")
+    template = Page(body=[node("row", children=[label])], verdict="correct", verdict_id="status")
+    bridge.show(template)
+    assert app.host.page["body"][0]["children"][0]["live"] == "polite"
+    app._draft_notice_label = Label("draft warning")
+    bridge.refresh()
+    retained = bridge.capture()
+    bridge.show(retained.source, retained)
+    notice, row = app.host.page["body"]
+    assert notice["live"] == "polite"
+    assert "live" not in row["children"][0]
+    assert row["children"][0]["description"] == "回答正确"
+    assert label["live"] == "polite"
+    assert not app.events
+
+
+def test_refreshing_a_spelling_guide_from_replay_does_not_count_as_a_new_attempt(app):
+    app.page = "learning_guide"
+    bridge = app._native_ui
+    bridge.verdict_touch = True
+    app.host.verdictTouch = app.events.append
+    draws = []
+
+    def page():
+        draws.append(1)
+        return Page(body=[node("button", "replay", repeatable=True)], verdict="incorrect",
+                    verdict_id=str(len(draws)), actions={"replay": lambda: None, "submit": lambda: None})
+
+    bridge.show(page)
+    for control in ("replay", "submit", "replay"):
+        assert bridge.dispatch(bridge.display_token, control, "click", "")
+        bridge.refresh()
+    assert app.events == [False]
+
+
+@pytest.mark.parametrize("grade", ["correct", "incorrect"])
+def test_navigation_during_mount_cannot_leak_the_previous_verdict(app, grade):
+    bridge = app._native_ui
+    bridge.verdict_touch = True
+    app.host.verdictTouch = app.events.append
+    app.page = "learning_question"
+    render = app.host.render
+
+    def mount(payload):
+        render(payload)
+        if app.page == "learning_feedback":
+            app._page_token += 1
+            app.page = "learning_question"
+            bridge.show(Page(body=[node("text", text="next card")]))
+
+    def submit():
+        app._page_token += 1
+        app.page = "learning_feedback"
+        bridge.show(Page(body=[node("text", text="previous answer")], verdict=grade))
+
+    app.host.render = mount
+    bridge.show(Page(body=[], actions={"submit": submit}))
+    assert bridge.dispatch(bridge.display_token, "submit", "click", "")
+    assert app.events == []
+    assert bridge.feedback_frame() == app.host.page
+    assert bridge.feedback_frame()["body"][0]["text"] == "next card"

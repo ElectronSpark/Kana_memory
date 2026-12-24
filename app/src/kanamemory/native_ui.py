@@ -163,14 +163,14 @@ class NativeUI:
                     tabs.append({'id': control, 'text': text, 'selected': active_tab == route})
             banner = getattr(app, '_draft_notice_label', None)
             warning = getattr(banner, 'text', '')
-            body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
-                    *page.body] if warning else page.body
             if page.verdict:
                 # A fixed Page may be rendered repeatedly. Keep the original dock untouched.
                 page = replace(page)
             if retained is not None:
                 self.transition.restore(self.display_token, retained.review)
             signal = self.transition.project(app.page, self.display_token, page, restored=retained is not None)
+            body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
+                    *page.body] if warning else page.body
             display = json.dumps({
                 'route': app.page, 'token': self.display_token,
                 'title': '页面反馈' if feedback_editor else str(app.title_label.text),
@@ -183,6 +183,7 @@ class NativeUI:
                 'overlay': page.overlay, 'overlay_close': self.overlay_close,
                 'restore_root_scroll': page.restore_root_scroll,
             }, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            mounted_token = self.display_token
             if page.backdrop is not None and page.backdrop.frame is not None:
                 self.host.renderWithBackdrop(display, retained.frame if retained is not None else None,
                                              page.backdrop.frame, page.backdrop_close)
@@ -190,6 +191,10 @@ class NativeUI:
                 self.host.render(display)
             else:
                 self.host.restore(display, retained.frame)
+            # A host callback can navigate while mounting. Never vibrate on
+            # the next card or overwrite its feedback snapshot.
+            if not self.is_current(mounted_token):
+                return
             if signal and self.verdict_touch:
                 try:
                     self.host.verdictTouch(signal == "correct")
