@@ -35,11 +35,11 @@ def web_question(monkeypatch):
 
     shell.navigate = navigate
 
-    def save_draft(question_id, draft):
+    def save_draft(question_id, draft, *, return_question=True):
         saved = {**drafts.get(question_id, {}), **deepcopy(draft)}
         multi_cloze.validate_draft(questions[question_id], saved)
         drafts[question_id] = saved
-        return {"status": "pending", "draft": saved}
+        return {"status": "pending", "draft": saved} if return_question else None
 
     runtime.learning_store = SimpleNamespace(save_draft=save_draft)
     answering = CourseAnswering(runtime.learning_store, store, fair_new=lambda: True,
@@ -62,6 +62,7 @@ def web_question(monkeypatch):
     def open_question(q):
         questions[q["id"]] = q
         assert course_head(runtime, {"type": "question", "question": q, "draft": drafts.get(q["id"], {})})
+        assert drafts[q["id"]]["presented"] is True
 
     def flush(data):
         return shell.set_draft_flusher.call_args.args[0](runtime, "course_answer", data)

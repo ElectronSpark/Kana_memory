@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from kanamemory.ai_question_capabilities import capability_rules
+from kanamemory.ai_question_capabilities import COURSE, NATIVE, capability_rules
 from kanamemory.ai_service import AIServiceError
 from kanamemory.material_verification import review_spec, validate_review_response
 from kanamemory.tutor_service import make_tutor_request, tutor_spec, validate_tutor_response
@@ -61,7 +61,9 @@ def test_each_task_has_only_its_legal_actions_and_bounded_instructions(route, ac
     assert "memory_updates" not in instructions
     assert len(instructions) < limit
     assert "complete JSON object" in instructions
-    assert len(payload["question_capabilities"]) == 30
+    capabilities = payload["question_capabilities"]
+    assert len(capabilities) == len(COURSE) + len(NATIVE)
+    assert {row["kind"] for row in capabilities} == set(COURSE) | set(NATIVE)
     if route in {"ask", "explain"}:
         assert schema["properties"]["candidate_id"]["enum"] == [""]
         assert schema["properties"]["question"] == {"type": "null"}

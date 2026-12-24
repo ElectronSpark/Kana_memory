@@ -45,6 +45,12 @@ def button(app, caption):
     return next(v for v in descendants(app.body) if v.text == caption and v.on_press)
 
 
+def replay_button(app):
+    # The non-Android renderer uses the same speaker icon as other prompts.
+    [play] = [v for v in descendants(app.body) if v.text == "🔊" and v.on_press]
+    return play
+
+
 def listening_deck(app, *, kana=False, mode="choice", count=1):
     from kanamemory.arrangement.model import Credit, DeckAnswerMode, DeckItem, DeckTexts, StateRef, PracticeEffect
     from kanamemory.arrangement.services.practice_deck import PracticeDeck
@@ -78,7 +84,7 @@ def test_required_deck_audio_retries_without_recording_a_miss(preview_app):
     drain(app)
     assert "播放未完成，可重试或跳过听力。" in deck_texts(app)
     assert "苹果" not in deck_texts(app)
-    replay = button(app, "播放题目")
+    replay = replay_button(app)
     replay.on_press(replay)
     assert {"苹果", "梨", "不会，看答案"} <= set(deck_texts(app))
     skip.on_press(skip)
@@ -104,7 +110,7 @@ def test_deck_playback_receipt_is_local_to_one_serving_and_survives_a_failed_rep
     first = deck.current
     app.platform.play.side_effect = [None, ValueError("voice lost")]
     drain(app)
-    replay = button(app, "播放题目")
+    replay = replay_button(app)
     replay.on_press(replay)
     with pytest.raises(ValueError):
         deck.skip_unheard(first)
@@ -150,7 +156,7 @@ def test_deck_manual_play_supersedes_pending_autoplay_and_self_check_waits(previ
     app = run_loop(preview_app)
     deck, exposure, sitting = listening_deck(app, mode="self")
     assert "原始题面" not in deck_texts(app)
-    replay = button(app, "播放题目")
+    replay = replay_button(app)
     replay.on_press(replay)
     drain(app)
     app.platform.play.assert_awaited_once_with("りんご")
@@ -170,7 +176,7 @@ def test_failed_manual_wake_does_not_unlock_deck_or_let_autoplay_replace_it(prev
         raise RuntimeError("cannot wake")
 
     app.loop.call_soon = reject
-    replay = button(app, "播放题目")
+    replay = replay_button(app)
     replay.on_press(replay)
     app.loop.call_soon = app.callbacks.append
     drain(app)
@@ -178,7 +184,7 @@ def test_failed_manual_wake_does_not_unlock_deck_or_let_autoplay_replace_it(prev
     app.platform.play.assert_not_awaited()
     assert "播放未完成，可重试或跳过听力。" in deck_texts(app)
     assert "苹果" not in deck_texts(app)
-    retry = button(app, "播放题目")
+    retry = replay_button(app)
     retry.on_press(retry)
     assert app.callbacks
     drain(app)
