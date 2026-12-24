@@ -520,3 +520,33 @@ def test_choice_preference_is_stable_for_live_card(count, dual, columns):
 def test_drill_progress_distinguishes_reveal_and_skip():
     from kanamemory.answer_feedback import drill_progress
     assert drill_progress(["correct", "unknown", "skip", "wrong", "stem", "other"]) == "crsxxup"
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_reopening_same_choice_draft_respects_explicit_layout_change(initial):
+    from kanamemory.native_answer_ui import choice_panel
+
+    app = SimpleNamespace(_native_ui=SimpleNamespace(dual_choices=initial))
+    selected = []
+    options = ("し", "ち", "し", "つ")
+
+    def open_card():
+        panel = choice_panel(widgets(), [(text, lambda i=i: selected.append(i))
+                                         for i, text in enumerate(options)], "study")
+        return answer_page(app, "learning_question", [panel], answer_id="pending")
+
+    original = open_card()
+    first = original()
+    app._native_ui.dual_choices = not initial
+    reopened = open_card()()
+    assert original().dock == first.dock
+    assert first.card == reopened.card
+    assert first.dock[0]["columns"] == (2 if initial else 1)
+    assert reopened.dock[0]["columns"] == (1 if initial else 2)
+    assert not selected
+    for frame in (first, reopened):
+        buttons = frame.dock[0]["children"]
+        assert [item["text"] for item in buttons] == list(options)
+        assert all(item["height"] >= 56 for item in buttons)
+        frame.actions[buttons[2]["id"]]()
+    assert selected == [2, 2]

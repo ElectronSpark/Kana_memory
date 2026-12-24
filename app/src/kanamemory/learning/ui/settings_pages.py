@@ -412,7 +412,7 @@ def interaction_controls(*, dual_choices, verdict_touch, on_change):
     return (
         u.label("单手作答", size=17, bold=True),
         option("dual_choices", "四选一使用双列", dual_choices),
-        u.label("默认竖排。已打开的题目保持原布局，其他单选始终竖排。", size=13, color=u.MUTED),
+        u.label("默认竖排。更改后，重新打开同一道四选一也会用新布局。其他单选始终竖排。", size=13, color=u.MUTED),
         option("verdict_touch", "答对、答错时提供触感", verdict_touch),
         u.label("Android 11 及以上跟随系统触感设置。提示、未评分和返回结果页时不振动。", size=13, color=u.MUTED),
     )
