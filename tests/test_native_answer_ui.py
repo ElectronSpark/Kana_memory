@@ -40,6 +40,25 @@ class ImageView:
         self.image = SimpleNamespace(_impl=SimpleNamespace(native=bitmap), path="example-private-path.png")
 
 
+def test_fixed_draft_is_one_readonly_field_and_never_an_ime_or_inline_editor():
+    field = mark(TextInput(), above_keys=True)
+    source = answer_page(SimpleNamespace(), "learning_question", [field], answer_id="draft")
+    field.readonly = True
+    field.value = "わか"
+    page = source()
+    draft, = page.body
+    assert draft["aboveKeys"] and draft["text"] == "わか" and draft["focus"] == "none"
+    assert not page.edits and not page.dock
+    field.value = ""
+    field.readonly = False
+    page = source()
+    editor, = page.body
+    assert "aboveKeys" not in editor and editor["id"] == draft["id"] and editor["id"] in page.edits
+    field.readonly = True
+    mark(field, inline=True)
+    assert "aboveKeys" not in source().body[0]
+
+
 def test_direct_choices_keep_distinct_answers_on_refresh_and_fallback():
     from kanamemory.native_answer_ui import choice_panel
     calls = []

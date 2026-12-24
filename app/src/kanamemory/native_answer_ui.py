@@ -374,6 +374,7 @@ class _AnswerPage:
                              answer=True, readonly=readonly, multiline=kind == "MultilineTextInput", submit=submit,
                              focus="editor" if not readonly and getattr(widget, "_native_answer_focus", False) else "none",
                              inline=meta.get("inline", False), latin=meta.get("latin", False), forceText=force_text,
+                             **({"aboveKeys": True} if readonly and meta.get("above_keys") and not meta.get("inline") else {}),
                              **({"romajiSource": preview} if preview is not None else {}),
                              **({"selectionStart": selection[0], "selectionEnd": selection[1]} if selection else {})), []
         if kind == "Label" or isinstance(widget, _CueText):

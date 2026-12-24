@@ -275,6 +275,12 @@ class KanaNativeHost(
             clipToPadding = false
             addView(body, ViewGroup.LayoutParams(MATCH, WRAP))
         }
+        // A read-only draft can stay between the independently scrolling prompt and keypad.
+        private val keypadDraft = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(activity.dp(18), 0, activity.dp(18), 0)
+            visibility = View.GONE
+        }
         private val dock = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(activity.dp(18), activity.dp(6), activity.dp(18), activity.dp(6))
@@ -330,6 +336,7 @@ class KanaNativeHost(
             root.addView(chrome, FrameLayout.LayoutParams(MATCH, MATCH))
             chrome.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
             chrome.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            chrome.addView(keypadDraft, LinearLayout.LayoutParams(MATCH, WRAP))
             chrome.addView(dockScroll, LinearLayout.LayoutParams(MATCH, WRAP))
             chrome.addView(pinned, LinearLayout.LayoutParams(MATCH, WRAP))
             chrome.addView(buffer, LinearLayout.LayoutParams(MATCH, 0))
@@ -343,7 +350,10 @@ class KanaNativeHost(
                 if (bankIndex >= 0) resizeDock()
             }
             pinned.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                if (bankIndex >= 0) resizeDock()
+                if (bankIndex >= 0 || keypadDraft.visibility == View.VISIBLE) resizeDock()
+            }
+            keypadDraft.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                resizeDock()
             }
             root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 if (bottom - top != oldBottom - oldTop || right - left != oldRight - oldLeft) resizeDock()
@@ -476,7 +486,7 @@ class KanaNativeHost(
             controls.actions = actions
             controls.inputs = inputs
             updateHeader(page)
-            controls.sync(body, page.getJSONArray("body"))
+            syncBody(page.getJSONArray("body"))
             val dockNodes = page.getJSONArray("dock")
             bankIndex = -1
             val scrollNodes = JSONArray()
@@ -493,6 +503,35 @@ class KanaNativeHost(
             updateTabs(page.getJSONArray("tabs"))
             updateOverlay(page.getJSONArray("overlay"), page.nativeString("overlay_close"))
             resizeDock()
+        }
+
+        private fun syncBody(nodes: JSONArray) {
+            val at = if (layoutName != "answer") null else (0 until nodes.length()).firstOrNull {
+                val node = nodes.getJSONObject(it)
+                node.optBoolean("aboveKeys") && node.optString("kind") == "field" && node.optBoolean("readonly")
+            }
+            val draft = keypadDraft.getChildAt(0)
+            if (at != null && draft != null) {
+                // Ordinary taps must not detach the field or move accessibility focus.
+                val rest = JSONArray()
+                for (i in 0 until nodes.length()) if (i != at) rest.put(nodes.getJSONObject(i))
+                controls.sync(body, rest)
+                controls.sync(keypadDraft, JSONArray().put(nodes.getJSONObject(at)))
+                return
+            }
+            // Bind mode switches in the body so the same Field closes/reopens its IME connection.
+            if (draft != null) {
+                keypadDraft.removeView(draft)
+                body.addView(draft)
+                keypadDraft.visibility = View.GONE
+            }
+            controls.sync(body, nodes)
+            if (at != null) {
+                val field = body.getChildAt(at)
+                body.removeViewAt(at)
+                keypadDraft.addView(field)
+                keypadDraft.visibility = View.VISIBLE
+            }
         }
 
         private fun updateOverlay(nodes: JSONArray, close: String) {
@@ -551,11 +590,11 @@ class KanaNativeHost(
             sheet.limit((height * 0.58f).toInt().coerceAtLeast(activity.dp(100)))
             val hasDock = dockScroll.visibility == View.VISIBLE || pinned.visibility == View.VISIBLE
             val bank = if (bankIndex >= 0) dock.getChildAt(bankIndex) else null
-            val footer = if (pinned.visibility == View.VISIBLE && bank != null) pinned.height else 0
-            val available = (height - maxOf(header.height, header.minimumHeight) - footer - activity.dp(112))
+            val fixedDraft = keypadDraft.visibility == View.VISIBLE
+            val draftHeight = if (fixedDraft) keypadDraft.height else 0
+            val footer = if (pinned.visibility == View.VISIBLE && (bank != null || fixedDraft)) pinned.height else 0
+            val available = (height - maxOf(header.height, header.minimumHeight) - footer - draftHeight - activity.dp(112))
                 .coerceAtLeast(activity.dp(54))
-            val maxDock = minOf(available, (height * 0.52f).toInt()).coerceAtLeast(activity.dp(54))
-            dockScroll.limit(maxDock)
             val reserve = when {
                 !hasDock || ime -> 0
                 bank != null -> {
@@ -569,6 +608,8 @@ class KanaNativeHost(
                     ((height - activity.dp(590)) / 8).coerceIn(0, activity.dp(28)) + activity.dp(4)
                 else -> ((height - activity.dp(540)) * 0.42f).toInt().coerceIn(0, activity.dp(104))
             }
+            val space = if (fixedDraft) available - reserve else available
+            dockScroll.limit(minOf(space, (height * 0.52f).toInt()).coerceAtLeast(activity.dp(54)))
             if (buffer.layoutParams.height != reserve) {
                 buffer.layoutParams = LinearLayout.LayoutParams(MATCH, reserve)
             }
