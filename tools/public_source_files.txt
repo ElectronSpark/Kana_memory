@@ -366,6 +366,7 @@ app/src/kanamemory/lesson_diagrams.py
 app/src/kanamemory/lesson_diagrams_grammar_a.py
 app/src/kanamemory/lesson_diagrams_grammar_b.py
 app/src/kanamemory/lesson_diagrams_words_sounds.py
+app/src/kanamemory/lesson_notes.py
 app/src/kanamemory/lexical_example_ui.py
 app/src/kanamemory/lexical_review.py
 app/src/kanamemory/library_search.py
@@ -1538,6 +1539,7 @@ tests/test_lesson_art.py
 tests/test_lesson_art_relations.py
 tests/test_lesson_art_sequences.py
 tests/test_lesson_art_weekdays.py
+tests/test_lesson_notes.py
 tests/test_lesson_series.py
 tests/test_lesson_word_scenes.py
 tests/test_native_static_annotations.py
