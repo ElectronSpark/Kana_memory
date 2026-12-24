@@ -67,15 +67,65 @@ def contextual_sentence(prompt, a, b, reading):
     return prompt[:a] + reading + prompt[b:]
 
 
-def marked_sentence(prompt, mark, reading):
+def _counter_turns(question, plan, focus, counter):
+    """Additional occurrences need matching lesson and sentence readings in original coordinates."""
+    from . import learning_questions as questions
+    from .learning_content import learning_item_view
+    from .material_review import item_fingerprint
+    from .question_readings import question_entry
+
+    source = question.get("practice_source")
+    target = question.get("target_id")
+    if (question.get("kind") != "vocab_reading"
+            or question.get("local_edit") or question.get("ai_generated")
+            or not isinstance(source, dict) or type(source.get("schema_version")) is not int
+            or source["schema_version"] != 1
+            or not isinstance(target, str) or question.get("content_id") != target
+            or question.get("content_revision") != question.get("revision")):
+        return
+    item = learning_item_view(target)
+    if not item or item.get("title") != counter or item_fingerprint(item) != source.get("item_fingerprint"):
+        return
+    templates = questions.practice_templates(item)
+    if not templates or not questions.matches_current_word_template(item, question, templates):
+        return
+    raw = templates[question["kind"]][question["variant"]]
+    if ((raw.get("practice") or {}).get("reviewed") is not True
+            or questions.template_fingerprint(raw) != source.get("template_sha256")):
+        return
+
+    entry = question_entry(question)
+    if not entry:
+        return
+    text, spans = entry["fields"].get("prompt", ("", ()))
+    if text != plan["text"] or text != question["prompt"]:
+        return
+    # Even the marked group must agree before using a second turn. Never expand by surface alone.
+    bound = {(a, b, kana) for a, b, kana, ref in spans if ref >= 0 and entry["ids"][ref] == target}
+    if focus not in bound:
+        return
+    for a, b, kana in bound:
+        if (not text[a:b].endswith(counter) or text.rfind("\n", 0, a) == text.rfind("\n", 0, focus[0])
+                or re.match("[一-鿿々]", text[b:])):
+            continue
+        if count_group(text, b - 1, counter, plan) == (a, b, kana):
+            yield a, b, kana
+
+
+def marked_sentence(prompt, mark, reading, *, question=None):
     """Keep the short answer isolated. Only expand its quantity in full-sentence playback."""
     a, b, word = mark
     text = contextual_sentence(prompt, a, b, reading)
     if text == prompt and (_NUMBER.fullmatch(word) or _COUNTER.fullmatch(word)):
         from .sentence_annotations import sentence_annotation_plan
-        if group := count_group(prompt, a, word, sentence_annotation_plan(prompt)):
-            left, right, kana = group
-            return prompt[:left] + kana + prompt[right:]
+        plan = sentence_annotation_plan(prompt)
+        if group := count_group(prompt, a, word, plan):
+            groups = [group]
+            if (question and reading == question.get("answer") and _COUNTER.fullmatch(word)
+                    and "\n" in prompt and prompt.count(word) > 1):
+                groups.extend(_counter_turns(question, plan, group, word))
+            for left, right, kana in sorted(groups, reverse=True):
+                text = text[:left] + kana + text[right:]
     return text
 
 

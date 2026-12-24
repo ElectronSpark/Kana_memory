@@ -150,3 +150,64 @@ def test_do_not_infer_number_readings_in_non_numbers(monkeypatch):
     monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: plan)
     cue = answer_cue(q, plan["text"])
     assert not cue.group and cue.playback.keyword == "日本語"
+
+
+@pytest.fixture
+def dialogue_clock(monkeypatch):
+    from kanamemory import learning_content, learning_questions, question_readings, sentence_annotations
+    from kanamemory.material_review import item_fingerprint
+
+    text = "A：十時ですか。\nB：いいえ、十一時です。"
+    q = question(text, "時", "vocab_reading", "じ")
+    q["practice"]["reviewed"] = True
+    lesson = dict(id="clock", title="時", reading="じ", revision="r1", family="word")
+    raw = deepcopy({k: q[k] for k in ("prompt", "answer", "practice", "input_mode")})
+    key = learning_questions.template_fingerprint(raw)
+    q.update(target_id="clock", content_id="clock", revision="r1", content_revision="r1", variant=0,
+             practice_source=dict(schema_version=1, item_fingerprint=item_fingerprint(lesson), template_sha256=key))
+    spans = [[2, 4, "じゅうじ", 0], [15, 18, "じゅういちじ", 0]]
+    entry = dict(ids=["clock", "other"], fields={"prompt": spans})
+    plan = dict(text=text, status="precomputed", segments=[
+        dict(start=a, end=b, surface=text[a:b], reading=kana) for a, b, kana, _ in spans])
+    monkeypatch.setattr(learning_content, "learning_item_view", lambda _: lesson)
+    monkeypatch.setattr(learning_content, "get_learning_item", lambda _: lesson)
+    monkeypatch.setattr(learning_questions, "practice_templates", lambda _: {q["kind"]: [raw]})
+    monkeypatch.setattr(question_readings, "_READINGS",
+                        dict(schema_version=1, items={"clock": {q["kind"]: {key: entry}}}))
+    monkeypatch.setattr(sentence_annotations, "sentence_annotation_plan", lambda _: plan)
+    return q, spans, plan
+
+
+def test_other_turn_uses_same_counter_without_changing_the_short_answer(dialogue_clock):
+    q, _, _ = dialogue_clock
+    before = deepcopy(q)
+    cue = answer_cue(q, "じ")
+    assert cue.playback == ("じ", "じゅうじですか。 いいえ、じゅういちじです。")
+    assert not cue.group and q == before
+    assert answer_playback(q, "") == ("", "")
+
+
+@pytest.mark.parametrize("case", [
+    "revision", "content_revision", "content_id", "item_fingerprint", "template_sha256", "local_edit",
+    "prompt", "focus_reading", "other_reading", "other_lesson", "unbound", "offset", "missing", "pending",
+])
+def test_uncertain_other_turn_keeps_the_original_text(dialogue_clock, case):
+    q, spans, plan = dialogue_clock
+    if case in ("revision", "content_revision", "content_id", "local_edit"):
+        q[case] = "other"
+    elif case in ("item_fingerprint", "template_sha256"):
+        q["practice_source"][case] = "0" * 64
+    elif case == "prompt":
+        q["prompt"] = plan["text"] = q["prompt"].replace("いいえ", "たぶん")
+    elif case in ("focus_reading", "other_reading"):
+        spans[int(case == "other_reading")][2] = "じ"
+    elif case in ("other_lesson", "unbound"):
+        spans[1][3] = 1 if case == "other_lesson" else -1
+    elif case == "offset":
+        spans[1][0] += 1
+    elif case == "missing":
+        plan["segments"].pop()
+    elif case == "pending":
+        plan["segments"][1]["review_status"] = "pending"
+    first = "たぶん" if case == "prompt" else "いいえ"
+    assert answer_playback(q, "じ") == ("じ", f"じゅうじですか。 {first}、十一時です。")

@@ -170,7 +170,7 @@ def answer_cue(question, standard: str, *, result=None) -> AnswerCue:
                 item = learning_item_view(cid) if isinstance(cid, str) else None
                 exact = item and mark[2] == item["title"] and standard == item["reading"]
             if mark and exact and re.fullmatch("[ぁ-ゖァ-ヺー]+", standard) and re.search("[一-鿿]", mark[2]):
-                context = clean_utterance(marked_sentence(prompt, mark, standard))
+                context = clean_utterance(marked_sentence(prompt, mark, standard, question=question))
         return _pair(standard, context)
 
     if kind in {"grammar_transform", "grammar_meaning", "reading_comprehension"}:
