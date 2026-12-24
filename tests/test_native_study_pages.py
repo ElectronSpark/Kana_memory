@@ -360,9 +360,9 @@ def test_practice_and_settings_roots_mount_model_and_dispatch_owned_targets():
     assert app.calls == [("continue_learning", (), {}), ("show_retention_check_center", (), {})]
     assert any(n["kind"] == "study_navigation" and n["id"] == "practice.tutor" for n in walk(practice.body))
     assert practice.body[0]["header"][0]["id"] == "practice.orientation"
-    tiles = next(n for n in practice.body if n["kind"] == "grid")
-    assert tiles["columns"] == 2
-    assert all(n["tile"] and n["icon"] for n in tiles["children"])
+    rows = [n for n in walk(practice.body) if n["kind"] == "study_navigation"]
+    assert all(not n["tile"] and n["icon"] for n in rows)
+    assert {"practice.kana", "practice.spelling", "practice.course", "practice.ai"} <= {n["id"] for n in rows}
     settings = settings_hub(app, SettingsHubPageModel("1.0", 100))
     settings.actions["settings.voice"]()
     settings.actions["settings.ai"]()

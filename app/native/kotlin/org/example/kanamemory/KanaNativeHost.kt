@@ -65,6 +65,30 @@ class KanaNativeHost(
         val focused: View?,
     )
 
+    private val interaction by lazy { activity.getSharedPreferences("answer_controls", Context.MODE_PRIVATE) }
+
+    fun readInteraction(key: String): Boolean = interaction.getBoolean(key, false)
+
+    fun writeInteraction(key: String, value: Boolean) {
+        interaction.edit().putBoolean(key, value).apply()
+    }
+
+    fun dismissEditor(): Boolean {
+        val scene = active ?: return false
+        if (!imeVisible(scene.root)) return false
+        scene.flushEditor()
+        WindowCompat.getInsetsController(activity.window, scene.root).hide(WindowInsetsCompat.Type.ime())
+        return true
+    }
+
+    fun verdictTouch(correct: Boolean) {
+        // Semantic system effects respect the user's haptic settings. Never schedule a delayed pulse.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            active?.root?.performHapticFeedback(if (correct) android.view.HapticFeedbackConstants.CONFIRM
+                                               else android.view.HapticFeedbackConstants.REJECT)
+        }
+    }
+
     fun render(payload: String) {
         show(JSONObject(payload), null, null, "")
     }
@@ -289,6 +313,7 @@ class KanaNativeHost(
         private var inputs = emptySet<String>()
         private var layoutName = ""
         private var formsPage = false
+        private var bankIndex = -1
         val secure: Boolean get() = layoutName == "secure"
         private val pressGuard = NativePressGuard()
         private val controls = KanaNativeControls(activity, sendClick = { id, repeatable ->
@@ -314,6 +339,12 @@ class KanaNativeHost(
             shade.setOnClickListener { acceptClick(shadeClose, false) }
             backdropShade.setOnClickListener { acceptClick(backdropClose, false) }
             shade.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (bankIndex >= 0) resizeDock()
+            }
+            pinned.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (bankIndex >= 0) resizeDock()
+            }
             root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 if (bottom - top != oldBottom - oldTop || right - left != oldRight - oldLeft) resizeDock()
             }
@@ -447,10 +478,12 @@ class KanaNativeHost(
             updateHeader(page)
             controls.sync(body, page.getJSONArray("body"))
             val dockNodes = page.getJSONArray("dock")
+            bankIndex = -1
             val scrollNodes = JSONArray()
             val pinnedNodes = JSONArray()
             for (index in 0 until dockNodes.length()) {
                 val node = dockNodes.getJSONObject(index)
+                if (node.optBoolean("choiceBank")) bankIndex = scrollNodes.length()
                 if (node.optBoolean("pin")) pinnedNodes.put(node) else scrollNodes.put(node)
             }
             controls.sync(dock, scrollNodes)
@@ -517,11 +550,20 @@ class KanaNativeHost(
             sizeBackdrop(height)
             sheet.limit((height * 0.58f).toInt().coerceAtLeast(activity.dp(100)))
             val hasDock = dockScroll.visibility == View.VISIBLE || pinned.visibility == View.VISIBLE
-            val available = (height - header.minimumHeight - activity.dp(112)).coerceAtLeast(activity.dp(54))
+            val bank = if (bankIndex >= 0) dock.getChildAt(bankIndex) else null
+            val footer = if (pinned.visibility == View.VISIBLE && bank != null) pinned.height else 0
+            val available = (height - maxOf(header.height, header.minimumHeight) - footer - activity.dp(112))
+                .coerceAtLeast(activity.dp(54))
             val maxDock = minOf(available, (height * 0.52f).toInt()).coerceAtLeast(activity.dp(54))
             dockScroll.limit(maxDock)
             val reserve = when {
                 !hasDock || ime -> 0
+                bank != null -> {
+                    // Keep the centre of the answer bank at about 72% of the usable screen.
+                    // A wrapped choice, an open editor or a short viewport takes precedence.
+                    val below = dock.height - bank.bottom + bank.height / 2 + footer
+                    (height * .28f - below).toInt().coerceIn(0, (available - dock.height).coerceAtLeast(0))
+                }
                 formsPage -> activity.dp(10)
                 tabs.visibility == View.VISIBLE || layoutName == "study" ->
                     ((height - activity.dp(590)) / 8).coerceIn(0, activity.dp(28)) + activity.dp(4)

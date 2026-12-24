@@ -272,7 +272,7 @@ def test_application_exit_cancels_wait_callback_before_resources_close():
     # Exit archives the round through the real store (464a3d9); store here is a stand-in.
     with patch("kanamemory.practice_archive.archive_previous_rounds") as archive:
         assert KanaMemory.on_exit(app)
-    archive.assert_called_once_with(app.store)
+    archive.assert_called_once_with(app.store, keep_course_progress=True)
     assert handle.cancelled and app._review_wait_handle is None
     handle.run()
     handle.callback.assert_not_called()

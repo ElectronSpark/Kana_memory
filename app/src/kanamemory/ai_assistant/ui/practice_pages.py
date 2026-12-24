@@ -102,6 +102,7 @@ def build_ai_question_page(
                     text_role=choice.text_role,
                 )
             )
+        u.choice_bank(options)
         children.extend(u.answer_space(*options))
         children.extend(options)
     else:

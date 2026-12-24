@@ -1197,8 +1197,13 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             on_open_pitch_settings=self.show_settings,
         )
         _learning_rt.bind_prompt_controls(self, kana_switch=handles.kana_switch, number_switch=handles.number_switch)
-        self.screen("prompt_settings", "显示", *handles.children,
-                    **native_form_args("prompt_settings", handles.children))
+        children = handles.children
+        bridge = getattr(self, "_native_ui", None)
+        if bridge is not None and hasattr(bridge, "set_interaction"):
+            children = (*children, *_settings_pages.interaction_controls(
+                dual_choices=bridge.dual_choices, verdict_touch=bridge.verdict_touch,
+                on_change=bridge.set_interaction))
+        self.screen("prompt_settings", "显示", *children, **native_form_args("prompt_settings", children))
 
     def change_prompt_settings(self):
         kana_switch = _learning_rt.prompt_kana_switch(self)
@@ -1440,6 +1445,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                         self.answer_learning_guide(answer, draft={**context["draft"], "answer": answer}, question_id=question["id"])
                 controls.append(u.button(labels.get(choice, choice), choose, multiline=True,
                     text_role=learning_text_role(question, "choice")))
+            u.choice_bank(controls)
             context["buttons"] = controls
         elif mode == "reorder":
             context["composition"] = u.label("", size=20, text_role="study")
@@ -1564,6 +1570,8 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             self._learning_guide_controls(q, checkpoint.get("guide_draft") or {}, known) if practice or q.get('input_mode') == 'multi_cloze' else
             [u.button(labels.get(choice, choice), lambda w, answer=choice, expected=q: self.answer_learning_guide(answer, expected_question=expected),
                       multiline=True, text_role=learning_text_role(q, "choice")) for choice in q.get("choices", [])])
+        if not (practice or is_pitch_question(q) or q.get("input_mode") == "multi_cloze"):
+            u.choice_bank(choices)
         task = instruction_widgets(u, q, known)
         if is_pitch_question(q):
             task = [u.label(q["task"].replace("并分开助词", ""), size=17)]
@@ -2132,7 +2140,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
         prompt = None
         prompt_plan = None
         if q.get("audio_text") and not lower_replay:
-            children.append(u.speaker_button(play_here, "播放题目"))
+            children.append(u.prompt_replay(play_here))
         elif not q.get("audio_text") and public_prompt and not is_pitch_question(q):
             if q.get('input_mode') == 'multi_cloze':
                 from .multi_cloze_ui import prompt_view
@@ -2235,13 +2243,15 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             if touch_gaps:
                 more_panel = u.col()
                 children.append(more_panel)
-                more = more_button("点选词语自动填入下一空。点句中的空位可切换，点已填的词可改填。")
+                reset_slot = u.col()
+                more = more_button("点选词语自动填入下一空。点句中的空位可切换，点已填的词可改填。", reset_slot)
             bank = cloze_controls(self, u, q, state, binding.save_cloze, binding.submit,
                                   current_page, prompt=prompt, known_ids=known, more=more,
                                   reveal=reveal if touch_gaps else None)
             children.append(bank)
             targets = (bank,)
             if touch_gaps:
+                reset_slot.add(bank._multi_cloze_context["reset"])
                 action_group = u.answer_dock(bank._multi_cloze_context["actions"])
                 if action_group._answer_dock:
                     practice_dock = action_group
@@ -2281,17 +2291,14 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     panel.add(u.label("先试着读一遍，想不起来也可以直接看选项。", size=14, color=u.MUTED))
                     panel.add(u.button("显示选项", while_current(show_options), primary=True))
                     if u.current_platform == "android":
-                        mark(options, layout="grid", layout_args={"columns": 2})
+                        u.choice_bank(buttons)
                         panel._native_answer_dock = True
                     children.append(panel)
                 elif direct:
                     from .native_answer_ui import choice_panel
                     children.append(choice_panel(u, actions, role))
                 else:
-                    if u.current_platform == "android":
-                        bank = object()
-                        for button in buttons:
-                            mark(button, bank=bank)
+                    u.choice_bank(buttons)
                     children.extend(buttons)
                 targets = children[answer_start:]
         elif mode == "reorder":
@@ -2348,12 +2355,11 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                     lambda w: self._edit_learning_parts(None, q, action="reset")),
                     compact=True, flex=1, font_size=13, height=52, multiline=True)
                 self._draw_reorder_slots(context, state)
-                more = more_button("点词块填入最左空位，点已填词块放回原位。", context["undo"])
+                more = more_button("点词块填入最左空位，点已填词块放回原位。", context["reset"])
                 # Allocate space for all three glyphs at large print, keeping the two short actions at 48dp.
                 mark(reveal, weight=1.6)
                 mark(context["submit"], weight=1.8)
-                controls = u.row(more, context["reset"], reveal, context["submit"])
-                mark(controls, children=(context["reset"], more, reveal, context["submit"]))
+                controls = u.row(more, context["undo"], reveal, context["submit"])
                 action_group = u.answer_dock(controls)
                 if action_group._answer_dock:
                     practice_dock = action_group

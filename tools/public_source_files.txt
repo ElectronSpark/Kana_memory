@@ -90,6 +90,8 @@ app/src/kanamemory/ai_service_ui.py
 app/src/kanamemory/ai_ui.py
 app/src/kanamemory/ai_ui_state.py
 app/src/kanamemory/answer_autoplay.py
+app/src/kanamemory/answer_transition.py
+app/src/kanamemory/interaction_policy.py
 app/src/kanamemory/answer_speech.py
 tests/test_answer_playback.py
 tests/test_reading_alignment.py

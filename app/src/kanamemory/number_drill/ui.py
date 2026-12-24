@@ -1,6 +1,6 @@
 """Number practice uses the shared drill lifecycle and the ordinary kana editor."""
 from .. import ui_components as u
-from ..answer_feedback import build_answer_feedback
+from ..answer_feedback import drill_feedback
 from ..spelling_display import build_spelling_comparison
 from ..ui_components import mark_native_answer as mark
 from ..verb_drill import runtime, session
@@ -124,12 +124,10 @@ class NumberDrill(Drill):
     def result(self, card, identity, subtitle):
         r = self.state["round"]
         outcome = r["results"][-1]
-        signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
         sound = card.given.kana
         if card.script != "audio" and outcome == "correct":
             sound = normalize(r["entered"]).replace(" ", "")
-        body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
-                                      distinguish_reveal=True),
+        body = [drill_feedback(outcome),
                 u.label(f"{UNITS[card.rule][2]} · {card.item.written}", size=24, bold=True),
                 word(self.app, sound)]
         others = [s for s in card.item.readings if s != sound]

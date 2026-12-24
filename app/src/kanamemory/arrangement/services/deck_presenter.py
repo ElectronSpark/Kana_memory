@@ -7,6 +7,8 @@ that moved the next formal review adds 下次复习提前了一点.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..display import (DECK_ANSWER_PREFIX, DECK_DONE_TITLE, DECK_LEAVE, DECK_MISSES_NOTE, DECK_NEXT,
                        PRACTICE_ADVANCED,
                        PRACTICE_CORRECT,
@@ -70,6 +72,7 @@ class DeckPresenter:
         if scored and outcome.card.item.exposure_only:
             lines = ("复习状态已变化，这次补练未保存。",) if outcome.effect is None else ()
             result = PracticeResultModel(PRACTICE_CORRECT if outcome.correct else "这次没答对", lines, outcome.correct)
+        result = replace(result, assisted=outcome.assisted, self_check=outcome.card.mode is DeckAnswerMode.SELF_CHECK)
         if scored and last:
             return DeckResultModel(header=self._header, result=result,
                                    answer_line=_answer_line(texts.answer), answer_cells=texts.answer_cells,

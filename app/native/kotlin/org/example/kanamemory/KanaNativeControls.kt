@@ -394,14 +394,24 @@ internal class KanaNativeControls(
         result.setPadding(inset, inset, inset, inset)
         if (isCard && current == null) result.background = shape(NativePalette.white, NativePalette.border)
         val children = spec.optJSONArray("children") ?: JSONArray()
-        sync(result, if (kind == "grid") gridRows(children, spec.optInt("columns", 2)) else children, horizontal)
+        val rows = if (kind == "grid") gridRows(children, spec) else children
+        sync(result, rows, horizontal)
         if (search) KanaNativeStudyPage.styleSearch(result)
         return result
     }
 
-    private fun gridRows(children: JSONArray, requested: Int): JSONArray {
+    private fun gridRows(children: JSONArray, spec: JSONObject): JSONArray {
         val rows = JSONArray()
-        val count = requested.coerceIn(1, 8)
+        val choices = spec.optBoolean("choiceBank")
+        val count = spec.optInt("columns", 2).coerceIn(1, 8)
+        if (choices) {
+            val label = when {
+                spec.optBoolean("immediate") -> "点选即提交"
+                spec.has("immediate") -> "选项预览"
+                else -> "本题选项"
+            }
+            rows.put(JSONObject().put("kind", "text").put("text", label).put("style", "caption").put("gap", 0))
+        }
         for (start in 0 until children.length() step count) {
             val row = JSONArray()
             for (column in 0 until count) {
@@ -409,24 +419,51 @@ internal class KanaNativeControls(
                 row.put((child?.let { JSONObject(it.toString()) } ?: JSONObject().put("kind", "spacer"))
                     .put("weight", 1))
             }
-            rows.put(JSONObject().put("kind", "row").put("children", row))
+            val line = JSONObject().put("kind", "row").put("children", row)
+            if (choices) {
+                line.put("gap", 8)
+                for (index in 0 until row.length()) row.getJSONObject(index).put("gap", if (index == count - 1) 0 else 8)
+            }
+            rows.put(line)
         }
         return rows
     }
 
+    private class ActionButton(context: Context) : Button(context) {
+        var marker = ""
+        private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (marker.isEmpty()) return
+            markPaint.color = currentTextColor
+            markPaint.textSize = context.dp(22).toFloat()
+            val baseline = (height - markPaint.ascent() - markPaint.descent()) / 2f
+            canvas.drawText(marker, context.dp(15).toFloat(), baseline, markPaint)
+        }
+    }
+
     private fun button(current: Button?, spec: JSONObject, text: String, style: String): Button {
-        val view = current ?: Button(context).apply {
+        val view = current as? ActionButton ?: ActionButton(context).apply {
             isAllCaps = false
             stateListAnimator = null
         }
         val selected = spec.optBoolean("selected")
+        val review = style.startsWith("review")
+        view.marker = when (style) {
+            "review_correct" -> "✓"
+            "review_incorrect" -> "×"
+            else -> ""
+        }
         val rating = style in setOf("again", "hard", "good", "easy")
         val back = style == "header" && spec.nativeString("id") == "@back"
         val compactHelp = style == "answer_help"
         val transparent = style in setOf("header", "tab", "quiet", "answer_help")
         val foreground = when (style) {
             "primary", "again", "hard", "good", "easy" -> NativePalette.white
-            "danger" -> NativePalette.danger
+            "review_correct" -> NativePalette.good
+            "review_incorrect", "danger" -> NativePalette.danger
+            "review" -> NativePalette.muted
             "header" -> if (back) NativePalette.ink else NativePalette.header
             "answer_help" -> NativePalette.header
             "tab", "quiet" -> if (selected) NativePalette.header else NativePalette.muted
@@ -436,10 +473,9 @@ internal class KanaNativeControls(
             "primary" -> NativePalette.header
             "header", "tab", "quiet", "answer_help" -> Color.TRANSPARENT
             "danger" -> Color.rgb(255, 232, 228)
-            "again" -> NativePalette.again
-            "hard" -> NativePalette.hard
-            "easy" -> NativePalette.easy
-            "good" -> NativePalette.good
+            "again", "hard", "easy", "good" -> NativePalette.ink
+            "review_correct" -> Color.rgb(225, 243, 230)
+            "review_incorrect" -> Color.rgb(252, 230, 228)
             else -> if (selected) NativePalette.pale else NativePalette.white
         }
         val outline = if (style == "secondary" || style.isEmpty()) {
@@ -452,7 +488,7 @@ internal class KanaNativeControls(
                 else -> 12
             }
             val surface = shape(background, outline, radius).apply {
-                if (!transparent) {
+                if (!transparent && !review) {
                     setColor(enabledColors(background, NativePalette.disabledSurface))
                     setStroke(context.dp(1), enabledColors(outline, NativePalette.border))
                 }
@@ -487,8 +523,9 @@ internal class KanaNativeControls(
         // Keep short actions readable in a crowded row without shrinking the type or hit area.
         val config = context.resources.configuration
         val inset = context.dp(if (text.length <= 5 && config.screenWidthDp < 360 && config.fontScale > 1.2f) 3 else 8)
-        view.setPadding(inset, context.dp(6), inset, context.dp(6))
-        view.setTextColor(enabledColors(foreground, NativePalette.muted))
+        val margin = if (review || spec.optBoolean("choice")) context.dp(29) else inset
+        view.setPadding(margin, context.dp(6), margin, context.dp(6))
+        view.setTextColor(enabledColors(foreground, if (review) foreground else NativePalette.muted))
         view.isSelected = selected
         view.setTypeface(null, if (back || selected || rating || style == "primary") Typeface.BOLD else Typeface.NORMAL)
         action(view, spec, spec.optString("id"))

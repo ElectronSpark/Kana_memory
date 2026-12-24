@@ -88,15 +88,18 @@ def build_ink_page(
         else:
             children.append(u.button("播放声音", on_play_audio))
         children.append(answer_hint_widget)
+    actions = u.row(
+        u.button("撤销一笔", on_undo, flex=1, margin_right=5),
+        u.button("清空", on_clear, flex=1, margin_right=5),
+        recognize_button,
+    )
+    if u.current_platform == "android":
+        actions._native_answer_dock = actions._native_answer_pin = True
     children.extend(
         [
             status_label,
             canvas,
-            u.row(
-                u.button("撤销一笔", on_undo, flex=1, margin_right=5),
-                u.button("清空", on_clear, flex=1, margin_right=5),
-                recognize_button,
-            ),
+            actions,
             result_box
             if scroll_page
             else u.toga.ScrollContainer(content=result_box, horizontal=False, style=u.Pack(flex=1)),
@@ -134,6 +137,8 @@ def render_ink_candidates(
     free: bool,
     on_confirm: Callable[[str], Any],
 ) -> None:
+    if not free and choices and u.current_platform == "android":
+        result_box.add(u.label("选中我写的字并提交", size=14, bold=True))
     for start in range(0, len(choices), 3):
         cells = []
         for text, kind_label in choices[start : start + 3]:

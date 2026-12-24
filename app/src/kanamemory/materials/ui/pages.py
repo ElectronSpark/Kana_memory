@@ -421,6 +421,44 @@ def build_guide_page(guide: ReadingGuide, *, active, on_back, on_lookup, on_spea
     return [panel]
 
 
+class _ReaderVisit:
+    """Own playback and invalidate controls whenever a sentence or reader panel changes."""
+
+    def __init__(self, panel, active, on_speak, on_stop):
+        self.panel, self.active = panel, active
+        self.on_speak, self.on_stop = on_speak, on_stop
+        self.generation = 0
+        self.played = False
+
+    def speak(self, text):
+        self.on_speak(text)
+        self.played = True
+
+    def close(self):
+        self.generation += 1
+        if self.played and self.on_stop:
+            self.on_stop()
+        self.played = False
+
+    def start_page(self):
+        self.close()
+        current = self.generation
+        self.panel.clear()
+        status = u.label("", size=13, color=u.MUTED)
+        u.announce_changes(status)
+
+        def button(title, action, **kwargs):
+            def handle(_widget):
+                if current == self.generation and self.active():
+                    try:
+                        action()
+                    except ValueError as exc:
+                        status.text = str(exc)
+            return u.button(title, handle, **kwargs)
+
+        return button, status
+
+
 def build_reader_page(
     model: ReaderPage, *, active: Callable, on_back: Callable, on_mark: Callable | None,
     on_speak: Callable | None, on_lookup: Callable, clips: ClipActions | None = None, review=False,
@@ -430,7 +468,6 @@ def build_reader_page(
 ) -> list[Any]:
     """One anchored sentence, with optional audio and dictionary help off the main path."""
     panel = _reading_panel()
-    generation = 0
     skipped = set()
     review_origin = None
     lookups = ReaderLookups()
@@ -440,38 +477,8 @@ def build_reader_page(
     # One explicitly chosen dictionary candidate per exact occurrence, for this reader visit only.
     recall_later = {}
     listen_later: set[int] = set()
-    played = False
-
-    def speak(text):
-        nonlocal played
-        on_speak(text)
-        played = True
-
-    def silence():
-        nonlocal played
-        if played and on_stop:
-            on_stop()
-        played = False
-
-    def start_page():
-        nonlocal generation
-        silence()
-        generation += 1
-        current = generation
-        panel.clear()
-        status = u.label("", size=13, color=u.MUTED)
-        u.announce_changes(status)
-
-        def button(title, action, **kwargs):
-            def handle(_widget):
-                if current == generation and active():
-                    try:
-                        action()
-                    except ValueError as exc:
-                        status.text = str(exc)
-            return u.button(title, handle, **kwargs)
-
-        return button, status
+    visit = _ReaderVisit(panel, active, on_speak, on_stop)
+    start_page, speak = visit.start_page, visit.speak
 
     def read_from_review(index, show_all, item):
         nonlocal review_origin
@@ -1290,10 +1297,8 @@ def build_reader_page(
         panel.add(status, notice, summary)
 
     def leave(widget):
-        nonlocal generation
         if active():
-            generation += 1
-            silence()
+            visit.close()
             listen_later.clear()
             recall_later.clear()
             retold.clear()

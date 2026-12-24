@@ -211,6 +211,8 @@ def test_native_first_listen_unlocks_reorder_and_restores_repeated_blocks(app, n
     place(duplicates[0])
     click_description("第 1 个位置，また，点按放回")
     place(duplicates[1])
+    assert port.press("更多")
+    port.bridge.refresh()
     assert port.press("重置")
     port.bridge.refresh()
     place(duplicates[0])
@@ -259,10 +261,10 @@ def test_android_unknown_is_in_dock_and_records_reveal(app, native_course_screen
     reveal, = [node for node in buttons if node["text"] == "不知道"]
     assert reveal["enabled"] and reveal["style"] != "primary"
     if mode == "tap":
-        assert [node["text"] for node in buttons][-4:] == ["更多", "不知道", "提交", "清空"]
+        assert [node["text"] for node in buttons][-3:] == ["更多", "不知道", "提交"]
         toolbar, = [row for row in port.screen["dock"]
                     if any(b["text"] == "换一组" for b in dock_buttons([row]))]
-        assert [b["text"] for b in dock_buttons([toolbar])] == ["点选拼写 ▾", "换一组", "退格"]
+        assert [b["text"] for b in dock_buttons([toolbar])] == ["点选拼写 ▾", "换一组", "清空", "退格"]
         assert port.press("し")
     if mode == "keyboard":
         assert port.press("更多")
@@ -3809,8 +3811,8 @@ def test_android_multi_gap_taps_edit_the_sentence_and_keep_actions_together(
         return next(w._multi_cloze_context for w in descendants(app.body) if hasattr(w, "_multi_cloze_context"))
 
     ctx = context()
-    assert not ({"显示答案", "怎么答", "撤销", "填 ①", "问 AI"} & set(course_line.captions(app)))
-    assert [w.text for w in ctx["actions"].children] == ["更多", "重置", "不知道", "提交"]
+    assert not ({"显示答案", "怎么答", "重置", "填 ①", "问 AI"} & set(course_line.captions(app)))
+    assert [w.text for w in ctx["actions"].children] == ["更多", "撤销", "不知道", "还差 2 空"]
     assert not ctx["submit"].enabled and not ctx["reset"].enabled
     assert all(slot in list(descendants(ctx["prompt"])) for slot in ctx["slots"].values())
     assert not ctx["prompt"]._prompt_support["furigana_visible"]
@@ -4015,7 +4017,7 @@ def test_native_closed_bank_refuses_a_partial_submit_without_losing_the_draft(ap
     if reveal:
         assert port.press("不知道")
     else:
-        for caption in ("重置", "よく", "本を", "読みます。", "提交"):
+        for caption in ("更多", "重置", "收起", "よく", "本を", "読みます。", "提交"):
             assert port.press(caption)
             port.bridge.refresh()
     result = app.learning_store.get_question(q["id"])["result"]
@@ -4057,7 +4059,7 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
     assert sentence() == ["はい、", "＿＿", "＿＿", "＿＿"]
     assert not {"调整顺序", "怎么答", "再看讲解", "问 AI", "为什么练这题", "显示答案"} & set(course_line.captions(app))
     assert "重排 · 第一个词块已给出" not in course_line.texts(app)
-    assert not course_line.control(app, "重置").enabled
+    assert not course_line.control(app, "撤回末项").enabled
     tray = blocks_context(app)["buttons"]
     for value in ("はい、", "わかりました。", "よく"):
         course_line.press(app, value)
@@ -4067,6 +4069,7 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
     with monkeypatch.context() as patch:
         patch.setattr(app.learning_store, "save_draft", Mock(side_effect=ValueError("busy")))
         course_line.press(app, "わかりました。")
+        course_line.press(app, "更多")
         course_line.press(app, "重置")
         assert "输入未保存" in text_of(app.body)
         assert submit.enabled and not tray[0].enabled
@@ -4083,6 +4086,7 @@ def test_android_direct_reorder_preserves_holes_after_durable_save(app, monkeypa
     course_line.press(app, "わかりました。")
     stale.on_press(stale)
     assert sentence() == ["はい、", "はい、", "わかりました。", "よく"]
+    course_line.press(app, "更多")
     course_line.press(app, "重置")
     assert sentence() == ["はい、", "＿＿", "＿＿", "＿＿"]
     assert stored_draft(app, q["id"])["used"] == prefix
@@ -4123,15 +4127,15 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     options = [button for button in descendants(app.body) if button.text in choices and button.on_press]
     assert [button.text for button in options] == choices
     assert [names[button] for button in options[1:]] == ["第 2 个词块，はい、", "第 3 个词块，はい、"]
-    more, reset, submit = [course_line.control(app, name) for name in ("更多", "重置", "还差 3 块")]
+    more, undo, submit = [course_line.control(app, name) for name in ("更多", "撤回末项", "还差 3 块")]
     group = next(child for child in app.body.children if getattr(child, "_answer_dock", None) is not None)
     assert group._answer_dock is docked
-    assert group.children[0].children == [more, reset, course_line.control(app, "不知道"), submit]
-    assert not reset.enabled and not submit.enabled
+    assert group.children[0].children == [more, undo, course_line.control(app, "不知道"), submit]
+    assert not undo.enabled and not submit.enabled
     before = stored_draft(app, q["id"])
     for _ in range(2):
         course_line.press(app, "更多")
-        assert {"再看讲解", "问 AI", "不知道", "撤回末项"} <= set(course_line.captions(app))
+        assert {"再看讲解", "问 AI", "不知道", "撤回末项", "重置"} <= set(course_line.captions(app))
         assert "显示答案" not in course_line.captions(app)
         course_line.press(app, "收起")
         assert "显示答案" not in course_line.captions(app)
@@ -4139,7 +4143,7 @@ def test_android_reorder_keeps_named_duplicate_chips_and_reachable_actions(app, 
     options[1].on_press(options[1])
     options[2].on_press(options[2])
     assert stored_draft(app, q["id"])["used"] == [1, 2]
-    assert not submit.enabled and submit.text == "还差 1 块" and reset.enabled
+    assert not submit.enabled and submit.text == "还差 1 块" and undo.enabled
     filled = [w for w in descendants(app.body) if w.text == "はい、" and w.on_press]
     filled[0].on_press(filled[0])
     assert options[1].enabled and not options[2].enabled
@@ -4912,3 +4916,32 @@ def test_phone_choice_order_is_independent_of_correct_position(app, monkeypatch,
     ask(app)
     assert [label for label in course_line.captions(app) if label in choices] == choices
     assert app.learning_store.get_question(q["id"])["choices"] == choices
+
+
+@pytest.mark.parametrize("index,strict,expected", [(0, True, True), (1, True, False), (1, False, None)])
+def test_native_choice_verdict_is_single_and_preserves_order(app, native_course_screen, index, strict, expected):
+    port = native_course_screen
+    row = course(app, "single-tap", input_mode="choice", answer=CHOICES[0], strict=strict)
+    effects = []
+    port.bridge.host.verdictTouch = effects.append
+    port.bridge.verdict_touch = True
+    ask(app, row["kind"])
+    bank = next(n for n in port.screen["dock"] if n.get("choiceBank"))
+    assert bank["columns"] == 1 and bank["immediate"]
+    assert not effects and all(n["style"] == "secondary" for n in bank["children"])
+    token = port.screen["token"]
+    assert port.press(CHOICES[index])
+    port.bridge.refresh()
+    assert port.screen["route"] == "learning_feedback"
+    assert not port.bridge.dispatch(token, bank["children"][0]["id"], "click", "")
+    assert app.learning_store.get_question(row["id"])["result"]["correct"] is expected
+    if expected is None:
+        assert effects == []
+        assert any(n.get("style") == "result_ungraded" for n in port.controls())
+        assert not any(n.get("style") == "review_incorrect" for n in port.controls())
+    else:
+        assert effects == [expected]
+        review = next(n for n in port.screen["dock"] if n.get("choiceBank"))
+        assert [n["text"] for n in review["children"]] == [n["text"] for n in bank["children"]]
+        assert not any(n.get("enabled") for n in review["children"])
+        assert any(n["text"] == CHOICES[0] and n["style"] == "review_correct" for n in review["children"])

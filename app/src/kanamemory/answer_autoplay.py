@@ -8,11 +8,8 @@ from collections import OrderedDict
 from .diagnostic_events import record_error
 
 
-ANSWER_PAGES = frozenset({"feedback", "learning_feedback", "learning_guide", "ai_feedback", "retention_feedback",
-                          "diagnostic_feedback", "practice_deck"})
-# Question pages whose prompt can be a sound (the page decides when it is).
-PROMPT_PAGES = frozenset({"word_question", "ink_question", "learning_question", "tutor_question",
-                          "diagnostic_question", "practice_deck"})
+from .interaction_policy import ANSWER_PAGES, PROMPT_PAGES
+
 MAX_RECENT_ANSWERS = 64
 AUDIO_FOCUS_RETRY = "系统暂时不允许播放。请回到本题，点喇叭重试。本题尚未评分。"
 

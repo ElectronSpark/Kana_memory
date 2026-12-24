@@ -280,11 +280,11 @@ def practice_hub(app):
         compact(caption("专项练习", "title")),
         group("", p.link("practice.verbs", "形式与变化", lambda: app.show_verb_drill(),
                          subtitle="活用 · 数字 · 敬语 · 口语缩约 · 音变与派生构词", icon="形")),
-        node("grid", columns=2, children=[
-            p.link("practice.kana", "假名专项", app.show_practice_setup, icon="あ", tile=True),
-            p.link("practice.spelling", "单词拼写", app.show_word_drill_setup, icon="✎", tile=True),
-            p.link("practice.course", "课程学习", app.continue_learning, icon="▤", tile=True),
-            p.link("practice.ai", "AI 练习与语料", app.show_ai_center, icon="▱", tile=True)]),
+        group("",
+              p.link("practice.kana", "假名专项", app.show_practice_setup, icon="あ"),
+              p.link("practice.spelling", "单词拼写", app.show_word_drill_setup, icon="✎"),
+              p.link("practice.course", "课程学习", app.continue_learning, icon="▤"),
+              p.link("practice.ai", "AI 练习与语料", app.show_ai_center, icon="▱")),
         group("", p.link("practice.romaji", "罗马音转假名", app.show_romaji_input_tool, icon="あ")),
     ])
 
@@ -295,7 +295,7 @@ def settings_hub(app, model):
         group("学习偏好",
                 p.link("settings.learning", "学习安排与题型", app.show_learning_settings,
                        icon="学", subtitle="学习步骤 · 单词拼写默认输入方式"),
-                p.link("settings.display", "显示", app.show_prompt_settings, icon="あ", subtitle="注音与音高"),
+                p.link("settings.display", "显示", app.show_prompt_settings, icon="あ", subtitle="单手作答 · 正误触感 · 注音与音高"),
                 p.link("settings.voice", "语音与手写", app.show_settings, icon="声")),
         group("数据与服务",
                 p.link("settings.progress", "学习数据", app.show_learning_data,

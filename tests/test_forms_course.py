@@ -227,9 +227,9 @@ def test_guided_navigation_and_isolation(learning_app, native_course_screen, ful
 
 @pytest.mark.parametrize("key,tools", [
     ("verb.mashita.godan", ["换一组", "清空", "退格"]),
-    ("adjective.past.i", ["换一组", "退格", "清空"]),
+    ("adjective.past.i", ["换一组", "清空", "退格"]),
 ])
-def test_guided_tap_toolbar_is_local(learning_app, native_course_screen, full_pool, monkeypatch, key, tools):
+def test_shared_tap_toolbar_and_undo_clear(learning_app, native_course_screen, full_pool, monkeypatch, key, tools):
     from kanamemory.spelling_input import SETTING, TAP
 
     app, port = learning_app, native_course_screen
@@ -255,7 +255,10 @@ def test_guided_tap_toolbar_is_local(learning_app, native_course_screen, full_po
     tap()
     assert port.press("退格") and drill.state["round"]["draft"] == first
     assert port.press("清空") and not drill.state["round"]["draft"]
+    assert port.press("撤销清空") and drill.state["round"]["draft"] == first
+    assert port.press("清空") and not drill.state["round"]["draft"]
     assert port.press("点选拼写 ▾") and port.press("键盘输入")
+    assert "撤销清空" not in [n.get("text") for n in port.controls()]
     assert "换一组" not in toolbar() and "退格" not in toolbar()
     assert port.press("键盘输入 ▾") and port.press("点选拼写")
     assert toolbar() == tools

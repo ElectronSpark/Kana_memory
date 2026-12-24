@@ -88,20 +88,11 @@ if current_platform == "android":
 else:
     from .platform_desktop import create_platform
 
-PRACTICE_PAGES = {"question", "word_question", "ink_question", "feedback", "session_done", "session_wait", "dependency_wait"}
+from .interaction_policy import (
+    DETAIL_PAGES, PRACTICE_PAGES, QUESTION_PAGES, QUESTIONS, REPORT_PAGES, RESULTS, ROOT_ROUTES, VERB_PAGES, hide_tabs,
+)
+
 FOCUSED_PAGES = PRACTICE_PAGES | {"practice_setup", "word_drill_setup", "free_ink", "kana_introduction", "kana_intro_wait"} | LEARNING_PAGES | AI_PRACTICE_PAGES | TUTOR_PAGES | DIAGNOSTIC_PAGES
-DETAIL_PAGES = {"kana_detail", "kana_readings", "word_detail", "word_references",
-                "character_catalog", "character_readings", "source", "notices", "progress", "cards", "card_detail",
-                "learning_detail", "learning_feedback_detail", "learning_sources", "learning_dependencies", "learning_settings", "study_orientation", "learning_data", "learning_records", "record_manager", "prompt_settings",
-                "item_examples", "example_detail", "example_sources", "example_picker", "example_editor", "example_library", "example_exchange",
-                "lexical_example_detail", "lexical_example_sources", "lexical_example_library",
-                "study_path", "study_stage", "study_unit", "study_section", "study_path_notes",
-                "question_bank_lessons", "question_bank_item", "question_bank_detail",
-                "question_changes", "question_editor",
-                "records_browse", "records_browse_item_detail", "records_browse_kana_detail",
-                "ai_center", "ai_form", "ai_target_picker", "ai_inbox", "ai_proposal", "ai_question_preview", "ai_candidate", "ai_service", "material_tasks", "material_task", "material_verification", "material_study", "material_enrollment", "material_selection", "material_reader", "material_local", "material_share_inbox"}
-REPORT_PAGES = {"report_editor", "report_list", "report_detail", "feedback_analysis", "feedback_batch"}
-QUESTION_PAGES = {"question", "word_question", "ink_question"}
 # WP5: short wait page while a worker assembles the kana queue.
 from .next_step.display import KANA_ASSEMBLY_PAGE
 # Header subtitle per page (review 2026-11-08 section 5); "" hides it.
@@ -110,9 +101,6 @@ PAGE_SUBTITLES = {KANA_ASSEMBLY_PAGE: "", "content_libraries": "内容库与路�
 # Practice setup's way to the orientation screen's "假名练到哪一步" (design 12 D2).
 KANA_DEPTH_BUTTON = "假名练到哪一步"
 FOCUSED_PAGES = FOCUSED_PAGES | {KANA_ASSEMBLY_PAGE}
-VERB_PAGES = {"verb_question", "verb_result", "verb_done", "verb_setup", "verb_options",
-              "verb_track", "verb_chapter", "verb_read"}
-DETAIL_PAGES = DETAIL_PAGES | VERB_PAGES
 from .practice_preferences import (
     PRACTICE_KINDS, MIXED_PRACTICE_KINDS, ALL_MIXED_KINDS, DEFAULT_MIXED_KINDS, KANA_WORD_PRACTICE_KINDS, WORD_PRACTICE_KINDS, WORD_SETUP_KINDS, LISTENING_PRACTICE_KINDS, HANDWRITING_PRACTICE_KINDS, PRACTICE_SCRIPTS, WORD_DRILL_SCRIPTS, WORD_TABLES, PRACTICE_WORD_COLLECTIONS, PRACTICE_SCOPES, DEFAULT_PRACTICE_SCOPES, PRACTICE_COUNTS, PRACTICE_BATCHES, PRACTICE_SCHEDULES,
     practice_number, clean_preferences, enabled_preference_kinds,
@@ -469,15 +457,8 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         self.store.close()
         return True
 
-    def screen(self, name, title, *children, scroll=True, subtitle=None, answer_id=None, native=None):
-        if _backup_rt.is_busy(self):
-            return
-        # The old page is still current: persist its debounced draft first.
-        flush_editor(self)
-        unsaved = KanaMemory.flush_drafts(self) is False
-        if getattr(self, 'page', None) in DIAGNOSTIC_RUNNING and not self.diagnostic_leaving(name):
-            return
-        # Navigation goes on; a failed draft stays queued and the new page says so.
+    def _leave_screen(self, name):
+        """Retire the outgoing page only after draft and diagnostic guards have run."""
         self._draft_unsaved_back = False
         if getattr(self, "page", None) == "ai_service" and name != "ai_service":
             KanaMemory.clear_ai_secret_input(self)
@@ -503,6 +484,16 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         KanaMemory._cancel_review_wait(self)
         self.platform.stop()
         _ink_rt.cancel_paint(self)
+
+    def screen(self, name, title, *children, scroll=True, subtitle=None, answer_id=None, native=None):
+        if _backup_rt.is_busy(self):
+            return
+        # The old page is still current: persist its debounced draft first.
+        flush_editor(self)
+        unsaved = KanaMemory.flush_drafts(self) is False
+        if getattr(self, 'page', None) in DIAGNOSTIC_RUNNING and not self.diagnostic_leaving(name):
+            return
+        KanaMemory._leave_screen(self, name)
         self.page = name
         if name in {"learning_wait", "kana_intro_wait"}:
             self._learning_wait_due = None
@@ -524,9 +515,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         if self.title_label.text != title:
             self.title_label.text = title
         # Keep the old page intact while building the next question off screen.
-        batch = scroll and ui.current_platform == "android" and name in {
-            "learning_question", "learning_feedback", "question", "feedback", "learning_guide", "practice_deck",
-            "ai_question", "ai_feedback", "tutor_question", "tutor_feedback"}
+        batch = scroll and ui.current_platform == "android" and name in QUESTIONS | RESULTS
         if not batch:
             self.content_slot.clear()
         if name in PRACTICE_PAGES:
@@ -619,18 +608,18 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
             return
         focused = self.page in FOCUSED_PAGES
         detail = self.page in DETAIL_PAGES | REPORT_PAGES
-        hide_navigation = focused or self.page in VERB_PAGES or self.page in {"report_editor", "report_detail", "feedback_analysis", "feedback_batch"} or getattr(self, "_practice_context", False)
+        hide_navigation = hide_tabs(self.page, focused=focused, practice_context=getattr(self, "_practice_context", False))
         attached = self.navigation in self.root.children
         if hide_navigation and attached:
             self.root.remove(self.navigation)
         elif not hide_navigation and not attached:
             self.root.add(self.navigation)
         back_visible = self.header_back_button in self.header_back_slot.children
-        if focused or detail:
+        if self.page not in ROOT_ROUTES:
             if not back_visible:
                 self.header_back_slot.add(self.header_back_button)
             if current_platform == "android":
-                self.header_back_button._impl.native.setContentDescription("返回首页" if focused else "返回上一页")
+                self.header_back_button._impl.native.setContentDescription("返回")
         elif back_visible:
             self.header_back_slot.clear()
         if hasattr(self, "header"):
@@ -3050,6 +3039,7 @@ class KanaMemory(FeedbackLifecycleMixin, FeedbackUIMixin, StudyPathRuntimeMixin,
         for option in question.options:
             choices.append(ui.button(option, lambda w, answer=option, question=question, **kw: self.choose_practice_answer(answer, question), height=54, font_size=22, text_role="study" if reverse else "ui"))
         from .home_runtime import practice_progress_subtitle
+        ui.choice_bank(choices)
         self.screen("question", title, notice, prompt, answer_hint(self), *ui.answer_space(*choices), *choices, answer_id=question,
                     subtitle=practice_progress_subtitle(self, main_lane_only=True))
 

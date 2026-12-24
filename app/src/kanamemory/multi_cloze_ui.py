@@ -229,11 +229,11 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
         slots_box.add(u.row(*buttons[start:start + count]))
     if inline:
         context["reset"] = u.button("重置", reset, compact=True, flex=1, font_size=13, height=52, multiline=True)
+        context["clear"] = u.button("撤销", clear, compact=True, flex=1, font_size=13, height=52, multiline=True)
         context["submit"] = u.button("提交", submit, primary=True, flex=2, multiline=True, font_size=16)
         shortcut = (reveal,) if reveal is not None else ()
-        actions = u.row(*([more] if more is not None else []), context["reset"], *shortcut, context["submit"])
-        if more is not None:
-            actions._native_answer = {"children": (context["reset"], more, *shortcut, context["submit"])}
+        actions = u.row(more if more is not None else context["reset"], context["clear"], *shortcut, context["submit"])
+        status._native_answer_dock = True
         holder.add(status, choices_box)
         prompt._native_answer = {"layout": "flow", "key": "cloze.sentence"}
         choices_box._native_answer_dock = True
@@ -313,12 +313,12 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
                 button = u.button(caption, lambda w=None, i=identity, v=raw: choose_value(i, v, choices),
                                   flex=1, multiline=True, text_role="ui" if caption == "不加字" else "study")
                 choices.append(button)
+            columns = _columns(app, u, captions)
             if inline:
                 choices_box._native_answer = {"layout": "grid", "children": tuple(choices),
-                                              "layout_args": {"columns": min(3, len(choices))}}
+                                              "layout_args": {"columns": columns}}
             context["choices"] = choices
             choice_slot = identity
-            columns = _columns(app, u, captions)
             rows = [u.row(*choices[start:start + columns]) for start in range(0, len(choices), columns)]
             u.sync_children(choices_box, rows)
         complete = bool(context["draft"].get("answer"))
@@ -326,7 +326,13 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
             button.enabled = not context["locked"] and not (inline and complete)
         submit_button = context["submit"]
         submit_button.enabled = complete and not context["locked"]
+        undo = cloze.undo_target(spec["slots"], draft_state)
+        context["clear"].enabled = bool(undo) and not context["locked"]
+        remaining = len(numbers) - len(values)
+        if phone:
+            submit_button.text = f"还差 {remaining} 空" if remaining else "提交"
         if inline:
+            status.text = f"正在填第 {positions[identity]} 空" if remaining else "已填完，可点已填的词修改"
             context["reset"].enabled = bool(values or identity != spec["slots"][0]["id"]) and not context["locked"]
             _style(submit_button, background_color=u.GREEN if submit_button.enabled else u.NEUTRAL,
                    color=u.WHITE if submit_button.enabled else u.MUTED)
@@ -334,12 +340,7 @@ def controls(app, u, question, draft, on_change, on_submit, is_active, *, prompt
                 for button in context["slots"].values():
                     button.enabled = not context["locked"]
         else:
-            undo = cloze.undo_target(spec["slots"], draft_state)
             context["clear"].text = f"撤销 {numbers[undo]}" if undo else "撤销"
-            context["clear"].enabled = bool(undo) and not context["locked"]
-            if phone:
-                remaining = len(numbers) - len(values)
-                submit_button.text = f"还差 {remaining} 空" if remaining else "提交"
         if prompt is not None and update_prompt:
             prompt._render_cloze_draft(context['draft'])
 

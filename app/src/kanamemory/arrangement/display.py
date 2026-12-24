@@ -563,6 +563,8 @@ class PracticeResultModel:
     lines: tuple[str, ...] = ()
     correct: bool | None = None
     continue_caption: str = PRACTICE_CONTINUE
+    assisted: bool = False
+    self_check: bool = False
 
 
 @dataclass(frozen=True)

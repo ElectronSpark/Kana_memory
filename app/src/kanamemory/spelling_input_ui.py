@@ -18,21 +18,29 @@ class ModeBar:
         self.row._native_answer_dock = True
         self.menu._native_answer_dock = True
         mark(self.toggle, key="spelling.mode", weight=2)
-        mark(self.clear, style="quiet")
+        self._restore = None
+        mark(self.clear, style="quiet", same_caption=True, key="spelling.clear")
         self.refresh()
 
     def reset_tools(self):
         self.tools.clear()
-        # In tap mode keep both group switching and undo beside the mode
-        # picker. Only clear moves to the pinned submit row.
-        tap = self.mode == TAP
-        mark(self.tools, layout_args={"weight": 2} if tap else {})
-        mark(self.clear, advance="clear" if tap else None)
+        mark(self.row, children=None)
+
+    def tap_tools(self, pad):
+        self.tools.add(pad.tools)
+        mark(self.row, children=(self.toggle, pad.more, self.clear, pad.undo))
+
+    def edit_tools(self, *buttons):
+        self.tools.add(*buttons)
+        mark(self.row, children=(self.toggle, *buttons[:-1], self.clear, buttons[-1]))
 
     def refresh(self):
         locked = bool(self._occupied())
+        if locked:
+            self._restore = None
         self.toggle.enabled = not locked
-        self.clear.enabled = locked
+        self.clear.enabled = locked or self._restore is not None
+        self.clear.text = "撤销清空" if self._restore else "清空"
         caption = MODES[self.mode] + ("" if locked else " ▾")
         if self.toggle.text != caption:
             self.toggle.text = caption
@@ -53,6 +61,7 @@ class ModeBar:
                 return
             self.menu.clear()
             if mode != self.mode:
+                self._restore = None
                 self.mode = mode
                 self.refresh()
                 self._select(mode)
@@ -63,9 +72,14 @@ class ModeBar:
         self.menu.add(row)
 
     def _erase(self, widget):
-        if self._active() and self._occupied():
-            self._clear()
-            self.refresh()
+        if not self._active():
+            return
+        if self._occupied():
+            self._restore = self._clear()
+        elif self._restore:
+            restore, self._restore = self._restore, None
+            restore()
+        self.refresh()
 
 
 class TapPad:
@@ -135,7 +149,7 @@ class TapPad:
 
 
 def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_preview, scope, public, actions,
-               inline_erase=None, tap_undo_last=False):
+               inline_erase=None):
     """Own only input controls. Preview, submission and persistence remain with the answer field."""
     from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana
     from .kana_keyboard_ui import key_table
@@ -155,10 +169,16 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
         return field.value or ""
 
     def clear():
-        clear_native_editor_composition(field)
-        edit("")
-        if pad is not None:
-            pad.refresh()
+        previous = value()
+
+        def replace(text):
+            clear_native_editor_composition(field)
+            edit(text)
+            if pad is not None:
+                pad.refresh()
+
+        replace("")
+        return lambda: replace(previous)
 
     def switch(_mode):
         render()
@@ -231,21 +251,19 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
                 pad = TapPad(u, SpellingDeck(*paths, seed=seed), active=lambda: live() and bar.mode == TAP,
                              value=value, edit=edit)
             pad.refresh()
-            bar.tools.add(pad.tools)
+            bar.tap_tools(pad)
             holder.add(pad.panel)
         elif bar.mode == TABLE:
-            bar.tools.add(script, mark(u.button("退格", delete, compact=True, flex=1, font_size=12),
-                                       advance="backspace", repeatable=True))
+            bar.edit_tools(script, mark(u.button("退格", delete, compact=True, flex=1, font_size=12),
+                                       key="spelling.undo", repeatable=True))
             if actions:
                 holder.add(*actions)
             table()
         else:
-            bar.tools.add(script)
             if inline:
-                bar.tools.add(mark(u.button("⌫", inline_erase, compact=True, flex=1), repeatable=True))
-        if tap_undo_last:
-            # Reorder the existing Android buttons only. Other modes use the live tool row.
-            mark(bar.row, children=(bar.toggle, pad.more, bar.clear, pad.undo) if bar.mode == TAP else None)
+                bar.edit_tools(script, mark(u.button("⌫", inline_erase, compact=True, flex=1), repeatable=True))
+            else:
+                bar.tools.add(script)
         if bar.mode != TABLE and actions:
             holder.add(*actions)
         bar.refresh()

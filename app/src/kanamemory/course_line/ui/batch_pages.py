@@ -76,6 +76,7 @@ def quiz_page(model: QuizPageModel, *, hint_rows: Sequence, prompt, on_action: O
     one button per choice, the (empty) result column."""
     result = u.col()
     buttons = [_button(choice, on_action, multiline=True, text_role=model.role) for choice in model.choices]
+    u.choice_bank(buttons)
     return QuizView([u.label(model.heading, size=13, color=u.MUTED),
                      *hint_rows,
                      prompt,

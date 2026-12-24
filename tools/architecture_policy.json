@@ -1092,6 +1092,7 @@
     ],
     "app/src/kanamemory/arrangement/services/deck_presenter.py": [
       "__future__",
+      "dataclasses",
       "..display",
       "..model"
     ],
@@ -1168,6 +1169,7 @@
     ],
     "app/src/kanamemory/arrangement/ui/practice_deck_page.py": [
       "__future__",
+      "kanamemory.answer_feedback",
       "collections.abc",
       "kanamemory.ui_components",
       "kanamemory.furigana_ui",

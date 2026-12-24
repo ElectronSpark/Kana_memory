@@ -25,7 +25,22 @@ SIGNALS = {
 }
 
 
-def build_answer_feedback(result: dict, *, structure_error=None, distinguish_reveal=False):
+def drill_outcome(value):
+    """Map form, number and auxiliary drill results without changing the stored grade."""
+    return {"correct": "correct", "unknown": "revealed", "skip": "skipped",
+            "wrong": "incorrect", "stem": "incorrect"}.get(value, "ungraded")
+
+
+def drill_feedback(value):
+    return build_answer_feedback({"outcome": drill_outcome(value)}, distinguish_reveal=True)
+
+
+def drill_progress(values):
+    codes = {"correct": "c", "incorrect": "x", "revealed": "r", "skipped": "s", "ungraded": "u"}
+    return "".join(codes[drill_outcome(value)] for value in values) + "p"
+
+
+def build_answer_feedback(result: dict, *, structure_error=None, distinguish_reveal=False, reference="", review_allowed=True):
     from . import ui_components as u
 
     state = feedback_state(result)
@@ -39,7 +54,9 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
         if result.get("outcome") == "revealed" or result.get("revealed") is True:
             caption = "已显示答案"
         accessible_name = caption
-    if structure_error:
+    if result.get("outcome") == "skipped":
+        caption = accessible_name = "已跳过 · 未评分"
+    elif structure_error:
         caption = accessible_name = "语序有误 · 本次未评分"
     elif state == "ungraded" and result.get("unresolved_reason") == "accepted_unscored":
         caption = accessible_name = "答法可接受 · 本次未评分"
@@ -73,7 +90,8 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
     if u.current_platform == "android":
         # Keep the full verdict when the native host replaces the Toga row.
         # The icon alone would lose both the caption and the colour cue.
-        u.mark_native_answer(signal, verdict=(state, symbol, caption, accessible_name))
+        u.mark_native_answer(signal, verdict=(state, symbol, caption, accessible_name),
+                             reference=reference, review_allowed=review_allowed)
         icon._impl.native.setContentDescription(accessible_name)
         icon._impl.native.setAccessibilityLiveRegion(1)
     return signal

@@ -51,6 +51,15 @@ def row(*children: toga.Widget, **style: Any) -> toga.Box:
     return toga.Box(children=list(children), style=Pack(direction=ROW, **style))
 
 
+def choice_bank(buttons):
+    """Group immediate answers only. Preserve order, guards and delayed visibility."""
+    if current_platform == "android":
+        bank = object()
+        for button in buttons:
+            mark_native_answer(button, bank=bank)
+    return buttons
+
+
 def mark_native_answer(widget, **properties):
     """Attach display metadata used by Android's answer renderer."""
     widget._native_answer = {**getattr(widget, "_native_answer", {}), **properties}
@@ -406,6 +415,15 @@ def reading_comparison(play, compare, *, selected=False, lesson_reading=False):
         last = "本课读音" if lesson_reading and not selected else "标准读音"
         both._impl.native.setContentDescription(f"先听{first}，停顿后再听{last}")
     return col(single, both) if narrow else row(single, both)
+
+
+def prompt_replay(handler):
+    """A repeatable prompt action, independent of draft and first-play eligibility."""
+    if current_platform != "android":
+        return speaker_button(handler, "播放题目")
+    play = button("播放题目", handler, height=52, font_size=16)
+    play._native_answer_dock = True
+    return mark_native_answer(play, repeatable=True)
 
 
 def speaker_button(handler: Callable[..., Any], description: str = "播放读音") -> toga.Button:

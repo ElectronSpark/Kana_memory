@@ -559,7 +559,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                     from .native_answer_ui import refresh
                     refresh(self)
 
-            children.append(u.speaker_button(play, "播放题目"))
+            children.append(u.prompt_replay(play))
         if q.get("input_mode") in {"pitch_fill", "pitch_identify"}:
             children.append(
                 self.learning_pitch_controls(
@@ -609,6 +609,7 @@ class DiagnosticUIMixin(DiagnosticAIUIMixin, DiagnosticDialogueUIMixin):
                 )
                 for answer in q.get("choices", [])
             ]
+            u.choice_bank(options)
             if q.get("audio_text") and not heard:
                 # Keep the answers out of both the visual and accessibility trees.
                 audio_panel = u.col(u.label("先听题目，播放完成后显示选项。", size=13, color=u.MUTED))

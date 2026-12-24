@@ -329,6 +329,10 @@ class LearningPitchUIMixin:
                 selector.on_change = select
                 children.extend([u.label(caption, size=14), selector])
         context["submit"] = u.button("提交", submit, primary=True)
+        if u.current_platform == "android":
+            for control in children[1:]:
+                control._native_answer_dock = True
+            u.mark_native_answer(context["submit"], advance="submit", weight=2)
         children.extend([context["submit"], message])
         render()
         context["ready"] = True

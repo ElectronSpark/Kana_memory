@@ -11,22 +11,7 @@ from itertools import count
 from .native_selection import selection_options
 
 
-QUESTIONS = frozenset({
-    "verb_question",
-    "learning_question", "learning_guide", "learning_batch_quiz", "question", "word_question",
-    "practice_deck", "retention_question", "diagnostic_question", "tutor_question", "ai_question", "ink_question",
-})
-RESULTS = frozenset({"verb_result", "learning_feedback", "feedback", "retention_feedback", "diagnostic_feedback",
-                     "tutor_feedback", "ai_feedback"})
-SUPPORT = frozenset({
-    "verb_setup", "verb_options", "verb_done", "verb_track", "verb_chapter", "verb_read",
-    "learning_intro", "learning_card", "learning_prerequisite", "learning_dependencies", "learning_wait",
-    "learning_done", "kana_queue_assembly", "free_ink", "learning_familiarity", "study_reference", "tutor_wait",
-    "kana_detail", "kana_readings", "learning_sources",
-    "learning_feedback_detail", "course_recovery_reference", "kana_introduction", "kana_intro_wait",
-    "session_wait", "dependency_wait", "session_done", "extra_intro", "retention_wait", "retention_done",
-    "diagnostic_wait", "diagnostic_done", "ai_question_preview", "ai_practice_done",
-})
+from .interaction_policy import QUESTIONS, RESULTS, SUPPORT, choice_layout
 
 
 class UnsupportedControl(ValueError):
@@ -211,6 +196,7 @@ class _AnswerPage:
         self.guard_ms = 100 if card or name in RESULTS else 0
         self._ids = count(1)
         self._identity = object()
+        self.dual = getattr(getattr(app, "_native_ui", None), "dual_choices", False) is True
         self._choice_layout = None
 
     def defer_choice_layout(self, mount):
@@ -239,6 +225,8 @@ class _AnswerPage:
         from .native_ui import Page, node
         self.node = node
         self.actions, self.edits, self.images = {}, {}, {}
+        self.verdict = self.verdict_id = self.reference = ""
+        self.review_allowed = False
         self.advance = {}
         self.banks = {}
         body, dock = [], []
@@ -256,26 +244,32 @@ class _AnswerPage:
                     target = id(widget) in targets and (len(targets) > 1 or single_button)
                     if getattr(widget, "_native_answer_pin", False) or single_button:
                         converted["pin"] = True
-                    if in_dock or target:
+                    if getattr(widget, "_native_answer_before_bank", False):
+                        dock.insert(0, converted)
+                    elif in_dock or target:
                         dock.append(converted)
                     else:
                         body.append(converted)
         except UnsupportedControl:
             return None
+        for group in self.banks.values():
+            choice_layout(group, self.dual)
         if self.advance:
-            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "reveal", "submit", "backspace", "clear")
+            dock.append(node("row", pin=True, children=[self.advance[role] for role in ("more", "reveal", "clear", "backspace", "submit")
                                                         if role in self.advance]))
         # The platform uses the dock's natural size, which allows the body to
         # scroll on a short display. Large multi-row forms remain in the body.
         return Page(body=body, actions=self.actions, edits=self.edits, dock=dock,
-                    key=self.key, card=self.card or "", guard_ms=self.guard_ms, layout="answer", images=self.images)
+                    key=self.key, card=self.card or "", guard_ms=self.guard_ms, layout="answer", images=self.images,
+                    verdict=self.verdict, verdict_id=self.verdict_id, reference=self.reference,
+                    review_allowed=self.review_allowed)
 
     def _dock_bank(self, widget, item, dock):
         bank = getattr(widget, "_native_answer", {}).get("bank")
         if bank is None:
             return False
         if bank not in self.banks:
-            group = self.node("grid", f"{item['id']}.bank", columns=2, children=[])
+            group = self.node("grid", f"{item['id']}.bank", children=[])
             self.banks[bank] = group
             dock.append(group)
         self.banks[bank]["children"].append(item)
@@ -326,7 +320,9 @@ class _AnswerPage:
                                          study=role == "study",
                                          **({"choiceRuby": True, "height": 60} if ruby else {}),
                                          weight=1, repeatable=False))
-            return self.node("grid", identity, columns=2, children=buttons), []
+            group = self.node("grid", identity, children=buttons)
+            choice_layout(group, self.dual)
+            return group, []
         kind = next((base.__name__ for base in type(widget).__mro__ if base.__name__ in _CONTROLS), None)
         if kind == "Button" or isinstance(widget, DeferredButton):
             identity = self._id(widget)
@@ -349,16 +345,11 @@ class _AnswerPage:
                              selected=meta.get("selected", False), description=_description(widget),
                              size=meta.get("size", 16), study=getattr(widget, "_text_role", "ui") == "study",
                              weight=meta.get("weight", 1), repeatable=meta.get("repeatable", False))
-            if self.name == "verb_question":
-                if meta.get("advance") == "clear":
-                    return item, []
-                if meta.get("advance") == "backspace" or meta.get("key") == "spelling.undo":
-                    item.update(style="quiet", size=14)
-                    return item, []
-                if meta.get("key", "").startswith("spelling.key."):
-                    item.update(size=21, height=55)
-                elif meta.get("key") in ("spelling.mode", "spelling.group"):
-                    item.update(style="quiet", size=14)
+            key = meta.get("key") or ""
+            if str(key).startswith("spelling.key."):
+                item.update(size=21, height=55)
+            elif key in ("spelling.mode", "spelling.group", "spelling.undo", "spelling.clear"):
+                item.update(style="quiet", size=14)
             if role := meta.get("advance"):
                 self.advance[role] = item
                 return None, []
@@ -477,7 +468,11 @@ class _AnswerPage:
 
     def _box(self, widget, meta):
         if verdict := meta.get("verdict"):
-            return verdict_node(self._id(widget), verdict), []
+            self.verdict = verdict[0]
+            self.verdict_id = self._id(widget)
+            self.reference = meta.get("reference", "")
+            self.review_allowed = meta.get("review_allowed", True)
+            return verdict_node(self.verdict_id, verdict), []
         if cells := meta.get("annotation_cells"):
             # Project the original labels, preserving their links, highlight
             # offsets and explicit newlines. Let Android wrap to actual width.

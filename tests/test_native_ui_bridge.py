@@ -25,6 +25,9 @@ class Host:
         self.restored = None
         self.backdrop = None
 
+    def readInteraction(self, key):
+        return False
+
     def render(self, payload):
         self.page = json.loads(payload)
 
@@ -584,3 +587,107 @@ def test_private_feedback_never_keeps_or_previews_native_frame(app, route):
     report = capture_feedback_context(app)
     assert report['widget_tree']['capture_omitted'] in {'sensitive_settings', 'personal_material'}
     assert '私人页面内容' not in str(report)
+
+
+@pytest.mark.parametrize("state,enabled,expected", [
+    ("correct", True, [True]), ("incorrect", True, [False]), ("incorrect", False, []),
+    ("ungraded", True, []), ("assisted", True, []),
+])
+def test_one_verdict_per_attempt_and_no_interactive_replay(app, state, enabled, expected):
+    bridge = app._native_ui
+    bridge.verdict_touch = enabled
+    app.host.verdictTouch = app.events.append
+    app.page = "learning_question"
+
+    def finish():
+        app.page = "learning_feedback"
+        app._page_token += 1
+        bridge.show(lambda: Page(body=[], verdict=state, review_allowed=True, reference="なな"))
+
+    group = node("grid", choiceBank=True, columns=1, children=[
+        node("button", "a", text="しち", enabled=True), node("button", "b", text="なな", enabled=True)])
+    bridge.show(Page(body=[], dock=[group], actions={"a": finish, "b": finish}))
+    token = bridge.display_token
+    assert not app.events
+    assert bridge.dispatch(token, "a", "click", "")
+    bridge.refresh()
+    assert not bridge.dispatch(token, "b", "click", "")
+    before = app.host.page["dock"]
+    if state in {"correct", "incorrect"}:
+        chosen, other = before[0]["children"]
+        assert chosen["style"] == "review_" + state
+        assert other["style"] == ("review_correct" if state == "incorrect" else "review")
+        assert all(not item["enabled"] and "id" not in item for item in (chosen, other))
+    else:
+        assert not before
+    retained = bridge.capture()
+    bridge.show(retained.source, retained)
+    assert app.host.page["dock"] == before
+    assert app.events == expected
+
+
+def test_auxiliary_navigation_and_keyboard_precedence(app):
+    app.page = "word_detail"
+    bridge = app._native_ui
+    bridge.show(Page(body=[]))
+    assert [t["text"] for t in app.host.page["tabs"] if t["selected"]] == ["学习库"]
+    app.host.dismissEditor = lambda: True
+    assert bridge.dispatch(bridge.display_token, "@back", "click", "")
+    assert not app.events
+    app.host.dismissEditor = lambda: False
+    assert bridge.dispatch(bridge.display_token, "@back", "click", "")
+    assert app.events == ["back"]
+
+
+def test_guide_can_retry_and_auxiliary_click_does_not_replay_verdict(app):
+    bridge = app._native_ui
+    bridge.verdict_touch = True
+    app.host.verdictTouch = app.events.append
+    app.page = "learning_guide"
+    attempt = []
+
+    def page():
+        bank = node("grid", choiceBank=True, columns=1, children=[node("button", "a", text="再试", enabled=True)])
+        return Page(body=[], dock=[bank], actions={"a": lambda: attempt.append(1), "play": lambda: None},
+                    verdict="incorrect" if attempt else "", verdict_id=str(len(attempt)), review_allowed=True)
+
+    bridge.show(page)
+    for control in ("a", "play", "a"):
+        assert bridge.dispatch(bridge.display_token, control, "click", "")
+        bridge.refresh()
+        assert app.host.page["dock"][0]["children"][0]["enabled"]
+    assert app.events == [False, False]
+
+
+def test_interaction_preferences_are_device_local_and_start_off(app):
+    bridge = app._native_ui
+    assert not bridge.dual_choices and not bridge.verdict_touch
+    writes = []
+    app.host.writeInteraction = lambda key, value: writes.append((key, value))
+    bridge.set_interaction("dual_choices", True)
+    assert bridge.dual_choices and not bridge.verdict_touch
+    bridge.set_interaction("verdict_touch", True)
+    assert bridge.verdict_touch
+    with pytest.raises(ValueError):
+        bridge.set_interaction("anything_else", True)
+    assert writes == [("dual_choices", True), ("verdict_touch", True)]
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_fixed_result_never_accumulates_reviews_or_expands_reduced_probes(app, allowed):
+    bridge = app._native_ui
+    app.page = "learning_question"
+    result = Page(body=[], verdict="correct", review_allowed=allowed)
+
+    def answer():
+        app.page = "learning_feedback"
+        app._page_token += 1
+        bridge.show(result)
+
+    group = node("grid", columns=1, choiceBank=True, children=[node("button", "a", text="答", enabled=True)])
+    bridge.show(Page(body=[], dock=[group], actions={"a": answer}))
+    assert bridge.dispatch(bridge.display_token, "a", "click", "")
+    bridge.refresh()
+    bridge.refresh()
+    assert not result.dock
+    assert len(app.host.page["dock"]) == int(allowed)

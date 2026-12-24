@@ -2,7 +2,7 @@
 from difflib import SequenceMatcher
 
 from .. import ui_components as u
-from ..answer_feedback import build_answer_feedback
+from ..answer_feedback import drill_feedback
 from ..spelling_display import build_spelling_comparison
 from . import paired, runtime
 from .forms import KANJI, normalize
@@ -45,9 +45,7 @@ class TransformDrill(Drill):
     def result(self, card, identity, subtitle):
         r = self.state["round"]
         outcome, entered = r["results"][-1], r["entered"]
-        signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
-        body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
-                                      distinguish_reveal=True)]
+        body = [drill_feedback(outcome)]
         chosen = card.match(entered) if outcome == "correct" else None
         chosen = chosen or card.solutions[0]
         if outcome == "wrong":

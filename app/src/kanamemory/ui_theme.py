@@ -10,11 +10,5 @@ ENTRY_BACKGROUNDS = ("#E8F0EC", "#EDF0F5", "#F4F0E6")
 NEUTRAL = "#E4EEE8"
 SELECTED_TINT = "#C6DCD4"
 
-# Android recall ratings, keyed by meaning rather than visual position.
-# All four use bold white text. Keep the captions usable without colour.
-RATING_COLORS = {
-    "again": "#AF3546",
-    "hard": "#915500",
-    "good": "#087052",
-    "easy": "#285FAB",
-}
+# Recall ratings are choices, not verdicts.
+RATING_COLORS = dict.fromkeys(("again", "hard", "good", "easy"), INK)

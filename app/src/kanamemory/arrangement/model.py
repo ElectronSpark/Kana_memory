@@ -555,6 +555,7 @@ class DeckOutcome:
     effect: PracticeEffect | None
     message: str = ""
     answered_text: str = ""
+    assisted: bool = False
 
 
 class KanaDirection(str, Enum):

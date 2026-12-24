@@ -22,9 +22,15 @@ def form_args(page_id, widgets, *, heading=None):
             parts = widget_parts(page, widgets, page_id)
         except UnsupportedWidget:
             return None
+        # Keep a form's sole final primary action within reach. Preserve contextual
+        # controls, previews and multi-step decisions in their original positions.
+        dock = []
+        if (parts and parts[-1].get("kind") == "button" and parts[-1].get("style") == "primary"
+                and not any(item.get("style") == "primary" for item in parts[:-1])):
+            dock = [parts.pop()]
         if heading:
             parts = [form(heading, *parts)]
-        return page.page(parts)
+        return page.page(parts, dock=dock)
 
     return native_args(source)
 

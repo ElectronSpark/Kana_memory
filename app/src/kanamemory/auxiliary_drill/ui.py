@@ -1,6 +1,6 @@
 """Bidirectional word-only drills. Session state and playback belong to the shared controller."""
 from .. import ui_components as u
-from ..answer_feedback import build_answer_feedback
+from ..answer_feedback import drill_feedback
 from ..spelling_display import build_spelling_comparison
 from ..ui_components import mark_native_answer as mark
 from ..verb_drill import runtime, session
@@ -68,7 +68,7 @@ class AuxiliaryDrill(Drill):
         else:
             cue = card.given.kana if r["text"] else card.prompt
             body.append(word(self.app, cue, "" if r["text"] else card.given.kana))
-        body.append(u.label("原形 ＋ 变化 · 选一种拆法", size=15))
+        body.append(u.label("原形单选 · 变化可多选", size=15))
         body.append(u.label((root or "＿") + " ＋ " + (labels(tags) or "＿"), size=19, bold=True))
         body.append(u.row(button("重置", lambda: edit("", ()), quiet=True), button("跳过", self.skip, quiet=True)))
         roots = [button(w, lambda w=w: edit(w, tags), selected=w == root) for w in card.roots()]
@@ -84,15 +84,13 @@ class AuxiliaryDrill(Drill):
     def result(self, card, identity, subtitle):
         r = self.state["round"]
         outcome = r["results"][-1]
-        signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
         answer = card.match(r["entered"]) if outcome == "correct" else None
         if not answer and card.source == "split" and outcome == "wrong":
             chosen, tags = bank.decode(r["entered"])
             answer = min(card.solutions, key=lambda s: (s.item.word != chosen, len(set(s.tags) ^ set(tags))))
         answer = answer or card.solutions[0]
         f = answer.form
-        body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
-                                      distinguish_reveal=True),
+        body = [drill_feedback(outcome),
                 word(self.app, f.written, f.kana), u.label(answer.description, bold=True, size=18)]
         if f.note:
             body.append(u.label(f.note, size=14))

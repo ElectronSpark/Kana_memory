@@ -4,17 +4,17 @@ Only registered callbacks are reachable from Kotlin. Page sources may use the
 same presentation models and handlers as the corresponding desktop screen.
 """
 from asyncio import isfuture
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import isawaitable
 import json
 import weakref
 
+from .answer_transition import AnswerTransition
 from .diagnostic_events import record_error
 from .swipe_runtime import sync_target as sync_swipe_target
 
 
-ROOT_TABS = (('home', '今日', 'show_home'), ('practice_hub', '练习', 'show_practice_hub'),
-             ('learning_library', '学习库', 'show_learning_library'), ('settings_hub', '设置', 'show_settings_hub'))
+from .interaction_policy import ROOT_TABS, root_tab
 
 
 def node(kind, id=None, **props):
@@ -42,6 +42,10 @@ class Page:
     backdrop_close: str = ''
     restore_root_scroll: bool = True
     exclusive: bool = False
+    verdict: str = ""
+    verdict_id: str = ""
+    review_allowed: bool = False
+    reference: str = ""
 
 
 @dataclass
@@ -49,12 +53,16 @@ class RetainedPage:
     source: object
     key: object
     frame: object
+    review: object = None
 
 
 class NativeUI:
     def __init__(self, app, host):
         self.app = weakref.proxy(app)
         self.host = host
+        self.transition = AnswerTransition()
+        self.dual_choices = False
+        self.verdict_touch = False
         self.sequence = 0
         self.page_token = None
         self.display_token = ''
@@ -69,6 +77,12 @@ class NativeUI:
         self.overlay_close = ''
         self._feedback_display = None
         self._feedback_edits = {}
+
+    def set_interaction(self, name, value):
+        if name not in {"dual_choices", "verdict_touch"}:
+            raise ValueError("Unknown interaction preference")
+        self.host.writeInteraction(name, bool(value))
+        setattr(self, name, bool(value))
 
     def is_current(self, token):
         return bool(token and token == self.display_token and self.app._page_token == self.page_token)
@@ -142,7 +156,7 @@ class NativeUI:
             nav_visible = not feedback_editor and not page.exclusive and app.navigation in app.root.children
             tabs = []
             if nav_visible:
-                active_tab = 'learning_library' if app.page == 'kana' else app.page
+                active_tab = root_tab(app.page)
                 for route, text, callback in ROOT_TABS:
                     control = '@tab.' + route
                     self.actions[control] = getattr(app, callback)
@@ -151,6 +165,12 @@ class NativeUI:
             warning = getattr(banner, 'text', '')
             body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
                     *page.body] if warning else page.body
+            if page.verdict:
+                # A fixed Page may be rendered repeatedly. Keep the original dock untouched.
+                page = replace(page)
+            if retained is not None:
+                self.transition.restore(self.display_token, retained.review)
+            signal = self.transition.project(app.page, self.display_token, page, restored=retained is not None)
             display = json.dumps({
                 'route': app.page, 'token': self.display_token,
                 'title': '页面反馈' if feedback_editor else str(app.title_label.text),
@@ -170,6 +190,12 @@ class NativeUI:
                 self.host.render(display)
             else:
                 self.host.restore(display, retained.frame)
+            if signal and self.verdict_touch:
+                try:
+                    self.host.verdictTouch(signal == "correct")
+                except Exception as error:
+                    # An unavailable device effect must never replace the submitted page.
+                    record_error('platform_native_ui', 'callback', error)
             from .feedback_context import PRIVATE_READER_PAGES
             private = page.layout == 'secure' or app.page == 'ai_service' or app.page in PRIVATE_READER_PAGES
             self._feedback_display = None if private else display
@@ -180,6 +206,7 @@ class NativeUI:
             self._compat()
 
     def _compat(self):
+        self.transition.reset()
         mount = getattr(self.source, "mount_compat", None)
         if callable(mount):
             mount()
@@ -212,7 +239,7 @@ class NativeUI:
 
     def capture(self):
         if self.is_current(self.display_token):
-            return RetainedPage(self.source, self.key, self.host.capture())
+            return RetainedPage(self.source, self.key, self.host.capture(), self.transition.snapshot())
         return None
 
     def dismiss_overlay(self):
@@ -226,6 +253,8 @@ class NativeUI:
                 and control != "@back"):
             return False
         if event == 'click':
+            if control == '@back' and getattr(self.host, 'dismissEditor', lambda: False)():
+                return True
             callback = self.actions.get(control)
             args = ()
         elif event == 'edit':
@@ -244,6 +273,8 @@ class NativeUI:
             batch.yield_to_input()
         self.dispatching = True
         try:
+            if event == 'click':
+                self.transition.press(self.app.page, token, control)
             result = callback(*args)
             if isfuture(result):
                 # Toga has already scheduled this handler. A second app task
@@ -289,6 +320,7 @@ class NativeUI:
         self.invalidate()
 
     def invalidate(self):
+        self.transition.reset()
         self._cancel_refresh()
         self._feedback_display = None
         self._feedback_edits.clear()
@@ -338,7 +370,10 @@ def install(app):
         # wrapper owns all legacy widgets and stays stable on content changes.
         legacy_content = app.main_window._impl.container.native_content
         host = host_class(activity, legacy_content, Events())
-        app._native_ui = NativeUI(app, host)
+        bridge = NativeUI(app, host)
+        bridge.dual_choices = bool(host.readInteraction("dual_choices"))
+        bridge.verdict_touch = bool(host.readInteraction("verdict_touch"))
+        app._native_ui = bridge
     except Exception as error:
         record_error('platform_native_ui', 'refresh', error)
 

@@ -35,7 +35,7 @@ def feedback_page(
 ) -> list:
     """Build the widget list for the kana or word-spelling feedback screen."""
     heading = answer_heading(
-        build_answer_feedback(model.feedback_info),
+        build_answer_feedback(model.feedback_info, reference=model.expected_answer),
         audio_text=model.audio_text,
         audio_caption=model.audio_caption,
         on_speak=on_speak,

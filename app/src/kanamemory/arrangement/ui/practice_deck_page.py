@@ -66,7 +66,14 @@ def _cue_rows(view) -> list:
 def practice_result_rows(model: PracticeResultModel, *, on_continue: Callable[[], object] | None = None) -> list:
     """The verdict, the further sentences and, with ``on_continue``, the one button that goes on."""
     rows = []
-    if model.verdict:
+    if u.current_platform == "android":
+        if model.self_check:
+            rows.append(u.label("自核 · 已记住" if model.correct else "自核 · 还需要练习", size=18, bold=True))
+        else:
+            from kanamemory.answer_feedback import build_answer_feedback
+            rows.append(build_answer_feedback({"correct": model.correct, "revealed": model.assisted},
+                                              distinguish_reveal=True))
+    elif model.verdict:
         rows.append(u.label(model.verdict, size=18, bold=True, color=u.GREEN if model.correct else u.INK))
     rows.extend(u.label(line, size=14) for line in model.lines)
     if on_continue is not None:
@@ -87,7 +94,7 @@ class ListeningPanel:
     def widgets(self, responses, retry, skip):
         self.responses = responses
         self.body.add(u.button("跳过听力", lambda w: skip(), compact=True))
-        return [u.button("播放题目", lambda w: retry()), self.status, self.body]
+        return [u.prompt_replay(lambda w: retry()), self.status, self.body]
 
     def completed(self, success):
         if not success:
@@ -143,6 +150,7 @@ class _QuestionForm:
         if model.mode is DeckAnswerMode.CHOICE:
             rows.extend(u.button(option, lambda widget, value=option: self._on_answer(value), text_role="study")
                         for option in model.options)
+            u.choice_bank(rows[start:])
             targets = rows[start:]
             rows.append(u.button(model.reveal_caption, lambda widget: self._on_reveal()))
         elif model.mode is DeckAnswerMode.REORDER:

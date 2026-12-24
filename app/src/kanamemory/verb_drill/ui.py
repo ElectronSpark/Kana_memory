@@ -100,12 +100,19 @@ class Drill:
             from .surface import note
             r = self.state["round"]
             start, total = self.question_span(r)
-            states = "".join({"correct": "c", "skip": "s"}.get(v, "x") for v in r["results"][start:]) + "p"
+            from ..answer_feedback import drill_progress
+            states = drill_progress(r["results"][start:])
+            counter = note(subtitle, 13, center=True)
+            summary = "，".join(f"{name}{states.count(key)}题" for key, name in (
+                ("c", "答对"), ("x", "答错"), ("r", "查看答案"), ("s", "跳过"), ("u", "未评分"),
+            ) if key in states)
+            if summary:
+                u.describe_android(counter, f"{subtitle}，{summary}")
             card = self.index[r["keys"][r["pos"]]]
             from .question_ui import help_text
             progress = u.row(note(subtitle, 12, "progress", total=total, states=states, weight=5,
                                   answerHelp=help_text(card, r)),
-                             note(subtitle, 13, center=True))
+                             counter)
             widgets = (progress, *widgets)
             if card.script == "audio":
                 title = "听音还原" if getattr(card, "card", card).target in ("base", "plain") else "听音练习"

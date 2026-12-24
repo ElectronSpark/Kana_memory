@@ -37,6 +37,15 @@ def test_learning_settings_and_kana_intro_page_builders(monkeypatch):
     monkeypatch.setattr(kana_intro_pages, "u", fake_u)
     monkeypatch.setattr(settings_pages, "u", fake_u)
 
+    updates = []
+    _, dual, _, touch, _ = settings_pages.interaction_controls(
+        dual_choices=False, verdict_touch=True, on_change=lambda name, value: updates.append((name, value)))
+    assert not dual.value and touch.value and not updates
+    for control in (dual, touch):
+        control.value = not control.value
+        control.on_change(control)
+    assert updates == [("dual_choices", True), ("verdict_touch", False)]
+
     selected = []
     fam = display.build_kana_familiarity_model(script_label="平假名", prompt="读 あ", handwriting_audio_text=None)
     widgets = kana_intro_pages.build_kana_familiarity_page(

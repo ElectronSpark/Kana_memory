@@ -51,10 +51,10 @@ def test_direct_choices_keep_distinct_answers_on_refresh_and_fallback():
     source.defer_choice_layout(lambda: mounted.append(len(panel.children)))
     frame = source()
     grid, = frame.dock
-    assert grid["kind"] == "grid" and grid["columns"] == 2
+    assert grid["kind"] == "grid" and grid["columns"] == 1 and grid["choiceBank"]
     assert not panel.children and frame.card == "learning_question.choice" and frame.guard_ms == 100
     assert [node["text"] for node in grid["children"]] == ["乙", "甲", "乙"]
-    assert all(node["size"] == 18 for node in grid["children"])
+    assert all(node["size"] == 22 and node["height"] >= 56 for node in grid["children"])
     refreshed = source()
     assert refreshed.dock == frame.dock
     for node in grid["children"]:
@@ -307,7 +307,7 @@ def test_tap_keyboard_uses_repeated_mora_and_undo_returns_to_the_extra_group():
                            else ("あ", "き", "く", "け", "こ", "さ"))
     pad = TapPad(widgets(), deck, active=lambda: True, value=lambda: answer[0], edit=edit)
     bar.reset_tools()
-    bar.tools.add(pad.tools)
+    bar.tap_tools(pad)
     submit = mark(Button(text="提交"), advance="submit")
     source = answer_page(app, "learning_question", (bar.row, pad.panel, submit), answer_id="word")
     initial = source()
@@ -325,9 +325,9 @@ def test_tap_keyboard_uses_repeated_mora_and_undo_returns_to_the_extra_group():
     assert answer == ["ああびょ"]
     settle = source()
     assert settle.dock[-1]["pin"]
-    assert [item["text"] for item in settle.dock[-1]["children"]] == ["提交", "清空"]
+    assert [item["text"] for item in settle.dock[-1]["children"]] == ["提交"]
     tools = [n for n in read(settle.dock[:1]) if n["kind"] == "button"]
-    assert [n["text"] for n in tools] == ["点选拼写", "换一组", "退格"]
+    assert [n["text"] for n in tools] == ["点选拼写", "换一组", "清空", "退格"]
     assert tools[-1]["repeatable"]
     settle.actions[action(settle, "退格")]()
     assert answer == ["ああ"] and action(source(), "びょ")
@@ -467,7 +467,7 @@ def test_choice_bank_respects_flat_legacy_targets_without_exposing_disabled_acti
     source = answer_page(app, "learning_question", (legacy_panel,), answer_id="audio")
     page = source()
     dock, = page.dock
-    assert dock["kind"] == "grid" and dock["columns"] == 2
+    assert dock["kind"] == "grid" and dock["columns"] == 1 and dock["choiceBank"]
     assert [item["text"] for item in dock["children"]] == ["乙", "甲", "丙", "丁"]
     assert dock["children"][0]["id"] not in page.actions
     page.actions[dock["children"][1]["id"]]()
@@ -502,3 +502,21 @@ def test_answer_selection_displays_toga_titles_and_assigns_the_setter_value(acce
     else:
         assert widget.value is widget.items[0]
     assert [option["selected"] for option in source().body[0]["children"]] == [True, False]
+
+
+@pytest.mark.parametrize("count,dual,columns", [(2, True, 1), (3, True, 1), (4, False, 1), (4, True, 2), (5, True, 1)])
+def test_choice_preference_is_stable_for_live_card(count, dual, columns):
+    from kanamemory.native_answer_ui import choice_panel
+    app = SimpleNamespace(_native_ui=SimpleNamespace(dual_choices=dual))
+    panel = choice_panel(widgets(), [(str(i), lambda: None) for i in range(count)], "study")
+    source = answer_page(app, "learning_question", [panel], answer_id="fixed")
+    first = source().dock[0]
+    app._native_ui.dual_choices = not dual
+    assert source().dock[0] == first
+    assert first["columns"] == columns
+    assert [item["text"] for item in first["children"]] == list(map(str, range(count)))
+
+
+def test_drill_progress_distinguishes_reveal_and_skip():
+    from kanamemory.answer_feedback import drill_progress
+    assert drill_progress(["correct", "unknown", "skip", "wrong", "stem", "other"]) == "crsxxup"

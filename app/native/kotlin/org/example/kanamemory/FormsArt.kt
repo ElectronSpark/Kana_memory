@@ -73,7 +73,8 @@ internal class FormsArt(val role: String, val model: JSONObject, val density: Fl
                     val color = when (states.getOrNull(i)) {
                         'c' -> green
                         'x' -> red
-                        's' -> amber
+                        'r' -> amber
+                        's', 'u' -> grey
                         'p' -> Color.rgb(113, 184, 166)
                         else -> when {
                             i < done -> green
@@ -81,7 +82,8 @@ internal class FormsArt(val role: String, val model: JSONObject, val density: Fl
                             else -> grey
                         }
                     }
-                    rect(step*i, mid-3.5f, step*(i+1)-gap, mid+3.5f, 3.5f, color)
+                    val half = if (states.getOrNull(i) == 's') 1.5f else 3.5f
+                    rect(step*i, mid-half, step*(i+1)-gap, mid+half, half, color)
                 }
             }
             "ring" -> {

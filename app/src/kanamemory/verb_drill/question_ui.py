@@ -1,6 +1,6 @@
 """Reuse the course editor, spelling controls, annotations and feedback signals."""
 from .. import ui_components as u
-from ..answer_feedback import build_answer_feedback
+from ..answer_feedback import drill_feedback
 from ..answer_input import JapaneseBlank, has_latin
 from ..answer_input_ui import answer_controls, prepare_submission
 from . import contrast, mastery
@@ -139,11 +139,11 @@ def ask(drill, card, identity, subtitle):
         drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
         view = drill.view
         return
-    guided_verb = r["options"].get("guided", False) and drill.index[r["keys"][r["pos"]]].section == "verb"
+
     field, controls = answer_controls(
         u, question, r["draft"], save_field, active, gap=gap, spelling=(r["mode"], r["mode"]),
         saved_script=r["script"], on_script_change=save_field, on_submit=submit,
-        submit_control=actions, native_rows=u.current_platform == "android", tap_undo_last=guided_verb)
+        submit_control=actions, native_rows=u.current_platform == "android")
     style(controls[0], "input", center=True, gap=3 if audio else 9)
     body.extend((*controls, tools, status))
     drill.screen("verb_question", *body, subtitle=subtitle, identity=identity)
@@ -155,7 +155,6 @@ def result(drill, card, identity, subtitle, expanded=None):
     app = drill.app
     r = drill.state["round"]
     outcome = r["results"][-1]
-    signal = {"correct": "correct", "unknown": "revealed"}.get(outcome, "incorrect")
     if expanded is None:
         expanded = outcome != "correct" or getattr(drill, "compare_rule", False)
 
@@ -164,8 +163,7 @@ def result(drill, card, identity, subtitle, expanded=None):
             result(drill, card, identity, subtitle, show)
     roman, toggle = roman_switch(drill, refresh)
     answer = card.submitted_form(r["entered"]) if outcome == "correct" else card.result
-    body = [build_answer_feedback({"outcome": signal, "revealed": signal == "revealed"},
-                                  distinguish_reveal=True)]
+    body = [drill_feedback(outcome)]
     reason = card.reason if answer == card.result else card.given.kana + " → " + answer.kana
     if card.target == "base" and card.source == "masu" and not card.shared:
         kind = getattr(card.item, "kind", "")

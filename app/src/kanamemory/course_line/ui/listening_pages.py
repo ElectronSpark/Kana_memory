@@ -21,10 +21,7 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
     controls = [u.button(label, lambda _w, answer=value: choose(answer),
                          multiline=True, text_role=text_role) for value, label in options]
     alternative = u.col()
-    if u.current_platform == "android":
-        bank = object()
-        for button in controls:
-            u.mark_native_answer(button, bank=bank)
+    u.choice_bank(controls)
     option_status = None
 
     def short_reply(prompt):
@@ -97,8 +94,11 @@ def listening_panel(options: list[tuple[str, str]], *, text_role: str, cue: Call
         play = u.button("🔊", replay, flex=1, height=52, font_size=16, compact=True)
         u.mark_native_answer(play, repeatable=True)
         u.describe_android(play, "播放题目")
-        tools = u.row(u.button(skip_label, lambda w: actions.skip(), compact=True, multiline=True, flex=1),
-                      play)
+        skip = u.mark_native_answer(u.button(skip_label, lambda w: actions.skip(), compact=True,
+                                              multiline=True, flex=1), style="quiet")
+        tools = u.row(skip, play)
+        tools._native_answer_dock = True
+        tools._native_answer_before_bank = True
     else:
         tools = u.button(skip_label, lambda w: actions.skip(), compact=True)
     return (panel, alternative, tools), render

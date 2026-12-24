@@ -35,7 +35,8 @@ def fake_ui(monkeypatch):
     monkeypatch.setattr(component_ui, "col", control("col"))
     monkeypatch.setattr(component_ui, "font_scale", lambda: 1.0)
     monkeypatch.setattr(answer_pages, "build_answer_feedback", lambda result, *, structure_error=None,
-                                                                  distinguish_reveal=False: View(
+                                                                  distinguish_reveal=False, reference="",
+                                                                  review_allowed=True: View(
         text="判定", style=("verdict", {"result": result, "structure_error": structure_error})))
 
 
@@ -996,7 +997,7 @@ def test_android_ratings_do_not_move_when_changing_supplementary_material(fake_u
             ("easy", "很轻松"), ("good", "记住了"), ("again", "再学一次"), ("hard", "有些困难")]
 
 
-def test_android_rating_palette_has_four_distinct_high_contrast_fills(monkeypatch):
+def test_android_rating_palette_uses_one_neutral_high_contrast_fill(monkeypatch):
     monkeypatch.setattr(component_ui, "current_platform", "android")
     colors = set()
     for i, key in enumerate(("again", "hard", "good", "easy"), 1):
@@ -1009,7 +1010,7 @@ def test_android_rating_palette_has_four_distinct_high_contrast_fills(monkeypatc
         linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
         luminance = sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
         assert 1.05 / (.05 + luminance) >= 4.5
-    assert len(colors) == 4
+    assert colors == {component_ui.INK}
 
 
 def test_android_save_stays_on_last_row_even_when_pause_is_available(fake_ui, monkeypatch):

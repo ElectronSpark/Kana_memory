@@ -36,9 +36,11 @@ def word_pad(app, u, question, label, keyboard, conversion):
         app._keystroke_checkpoint()
 
     def clear():
+        answer = value()
+        source = converter.source_input.value if converter else ""
+        current = session()
         clear_native_editor_composition(editor())
         if converter:
-            current = session()
             converter.restore("", current.word_conversion_convention)
             practice.set_word_conversion(app, source="", convention=current.word_conversion_convention,
                                          used=current.word_used_conversion)
@@ -48,6 +50,25 @@ def word_pad(app, u, question, label, keyboard, conversion):
         if pad:
             pad.refresh()
         app._checkpoint()
+
+        def restore():
+            nonlocal restoring
+            if converter:
+                converter.restore(source, current.word_conversion_convention)
+                practice.set_word_conversion(app, source=source, convention=current.word_conversion_convention,
+                                             used=current.word_used_conversion)
+            elif direct is not None and bar.mode == KEYBOARD:
+                restoring = True
+                try:
+                    direct.value = answer
+                finally:
+                    restoring = False
+            display(answer)
+            if pad:
+                pad.refresh()
+            app._checkpoint()
+
+        return restore
 
     def editor():
         return converter.source_input if converter else direct
@@ -122,13 +143,11 @@ def word_pad(app, u, question, label, keyboard, conversion):
                 deck = SpellingDeck([question.answer], seed=session().attempt_key)
                 pad = TapPad(u, deck, active=lambda: active() and bar.mode == TAP, value=value, edit=edit)
             pad.refresh()
-            bar.tools.add(pad.tools)
+            bar.tap_tools(pad)
             body.add(label, pad.panel)
         else:
             backspace = mark(u.button("删除末字", back, compact=True, flex=1, font_size=12), repeatable=True)
-            if bar.mode == TABLE:
-                mark(backspace, advance="backspace")
-            bar.tools.add(backspace)
+            bar.edit_tools(mark(backspace, key="spelling.undo"))
             if bar.mode == TABLE:
                 body.add(label, submit_button, keyboard)
             elif converter:

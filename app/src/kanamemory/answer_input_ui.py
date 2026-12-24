@@ -206,7 +206,7 @@ def _short_gap(gap):
 
 def answer_controls(u, question, value, changed, active, *, system_japanese=False, on_submit=None, gap=None,
                     saved_script=None, on_script_change=None, submit_control=None, spelling=None,
-                    native_rows=False, tap_undo_last=False):
+                    native_rows=False):
     """Return a normal value-bearing field and its small native control tree.
 
     Programmatic edits use the same draft callback as ordinary keyboard edits.
@@ -552,8 +552,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         bar, menu, pad = course_pad(u, field, state, spec, edit=edit, active=active,
                                     changed=original_change, script=script, refresh_preview=refresh_preview,
                                     scope=scope, public="".join(public_characters(question)),
-                                    actions=[] if inline else actions, inline_erase=erase if inline else None,
-                                    tap_undo_last=tap_undo_last)
+                                    actions=[] if inline else actions, inline_erase=erase if inline else None)
         # Deferred inline controls must remain top-level for compatibility mounting.
         return field, [*answer_widgets, note_slot, typed, bar, menu, *(actions if inline else []), pad]
     if not native:
@@ -651,14 +650,14 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
     clear = key_button("清空", erase_all, compact=True, flex=1)
     _describe_key(u, clear, "清空本题输入")
     _describe_key(u, extra[1], "切换到系统键盘输入罗马音" if romaji else "切换到系统键盘直接输入")
-    extra.extend([backspace, clear])
+    extra.extend([clear, backspace])
     if narrow_controls():
         # Keep each control in a single row of at most two buttons. A long
         # prompt-character caption gets its own row ahead of the edit keys.
         toolbars = [toolbar(*tabs[:2]), toolbar(*tabs[2:]), toolbar(*extra[:2])]
         if visible_keys:
             toolbars.append(toolbar(extra[2]))
-        toolbars.append(toolbar(backspace, clear))
+        toolbars.append(toolbar(clear, backspace))
     else:
         toolbars = [toolbar(*tabs), toolbar(*extra)]
     if inline and native_rows and not spec:
@@ -678,7 +677,7 @@ def answer_controls(u, question, value, changed, active, *, system_japanese=Fals
         def compact_tools():
             palette.clear()
             palette.add(toolbar(script, key_button("假名键", tools, compact=True, flex=1),
-                                backspace, clear))
+                                clear, backspace))
 
         if state["group"] in {"ABC", "罗马音"}:
             compact_tools()

@@ -136,7 +136,7 @@ class PracticeDeck:
             self._answered = True
             if card.item.exposure_only and correct:
                 self.correct += 1
-            return DeckOutcome(card, correct, None, message, answered_text=answered_text)
+            return DeckOutcome(card, correct, None, message, answered_text=answered_text, assisted=assisted)
         if card.item.exposure_only or self._questions.scheduled(ref):
             # A failed write (a busy database) leaves the card open for the same answer again.
             heard = self._heard and card.texts.audio_text == question.get("audio_text")
@@ -154,4 +154,4 @@ class PracticeDeck:
         elif retries < MAX_RETRIES and not card.item.exposure_only:
             position = min(len(self._queue), self._gap)
             self._queue.insert(position, (DeckItem(ref, card.item.question), retries + 1))
-        return DeckOutcome(card, correct, effect, message, answered_text=answered_text)
+        return DeckOutcome(card, correct, effect, message, answered_text=answered_text, assisted=assisted)

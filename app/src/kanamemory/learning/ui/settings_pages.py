@@ -402,3 +402,17 @@ def build_prompt_settings_page(
         u.button("词条音高线与调号", on_open_pitch_settings),
     )
     return PromptSettingsHandles(children=children, kana_switch=kana_switch, number_switch=number_switch)
+
+
+def interaction_controls(*, dual_choices, verdict_touch, on_change):
+    """Render preferences without binding the device or a learning session to the view."""
+    def option(name, title, initial):
+        return u.switch(title, value=initial, on_change=lambda widget: on_change(name, bool(widget.value)))
+
+    return (
+        u.label("单手作答", size=17, bold=True),
+        option("dual_choices", "四选一使用双列", dual_choices),
+        u.label("默认竖排。已打开的题目保持原布局，其他单选始终竖排。", size=13, color=u.MUTED),
+        option("verdict_touch", "答对、答错时提供触感", verdict_touch),
+        u.label("Android 11 及以上跟随系统触感设置。提示、未评分和返回结果页时不振动。", size=13, color=u.MUTED),
+    )

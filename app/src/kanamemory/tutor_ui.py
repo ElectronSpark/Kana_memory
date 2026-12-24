@@ -279,7 +279,7 @@ class TutorUIMixin:
         # One read per displayed question: words the learner has not learned keep their kana (display only).
         course_known = svc.known_word_ids()
         if q.get("audio_text"):
-            children.append(u.speaker_button(play_prompt, "播放题目"))
+            children.append(u.prompt_replay(play_prompt))
         elif public_prompt and q.get("input_mode") not in {"pitch_fill", "pitch_identify"}:
             prefs = svc.prompt_preferences()
             if q.get("input_mode") == "multi_cloze":
@@ -362,6 +362,7 @@ class TutorUIMixin:
                 )
                 for choice in q.get("choices", [])
             ]
+            u.choice_bank(options)
             if q.get("audio_text") and not draft.get("audio_ok"):
                 panel = u.col(u.label("先听题目，播放完成后显示选项。", size=13, color=u.MUTED))
                 children.extend(u.answer_space(panel))

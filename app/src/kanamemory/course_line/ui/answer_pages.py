@@ -504,7 +504,7 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
     The reduced probe result never builds any supplementary content.
     """
     if model.reduced:
-        children = [build_answer_feedback(model.result)]
+        children = [build_answer_feedback(model.result, review_allowed=False)]
         if model.answer_text:
             answer_label = u.label(model.answer_text, size=22, bold=True, text_role=model.answer_role,
                                    **({"flex": 1} if speaker else {}))
@@ -519,7 +519,8 @@ def feedback_page(model: FeedbackModel, *, answer, speaker, notes: Sequence, on_
         if u.current_platform == "android":
             return [*children, *u.answer_space(), u.answer_dock(*ratings)]
         return [*children, *ratings]
-    children = [build_answer_feedback(model.result, structure_error=model.structure_error, distinguish_reveal=True)]
+    children = [build_answer_feedback(model.result, structure_error=model.structure_error, distinguish_reveal=True,
+                                      reference=model.question.get("answer", ""))]
     phone = u.current_platform == "android"
     pinned = phone and u.has_answer_dock()
     more = [] if phone else children

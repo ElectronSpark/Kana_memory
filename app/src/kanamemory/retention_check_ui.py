@@ -105,14 +105,14 @@ class RetentionCheckUIMixin(DiagnosticUIMixin):
         children.extend(instruction_widgets(u, q, known))
         if q.get("input_mode", "choice") == "choice":
             labels = option_labels(q, known)
-            children.extend(
+            children.extend(u.choice_bank([
                 u.button(
                     labels.get(answer, answer),
                     lambda w, a=answer: self.submit_retention_check(context, a),
                     multiline=True,
                 )
                 for answer in q.get("choices", [])
-            )
+            ]))
         else:
             def save(widget=None, **kwargs):
                 if self.page == "retention_question" and _ret_rt.retention_context(self) is context:

@@ -47,7 +47,7 @@ def fake_ui(monkeypatch):
     monkeypatch.setattr(u, "row", box("row"))
     monkeypatch.setattr(u, "col", box("col"))
     monkeypatch.setattr(u, "font_scale", lambda: 1.0)
-    monkeypatch.setattr(feedback_pages, "build_answer_feedback", lambda info: View(text="判定", style=("verdict", info)))
+    monkeypatch.setattr(feedback_pages, "build_answer_feedback", lambda info, *, reference="": View(text="判定", style=("verdict", info)))
 
 
 def _imported_names(path: pathlib.Path) -> set[str]:
