@@ -1,7 +1,9 @@
 """Read-only corrections to the deduplicated supplementary notes of an exact core word."""
+from collections.abc import Mapping
 import re
 
 from .card_quote_readings import QUOTE
+from .content_library_index import LibraryIndexError
 
 
 _FIELDS = {"revision", "presentation_sha256", "original_sha256", "sections"}
@@ -23,10 +25,18 @@ def _core_word(item, cid):
     if catalogue.extension_ids:
         if catalogue.library_of(cid) != CORE_LIBRARY_ID:
             return False
+        # An extension can contribute a plan or a correction without owning the word.
         for lib in catalogue.extension_ids:
-            namespace = catalogue.payloads.get(lib, {}).get("structured_lessons_words", {})
-            if cid in namespace.get("LESSONS", {}):
+            payload = catalogue.payloads.get(lib)
+            if not isinstance(payload, Mapping):
                 return False
+            namespace = payload.get("structured_lessons_words", {})
+            if not isinstance(namespace, Mapping):
+                return False
+            for key in ("LESSONS", "NOTES_ERRATA"):
+                table = namespace.get(key, {})
+                if not isinstance(table, Mapping) or cid in table:
+                    return False
     # Do not accept aliases, local additions, or edits even outside the fingerprint fields.
     current = learning_content.learning_item_view(cid)
     return current is not None and {k: v for k, v in item.items() if k not in _STATE} == current
@@ -65,20 +75,26 @@ def _replacement(item, original, rows):
 
 
 def corrected_sections(item, original):
-    """An optional plan entry applies as a unit or the page keeps its own notes."""
+    """An optional entry outside the main plan applies as a unit or the page keeps its own notes."""
     cid = item.get("id")
     if (not original or item.get("family") != "word"
             or not isinstance(cid, str) or not cid.startswith("word:")):
         return original
-    from .structured_lessons_words import LESSONS
-    plan = LESSONS.get(cid)
-    edit = plan.get("notes_errata") if isinstance(plan, dict) else None
-    if not isinstance(edit, dict) or edit.keys() != _FIELDS:
-        return original
+    from .structured_lessons_words import LESSONS, NOTES_ERRATA
     from .material_review import fingerprint, presentation_fingerprint
-    if (not isinstance(edit["revision"], str) or not edit["revision"].strip()
-            or edit["revision"] != item.get("revision") or not _core_word(item, cid)
-            or edit["presentation_sha256"] != presentation_fingerprint(item)
-            or edit["original_sha256"] != fingerprint(original)):
+    try:
+        if (not isinstance(NOTES_ERRATA, Mapping) or cid not in NOTES_ERRATA
+                or not isinstance(LESSONS, Mapping) or not isinstance(LESSONS.get(cid), Mapping)
+                or not _core_word(item, cid)):
+            return original
+        edit = NOTES_ERRATA[cid]
+        if (not isinstance(edit, Mapping) or edit.keys() != _FIELDS
+                or not isinstance(edit["revision"], str) or not edit["revision"].strip()
+                or edit["revision"] != item.get("revision")
+                or edit["presentation_sha256"] != presentation_fingerprint(item)
+                or edit["original_sha256"] != fingerprint(original)):
+            return original
+        return _replacement(item, original, edit["sections"]) or original
+    except (KeyError, LibraryIndexError):
+        # A lazy extension or index slice could no longer be read. Do not use an unverified edit.
         return original
-    return _replacement(item, original, edit["sections"]) or original

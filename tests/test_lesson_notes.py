@@ -1,15 +1,17 @@
 """Optional word-note display corrections never enter a main card or an enrolment."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from kanamemory import card_quote_readings, content_pack, learning_content, material_review
 from kanamemory import structured_lessons as lessons, structured_lessons_words as words
 from kanamemory import ui_components as ui
+from kanamemory.content_library_index import LazyMapping, LazyTable, LibraryIndexError, SharedMapping
 from kanamemory.content_library_merge import EffectiveCatalogue
 from kanamemory.content_library_rules import CORE_LIBRARY_ID
 from kanamemory.lesson_notes import corrected_sections
-from kanamemory.structured_lesson_ui import original_notes
+from kanamemory.structured_lesson_ui import original_notes, teaching_block
 from support.fake_ui import descendants
 
 CID = "word:demo:river"
@@ -23,7 +25,8 @@ def edit(monkeypatch):
     value = {"revision": "v1", "presentation_sha256": material_review.presentation_fingerprint(ITEM),
              "original_sha256": material_review.fingerprint(lessons.original_sections(ITEM)),
              "sections": [["用法", ["请留意「川」的读音。"]], ["步骤", ["川（かわ）"]]]}
-    monkeypatch.setattr(words, "LESSONS", {CID: dict(PLAN, notes_errata=value)})
+    monkeypatch.setattr(words, "LESSONS", {CID: deepcopy(PLAN)})
+    monkeypatch.setattr(words, "NOTES_ERRATA", {CID: value})
     monkeypatch.setattr(learning_content, "learning_item_view", lambda cid: deepcopy(ITEM))
     monkeypatch.setattr(content_pack, "effective_catalogue", lambda: EffectiveCatalogue(core_ids={CID}))
     return value
@@ -59,14 +62,18 @@ def test_review_compares_the_original_main_plan_and_exposes_no_mapping(edit, mon
     monkeypatch.setattr(material_review, "_course_review", lambda: review)
     monkeypatch.setattr(lessons, "_sources", lambda: (words.LESSONS,))
     assert lessons.lesson_view(ITEM) == dict(main, format=lessons.FORMAT, version=lessons.VERSION, authored=True)
-    assert material_review.reviewed_plan(CID, dict(PLAN, focus="其他", notes_errata=edit)) == dict(PLAN, focus="其他")
-    main["notes_errata"] = edit
-    assert "notes_errata" not in lessons.lesson_view(ITEM)
-    assert words.LESSONS[CID]["notes_errata"] == edit
+    other = dict(PLAN, focus="其他")
+    assert material_review.reviewed_plan(CID, other) == other
+    feedback = teaching_block(ui, ITEM, compact=True)._feedback_fragment
+    assert feedback["plan"] == lessons.lesson_view(ITEM)
+    monkeypatch.setattr(words, "NOTES_ERRATA", {})
+    assert teaching_block(ui, ITEM, compact=True)._feedback_fragment == feedback
+    assert words.LESSONS[CID] == PLAN
 
 
 def test_no_metadata_retains_the_original_and_needs_no_catalogue(edit, monkeypatch):
-    monkeypatch.setattr(words, "LESSONS", {CID: PLAN})
+    monkeypatch.setattr(words, "NOTES_ERRATA", {})
+    monkeypatch.setattr(words, "LESSONS", {CID: dict(PLAN, notes_errata=edit)})
     monkeypatch.setattr(content_pack, "effective_catalogue", lambda: pytest.fail("no review needed"))
     source = lessons.original_sections(ITEM)
     assert corrected_sections(ITEM, source) is source
@@ -116,11 +123,50 @@ def test_no_repetition_of_a_rule_a_summary_or_the_displaced_original(edit, monke
     assert corrected_sections(item, source) is source
 
 
-@pytest.mark.parametrize("override", [True, False])
-def test_extension_lesson_or_plan_cannot_supply_an_erratum(edit, monkeypatch, override):
+@pytest.mark.parametrize("override", ["owner", "LESSONS", "NOTES_ERRATA"])
+def test_extension_cannot_supply_or_replace_an_erratum(edit, monkeypatch, override):
+    table = {} if override == "owner" else {override: SharedMapping({CID: edit})}
     catalogue = EffectiveCatalogue(library_ids=(CORE_LIBRARY_ID, "ext"), core_ids={CID},
-        owners={CID: "ext"} if override else {},
-        payloads={"ext": {} if override else {"structured_lessons_words": {"LESSONS": words.LESSONS}}})
+        owners={CID: "ext"} if override == "owner" else {},
+        payloads={"ext": {"structured_lessons_words": table}}, accepted_overrides={"ext"})
     monkeypatch.setattr(content_pack, "effective_catalogue", lambda: catalogue)
     source = lessons.original_sections(ITEM)
+    assert corrected_sections(ITEM, source) is source
+
+
+def test_only_the_requested_lazy_entry_is_read_and_unrelated_extensions_are_harmless(edit, monkeypatch):
+    catalogue = EffectiveCatalogue(library_ids=(CORE_LIBRARY_ID, "ext"), core_ids={CID},
+        payloads={"ext": {"structured_lessons_words": {"NOTES_ERRATA": {"word:other": {}}}}})
+    monkeypatch.setattr(content_pack, "effective_catalogue", lambda: catalogue)
+    row = LazyMapping(SimpleNamespace(shared=lambda _: edit), (0, 1, "hash"))
+    reads = []
+
+    def read(ref):
+        reads.append(ref)
+        return row
+
+    table = LazyTable(SimpleNamespace(shared=read), {CID: 1, "word:other": 2})
+    monkeypatch.setattr(words, "NOTES_ERRATA", table)
+    monkeypatch.setattr(words, "LESSONS", SharedMapping({CID: SharedMapping(PLAN)}))
+    source = lessons.original_sections(ITEM)
+    assert corrected_sections(ITEM, source)[0][1] == edit["sections"][0][1]
+    assert reads == [1]
+
+
+@pytest.mark.parametrize("bad", [None, [], {CID: None}, {CID: []}, {CID: {"revision": "v1"}}])
+def test_unrecognized_table_or_record_falls_back(edit, monkeypatch, bad):
+    monkeypatch.setattr(words, "NOTES_ERRATA", bad)
+    source = lessons.original_sections(ITEM)
+    assert corrected_sections(ITEM, source) is source
+
+
+def test_missing_plan_or_unreadable_lazy_record_keeps_original(edit, monkeypatch):
+    def damaged(ref):
+        raise LibraryIndexError("Unreadable slice")
+
+    source = lessons.original_sections(ITEM)
+    monkeypatch.setattr(words, "NOTES_ERRATA", LazyTable(SimpleNamespace(shared=damaged), {CID: 1}))
+    assert corrected_sections(ITEM, source) is source
+    monkeypatch.setattr(words, "NOTES_ERRATA", {CID: edit})
+    monkeypatch.setattr(words, "LESSONS", {})
     assert corrected_sections(ITEM, source) is source
