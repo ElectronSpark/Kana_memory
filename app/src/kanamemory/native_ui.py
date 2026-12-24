@@ -163,14 +163,14 @@ class NativeUI:
                     tabs.append({'id': control, 'text': text, 'selected': active_tab == route})
             banner = getattr(app, '_draft_notice_label', None)
             warning = getattr(banner, 'text', '')
-            body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
-                    *page.body] if warning else page.body
             if page.verdict:
                 # A fixed Page may be rendered repeatedly. Keep the original dock untouched.
                 page = replace(page)
             if retained is not None:
                 self.transition.restore(self.display_token, retained.review)
             signal = self.transition.project(app.page, self.display_token, page, restored=retained is not None)
+            body = [node('text', text=str(warning), key='draft_notice', style='muted', live='polite'),
+                    *page.body] if warning else page.body
             display = json.dumps({
                 'route': app.page, 'token': self.display_token,
                 'title': '页面反馈' if feedback_editor else str(app.title_label.text),
