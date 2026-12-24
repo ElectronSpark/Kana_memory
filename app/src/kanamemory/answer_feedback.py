@@ -2,16 +2,27 @@
 from __future__ import annotations
 
 
+def _outcome(result):
+    # Initial placement can carry a local judgement alongside an unsettled
+    # schedule. A skipped attempt has no judgement, even in a restored view.
+    if result.get("outcome") == "skipped":
+        return "skipped"
+    return result.get("diagnostic_outcome") or result.get("outcome")
+
+
 def feedback_state(result: dict) -> str:
     """Describe this attempt, without inferring mastery or changing scheduling."""
-    outcome = result.get("diagnostic_outcome") or result.get("outcome")
+    outcome = _outcome(result)
     if outcome and outcome not in {"correct", "incorrect", "revealed"}:
         return "ungraded"
     if outcome == "revealed" or result.get("revealed") or result.get("assisted"):
         return "assisted"
-    if outcome == "correct" or result.get("correct") is True:
+    # Only legacy result models omit the explicit outcome.
+    if outcome:
+        return outcome
+    if result.get("correct") is True:
         return "correct"
-    if outcome == "incorrect" or result.get("correct") is False:
+    if result.get("correct") is False:
         return "incorrect"
     return "ungraded"
 
@@ -40,21 +51,23 @@ def drill_progress(values):
     return "".join(codes[drill_outcome(value)] for value in values) + "p"
 
 
-def build_answer_feedback(result: dict, *, structure_error=None, distinguish_reveal=False, reference="", review_allowed=True):
+def build_answer_feedback(result: dict, *, structure_error=None, distinguish_reveal=True, reference="", review_allowed=True):
     from . import ui_components as u
 
     state = feedback_state(result)
+    outcome = _outcome(result)
     # A proven arrangement error is visible even when its cause cannot be
     # attributed to the target word's memory. The frozen result stays unknown.
     from .word_blocks import SENTENCE_END_ERROR
     structure_error = (structure_error == SENTENCE_END_ERROR and state == "ungraded"
+                       and outcome != "skipped"
                        and not result.get("assisted") and not result.get("revealed"))
     symbol, foreground, background, accessible_name, caption = SIGNALS[state]
     if distinguish_reveal and state == "assisted":
-        if result.get("outcome") == "revealed" or result.get("revealed") is True:
+        if outcome == "revealed" or result.get("revealed") is True:
             caption = "已显示答案"
         accessible_name = caption
-    if result.get("outcome") == "skipped":
+    if outcome == "skipped":
         caption = accessible_name = "已跳过 · 未评分"
     elif structure_error:
         caption = accessible_name = "语序有误 · 本次未评分"
@@ -76,6 +89,10 @@ def build_answer_feedback(result: dict, *, structure_error=None, distinguish_rev
             caption = (caption + " · " if caption else "") + "已展开中文提示"
         if caption and caption not in accessible_name:
             accessible_name = accessible_name + "，" + caption
+            if state == "ungraded":
+                # A specific observation is not a negative grade. Keep the
+                # uncertainty visible as well as present in the spoken name.
+                caption = "未评分 · " + caption
     icon = u.label(symbol, size=30, color=foreground, bold=True,
                    text_align="center", margin_bottom=0,
                    **({"width": 52 * u.font_scale()} if caption else {"flex": 1}))
