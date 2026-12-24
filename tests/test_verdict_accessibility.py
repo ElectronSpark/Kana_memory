@@ -6,6 +6,8 @@ import pytest
 
 from kanamemory import ui_components as ui
 from kanamemory.answer_feedback import build_answer_feedback, drill_feedback
+from kanamemory.kana_practice.display import KanaFeedbackModel
+from kanamemory.kana_practice.ui.feedback_pages import feedback_page
 from kanamemory.native_answer_ui import verdict_node
 from kanamemory.word_blocks import SENTENCE_END_ERROR
 from support.app_fixtures import setup_app
@@ -64,3 +66,22 @@ def test_skip_cannot_acquire_ordering_error_metadata(android_signal):
 def test_drills_use_the_same_spoken_results(android_signal, value, description):
     verdict = drill_feedback(value)._native_answer["verdict"]
     assert verdict_node("v", verdict)["description"] == description
+
+
+@pytest.mark.parametrize("word", [True, False])
+@pytest.mark.parametrize(("typed", "caption"), [("", "已显示答案"), ("し", "已用提示")])
+def test_kana_and_spelling_show_reveal_only_in_place_of_an_answer(android_signal, word, typed, caption):
+    info = {"correct": False, "assisted": True, "error_category": "reading"}
+    model = KanaFeedbackModel(
+        title="作答结果", word_practice=word, feedback_info=info, expected_answer="ち",
+        answered_text=typed, correct=False, assisted=True, comparison_text_role="study",
+        comparison_size=24, audio_text="", audio_caption="",
+    )
+    speak, rate = Mock(), Mock()
+    for _ in range(2):
+        heading, _ = feedback_page(model, comparison=View(), on_speak=speak, on_rate=rate)
+        state, symbol, visible, description = heading._native_answer["verdict"]
+        assert (state, symbol, visible, description) == ("assisted", "↪", caption, caption)
+    assert info == {"correct": False, "assisted": True, "error_category": "reading"}
+    speak.assert_not_called()
+    rate.assert_not_called()
