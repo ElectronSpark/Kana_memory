@@ -135,10 +135,12 @@ def test_reading_editor_precedes_optional_rules_in_the_native_body(app, native_c
         assert port.press(label)
         port.bridge.refresh()
 
-    def editor(text, keyboard=False):
+    def editor(text, mode=TABLE):
         nodes = list(port.controls())
         field, = [node for node in nodes if node["kind"] == "field"]
         assert field in port.screen["body"] and field["text"] == text
+        keyboard = mode == KEYBOARD
+        assert field.get("aboveKeys", False) is (mode == TABLE)
         assert field["readonly"] is not keyboard and field["focus"] == ("editor" if keyboard else "none")
         labels = [node.get("text", "") for node in nodes]
         rule, = [label for label in labels if label.startswith("还没学的规则")]
@@ -155,7 +157,7 @@ def test_reading_editor_precedes_optional_rules_in_the_native_body(app, native_c
         for origin, mode in ((TABLE, KEYBOARD), (KEYBOARD, TAP), (TAP, TABLE)):
             tap(MODES[origin] + " ▾")
             tap(MODES[mode])
-            assert editor("", mode == KEYBOARD) == identity
+            assert editor("", mode) == identity
         tap("お")
     tap("还没学的规则（2 项） ▸")
     assert {"规则甲", "规则乙"} <= {node.get("text") for node in port.controls()}
@@ -171,7 +173,7 @@ def test_reading_editor_precedes_optional_rules_in_the_native_body(app, native_c
 
 
 @pytest.mark.parametrize("mode,value", [(TABLE, "じゅ"), (TAP, "じゅ"), (KEYBOARD, "ju")])
-def test_long_reading_restores_the_editor_without_moving_it_to_the_dock(
+def test_long_reading_restores_the_same_editor_above_keys_only_in_table_mode(
         app, native_course_screen, monkeypatch, mode, value):
     from kanamemory.course_line.context_support import ContextSupportData
 
@@ -195,6 +197,7 @@ def test_long_reading_restores_the_editor_without_moving_it_to_the_dock(
         assert field in body and field["text"] == expected
         assert "十分" in str(body[:body.index(field)]) and "还没学的规则" in str(body[body.index(field)+1:])
         assert field["focus"] == ("editor" if mode == KEYBOARD else "none")
+        assert field.get("aboveKeys", False) is (mode == TABLE)
         dock = port.screen["dock"]
         assert dock[-1]["pin"] and [n["text"] for n in dock[-1]["children"]][:3] == ["更多", "不知道", "提交"]
         if mode != KEYBOARD:

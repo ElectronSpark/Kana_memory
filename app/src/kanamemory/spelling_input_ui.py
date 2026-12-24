@@ -153,10 +153,12 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
     """Own only input controls. Preview, submission and persistence remain with the answer field."""
     from .answer_input import BASIC, VOICED, SMALL, SYMBOLS, EXTRA, katakana
     from .kana_keyboard_ui import key_table
+    from .question_instruction_ui import reading_editor_by_prompt
     from .text_layout import font_scale, narrow_controls
 
     default, saved, paths, seed = spec
     inline = inline_erase is not None
+    reading = not inline and reading_editor_by_prompt(u, field.kana_question)
     # Older inline drafts predate the switch and were edited from the keyboard.
     mode = initial_mode(default, KEYBOARD if inline and saved is None else saved, field.value or "")
     holder = u.col()
@@ -231,6 +233,8 @@ def course_pad(u, field, state, spec, *, edit, active, changed, script, refresh_
         bar.reset_tools()
         field.spelling_keys = None
         field.spelling_mode = bar.mode
+        if reading:
+            mark(field, above_keys=bar.mode == TABLE)
         if field.readonly != (bar.mode != KEYBOARD):
             field.readonly = bar.mode != KEYBOARD
             if inline:
