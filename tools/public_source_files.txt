@@ -1033,6 +1033,7 @@ tests/test_material_reference_ui.py
 tests/test_multi_cloze_integration.py
 tests/test_multi_cloze_ui.py
 tests/test_multiline_buttons.py
+tests/test_multiline_feedback_readings.py
 tests/test_natural_translations.py
 tests/test_navigation.py
 tests/test_opt_in_listening.py

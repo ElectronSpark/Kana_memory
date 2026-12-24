@@ -603,6 +603,57 @@ def _has_full_reading(line, end, stem):
     return bool(match and match[2] + match[4] in ("（）", "()") and match[3] == stem + match[1])
 
 
+def _original_feedback(question):
+    """The answer-page projection needs a stricter match than borrowing an old prompt's reading."""
+    from .learning_questions import _practice_source, question_template
+    if question.get("local_edit") or question.get("content_id") != question.get("target_id"):
+        return False
+    try:
+        match = question_template(_lesson(question["target_id"]), question)
+        if not match:
+            return False
+        item, raw = match
+        return (item["id"] == question["target_id"]
+                and item["revision"] == question["revision"] == question.get("content_revision", item["revision"])
+                and all(raw.get(key, "") == question.get(key, "") for key in ("prompt", "task", "answer", "feedback"))
+                and sorted(raw.get("choices", ())) == sorted(question.get("choices", ()))
+                and _practice_source(item, question["kind"], raw) == question.get("practice_source"))
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+        return False
+
+
+def _feedback_lines(question, entry, text):
+    """Project checked feedback offsets only onto unique, intact lines of that very explanation."""
+    field = entry and entry["fields"].get("feedback")
+    if not field or "\n" not in text or field[0] != question.get("feedback"):
+        return {}
+    from . import card_quote_readings
+    raw, spans = field
+    # The result page may have removed a repeated kana headword on a different line.
+    if (text != raw and text != card_quote_readings.drop_kana_echo(raw)) or not _original_feedback(question):
+        return {}
+    result, seen = {}, set()
+    offset = index = 0
+    for line, shown in zip(raw.split("\n"), text.split("\n")):
+        end = offset + len(line)
+        local = []
+        while index < len(spans) and spans[index][0] <= end:
+            a, b, kana, _ = spans[index]
+            if b > end:  # A reading must not straddle a line break.
+                return {}
+            if not _already_noted(line, b - offset):
+                local.append((a - offset, b - offset, kana))
+            index += 1
+        if line != shown or line in seen:
+            result.pop(line, None)
+            result.pop(shown, None)
+        elif local:
+            result[line] = local
+        seen.update((line, shown))
+        offset = end + 1
+    return result
+
+
 def annotate_explanation(question, text, line_record=None):
     """The explanation under a result: kana only where a known word is visibly Japanese (module text).
 
@@ -617,6 +668,7 @@ def annotate_explanation(question, text, line_record=None):
         return text
     entry = question_entry(question) if isinstance(question, Mapping) else None
     options = entry["options"] if entry is not None else {}
+    feedback = _feedback_lines(question, entry, text)
     pairs = known_pairs(question)
     chinese_options = frozenset()
     if isinstance(question, Mapping) and not answers_in_japanese(question):
@@ -662,6 +714,7 @@ def annotate_explanation(question, text, line_record=None):
                     if 0 <= start < end <= len(inner) and not _already_noted(line, abs_end, reading):
                         option_spans.append((abs_start, abs_end, reading))
 
+        located = located or feedback.get(line, ())
         reserved = option_quoted + excluded
 
         def allowed(start, end, line=line, japanese=japanese, quoted=quoted, reserved=reserved):
