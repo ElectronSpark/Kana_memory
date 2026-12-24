@@ -82,6 +82,45 @@ def test_a_reading_the_text_already_gives_is_not_doubled():
     assert cards.insert_readings("「来る → 来よう（こよう）」", tail) == "「来（く）る → 来よう（こよう）」"
 
 
+def test_a_written_compound_reading_covers_only_its_own_prefixes():
+    first = "入院患者（にゅういんかんじゃ）"
+    second = "批判的思考(ヒハンテキシコウ)"
+    third = "見直（みなお）す"
+    quote = "病院で" + first + "・" + second + "を" + third + "人"
+    start = quote.index(second)
+    tail = quote.index(third)
+    spans = [[0, 2, "びょういん", "course", None], [3, 5, "にゅういん", "analyser", None],
+             [start, start + 2, "ひはん", "course", ["批判", "ひはん"]],
+             [start + 2, start + 3, "てき", "analyser", None],
+             [tail, tail + 1, "み", "course", None], [len(quote) - 1, len(quote), "ひと", "course", None]]
+    data = {quote: spans}
+    original = json.dumps(data)
+    text = f"「{quote}」"
+    expected = f"「病院（びょういん）で{first}・{second}を{third}人（ひと）」"
+    assert cards.insert_readings(text, data) == expected
+    assert cards.insert_readings(text, data, furigana=False, learned=lambda _: True) == expected
+    assert cards.insert_readings(text, data, hidden=lambda s, _: s in {"人", "的"}) == expected.replace("（ひと）", "")
+    assert json.dumps(data) == original
+
+
+@pytest.mark.parametrize("quote, parts, expected", [
+    ("誕生日（び）", [(0, 2, "たんじょう")], "誕生（たんじょう）日（び）"),
+    ("ご苦労様（でした）", [(1, 3, "くろう")], "ご苦労（くろう）様（でした）"),
+    ("国立市（くにたちし）", [(0, 2, "こくりつ")], "国立（こくりつ）市（くにたちし）"),
+    ("三月一日現在（さんがついたちげんざい）", [(0, 2, "さんがつ"), (2, 4, "いちにち")],
+     "三月（さんがつ）一日（いちにち）現在（さんがついたちげんざい）"),
+    ("出番（です）", [(0, 1, "で")], "出（で）番（です）"),
+    ("入院患者（にゅういん）", [(0, 2, "にゅういん")], "入院（にゅういん）患者（にゅういん）"),
+    ("新入院患者（にゅういんかんじゃ）", [(1, 3, "にゅういん")], "新入院（にゅういん）患者（にゅういんかんじゃ）"),
+    ("大学図書館（だいとしょかん）", [(0, 1, "だい"), (2, 4, "としょ")], "大（だい）学図書（としょ）館（だいとしょかん）"),
+    ("入院・患者（にゅういんかんじゃ）", [(0, 2, "にゅういん")], "入院（にゅういん）・患者（にゅういんかんじゃ）"),
+    ("入院患者（にゅういんかんじゃ)", [(0, 2, "にゅういん")], "入院（にゅういん）患者（にゅういんかんじゃ)"),
+])
+def test_only_an_exact_uninterrupted_prefix_can_defer_to_a_compound_reading(quote, parts, expected):
+    data = {quote: [[a, b, reading, "analyser", None] for a, b, reading in parts]}
+    assert cards.insert_readings(f"「{quote}」", data) == f"「{expected}」"
+
+
 def test_case_1_a_bracket_that_ends_with_the_reading_and_the_tail_is_given():
     given = cards.reading_given
     assert given("学校（がっこう）", 2, reading="がっこう")

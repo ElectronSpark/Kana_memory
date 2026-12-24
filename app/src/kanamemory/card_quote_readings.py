@@ -46,6 +46,7 @@ VERSION = 2
 FILE = "card_quote_readings.json"
 QUOTE = re.compile(r"「([^「」]+)」")
 _KANJI = re.compile(r"[㐀-䶿一-鿿豈-﫿々〆]")
+_KANJI_RUN = re.compile(_KANJI.pattern + r"{2,}")
 _READING = re.compile(r"[ぁ-ゖー]{1,40}")
 # A reading the text spells itself: （かな） or (かな) right after the word.
 _GIVEN_READING = re.compile(r"[（(][ぁ-ゖァ-ヺー・]+[）)]")
@@ -161,6 +162,36 @@ def drop_kana_echo(text):
     return _KANA_ECHO.sub(r"\1", text)
 
 
+def _prefixes_read_in_full(quote, spans):
+    """Don't split 入院患者（にゅういんかんじゃ） into 入院 and 患者 with the full reading on 患者.
+
+    Only a continuous prefix of an unbroken kanji run is covered. Check all spans together
+    before learned/hidden filtering, so a partial display cannot make a mismatch look exact.
+    """
+    covered = set()
+    if "（" not in quote and "(" not in quote:
+        return covered
+    for run in _KANJI_RUN.finditer(quote):
+        group = _GIVEN_READING.match(quote, run.end())
+        if not group:
+            continue
+        mark = group.group()
+        # Keep prose and groups that the native label cannot render as a single reading.
+        if ((mark[0], mark[-1]) not in (("（", "）"), ("(", ")"))
+                or "・" in mark or len(mark[1:-1]) > 32):
+            continue
+        kana = _bracket_kana(mark)
+        parts = [s for s in spans if run.start() <= s[0] < run.end()]
+        if (not parts or parts[0][0] != run.start() or parts[-1][1] == run.end()
+                or optional_piece(run.group(), kana)
+                or any(a[1] != b[0] for a, b in zip(parts, parts[1:]))):
+            continue
+        prefix = "".join(s[2] for s in parts)
+        if len(prefix) < len(kana) and kana.startswith(prefix):
+            covered.update(s[0] for s in parts)
+    return covered
+
+
 def insert_readings(text, quotes, hidden=None, *, furigana=True, learned=None):
     """``text`` with （reading） after each annotated kanji part inside its 「」 (the module rules).
 
@@ -178,10 +209,12 @@ def insert_readings(text, quotes, hidden=None, *, furigana=True, learned=None):
         if not spans:
             continue
         after = text[match.end():]
+        covered = _prefixes_read_in_full(quote, spans)
         pieces, inner = [], 0
         for start, end, reading, word in spans:
             surface = quote[start:end]
-            if reading_given(quote, end, after, reading) or hidden is not None and hidden(surface, reading):
+            if (start in covered or reading_given(quote, end, after, reading)
+                    or hidden is not None and hidden(surface, reading)):
                 continue
             if not furigana and word is not None and learned is not None and learned(word):
                 continue
