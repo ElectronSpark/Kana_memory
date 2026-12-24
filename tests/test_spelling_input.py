@@ -14,6 +14,7 @@ from support.app_fixtures import question_app, setup_app  # noqa: F401
 from support.fake_ui import View, descendants
 from support.learning_fixtures import learning_app  # noqa: F401
 from support.learning_store_fixtures import item, question
+from support.native_answer_screen import native_course_screen  # noqa: F401
 
 
 @pytest.mark.parametrize("answer", ["おかあさん", "がっこう", "としょかん", "コーヒー", "びょういん", "さっか", "てがみ", "さか"])
@@ -101,6 +102,86 @@ def _put(app):
     learn.append_questions(question(cid, "spell-1", kind=kind, family="word", ability="reading",
         input_mode="text", prompt="友達のお母さんは先生です。", task="标记部分怎么读？", answer="おかあさん",
         choices=[], strict=True, feedback="合成结果"), now=when + timedelta(days=1))
+
+
+@pytest.fixture
+def app(learning_app):
+    return learning_app
+
+
+@pytest.mark.parametrize("restored,scale", [(False, 1.0), (True, 1.6)])
+def test_reading_editor_precedes_optional_rules_in_the_native_body(app, native_course_screen, monkeypatch,
+                                                                  restored, scale):
+    from kanamemory.course_line.context_support import ContextSupportData
+
+    _put(app)
+    port = native_course_screen
+    rules = (dict(id="grammar:test:topic", title="提示话题", lines=["规则甲"]),
+             dict(id="grammar:test:polite", title="礼貌体", lines=["规则乙"]))
+    support = ContextSupportData("读画线部分", "友達：朋友", (), rules)
+    monkeypatch.setattr("kanamemory.learning_runtime.context_support_data", lambda *a, **kw: support)
+    monkeypatch.setattr("kanamemory.text_layout.font_scale", lambda: scale)
+    monkeypatch.setattr("kanamemory.text_layout.narrow_controls", lambda: scale > 1)
+    service = LearningViewService(app.store, app.learning_store)
+    service.set_spelling_mode(KEYBOARD if restored else TABLE)
+    if restored:
+        app.learning_store.save_draft("spell-1", {"answer": "お", "spelling_mode": TABLE, "presented": True})
+
+    def show():
+        app.show_learning_question(app.learning_store.current(["vocab_reading"]))
+        port.bridge.refresh()
+
+    def tap(label):
+        assert port.press(label)
+        port.bridge.refresh()
+
+    def editor(text, keyboard=False):
+        nodes = list(port.controls())
+        field, = [node for node in nodes if node["kind"] == "field"]
+        assert field in port.screen["body"] and field["text"] == text
+        assert field["readonly"] is not keyboard and field["focus"] == ("editor" if keyboard else "none")
+        labels = [node.get("text", "") for node in nodes]
+        rule, = [label for label in labels if label.startswith("还没学的规则")]
+        assert labels.index("读画线部分") < labels.index("友達：朋友") < nodes.index(field) < labels.index(rule)
+        assert rule.startswith("还没学的规则（2 项）")
+        assert [n["text"] for n in port.screen["dock"][-1]["children"]][:3] == ["更多", "不知道", "提交"]
+        assert port.screen["dock"][-1]["pin"]
+        return field["id"]
+
+    show()
+    token = port.screen["token"]
+    identity = editor("お" if restored else "")
+    if not restored:
+        for origin, mode in ((TABLE, KEYBOARD), (KEYBOARD, TAP), (TAP, TABLE)):
+            tap(MODES[origin] + " ▾")
+            tap(MODES[mode])
+            assert editor("", mode == KEYBOARD) == identity
+        tap("お")
+    tap("还没学的规则（2 项） ▸")
+    assert {"规则甲", "规则乙"} <= {node.get("text") for node in port.controls()}
+    tap("か")
+    assert editor("おか") == identity
+    tap("还没学的规则（2 项） ▾")
+    assert port.screen["token"] == token and editor("おか") == identity
+    app.flush_learning_draft()
+    saved = app.learning_store.get_question("spell-1")
+    assert saved["draft"]["answer"] == "おか" and saved["result"] is None
+    show()
+    editor("おか")
+
+
+def test_only_standalone_android_reading_defers_rules(learning_app, monkeypatch):
+    from kanamemory.course_line.context_support import ContextSupportData
+
+    rules = tuple(dict(id=str(i), title=f"规则{i}", lines=["说明"]) for i in range(2))
+    support = ContextSupportData(None, None, (), rules)
+    monkeypatch.setattr("kanamemory.learning_runtime.context_support_data", lambda *a, **kw: support)
+    for platform, kind, mode in (("android", "vocab_reading_choice", "choice"),
+                                 ("android", "vocab_recall", "text"), ("windows", "vocab_reading", "text")):
+        monkeypatch.setattr(ui, "current_platform", platform)
+        below = []
+        rows = learning_app._learning_context_support(dict(kind=kind, input_mode=mode), after_input=below)
+        assert not below and [row._unmet_rule_hint for row in rows] == ["0", "1"]
 
 
 @pytest.mark.parametrize("system", [False, True])

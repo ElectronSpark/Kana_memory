@@ -22,7 +22,8 @@ from .learning_questions import (build_learning_question, question_kinds, grade_
                                  AUDIO_WORD_KIND, READING_CHOICE_KIND, CONTEXT_CHOICE_KIND,
                                  PREFERENCE_VERSION, SOUND_PREFERENCE_VERSION,
                                  audio_ready_kinds, stored_enabled_kinds)
-from .question_instruction_ui import instruction_widgets, listening_choice_cue, question_answer_space
+from .question_instruction_ui import (instruction_widgets, listening_choice_cue, question_answer_space,
+                                      reading_editor_by_prompt)
 from .question_support import (clean_prompt_preferences, build_prompt_block, prompt_audio_text, accent_caption,
                                learning_text_role, option_labels, lesson_title_role, course_answer_audio_text)
 from .typography import configure_text_role, configure_study_ranges
@@ -113,7 +114,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
     def _learning_prompt_block(self, question, preferences=None, *, size=20, known_ids=None):
         return build_prompt_block(self, question, preferences, size=size, known_ids=known_ids)
 
-    def _learning_context_support(self, question, known=None, *, probe=False, prompt_plan=None):
+    def _learning_context_support(self, question, known=None, *, probe=False, prompt_plan=None, after_input=None):
         """Show only locally reviewed background help, never raw hint fields.
 
         known: the page's one course_planning.known_ids read; read here when the caller has none.
@@ -128,10 +129,16 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             note = u.label(data.gloss_text, size=13, color=u.MUTED)
             configure_study_ranges(note, list(data.gloss_study_ranges))
             children.append(note)
-        if len(data.rule_hints) >= 3:
-            children.append(self._unmet_rule_hint_group(data.rule_hints))
+        if not data.rule_hints:
+            return children
+        # On reading cards the kana table shares the screen with the prompt.
+        # Keep required context above the editor and optional rules below it.
+        below = after_input is not None and reading_editor_by_prompt(u, question)
+        rules = after_input if below else children
+        if len(data.rule_hints) >= (2 if below else 3):
+            rules.append(self._unmet_rule_hint_group(data.rule_hints))
         else:
-            children.extend(self._unmet_rule_hint_row(hint) for hint in data.rule_hints)
+            rules.extend(self._unmet_rule_hint_row(hint) for hint in data.rule_hints)
         return children
 
     def _unmet_rule_hint_rows(self, question, known, requires=None):
@@ -2184,8 +2191,10 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
             word_rows.extend([u.button(caption, while_current(toggle_words), compact=True), glossary])
 
         # A raw snapshot gloss can be the target's answer. Only use reviewed context.
+        after_input = []
         if public_prompt:
-            children.extend(self._learning_context_support(q, known, probe=False, prompt_plan=prompt_plan))
+            children.extend(self._learning_context_support(
+                q, known, prompt_plan=prompt_plan, after_input=after_input if gap_parts is None and can_submit else None))
             if gap_parts is not None and can_submit:
                 optional_words("回看背景词", "收起背景词")
         answer_start = len(children)
@@ -2391,6 +2400,7 @@ class LearningUIMixin(IntroBatchUIMixin, LearningPitchUIMixin, AIUIMixin, StudyP
                 on_submit=submit_text if can_submit else None)
             course_answer_runtime.set_input_control(self, answer_input)
             children.extend(controls)
+            children.extend(after_input)
             if submit is not None and android_course:
                 targets = (submit,)
             if submit is not None and not android_course:
