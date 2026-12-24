@@ -731,3 +731,31 @@ def test_refreshing_a_spelling_guide_from_replay_does_not_count_as_a_new_attempt
         assert bridge.dispatch(bridge.display_token, control, "click", "")
         bridge.refresh()
     assert app.events == [False]
+
+
+@pytest.mark.parametrize("grade", ["correct", "incorrect"])
+def test_navigation_during_mount_cannot_leak_the_previous_verdict(app, grade):
+    bridge = app._native_ui
+    bridge.verdict_touch = True
+    app.host.verdictTouch = app.events.append
+    app.page = "learning_question"
+    render = app.host.render
+
+    def mount(payload):
+        render(payload)
+        if app.page == "learning_feedback":
+            app._page_token += 1
+            app.page = "learning_question"
+            bridge.show(Page(body=[node("text", text="next card")]))
+
+    def submit():
+        app._page_token += 1
+        app.page = "learning_feedback"
+        bridge.show(Page(body=[node("text", text="previous answer")], verdict=grade))
+
+    app.host.render = mount
+    bridge.show(Page(body=[], actions={"submit": submit}))
+    assert bridge.dispatch(bridge.display_token, "submit", "click", "")
+    assert app.events == []
+    assert bridge.feedback_frame() == app.host.page
+    assert bridge.feedback_frame()["body"][0]["text"] == "next card"
