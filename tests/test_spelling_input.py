@@ -90,17 +90,17 @@ def _android(monkeypatch):
         monkeypatch.setattr(ui, name, Mock())
 
 
-def _put(app):
+def _put(app, *, prompt="友達のお母さんは先生です。", answer="おかあさん", title="お母さん"):
     kind = "vocab_reading"
     cid = "word:synthetic:spelling"
     when = app._test_clock[0] - timedelta(days=2)
     app.store.set_setting("learning_preferences_v1", {"enabled": [kind]})
     learn = app.learning_store
-    learn.enroll(item(cid, family="word", title="お母さん", reading="おかあさん", abilities=["reading"]), now=when)
+    learn.enroll(item(cid, family="word", title=title, reading=answer, abilities=["reading"]), now=when)
     learn.advance_instruction(cid, "intro_done", now=when)
     learn.advance_instruction(cid, "guide_correct", now=when)
     learn.append_questions(question(cid, "spell-1", kind=kind, family="word", ability="reading",
-        input_mode="text", prompt="友達のお母さんは先生です。", task="标记部分怎么读？", answer="おかあさん",
+        input_mode="text", prompt=prompt, task="标记部分怎么读？", answer=answer,
         choices=[], strict=True, feedback="合成结果"), now=when + timedelta(days=1))
 
 
@@ -168,6 +168,53 @@ def test_reading_editor_precedes_optional_rules_in_the_native_body(app, native_c
     assert saved["draft"]["answer"] == "おか" and saved["result"] is None
     show()
     editor("おか")
+
+
+@pytest.mark.parametrize("mode,value", [(TABLE, "じゅ"), (TAP, "じゅ"), (KEYBOARD, "ju")])
+def test_long_reading_restores_the_editor_without_moving_it_to_the_dock(
+        app, native_course_screen, monkeypatch, mode, value):
+    from kanamemory.course_line.context_support import ContextSupportData
+
+    _put(app, prompt="図書館で本を借りてから駅まで歩いても、電車に乗る時間は十分あります。",
+         title="十分", answer="じゅうぶん")
+    port = native_course_screen
+    rules = tuple(dict(id=str(i), title=f"文法{i}", lines=["長い説明" * 12]) for i in range(2))
+    support = ContextSupportData("读画线部分", None, (), rules)
+    monkeypatch.setattr("kanamemory.learning_runtime.context_support_data", lambda *a, **kw: support)
+    monkeypatch.setattr("kanamemory.text_layout.font_scale", lambda: 1.6)
+    monkeypatch.setattr("kanamemory.text_layout.narrow_controls", lambda: True)
+    draft = {"answer": value, "presented": True}
+    if mode == TAP:
+        draft["spelling_mode"] = TAP
+    app.learning_store.save_draft("spell-1", draft)
+
+    def check(expected):
+        port.bridge.refresh()
+        body = port.screen["body"]
+        field, = [node for node in port.controls() if node["kind"] == "field"]
+        assert field in body and field["text"] == expected
+        assert "十分" in str(body[:body.index(field)]) and "还没学的规则" in str(body[body.index(field)+1:])
+        assert field["focus"] == ("editor" if mode == KEYBOARD else "none")
+        dock = port.screen["dock"]
+        assert dock[-1]["pin"] and [n["text"] for n in dock[-1]["children"]][:3] == ["更多", "不知道", "提交"]
+        if mode != KEYBOARD:
+            actions, = [n for n in dock if "退格" in str(n)]
+            assert [n["text"] for n in actions["children"]][-2:] == ["清空", "退格"]
+        return port.screen["token"], field["id"]
+
+    for _ in range(2):
+        app.show_learning_question(app.learning_store.current(["vocab_reading"]))
+        identity = check(value)
+        assert port.press("还没学的规则（2 项） ▸")
+        assert check(value) == identity
+        assert port.press("还没学的规则（2 项） ▾")
+        assert check(value) == identity
+        app.flush_learning_draft()
+        saved = app.learning_store.get_question("spell-1")
+        assert saved["draft"]["answer"] == value and saved["result"] is None
+    if mode != KEYBOARD:
+        assert port.press("退格")
+        check("" if mode == TAP else "じ")
 
 
 def test_only_standalone_android_reading_defers_rules(learning_app, monkeypatch):
