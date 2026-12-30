@@ -1,0 +1,3770 @@
+{
+  "schema_version": 2,
+  "project": "app",
+  "items": [
+    {
+      "id": "A01",
+      "kind": "goal",
+      "revision": 2,
+      "title": "用新材料完成一次自主学习",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A01@1"
+      ],
+      "depends": [
+        "corelib/教10"
+      ],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。本地阅读与摘录有入口，双来源到读听迁移闭环未知 部分。首课有设备记录，尚缺两入口、重返片段、新材料独立任务及再选材",
+      "scope": "gap",
+      "acceptance": [
+        "用受控起点分别建立先读懂和先听懂简单句的档案。一次从库选，一次自行带入。遇难分别拆解和改选，补缺后回原处，再换文本和音频独立作答，自己开始下一次学习",
+        "读听分线建议，可试难或退回。两入口可定位所选片段，改选仍能找回原处和问题。分开记录阅读、听力和任务要求的表达",
+        "复述旧答案、只读字幕或只存书签均不足。保留源与新材料标识、提示使用、任务结果、回到原处和再次选材的记录"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/DB425590CCA7B",
+        "app/DB512AED47353",
+        "app/D5309B13D40D7",
+        "app/T7DEC58E770D7/R01",
+        "app/T7DEC58E770D7/R05",
+        "app/T7DEC58E770D7/R06",
+        "app/T7DEC58E770D7/R07",
+        "app/T7DEC58E770D7/R08",
+        "app/T7DEC58E770D7/R09",
+        "app/T7DEC58E770D7/R10",
+        "app/T7DEC58E770D7/R11",
+        "app/T7DEC58E770D7/R12"
+      ],
+      "parent": "",
+      "aliases": [
+        "U01",
+        "U02",
+        "U03",
+        "U04",
+        "U05",
+        "U06",
+        "教10",
+        "R01",
+        "R05",
+        "R06",
+        "R07",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R12"
+      ]
+    },
+    {
+      "id": "A02",
+      "kind": "goal",
+      "revision": 3,
+      "title": "按题目要求判答并解释错误",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A02@2"
+      ],
+      "depends": [
+        "corelib/教15"
+      ],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。判答和输入反馈有路径，逐题等价与提示归属未全核 部分。首课仅支持已出现的画面。缺指定与自由读法同题对照、错误后换例、无障碍及实际播放证据",
+      "scope": "gap",
+      "acceptance": [
+        "对同一目标分别给自由与明确限定题面，输入核准异读、正确理解但未展示所要求能力的答案、错误答案。比较提示前后、纠错与同规则换词",
+        "依据可见条件判定，未展示的能力不涨熟练度。自由且等价可计分，明确限定时解释异读。保留原错。静音与反馈设置生效",
+        "只比字符串、替身直接传正确结果或用另一能力抵扣均不成立。留题面修订、作答、反馈、评分事件和前后能力值",
+        "提交前无逐拍图，也不能由空标记数出拍数。提交后仅在开启时于反馈显示。重开未交题纵使丢弃草稿也不得提前显示",
+        "沿 C-458、C-437 原退回和留置，分开核误填与漏填、两处输入位置及操作说明。"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D7DEB8D6967BA",
+        "app/DA7223B813EAF",
+        "app/D5309B13D40D7",
+        "app/D1EAAD62B3658",
+        "app/DF4AFBB563F64",
+        "app/D852C5555F56C",
+        "app/D8CBE4C2697FF",
+        "app/T7DEC58E770D7/R13",
+        "app/T7DEC58E770D7/R14",
+        "app/T7DEC58E770D7/R15",
+        "app/T7DEC58E770D7/R16",
+        "app/T7DEC58E770D7/R17",
+        "app/T7DEC58E770D7/R18",
+        "app/T7DEC58E770D7/R19",
+        "app/T7DEC58E770D7/R29",
+        "app/T7DEC58E770D7/R30",
+        "app/T7DEC58E770D7/R31",
+        "app/T7DEC58E770D7/R32",
+        "app/T7DEC58E770D7/R33",
+        "app/T7DEC58E770D7/R52",
+        "app/T7DEC58E770D7/R71",
+        "app/T7DEC58E770D7/R72",
+        "app/T7DEC58E770D7/R73",
+        "app/T7DEC58E770D7/R74",
+        "app/T7DEC58E770D7/R75",
+        "app/T7DEC58E770D7/R76",
+        "app/DFEC2E9A46521",
+        "app/D185EEFF94733",
+        "app/DA167B1762013",
+        "app/D23E0591D0C67"
+      ],
+      "parent": "",
+      "aliases": [
+        "Q13",
+        "Q14",
+        "Q15",
+        "Q16",
+        "R13",
+        "R14",
+        "R15",
+        "R16",
+        "R17",
+        "R18",
+        "R19",
+        "R29",
+        "R30",
+        "R31",
+        "R32",
+        "R33",
+        "R52",
+        "R71",
+        "R72",
+        "R73",
+        "R74",
+        "R75",
+        "R76",
+        "U28",
+        "UI17",
+        "C-458",
+        "C-437"
+      ]
+    },
+    {
+      "id": "A03",
+      "kind": "goal",
+      "revision": 3,
+      "title": "按学习方式选题，逐能力核合格与收轮",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A03@2"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "U22–U27 已定，缺正式条件的能力逐项待核。本人版按权重分配广度候选，深度优先到期题。K0448 的停止标记混用达标、无题型和触顶，不能当新合格证据。缺两模式同档题序、历史题可调降频、超过 12 次后继续、自动切换旧题复习的同版记录。按下方分项验。",
+      "scope": "gap",
+      "acceptance": [
+        "同一候选集分别走广度、深度。混合久候、弱项、首见、到时回访、同操作及受限项，途中加卡并重开",
+        "久候保护后按模式选题。分母固定、新增单列、到时回访不被首见挤掉。逐能力核合格，取消十二轮停派",
+        "不单凭 passed、缺题或模拟秒数判定。保存逐题候选、题键与能力、优先原因、评分、到期和进度。分项反例见下文",
+        "广度先到时回访再首见，旧题不可用时仍依原算法调本轮新题。深度跟随最弱能力再回课程。久候可打断分组。另核 Q08 的 10 道已答题试验与 Q09 的主动分组上限 3 题",
+        "只有广度下历史题答对且严格高于该档才因该设置降频，「很简单」进一步降低。分开核到期、可答、入题和实际作答，比较配置变化前后的频率，不以一次未出现或固定折扣判定",
+        "第 12 次不能单独触发停派或写入合格。满足其余条件后仍可出现第 13 次，无需紧接。读法通过不抵拼写回访。区分不可调、未合格、待核与合格",
+        "新增 5 张单列且不混入。未完提示继续，合格齐全先提示完成，有到期旧题才自动转复习，退出不撤销收轮。核三种阶段各自证据，不能凭复习状态授予迁移",
+        "留实际题序、资格与评分、可答时点、冷启回读及反例。第 181 天中止的一轮单列，不能用其他长周期结果补齐。"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/DA1C75EFE81CA",
+        "app/DE817C2BEEFE2",
+        "app/D5309B13D40D7",
+        "app/D2B41C5B6F7E6",
+        "app/D1E01D7FC4605",
+        "app/D361CADF5A135",
+        "app/D7CC12E60ACBE",
+        "app/D4D0F61BAAEE5",
+        "app/T7DEC58E770D7/R20",
+        "app/T7DEC58E770D7/R21",
+        "app/T7DEC58E770D7/R22",
+        "app/T7DEC58E770D7/R23",
+        "app/T7DEC58E770D7/R24",
+        "app/T7DEC58E770D7/R25",
+        "app/T7DEC58E770D7/R26",
+        "app/T7DEC58E770D7/R27",
+        "app/T7DEC58E770D7/R65",
+        "app/T7DEC58E770D7/R79",
+        "app/DB229D7352B37",
+        "app/DFDA434057AF5",
+        "app/D4E8799DE2616",
+        "app/D11CBB67A40DF",
+        "app/D4B938FDAE844",
+        "app/D988B203966D5"
+      ],
+      "parent": "",
+      "aliases": [
+        "Q02",
+        "Q03",
+        "Q07",
+        "Q08",
+        "Q09",
+        "U07",
+        "U08",
+        "R20",
+        "R21",
+        "R22",
+        "R23",
+        "R24",
+        "R25",
+        "R26",
+        "R27",
+        "R65",
+        "R79",
+        "U22",
+        "U23",
+        "U24",
+        "U25",
+        "U26",
+        "U27",
+        "KM-42",
+        "RS01"
+      ]
+    },
+    {
+      "id": "A04",
+      "kind": "goal",
+      "revision": 3,
+      "title": "首页续主线，专项进度单独计算",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A04@2"
+      ],
+      "depends": [
+        "corelib/教09"
+      ],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分且有静态冲突。专项存在跨读。K3024 依赖主线回执改变专项候选。没有据此推定评分反写 未验完整隔离。缺单侧、混合档案双向更新对照。K4315–K4318 只到运行计划",
+      "scope": "gap",
+      "acceptance": [
+        "用同一目标、能力和版本建立仅专项、仅主线及混合三档。两边分别作答、撤回、改到期，再切主线顺序",
+        "首页各入口只考虑主线。两侧进度、熟练度、到期和候选互不借用。主线内同目标换序保留位置和有效能力",
+        "只有库内无写仍可能跨读。留两个方向的首页入口、下一题、分域记录和到期差异，另核同词不同能力",
+        "到期为零但未学完时直达原断点。新目标合格齐全后先提示，尚有到期旧题才自动进入独立复习，复习进度单列。"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/DBEFCD1C30FC8",
+        "app/D725D9B592CF4",
+        "app/D5309B13D40D7",
+        "app/DD9967132F19F",
+        "app/T7DEC58E770D7/R04",
+        "app/T7DEC58E770D7/R05",
+        "app/T7DEC58E770D7/R38",
+        "app/T7DEC58E770D7/R39",
+        "app/T7DEC58E770D7/R40",
+        "app/T7DEC58E770D7/R66",
+        "app/DB1B62C8356FA",
+        "app/D071E3A97C90B",
+        "app/DC95A4BB94D81"
+      ],
+      "parent": "",
+      "aliases": [
+        "U09",
+        "Q04",
+        "教09",
+        "R04",
+        "R05",
+        "R38",
+        "R39",
+        "R40",
+        "R66",
+        "U26",
+        "U27",
+        "SV01"
+      ]
+    },
+    {
+      "id": "A05",
+      "kind": "goal",
+      "revision": 3,
+      "title": "保存失败时保留题面和材料断点",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A05@2"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。中断有重试入口，普通返回可能已切页，与失败留题有差异。明确放弃路径未核 部分。设备见过继续入口，缺持久失败、确认放弃及进程重开。K2207 只触及计时器重挂",
+      "scope": "gap",
+      "acceptance": [
+        "从有键盘、无覆盖层、已提交未评、已评分四种状态离开。注入保存失败，分别重试、取消离开和确认放弃未存改动",
+        "先收起遮挡，失败留题，明确放弃只退到最近成功点。可丢单题草稿，正式结果不丢、不重复，不自动提交或播音",
+        "同进程换对象不能替代重开。留失败提示、动作顺序和重开前后事件，另核材料位置及疑问",
+        "未交题重开仍按原作答状态隐藏词长线索，已交题按反馈设置显示。"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D389A4EC04DDC",
+        "app/D96F818755761",
+        "app/D5309B13D40D7",
+        "app/D333682381EE8",
+        "app/D3A6522628B87",
+        "app/D639C236E2A64",
+        "app/T7DEC58E770D7/R02",
+        "app/T7DEC58E770D7/R03",
+        "app/T7DEC58E770D7/R30",
+        "app/T7DEC58E770D7/R34",
+        "app/T7DEC58E770D7/R35",
+        "app/T7DEC58E770D7/R36",
+        "app/T7DEC58E770D7/R40",
+        "app/T7DEC58E770D7/R57",
+        "app/T7DEC58E770D7/R78",
+        "app/T7DEC58E770D7/R80",
+        "app/DFEC2E9A46521",
+        "app/D185EEFF94733"
+      ],
+      "parent": "",
+      "aliases": [
+        "Q05",
+        "Q11",
+        "Q12",
+        "U10",
+        "U11",
+        "R02",
+        "R03",
+        "R30",
+        "R34",
+        "R35",
+        "R36",
+        "R40",
+        "R57",
+        "R78",
+        "R80",
+        "U28",
+        "UI17"
+      ]
+    },
+    {
+      "id": "A06",
+      "kind": "goal",
+      "revision": 2,
+      "title": "升级后保留历史，按能力核对语义变化",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A06@1"
+      ],
+      "depends": [
+        "corelib/教08"
+      ],
+      "state": "unknown",
+      "detail": "本人版 1.0.50 对照。未知。旧结构转换有依据，语义迁移和不明来源分账未核 未验。需 corelib 对照关系和应用逐能力回读，K4928 的格式检查不覆盖此项",
+      "scope": "unknown",
+      "acceptance": [
+        "混合已知主线、已知专项及不明来源记录，另备同义换序、实质换义、一拆多及未变对照项。升级并首次遇到受影响项",
+        "不明归主线并标来源未知，专项不继承不明项。旧历史保留，拆分项按需各查。一次独立检查不计正式评分，通过沿原到期，失败先补教，普通正式题才更新",
+        "若改动无关项、复制一份成绩给全部新义项或检查就重排，均不符。留新旧标识映射、检查次数、事件数和逐项到期快照"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D01D9811BDC54",
+        "app/D0ADC34A6E539",
+        "app/D5309B13D40D7",
+        "app/T7DEC58E770D7/R38",
+        "app/T7DEC58E770D7/R48",
+        "app/T7DEC58E770D7/R49",
+        "app/T7DEC58E770D7/R50",
+        "app/T7DEC58E770D7/R63"
+      ],
+      "parent": "",
+      "aliases": [
+        "U12",
+        "U13",
+        "U15",
+        "教08",
+        "R38",
+        "R48",
+        "R49",
+        "R50",
+        "R63"
+      ]
+    },
+    {
+      "id": "A07",
+      "kind": "goal",
+      "revision": 3,
+      "title": "教材缺少依赖时允许确认部分启用",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A07@2"
+      ],
+      "depends": [
+        "builder/B03",
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。管理入口有依赖缺失提示和继续选择，受影响清单与补齐后全程未核 未验。缺同一归档取消、部分启用、补依赖后的实际候选对照",
+      "scope": "gap",
+      "acceptance": [
+        "同包有独立可学课和缺依赖课，先取消，再确认部分启用，补齐复检。另测预检后换包或依赖变动",
+        "明列波及课程，确认后只放行可用部分，补齐后重新检查。过期确认不得套用另一份内容",
+        "仅安装成功不够。留包摘要、依赖清单、确认范围、实际候选和补齐后结果。损坏或身份不明不能按缺依赖放行",
+        "个人、调试或测试用途均不能豁免。违规项不得混入交付物。版次未填、非正、正数分别对照 builder 验收，签名和渠道结果另核"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D8AC51615D9FD",
+        "app/D775E7CB9279F",
+        "app/D5309B13D40D7",
+        "app/D852C5555F56C",
+        "app/T7DEC58E770D7/R41",
+        "app/T7DEC58E770D7/R42",
+        "app/T7DEC58E770D7/R43",
+        "app/T7DEC58E770D7/R44",
+        "app/T7DEC58E770D7/R45",
+        "app/T7DEC58E770D7/R46",
+        "app/T7DEC58E770D7/R47",
+        "app/T7DEC58E770D7/R53",
+        "app/T7DEC58E770D7/R68",
+        "app/T7DEC58E770D7/R74",
+        "app/D8E7B8E85CCA1",
+        "app/DC4EB3BB91E31",
+        "corelib/D47E617D112F7",
+        "builder/DF80DD017DF0D"
+      ],
+      "parent": "",
+      "aliases": [
+        "U14",
+        "Q15",
+        "R41",
+        "R42",
+        "R43",
+        "R44",
+        "R45",
+        "R46",
+        "R47",
+        "R53",
+        "R68",
+        "R74",
+        "教16",
+        "B03",
+        "EB03"
+      ]
+    },
+    {
+      "id": "A08",
+      "kind": "goal",
+      "revision": 2,
+      "title": "恢复失败后可回退并核对下一题",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A08@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。恢复有替换路径，完整设备故障恢复范围未核 未验端到端。K4360 的坏档只做预检，缺写入失败和提交后重开失败的独立记录",
+      "scope": "gap",
+      "acceptance": [
+        "源与目标使用可区分的受控记录，比较取消、预检拒绝、写入中失败、提交后重开失败和成功恢复",
+        "先有已校验的回退副本和替换范围，再确认。准确报告是否已提交，能找回可靠记录。成功时核对原记录与下一题",
+        "同库原值往返、只比设置或只看到异常都不够。留副本身份、前后课程与队列、断点、历史及再次打开结果"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/DFCA430B8EBED",
+        "app/D0FFA94CEABFF",
+        "app/D5309B13D40D7",
+        "app/D1523253B8A32",
+        "app/D3A6522628B87",
+        "app/T7DEC58E770D7/R37",
+        "app/T7DEC58E770D7/R51",
+        "app/T7DEC58E770D7/R54",
+        "app/T7DEC58E770D7/R62",
+        "app/T7DEC58E770D7/R67",
+        "app/T7DEC58E770D7/R69"
+      ],
+      "parent": "",
+      "aliases": [
+        "Q06",
+        "Q11",
+        "R37",
+        "R51",
+        "R54",
+        "R62",
+        "R67",
+        "R69"
+      ]
+    },
+    {
+      "id": "A09",
+      "kind": "version",
+      "revision": 3,
+      "title": "在指定主力真机贯通零基础到自主学习",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A09@2"
+      ],
+      "depends": [
+        "app/A01",
+        "app/A02",
+        "app/A03",
+        "app/A04",
+        "app/A05",
+        "app/A06",
+        "app/A07",
+        "app/A08",
+        "builder/B03",
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "本人版 1.0.50 对照。部分。本地发行与回读已具备。全程覆盖未知 部分。已有本地交付和八个画面，缺同版主力真机整条主线、云端同步与本人签收各自证明。长期成效另列",
+      "scope": "gap",
+      "acceptance": [
+        "指定主力真机使用同一可追溯组合，从受控零基础档案贯通主线，关联 A01–A08 适用结果。其他设备按变更补验",
+        "主线全部验过才可按此标准称正式版，此前只作测试版。真人学习收益独立跟踪。交付说明、版本验证、本人签收分别列证",
+        "分段拼图、首课截图、模拟年数、发布成功都不能替代全程。留组合摘要、设备、步骤、前后档案、失败结转及回读。未测机型不承诺",
+        "个人、调试或测试用途均不能豁免。违规项不得混入交付物。版次未填、非正、正数分别对照 builder 验收，签名和渠道结果另核"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D8DC91E38133C",
+        "app/DFC4A7BBFA818",
+        "app/D5309B13D40D7",
+        "app/DFDD065CF2E1D",
+        "app/DB67CCEF4EA4E",
+        "app/T7DEC58E770D7/R59",
+        "app/T7DEC58E770D7/R60",
+        "app/T7DEC58E770D7/R61",
+        "app/T7DEC58E770D7/R63",
+        "app/D8E7B8E85CCA1",
+        "app/DC4EB3BB91E31",
+        "corelib/D47E617D112F7",
+        "builder/DF80DD017DF0D"
+      ],
+      "parent": "",
+      "aliases": [
+        "U17",
+        "U18",
+        "U19",
+        "Q01",
+        "Q20",
+        "R59",
+        "R60",
+        "R61",
+        "R63",
+        "教16",
+        "B03",
+        "EB03"
+      ]
+    },
+    {
+      "id": "A10",
+      "kind": "goal",
+      "revision": 2,
+      "title": "本机与 Web 分别验证同等学习功能",
+      "owner": "程序岗",
+      "spec": "app/DA6134494444C",
+      "criteria": [
+        "A10@1"
+      ],
+      "depends": [],
+      "state": "deferred",
+      "detail": "本人版 1.0.50 对照。部分。共享服务有源码入口，无配套客户端交付证明 未验。缺逐功能两端入口与装包恢复记录，不作本机当前承诺 同一功能两端分别验，远期目标保留。现有服务端入口及共享类不证明配套客户端已交付。 近期先核本机。Web 远期逐项核，教学含义一致，未据此要求跨端同步。",
+      "scope": "deferred",
+      "acceptance": [
+        "远期按每项学习功能列本机和浏览器入口，在相应端分别做作答、中断、装包与恢复",
+        "两端结果满足同一行为要求，各自能完成。不推定共用实时会话",
+        "只有服务入口或共享类不够。保留客户端版本、服务组合、各端交互与事件记录。远期范围不追加为近期本机发布条件",
+        "分别实测两端作答、中断、装包、恢复",
+        "不推定实时同步，不列为近期本机发布条件",
+        "呈现、音频、输入和恢复分端取证",
+        "本机结果不替代浏览器行为"
+      ],
+      "refs": [
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/DF0493C64B7C2",
+        "app/D1C5449DF7AC0",
+        "app/D5309B13D40D7",
+        "app/T7DEC58E770D7/R58",
+        "app/DC8425BCAC68C",
+        "app/D0F9CCC6DEAA6",
+        "app/D9D2E244C8803",
+        "corelib/DA7BC91B2C73C",
+        "corelib/D1B1809C05217",
+        "corelib/D3728628B3BD3"
+      ],
+      "parent": "",
+      "aliases": [
+        "U16",
+        "KM-66",
+        "KM-67",
+        "R58",
+        "app/U16",
+        "库12-06",
+        "corelib/库12-06"
+      ]
+    },
+    {
+      "id": "U01",
+      "kind": "goal",
+      "revision": 1,
+      "title": "自主选材、查缺与再学习",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U01@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "本地阅读与首课已有分段证据。缺从受控起点补学到再次选材的完整任务。",
+      "scope": "gap",
+      "acceptance": [
+        "保留具体卡点、查缺过程、原处重试及次日自主选材",
+        "勾完课程、存书签或转长期复习均不足"
+      ],
+      "refs": [
+        "app/D24AB98EB573E",
+        "app/D5D408F3159A0",
+        "app/D798424F15566",
+        "app/D12056EA29534",
+        "app/T7DEC58E770D7/R12"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R12",
+        "KM-65",
+        "教10"
+      ]
+    },
+    {
+      "id": "U02",
+      "kind": "goal",
+      "revision": 1,
+      "title": "材料库与自带材料双入口",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U02@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "两条路径都需观察。自带材料已有本地阅读，候选供给默认关闭不代表整个入口不可用。",
+      "scope": "gap",
+      "acceptance": [
+        "各走一次选材、定位、尝试、补缺、重返和再选",
+        "不要求所有来源与任务穷举组合"
+      ],
+      "refs": [
+        "app/D1D9547D98205",
+        "app/DBD076F9CB7AE",
+        "app/D42C17476F948",
+        "app/D1DC35DBAC889",
+        "app/T7DEC58E770D7/R07",
+        "app/T7DEC58E770D7/R11",
+        "app/T7DEC58E770D7/R12"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R07",
+        "R11",
+        "R12",
+        "KM-64",
+        "KM-65"
+      ]
+    },
+    {
+      "id": "U03",
+      "kind": "goal",
+      "revision": 1,
+      "title": "分别验证独立阅读和听力迁移",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U03@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "换句回忆和原句重播不能证明迁移，表达按实际任务核。",
+      "scope": "unknown",
+      "acceptance": [
+        "独立读新文本、听新音频并分别留结果和提示记录",
+        "字幕、合成朗读和原声分清，接触不记独立成功"
+      ],
+      "refs": [
+        "app/D2AE420984C16",
+        "app/D77C90360E06F",
+        "app/D7E4FDC1FD940",
+        "app/T7DEC58E770D7/R10",
+        "app/T7DEC58E770D7/R12",
+        "app/T7DEC58E770D7/R17"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R10",
+        "R12",
+        "R17",
+        "K0091",
+        "K3657",
+        "K1950",
+        "KM-44"
+      ]
+    },
+    {
+      "id": "U04",
+      "kind": "goal",
+      "revision": 1,
+      "title": "先入门的能力先接触材料",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U04@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "分别构造先读懂与先听懂简单句的档案，核对应方向建议。",
+      "scope": "unknown",
+      "acceptance": [
+        "达到相应基础才开始常规推荐",
+        "另一方向可继续补基础，不能用一道题或一项自评替代"
+      ],
+      "refs": [
+        "app/DDA5D4515AF0C",
+        "app/D4FB0BF311A52",
+        "app/D173A1317F2FA",
+        "app/T7DEC58E770D7/R05",
+        "app/T7DEC58E770D7/R12",
+        "app/T7DEC58E770D7/R13"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R05",
+        "R12",
+        "R13",
+        "U06"
+      ]
+    },
+    {
+      "id": "U05",
+      "kind": "goal",
+      "revision": 1,
+      "title": "过难时拆解或改选都保留原处",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U05@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "普通书签只存位置。需核跨材料后原问题仍可找回。",
+      "scope": "unknown",
+      "acceptance": [
+        "学习者选择拆解或换材料",
+        "两路均保留片段、疑问和来源，可回原处重试"
+      ],
+      "refs": [
+        "app/D60053795285E",
+        "app/D79C05CCE94B6",
+        "app/DC51BB057BE11",
+        "app/T7DEC58E770D7/R08",
+        "app/T7DEC58E770D7/R12",
+        "app/T7DEC58E770D7/R36"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R08",
+        "R12",
+        "R36"
+      ]
+    },
+    {
+      "id": "U06",
+      "kind": "goal",
+      "revision": 1,
+      "title": "阶段建议允许随时越级和回退",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U06@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "U04 是推荐时机。读听各自的实际证据应改变建议，不能形成硬门槛。",
+      "scope": "unknown",
+      "acceptance": [
+        "两类不同起点均可试难、退回和再次选择",
+        "缺资源、未答和答错分开记录"
+      ],
+      "refs": [
+        "app/D4FB0BF311A52",
+        "app/D173A1317F2FA",
+        "app/DC51BB057BE11",
+        "app/T7DEC58E770D7/R12"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R12",
+        "U04"
+      ]
+    },
+    {
+      "id": "U07",
+      "kind": "goal",
+      "revision": 2,
+      "title": "历史规则 · 第十二次当天停派已取消",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U07@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "U25 取代原当天停派决定。旧版观察保留。K0448 用生产常量构造输入，巩固正确零次但有一次正式正确。passed 同时涵盖上限、合格和缺题型，不能证明跨次保留。",
+      "scope": "superseded",
+      "acceptance": [
+        "按 U24 核合格，按 U25 核第 12 次后仍可继续。旧停派与停止出题标志仅供追溯。"
+      ],
+      "refs": [
+        "app/D293F3E89425E",
+        "app/D8D337E8C8311",
+        "app/D1EE941A490D9",
+        "app/D2B41C5B6F7E6",
+        "app/T7DEC58E770D7/R23",
+        "app/D25DD24C83B00",
+        "app/D6EB8AAC02032"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "Q02",
+        "K0448",
+        "K3975",
+        "R23",
+        "U24",
+        "U25"
+      ]
+    },
+    {
+      "id": "U08",
+      "kind": "gap",
+      "revision": 3,
+      "title": "学习方式与合格标准已分项澄清",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U08@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "原暂缓问题分解为 U22–U27。广度先处理到时回访，深度先补最弱能力。逐能力沿用正式条件，缺明确依据仍待核。未指定统一数值。",
+      "scope": "recorded",
+      "acceptance": [
+        "区分小测结束、本轮合格、独立复习、长期复习与迁移。按 U22–U27 分别验收。",
+        "缺合格规则的能力不以旧阈值、停派布尔值或模拟结果代定。"
+      ],
+      "refs": [
+        "app/D88CD3C87D246",
+        "app/DBC924AC2A520",
+        "app/DC0F8C1221CC9",
+        "app/DEC487EF43176",
+        "app/D9D2E244C8803",
+        "app/D2B41C5B6F7E6",
+        "app/T7DEC58E770D7/R23",
+        "corelib/D1B7D2CDC79AE",
+        "corelib/D0CBF4DE27926",
+        "corelib/DF07FC8C3681E",
+        "corelib/DF1715802169E",
+        "app/DB229D7352B37",
+        "app/D4E8799DE2616",
+        "app/D11CBB67A40DF"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "Q02",
+        "R23",
+        "KM-52",
+        "U07",
+        "U08",
+        "库00-03",
+        "corelib/库00-03",
+        "U22",
+        "U23",
+        "U24",
+        "U25",
+        "U26",
+        "U27",
+        "KM-42"
+      ]
+    },
+    {
+      "id": "U09",
+      "kind": "goal",
+      "revision": 2,
+      "title": "首页只看主线，专项双向隔离",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U09@2"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "现版可见未完专项入口，片假名混合练习读取主线状态。读取影响候选，不能据此断言专项评分反写。",
+      "scope": "gap",
+      "acceptance": [
+        "仅主线、仅专项、混合三档，分别作答、暂停、撤回和改期",
+        "逐专项双查首答、熟练度、到期和候选，首页展开与继续仅指向主线",
+        "主线收轮后转入的旧题复习独立计数，不计为专项。"
+      ],
+      "refs": [
+        "app/DB9C8BC91865B",
+        "app/D871D490B09F6",
+        "app/D1686BA957E94",
+        "app/D7041710D7F42",
+        "app/D98CB7F547DD3",
+        "app/DD9967132F19F",
+        "app/DBB96C27091A4",
+        "app/D65DFC8E98718",
+        "app/T7DEC58E770D7/R04",
+        "app/T7DEC58E770D7/R39",
+        "app/DB1B62C8356FA",
+        "app/D071E3A97C90B"
+      ],
+      "parent": "app/A04",
+      "aliases": [
+        "Q04",
+        "Q10",
+        "Q17",
+        "KM-16",
+        "R04",
+        "R39",
+        "K3024",
+        "K3027",
+        "U26",
+        "SV01"
+      ]
+    },
+    {
+      "id": "U10",
+      "kind": "goal",
+      "revision": 1,
+      "title": "保存失败留题与明确放弃",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U10@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "普通返回有先切页的风险，正常退出可阻止关闭。缺反复失败后明确放弃的持久证据。",
+      "scope": "gap",
+      "acceptance": [
+        "退回先收键盘或弹层，无覆盖时保存成功再离开",
+        "失败可重试、取消离开，明确确认放弃只回最后成功点",
+        "分别核普通返回、正常退出、强杀重开"
+      ],
+      "refs": [
+        "app/D0604B8C7F529",
+        "app/DB917F22DF861",
+        "app/DD199B8A5EEB7",
+        "app/D3A6522628B87",
+        "app/T7DEC58E770D7/R28",
+        "app/T7DEC58E770D7/R34",
+        "app/T7DEC58E770D7/R35"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "Q11",
+        "R28",
+        "R34",
+        "R35"
+      ]
+    },
+    {
+      "id": "U11",
+      "kind": "goal",
+      "revision": 1,
+      "title": "单题粒度及可舍弃草稿的例外",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U11@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "小题粒度细、覆盖广、不过度复杂。Q05、Q12 的强制保存缩小到单题草稿之外，已存结果和材料疑问保护不变。",
+      "scope": "unknown",
+      "acceptance": [
+        "草稿失效可丢弃，题序、材料位置、疑问、已存成绩不串不丢",
+        "重开不自动提交或播音，反馈与评分分别核"
+      ],
+      "refs": [
+        "app/D0D9743CDA146",
+        "app/D71723666FEC1",
+        "app/D9718725F740D",
+        "app/D389A4EC04DDC",
+        "app/D333682381EE8",
+        "app/D639C236E2A64",
+        "app/T7DEC58E770D7/R30",
+        "app/T7DEC58E770D7/R34",
+        "app/T7DEC58E770D7/R36"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "Q05",
+        "Q12",
+        "R30",
+        "R34",
+        "R36",
+        "A02"
+      ]
+    },
+    {
+      "id": "U12",
+      "kind": "goal",
+      "revision": 1,
+      "title": "来源不明的旧成绩单独标记",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U12@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "旧会话拆行是格式兼容。现缺同一知识项三种来源同时存在的逐域回读。",
+      "scope": "unknown",
+      "acceptance": [
+        "可识别的主线和专项保留原域",
+        "仅未知部分归主线且标来源不明，专项不继承",
+        "重复升级不重复计分"
+      ],
+      "refs": [
+        "app/D14BF60FB46F3",
+        "app/D2552B33AB405",
+        "app/DB6A7ED7F2B08",
+        "app/T7DEC58E770D7/R48",
+        "app/T7DEC58E770D7/R49"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "R48",
+        "R49",
+        "K4921"
+      ]
+    },
+    {
+      "id": "U13",
+      "kind": "goal",
+      "revision": 1,
+      "title": "换义和拆分按受影响能力检查",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U13@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "保留历史，待核 corelib 提供的标识、变化与等价关系。不要按同名复制成绩。",
+      "scope": "unknown",
+      "acceptance": [
+        "同档有未变、换序、同号换义与一拆多",
+        "首次遇到时仅受影响的新能力各查一次，未变项保持"
+      ],
+      "refs": [
+        "app/D68FC069CF6ED",
+        "app/D60CA55F32C5E",
+        "app/D01D9811BDC54",
+        "app/DE1CB1F3EF0A0",
+        "app/T7DEC58E770D7/R38",
+        "app/T7DEC58E770D7/R50"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "教08",
+        "R38",
+        "R50",
+        "KM-61"
+      ]
+    },
+    {
+      "id": "U14",
+      "kind": "goal",
+      "revision": 2,
+      "title": "依赖不足时确认部分启用",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U14@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "有提示与继续分支，未证明从受影响清单到依赖补齐后完整可学。",
+      "scope": "gap",
+      "acceptance": [
+        "同包一课可用一课受阻，取消无写入，确认后仅可用课可学，逐课列影响",
+        "补齐复检后受阻课恢复，无重复事件",
+        "换包重验，损坏或身份不明不能放行",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。"
+      ],
+      "refs": [
+        "app/DCFA2F46FAAE9",
+        "app/D7294B7C2E7E3",
+        "app/D8AC51615D9FD",
+        "app/D852C5555F56C",
+        "app/T7DEC58E770D7/R41",
+        "app/T7DEC58E770D7/R42",
+        "app/T7DEC58E770D7/R47",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7"
+      ],
+      "parent": "app/A07",
+      "aliases": [
+        "Q15",
+        "R41",
+        "R42",
+        "R47",
+        "教16"
+      ]
+    },
+    {
+      "id": "U15",
+      "kind": "goal",
+      "revision": 1,
+      "title": "衔接检查本身不改期",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U15@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "独立检查、补教和普通正式题不能合并结算。尚无逐能力前后对照。",
+      "scope": "unknown",
+      "acceptance": [
+        "通过沿用旧到期，未过先补教",
+        "两路检查都不加正式评分，普通正式题才更新排程"
+      ],
+      "refs": [
+        "app/DC11A51208B9F",
+        "app/D329068D8DB78",
+        "app/D01D9811BDC54",
+        "app/T7DEC58E770D7/R50"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "U13",
+        "R50",
+        "教08"
+      ]
+    },
+    {
+      "id": "U17",
+      "kind": "version",
+      "revision": 1,
+      "title": "主力真机完整关键路径",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U17@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "已有新装记录和一条首课路径。缺指定主力设备同版主线全程与故障恢复。",
+      "scope": "unknown",
+      "acceptance": [
+        "固定组合摘要、设备和受控零档，保留动作、前后档案与失败点",
+        "其他机型按变更影响补验，未测不承诺"
+      ],
+      "refs": [
+        "app/D43932AD175C0",
+        "app/D37BF31B51DA2",
+        "app/D965D8AE1405A",
+        "app/T7DEC58E770D7/R01",
+        "app/T7DEC58E770D7/R59",
+        "app/T7DEC58E770D7/R61"
+      ],
+      "parent": "app/A09",
+      "aliases": [
+        "R01",
+        "R59",
+        "R61",
+        "KM-55",
+        "KM-59"
+      ]
+    },
+    {
+      "id": "U18",
+      "kind": "version",
+      "revision": 2,
+      "title": "正式版以整条主线验证为准",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U18@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "1.0.50 本人定向发布和本地回读属历史事实，不能补作新验标通过，亦不可抹去。 按受控档案从零至自主学习逐项取证。只有合成教学时主07 真实原声仍待验。保留历史称谓，不改已发版本。",
+      "scope": "gap",
+      "acceptance": [
+        "零基础至独立学习整条主线同版贯通前按测试版口径",
+        "逐项结转旧批失败和独有缺口，分别留交付、验证与本人签收证据",
+        "代表类别读听各一、两种选材入口、补学、换材均覆盖",
+        "指定主力真机完整关键路径，其他设备按影响补验",
+        "长期学习另查",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。"
+      ],
+      "refs": [
+        "app/DA401BA08B453",
+        "app/D6248FA32F76D",
+        "app/D8DC91E38133C",
+        "app/T7DEC58E770D7/R60",
+        "app/T7DEC58E770D7/R61",
+        "app/DFDD065CF2E1D",
+        "app/D495A8BBC36C1",
+        "corelib/D706BE985A327",
+        "corelib/D1B1C21882299",
+        "corelib/DB26B43A6BAC8",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7"
+      ],
+      "parent": "app/A09",
+      "aliases": [
+        "R60",
+        "R61",
+        "Q01",
+        "Q19",
+        "U17",
+        "U18",
+        "U19",
+        "库12-04",
+        "corelib/库12-04",
+        "教16"
+      ]
+    },
+    {
+      "id": "U19",
+      "kind": "research",
+      "revision": 1,
+      "title": "真人长期成效独立跟踪",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U19@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "端到端程序任务用受控档案验。长年模拟、同算法重放和首课回执均不能替代真人长期观察。",
+      "scope": "unknown",
+      "acceptance": [
+        "将真实跨日提取、泛化、个人负荷等观察与程序任务分账",
+        "保留实际材料、干预与结果边界，不用虚拟耗时代入真人结论"
+      ],
+      "refs": [
+        "app/DB417B28C8BA3",
+        "app/D479DF1D81B06",
+        "app/D2DC6203818DB",
+        "app/DEEB8FBDAFE3A",
+        "app/T7DEC58E770D7/R61"
+      ],
+      "parent": "app/A09",
+      "aliases": [
+        "R61",
+        "KM-68",
+        "KM-48",
+        "KM-49",
+        "KM-50",
+        "KM-51",
+        "KM-53",
+        "K3482",
+        "K3483"
+      ]
+    },
+    {
+      "id": "U20",
+      "kind": "version",
+      "revision": 1,
+      "title": "本人版唯一现状基准",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U20@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "仅 Android 1.0.50（1005002）本人定向组合。按该发布的三仓来源、签名包与核心归档定界，不能拼入其他开发树。",
+      "scope": "recorded",
+      "acceptance": [
+        "核 835 个模块路径、六对数据库和两件指纹各自范围",
+        "路径相同不代表逐字节相同，出厂组合不代表当前设备活动版本"
+      ],
+      "refs": [
+        "app/DF24C0BF17779",
+        "app/DE3ADE506E2B1",
+        "app/DD4769EAEED84",
+        "app/D86FBE71CBB2E",
+        "app/D9A23DE726B39",
+        "app/D0DCBDA829800",
+        "app/D4EF5F3860C09",
+        "app/D7120FEB78667",
+        "app/D85F102928D39",
+        "app/D53B21D48366B",
+        "app/T7DEC58E770D7/R53",
+        "app/T7DEC58E770D7/R59",
+        "app/T7DEC58E770D7/R60"
+      ],
+      "parent": "",
+      "aliases": [
+        "R53",
+        "R59",
+        "R60",
+        "A00001012"
+      ]
+    },
+    {
+      "id": "U21",
+      "kind": "asset",
+      "revision": 1,
+      "title": "单一手册及目标与现状分区",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U21@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "APP-D01 只取代整目录只能写现状的解释。00–07 仍只写本人版，目标、验标、差距按原号另查，历史交 Git。",
+      "scope": "recorded",
+      "acceptance": [
+        "同一事实仅一处定义",
+        "决策、实现、验证、签收及授权分别记录",
+        "仅范围变化时更新影响，保留旧证据边界与暂停"
+      ],
+      "refs": [
+        "app/DD1785D55493B",
+        "app/DDF1161C2CDB2",
+        "app/D5B2C286E2510",
+        "app/D8BF05A635E6F",
+        "app/D60C79E149769",
+        "app/D8B81FBE2544F",
+        "app/D99FE31BC22B2",
+        "app/D4D197AE6F158",
+        "app/D5D548C05DA68",
+        "app/D6F4742B7F66C",
+        "app/D94114E9FB61F",
+        "app/D495A8BBC36C1",
+        "app/T7DEC58E770D7/R81"
+      ],
+      "parent": "",
+      "aliases": [
+        "APP-D01",
+        "KM-63",
+        "Q18",
+        "Q19",
+        "R81"
+      ]
+    },
+    {
+      "id": "U22",
+      "kind": "goal",
+      "revision": 1,
+      "title": "广度优先交错回访与首见，熟悉旧题可调降频",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U22@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "本轮新知识按原调度完整学习。保留资格和久候保护，到时回访先于未见目标。旧题作缓冲，无可调旧题时回访本轮新题。本人版默认权重不能证明新顺序。",
+      "scope": "gap",
+      "acceptance": [
+        "历史题答对且自评严格高于「记不清」才因本设置降频。「很简单」进一步降低，降频可设置",
+        "答错、未选、等于或低于该档、本轮新题及深度模式分别作对照",
+        "比较实际选题频率、到期、可答与作答时点，不推定改期、专项毕业或固定比例"
+      ],
+      "refs": [
+        "app/DB229D7352B37",
+        "app/DFDA434057AF5",
+        "app/D4E8799DE2616",
+        "app/D11CBB67A40DF",
+        "app/D97710AD1D8CA",
+        "corelib/D32F2DDF95B4B"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "Q02",
+        "Q03",
+        "Q07",
+        "Q08",
+        "Q09",
+        "KM-42",
+        "KM-45",
+        "KM-52",
+        "BR02",
+        "BR08",
+        "RS02",
+        "ET05",
+        "R20"
+      ]
+    },
+    {
+      "id": "U23",
+      "kind": "goal",
+      "revision": 1,
+      "title": "深度优先在新旧题中先补最弱能力",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U23@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "满足调度资格和久候保护后，将可学的新旧题一起比较。先补最弱能力，再回课程进度。本人版到期题优先仅作历史对照。",
+      "scope": "gap",
+      "acceptance": [
+        "在同一候选集互换新旧弱项，核真实题序及返回课程的条件",
+        "不能固定先清空旧题或只比较新题，学习步骤与学习方式分开核"
+      ],
+      "refs": [
+        "app/D5C1E9631941B",
+        "app/DFDA434057AF5",
+        "app/D4E8799DE2616",
+        "app/D11CBB67A40DF",
+        "corelib/D32F2DDF95B4B"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "KM-42",
+        "KM-45",
+        "BR02",
+        "ET05",
+        "Q03",
+        "R20"
+      ]
+    },
+    {
+      "id": "U24",
+      "kind": "goal",
+      "revision": 1,
+      "title": "逐能力核对本轮合格条件",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U24@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "沿用各能力原有的正式合格条件。缺明确依据的能力逐项待核，不另设统一分数、次数或间隔。",
+      "scope": "gap",
+      "acceptance": [
+        "核每一词义和能力的正式规则与记录，同词读法通过不抵拼写回访",
+        "小测结束、无题、仅停派的 passed 或进入长期复习均不能单独计合格"
+      ],
+      "refs": [
+        "app/D25DD24C83B00",
+        "app/DDAE1F36BBB52",
+        "app/D6EB8AAC02032",
+        "app/D275FEBB3E536",
+        "corelib/D935B00D809C2",
+        "corelib/D2D92303DFC6D"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "U08",
+        "KM-42",
+        "BR03",
+        "R23",
+        "K0448",
+        "K3975"
+      ]
+    },
+    {
+      "id": "U25",
+      "kind": "goal",
+      "revision": 1,
+      "title": "取消同项当天巩固十二次后的自动停派",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U25@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "取代 U07 的十二次限制。未合格的本轮目标保留，仍按原间隔和资格调度，次数本身不能导致移出分母、停派或写入合格。",
+      "scope": "gap",
+      "acceptance": [
+        "第 11、12 次与之后的可调机会分别留证。其余条件满足时仍可出现第 13 次，不要求紧接",
+        "连续学习和冷启动对照，保留手动暂停、今天暂缓、题型开关和未到间隔"
+      ],
+      "refs": [
+        "app/D293F3E89425E",
+        "app/DD73664D3284E",
+        "app/DDAE1F36BBB52",
+        "app/D6EB8AAC02032",
+        "app/D275FEBB3E536",
+        "app/D97710AD1D8CA",
+        "corelib/D7BFFCF40C17E",
+        "corelib/D89C303B71972",
+        "corelib/D65828514D972",
+        "corelib/D0582200870BA",
+        "corelib/DD2054CA34017",
+        "corelib/DE817F7675FC8",
+        "corelib/D69EC2E6B0BEB",
+        "corelib/D83803AD750D3",
+        "corelib/DD07D77F23DBB",
+        "corelib/D6867DBBDF744",
+        "corelib/D3B4D32711768",
+        "corelib/D7A4AF188B49E",
+        "corelib/D7BB82DD46B9F",
+        "corelib/D88D95D52ED3D",
+        "corelib/D63D4B8D9D1C5",
+        "corelib/DD4C4BD2E4B01",
+        "corelib/D12C44D261039",
+        "corelib/D035FD53BCF00",
+        "corelib/DB29715B70091",
+        "corelib/D21A136E884C6",
+        "corelib/DE2E13851781B",
+        "corelib/D405687679FB3",
+        "corelib/DB0A9DC0DFB22",
+        "corelib/DBF1EFFED16C1",
+        "corelib/D66E3A32B8FC4",
+        "corelib/D3E839694558D",
+        "corelib/DC2C302D877CB",
+        "corelib/DC8251E88656B",
+        "corelib/D0E3A1541BBCA",
+        "corelib/D711A605BAD03",
+        "corelib/DFA5F0CBF10F6",
+        "corelib/D6B99029DCD62",
+        "corelib/DC6C877AC1C14",
+        "corelib/D9DACBBAFB469",
+        "corelib/DACFBBF46F3BA",
+        "corelib/DEA964E25DB31",
+        "corelib/D62B35911C596",
+        "corelib/DE618ACFE1B2F",
+        "corelib/DE80CD38D7F27",
+        "corelib/D2FF42A67C666",
+        "corelib/DFE8A947C9DBB",
+        "corelib/DF684C7C6BA81",
+        "corelib/DA56F7A943C44",
+        "corelib/D41BBDA676FC8",
+        "corelib/D2F4F9B262833",
+        "corelib/D847B68CF2312",
+        "corelib/D053419ABA4C4",
+        "corelib/D97811AB329BE",
+        "corelib/D2358F2C6D8C8",
+        "corelib/D0920EEDFFC91",
+        "corelib/D0905908D1850",
+        "corelib/DC025EC273B4B",
+        "corelib/D8AAD7FE5BC46",
+        "corelib/D6BF02486C3EC",
+        "corelib/D9049CEC74C79",
+        "corelib/D3A167B54A6C2",
+        "corelib/D8DAFD6B25FED",
+        "corelib/D87AB150DEA68",
+        "corelib/DC69F353DF4CC",
+        "corelib/DC08ED65A28EE",
+        "corelib/D893107DE71FF",
+        "corelib/D50B18C862E59",
+        "corelib/D3214AB52A177",
+        "corelib/D3E38969C3FFF",
+        "corelib/DB937DBDFB97F",
+        "corelib/DDFF2FF05AC51",
+        "corelib/D57E12CACFA7A",
+        "corelib/D6B19B5C9B630",
+        "corelib/D547D055D9A41",
+        "corelib/DE263C534D986",
+        "corelib/D0793DCB73521",
+        "corelib/DBAA99300AE23",
+        "corelib/DF310C157708E",
+        "corelib/DEE580C00D49E",
+        "corelib/D1EF6732273E3",
+        "corelib/DE70C68926E91",
+        "corelib/D971807F5B487",
+        "corelib/D170613E8C3B5",
+        "corelib/DC267EA78EEB4",
+        "corelib/D04771B0B516E",
+        "corelib/D9C49539728DF",
+        "corelib/D411789EC0E16",
+        "corelib/DA063D3A2998A",
+        "corelib/D4A19302F5E07",
+        "corelib/D2CF05480CBE1",
+        "corelib/DC53FCBBD7B5B",
+        "corelib/D540BF6A72C63",
+        "corelib/DE12D39B099C2",
+        "corelib/D1F33D59E992C",
+        "corelib/D66EEDEC19EF1",
+        "corelib/D64D01A4D7573",
+        "corelib/DD8264FF10493",
+        "corelib/DA79D7E458FEE",
+        "corelib/DAECB6F343B91",
+        "corelib/D687E80EC757A",
+        "corelib/D6FBBAF4BE5B2",
+        "corelib/D8C2F757F29F2",
+        "corelib/D3DE7B5AB5412",
+        "corelib/D00716F544CAC",
+        "corelib/DC20962ED6BD8",
+        "corelib/D25072E40D9C3",
+        "corelib/DD265A23CDDD4",
+        "corelib/DF4815A8B872C",
+        "corelib/D4F6C3C1EF588",
+        "corelib/D2A5906A60BDB",
+        "corelib/DA7038BA86E09",
+        "corelib/DBC3576DDA669",
+        "corelib/D6F0EFF8E63F8",
+        "corelib/DAABD7948022A",
+        "corelib/D6A6E2F0E7F51",
+        "corelib/DAF12B87A468E",
+        "corelib/DB5C9A9EBD666",
+        "corelib/D4E27BF41AB32",
+        "corelib/D40ACA33A1945",
+        "corelib/DADED8DE2F452",
+        "corelib/D37F4678C5710"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "U07",
+        "KM-42",
+        "BR01",
+        "BR07",
+        "ET06",
+        "R23",
+        "P-278",
+        "K0448"
+      ]
+    },
+    {
+      "id": "U26",
+      "kind": "goal",
+      "revision": 1,
+      "title": "新目标全部合格后收轮，有到期旧题自动转复习",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U26@1"
+      ],
+      "depends": [
+        "app/U24"
+      ],
+      "state": "gap",
+      "detail": "本轮分母固定，途中新增单列并归下一轮。全部新目标合格后提示完成，若仍有到期旧题则自动进入可随时离开的独立复习。",
+      "scope": "gap",
+      "acceptance": [
+        "没有到期旧题时保留完成提示，不自动引入下轮新卡",
+        "旧题不必清空才能收轮，退出复习不撤销收轮。复习单列进度，不改记为独立专项",
+        "新目标未完且到期为零时仍显示继续学习，核途中加 5 张、临时无题、冷启动与复习重开"
+      ],
+      "refs": [
+        "app/DB1B62C8356FA",
+        "app/DDAE1F36BBB52",
+        "app/D071E3A97C90B",
+        "app/DC95A4BB94D81",
+        "corelib/D2D92303DFC6D"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "KM-42",
+        "Q02",
+        "Q04",
+        "Q07",
+        "BR01",
+        "BR09",
+        "SV01",
+        "R27",
+        "ET06"
+      ]
+    },
+    {
+      "id": "U27",
+      "kind": "goal",
+      "revision": 1,
+      "title": "只展示有证据支持的学习阶段",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U27@1"
+      ],
+      "depends": [
+        "app/U24"
+      ],
+      "state": "gap",
+      "detail": "分列「本轮合格」「长期复习中」「已完成迁移」，不用笼统的「学会」。",
+      "scope": "gap",
+      "acceptance": [
+        "逐项核阶段对应的真实能力记录和迁移证据",
+        "自评、课程完成、转入复习或队列为空均不足以证明独立迁移"
+      ],
+      "refs": [
+        "app/D9B61924BE6E2",
+        "app/D21A2EE231DB2",
+        "app/D071E3A97C90B",
+        "app/DC95A4BB94D81",
+        "corelib/D1B7D2CDC79AE"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "U08",
+        "KM-42",
+        "BR03",
+        "BR09",
+        "SV01"
+      ]
+    },
+    {
+      "id": "U28",
+      "kind": "goal",
+      "revision": 1,
+      "title": "独立回忆词长的拼写题提交前隐藏逐拍音高图",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "U28@1"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "按首答提交划分作答和反馈。仅遮住假名仍可能由等宽标记泄露拍数。其他题沿原设置，保留必要听音。",
+      "scope": "gap",
+      "acceptance": [
+        "设置开关各核作答和未交重开，首答提交前无逐拍图或等宽占位提示",
+        "提交后反馈仅在设置开启时显示，无需等正式评分。核已交未评、反馈重开和不考词长的对照题"
+      ],
+      "refs": [
+        "app/DFEC2E9A46521",
+        "app/D3607F4A7A290",
+        "app/D185EEFF94733",
+        "app/D23E0591D0C67",
+        "app/DBD659E8D0050",
+        "corelib/DD4C09EB11768",
+        "corelib/DFA2E377EE9D6",
+        "corelib/D19E214EA3703"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "UI17",
+        "UI11",
+        "UI15",
+        "UI16",
+        "UI18",
+        "EA02",
+        "KM-43"
+      ]
+    },
+    {
+      "id": "APP-G01",
+      "kind": "gap",
+      "revision": 1,
+      "title": "自带原稿、书签与清除撤销",
+      "owner": "程序岗",
+      "spec": "app/DB27CFFECFC51",
+      "criteria": [
+        "APP-G01@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "已见最近一篇原稿的本地保存。静态检查不能证明每个出口均不发送正文，临时复听与摘录的持久范围不同。",
+      "scope": "unknown",
+      "acceptance": [
+        "4,000 个四字节字符恰为 16,000 字节，4,001 字拒绝",
+        "重复句按稿件和原偏移定位，改时间码不套旧位置",
+        "清除保摘录，仅当前页空输入时可撤销，新输入或离页后旧回调无效"
+      ],
+      "refs": [
+        "app/DBD076F9CB7AE",
+        "app/D4835B747CC5A",
+        "app/DF942CA4DF7E5",
+        "app/T7DEC58E770D7/R07",
+        "app/T7DEC58E770D7/R08",
+        "app/T7DEC58E770D7/R09",
+        "app/T7DEC58E770D7/R10"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R07",
+        "R08",
+        "R09",
+        "R10",
+        "KM-64"
+      ]
+    },
+    {
+      "id": "APP-G02",
+      "kind": "gap",
+      "revision": 1,
+      "title": "私包、课库及普通原稿分开",
+      "owner": "程序岗",
+      "spec": "app/DB27CFFECFC51",
+      "criteria": [
+        "APP-G02@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "缺私包换版、撤回资源和设备换档联验。选读短篇、自带稿、私用学习包及教材归档有不同入口。",
+      "scope": "unknown",
+      "acceptance": [
+        "私包不覆盖自带稿或自动加课",
+        "过期访问不能关闭新访问，未保存时保留当前内容",
+        "私包或资源不可用有提示，不把无法读取记为答错"
+      ],
+      "refs": [
+        "app/D4D160E85C53D",
+        "app/D42C17476F948",
+        "app/D41965ADDD6BE",
+        "app/D218F6EED756B",
+        "app/T7DEC58E770D7/R11",
+        "app/T7DEC58E770D7/R36"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R11",
+        "R36"
+      ]
+    },
+    {
+      "id": "APP-G03",
+      "kind": "gap",
+      "revision": 1,
+      "title": "选课预览与真正写入一致",
+      "owner": "程序岗",
+      "spec": "app/D120DB9946BC2",
+      "criteria": [
+        "APP-G03@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "排序和预览只证明一段。K3112 未执行实际加入，K5709、K5712 用空回调，无法排除只写一部分。",
+      "scope": "unknown",
+      "acceptance": [
+        "以菱形、循环和失效先修比对实际写入与题序，失败不能留半套",
+        "预览后外部变更需重选",
+        "双线推荐落到真实按钮，保留先修、可选与必需的区别"
+      ],
+      "refs": [
+        "app/D93BB787C2D62",
+        "app/D27B829545CC2",
+        "app/D2B7E42F293F1",
+        "app/D4D5C60CA6ECB",
+        "app/T7DEC58E770D7/R05",
+        "app/T7DEC58E770D7/R06"
+      ],
+      "parent": "app/A01",
+      "aliases": [
+        "R05",
+        "R06",
+        "K3112",
+        "K3113",
+        "K3126",
+        "K5709",
+        "K5712",
+        "K5677",
+        "K5687",
+        "K5690",
+        "K5739",
+        "K5742",
+        "KM-08",
+        "KM-09"
+      ]
+    },
+    {
+      "id": "APP-G04",
+      "kind": "gap",
+      "revision": 1,
+      "title": "熟悉自评到首次正式作答",
+      "owner": "程序岗",
+      "spec": "app/DF4055918EEB3",
+      "criteria": [
+        "APP-G04@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "旧引导名与实际跳过引导的桥接阶段不同。已推进教学的夹具不能证明初次使用流程。",
+      "scope": "unknown",
+      "acceptance": [
+        "自评不直接建正式成绩，首测区分成功、失败和其他方向",
+        "新档与旧引导阶段均到正确正式题，复习数不虚增",
+        "核讲解、例句、图示与真实题目匹配"
+      ],
+      "refs": [
+        "app/D577C76639191",
+        "app/DF030D9607E11",
+        "app/D7C059781D86E",
+        "app/D0438640DF363",
+        "app/D48EBF022EEED",
+        "app/T7DEC58E770D7/R13",
+        "app/T7DEC58E770D7/R14",
+        "app/T7DEC58E770D7/R15"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R13",
+        "R14",
+        "R15",
+        "K1891",
+        "K3973",
+        "K3974"
+      ]
+    },
+    {
+      "id": "APP-G05",
+      "kind": "gap",
+      "revision": 1,
+      "title": "自由作答与指定读法分别判分",
+      "owner": "程序岗",
+      "spec": "app/DB3CD6BF701C5",
+      "criteria": [
+        "APP-G05@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "同一题意的异读、同形异义和替代表达要核对教学侧已确认的等价范围。原题面缺条件不能追加惩罚。",
+      "scope": "unknown",
+      "acceptance": [
+        "同一目标给自由与限定两版题面，分别核已审等价、正确理解却未展示技能及真实错误",
+        "未展示的能力不涨熟练度",
+        "提示前后、播放、原错和换词各留证"
+      ],
+      "refs": [
+        "app/DDA27070AA033",
+        "app/DF0A8A99AC13E",
+        "app/D7DEB8D6967BA",
+        "app/DF4AFBB563F64",
+        "app/D8CBE4C2697FF",
+        "app/T7DEC58E770D7/R15",
+        "app/T7DEC58E770D7/R17",
+        "app/T7DEC58E770D7/R19",
+        "app/T7DEC58E770D7/R76"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "Q14",
+        "Q16",
+        "教13",
+        "教14",
+        "教15",
+        "R15",
+        "R17",
+        "R19",
+        "R76",
+        "KM-38",
+        "KM-39",
+        "KM-47"
+      ]
+    },
+    {
+      "id": "APP-G06",
+      "kind": "gap",
+      "revision": 1,
+      "title": "首答前拒评及重试只结算一次",
+      "owner": "程序岗",
+      "spec": "app/DB3CD6BF701C5",
+      "criteria": [
+        "APP-G06@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "K5159 的首答已存在，评分时间提前一秒。缺可答但未提交时直接要求评分的反例。",
+      "scope": "unknown",
+      "acceptance": [
+        "未提交拒评，事件、首答、熟练度和到期不变",
+        "提交后重复评分或竞态只结算一次",
+        "四档、保存继续、跳过和取消分支分别落盘，失败后回滚再试"
+      ],
+      "refs": [
+        "app/D929F9076D1E9",
+        "app/D12E12C62CBC4",
+        "app/DED9BB942DD0F",
+        "app/D9728A572B3AC",
+        "app/T7DEC58E770D7/R16",
+        "app/T7DEC58E770D7/R18",
+        "app/T7DEC58E770D7/R35",
+        "app/T7DEC58E770D7/R71"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R16",
+        "R18",
+        "R35",
+        "R71",
+        "K5159",
+        "K3743",
+        "K2063"
+      ]
+    },
+    {
+      "id": "APP-G07",
+      "kind": "gap",
+      "revision": 1,
+      "title": "正误反馈、无障碍和纠错迁移",
+      "owner": "程序岗",
+      "spec": "app/D8042EA98F712",
+      "criteria": [
+        "APP-G07@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "正确提示、重点纠错、触感与静音的实际设备组合未核全。反馈设置与学习效果分别记证。",
+      "scope": "unknown",
+      "acceptance": [
+        "按正误、读屏、静音、触感关闭和低刺激模式观察真实效果",
+        "错后保留原错，隔几题换同规则不同词，无固定间隔承诺",
+        "观察疲劳和误触另记"
+      ],
+      "refs": [
+        "app/D6C2C8A70BEFB",
+        "app/DDA362724FD51",
+        "app/D7DEB8D6967BA",
+        "app/D1EAAD62B3658",
+        "app/DF4AFBB563F64",
+        "app/T7DEC58E770D7/R16",
+        "app/T7DEC58E770D7/R17",
+        "app/T7DEC58E770D7/R18",
+        "app/T7DEC58E770D7/R30"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "Q13",
+        "Q14",
+        "KM-17",
+        "KM-18",
+        "KM-19",
+        "KM-20",
+        "KM-21",
+        "KM-24",
+        "KM-47",
+        "R16",
+        "R17",
+        "R18",
+        "R30"
+      ]
+    },
+    {
+      "id": "APP-G08",
+      "kind": "gap",
+      "revision": 1,
+      "title": "重播抢占、音频来源和读音对照",
+      "owner": "程序岗",
+      "spec": "app/D8042EA98F712",
+      "criteria": [
+        "APP-G08@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "预制语音、系统试播和原声分开。直接递增内部序号绕开了实际重播键。词和句的音高历史依据不同。",
+      "scope": "unknown",
+      "acceptance": [
+        "真实答前与答后重播均终止旧自动播放，离页不计已听",
+        "查缺速率回退、音频焦点、分段连播",
+        "无可比音高时降级，另要有阳性样本"
+      ],
+      "refs": [
+        "app/DB43E7684015B",
+        "app/D7FA3399779D4",
+        "app/D545416195BF7",
+        "app/D08BC974FA1C3",
+        "app/T7DEC58E770D7/R10",
+        "app/T7DEC58E770D7/R17",
+        "app/T7DEC58E770D7/R32",
+        "app/T7DEC58E770D7/R73",
+        "app/T7DEC58E770D7/R75",
+        "app/T7DEC58E770D7/R76"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R10",
+        "R17",
+        "R32",
+        "R73",
+        "R75",
+        "R76",
+        "K0177",
+        "K0188",
+        "KM-01",
+        "KM-03",
+        "KM-32",
+        "KM-57",
+        "KM-58"
+      ]
+    },
+    {
+      "id": "APP-G09",
+      "kind": "gap",
+      "revision": 1,
+      "title": "系统服务、手写与口语能力分层",
+      "owner": "程序岗",
+      "spec": "app/D8042EA98F712",
+      "criteria": [
+        "APP-G09@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本人 APK 未声明 INTERNET、RECORD_AUDIO，不能把在线 AI 或直接录音记为可用。手写下载和系统语音离线效果仍未实测。",
+      "scope": "unknown",
+      "acceptance": [
+        "逐项确认系统服务、已装资源与应用自身权限",
+        "模型失败不丢笔画不评分，旧检查不覆盖新状态",
+        "模拟录音、识词和音拍准确度分别取证"
+      ],
+      "refs": [
+        "app/D7EAFB01F9E66",
+        "app/D7FA3399779D4",
+        "app/D959D1B16CE3A",
+        "app/D7ECD4984D03F",
+        "app/D98AF7C4D7F01",
+        "app/DA120255165A0",
+        "app/D20C787D79668",
+        "app/T7DEC58E770D7/R31",
+        "app/T7DEC58E770D7/R33"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R31",
+        "R33",
+        "K5466",
+        "KM-77",
+        "KM-78",
+        "KM-79",
+        "KM-80",
+        "KM-81",
+        "KM-82",
+        "KM-83",
+        "KM-84"
+      ]
+    },
+    {
+      "id": "APP-G10",
+      "kind": "gap",
+      "revision": 2,
+      "title": "整句失配时不能从原词库补回",
+      "owner": "程序岗",
+      "spec": "app/DE438B5C7745E",
+      "criteria": [
+        "APP-G10@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "本人版离线复算发现 26 个句标识失配，涉及 47 个词条的 57 对关联，全部可回流默认前十。它们已包含在 649 对中。",
+      "scope": "gap",
+      "acceptance": [
+        "核完整载荷及标识失配时整句退出",
+        "分别查词条查询、原库补位和单句获取",
+        "保留候选证据，不推断手机显示量或课程出题量",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。"
+      ],
+      "refs": [
+        "app/D46DD7678917C",
+        "app/D827362665193",
+        "app/DB3C9558091D2",
+        "app/T7DEC58E770D7/R52",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7",
+        "app/D7B409ED94932"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R52",
+        "教11",
+        "KM-40",
+        "KM-41",
+        "教16",
+        "EA07"
+      ]
+    },
+    {
+      "id": "APP-G11",
+      "kind": "gap",
+      "revision": 2,
+      "title": "关联筛选、审校副库回退与译文",
+      "owner": "程序岗",
+      "spec": "app/DE438B5C7745E",
+      "criteria": [
+        "APP-G11@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "gap",
+      "detail": "本人版 11,655 对中五类应排除共 836 对。有副库仍候选 649 对，含未激活 243、未定 269、失配 57、未审 80。无副库模拟为 812 对，含已拒绝 146。",
+      "scope": "gap",
+      "acceptance": [
+        "同句不同义项分别核有效与无效关联，整句失配另按教11",
+        "查默认前十、扩限、补位及缺副库，不能误删有效关联",
+        "分开核审校译文与 17 句来源译文的其他展示入口",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。",
+        "80 句未审整句排除，699 对按关联排除。本人版回流数量单列，不能用来缩小排除范围。"
+      ],
+      "refs": [
+        "app/DE29A53307CAC",
+        "app/D827362665193",
+        "app/D21B2F729E153",
+        "app/D2864B8B6AD59",
+        "app/T7DEC58E770D7/R52",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7",
+        "corelib/D341F7E9D03F2",
+        "corelib/DF07A7A9BC9F2",
+        "corelib/DA944F0BAAFC7",
+        "corelib/D6E9D79B24DB4",
+        "corelib/DEC9F07D5CC24",
+        "corelib/DDA5A56394D6B"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R52",
+        "教12",
+        "K2287",
+        "APP-G10",
+        "教16",
+        "EA08"
+      ]
+    },
+    {
+      "id": "APP-G12",
+      "kind": "gap",
+      "revision": 2,
+      "title": "三路历史份额与新旧题实际分配",
+      "owner": "程序岗",
+      "spec": "app/D4BA2476E17B4",
+      "criteria": [
+        "APP-G12@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本版广度默认新课、课程复习、假名为 50、35、15。K0434 手填耗时得到的词课时间比例不能验实际分配。",
+      "scope": "unknown",
+      "acceptance": [
+        "1.0.50 历史对照 · 默认完成量 10、7、3 并列取新课，新课升 11 后取课程，课程升 8 后取假名",
+        "1.0.50 历史对照 · 排除无候选组，核未选方式与极端偏向回退",
+        "1.0.50 历史对照 · 实际完成量与耗时分别查",
+        "用同一候选集分别验 U22 的到时回访、熟悉旧题可调降频以及 U23 的新旧弱项选择。"
+      ],
+      "refs": [
+        "app/DBC924AC2A520",
+        "app/DC0F8C1221CC9",
+        "app/D08D91962E045",
+        "app/D8E24BD8B87CF",
+        "app/D95CE8EBDC3D0",
+        "app/T7DEC58E770D7/R20",
+        "app/D4E8799DE2616",
+        "app/D11CBB67A40DF"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "R20",
+        "K0414",
+        "K0415",
+        "K0434",
+        "K5636",
+        "KM-42",
+        "U22",
+        "U23"
+      ]
+    },
+    {
+      "id": "APP-G13",
+      "kind": "gap",
+      "revision": 2,
+      "title": "广度全错小测和先修放行",
+      "owner": "程序岗",
+      "spec": "app/D4BA2476E17B4",
+      "criteria": [
+        "APP-G13@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本版广度小测全错可结束，完成教学检查可能满足先修，二者都不等于独立答对。缺固定题集逐步对照。",
+      "scope": "unknown",
+      "acceptance": [
+        "1.0.50 历史对照 · 固定两题，反复错第一题未结，两题均错才满足该广度分支，与深度并读",
+        "1.0.50 历史对照 · 只教未查、首次错已评、未评分与撤回成功分开",
+        "1.0.50 历史对照 · 不额外写正确标记或正式成绩",
+        "按 U24 核能力。小测结束和先修放行均不能替代本轮合格。"
+      ],
+      "refs": [
+        "app/D108C79F109F3",
+        "app/DB041B530ED81",
+        "app/D4F224E631C26",
+        "app/T7DEC58E770D7/R21",
+        "app/T7DEC58E770D7/R22",
+        "app/D6EB8AAC02032"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "R21",
+        "R22",
+        "U24"
+      ]
+    },
+    {
+      "id": "APP-G14",
+      "kind": "research",
+      "revision": 2,
+      "title": "久候、弱项与同操作试验",
+      "owner": "程序岗",
+      "spec": "app/D17BC7F7948AD",
+      "criteria": [
+        "APP-G14@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "先按资格筛选，久候优先，再看弱项和同操作。等过 10 道已答题提权仅是试验，模拟毫秒不等于实测切换成本。",
+      "scope": "unknown",
+      "acceptance": [
+        "记录可调度起点、作答序和等待，不累计离开时间",
+        "同操作主动分组最多 3 题，高优先可打断",
+        "比较外层开局、封轮、过滤器及保护位后最终题号",
+        "保留久候保护，按模式核选题顺序。仅一种操作可选时与主动分组三题上限分列。"
+      ],
+      "refs": [
+        "app/D606C3FAA5C95",
+        "app/DAD5BBA9B8650",
+        "app/D4FBCFDE1D808",
+        "app/D1E01D7FC4605",
+        "app/D7CC12E60ACBE",
+        "app/D4D0F61BAAEE5",
+        "app/T7DEC58E770D7/R20",
+        "app/D4E8799DE2616",
+        "app/D51E13BFA71C0"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "Q03",
+        "Q08",
+        "Q09",
+        "R20",
+        "K2451",
+        "K2454",
+        "KM-42",
+        "KM-45",
+        "KM-46",
+        "KM-54",
+        "U22",
+        "U23"
+      ]
+    },
+    {
+      "id": "APP-G15",
+      "kind": "gap",
+      "revision": 2,
+      "title": "冻结本轮分母，新增卡另列",
+      "owner": "程序岗",
+      "spec": "app/D74B8DBFF54FC",
+      "criteria": [
+        "APP-G15@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "显示完成量、队列可答数及新增张数口径不同。进程内续题与重启回读需分证。",
+      "scope": "unknown",
+      "acceptance": [
+        "途中新增单列数量，下轮加入，主动开启下一轮另验。旧题仍到期时按 U26 自动转复习。",
+        "穿插重开、引导、待评和撤回替换时核身份顺序与分母",
+        "重复标识不能吞并第二份位置"
+      ],
+      "refs": [
+        "app/D0FE033139D53",
+        "app/D87D6B23D0C22",
+        "app/D48FD03A0CE88",
+        "app/D51E0D7E3431E",
+        "app/D9F2B2901A529",
+        "app/D361CADF5A135",
+        "app/T7DEC58E770D7/R27",
+        "app/T7DEC58E770D7/R40",
+        "app/D071E3A97C90B"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "Q07",
+        "R27",
+        "R40",
+        "K4310",
+        "K4312",
+        "K4313",
+        "K4356",
+        "K4361",
+        "K4976",
+        "K4977",
+        "U26"
+      ]
+    },
+    {
+      "id": "APP-G16",
+      "kind": "gap",
+      "revision": 2,
+      "title": "学习步骤、近期窗口和到期值",
+      "owner": "程序岗",
+      "spec": "app/D4BA2476E17B4",
+      "criteria": [
+        "APP-G16@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本版 py-fsrs 6.3.2。预设接线、相同算法重放不能独立校验数值，近期提前出题与写回到期分开。",
+      "scope": "unknown",
+      "acceptance": [
+        "三种预设分别核 60、600 秒，再加 1,800、7,200 秒，实点四档",
+        "课程近期窗口按连续 14 日及 1、3、6、10 日分段核，不推迟更早到期或改写原到期",
+        "假名、跨时区和本地日另做对照",
+        "可调降频、间隔和能力合格分别核，不能凭少出现认定改期或合格。"
+      ],
+      "refs": [
+        "app/DD44B264D363E",
+        "app/D5399E602ED06",
+        "app/D2D9E30419878",
+        "app/D385F7BB9D818",
+        "app/T7DEC58E770D7/R24",
+        "app/T7DEC58E770D7/R25",
+        "app/DE554ACDCEAFD"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "R24",
+        "R25",
+        "K5664",
+        "K5032",
+        "K5033",
+        "U22",
+        "U24"
+      ]
+    },
+    {
+      "id": "APP-G17",
+      "kind": "gap",
+      "revision": 1,
+      "title": "加练提前评分和连续失误边界",
+      "owner": "程序岗",
+      "spec": "app/D4BA2476E17B4",
+      "criteria": [
+        "APP-G17@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "K0446 的候选原已到可选时点。缺未到期普通项的 24 小时边界及连续错误的联合反例。",
+      "scope": "unknown",
+      "acceptance": [
+        "上次正式评分后 23:59:59 与 24:00:00 比较，短步、已到期分列",
+        "同场同状态错错、错对错、跨场错错、24 小时内再次连错，核正式评分、到期及有限提前次数"
+      ],
+      "refs": [
+        "app/D11443C7A9D96",
+        "app/D9B0E1CA3F1B3",
+        "app/D385F7BB9D818",
+        "app/T7DEC58E770D7/R26"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "R26",
+        "K0446"
+      ]
+    },
+    {
+      "id": "APP-G18",
+      "kind": "gap",
+      "revision": 2,
+      "title": "范围、暂停和今日暂缓交叉",
+      "owner": "程序岗",
+      "spec": "app/D120DB9946BC2",
+      "criteria": [
+        "APP-G18@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "限制范围不清掉外部到期。今日暂缓、手动暂停、暂不复习和课程移出影响不同。",
+      "scope": "unknown",
+      "acceptance": [
+        "同档跨本地午夜查各题型与字种，暂缓次日结束、暂停需手动恢复",
+        "取消过滤回到默认候选",
+        "旧偏好缺键及恢复后比较实际行为",
+        "取消十二次自动停派，手动暂停与今日暂缓的原规则保留。"
+      ],
+      "refs": [
+        "app/D8BDC627FF3E9",
+        "app/D1C025A5659AF",
+        "app/D43D8A0F661DE",
+        "app/T7DEC58E770D7/R65",
+        "app/T7DEC58E770D7/R79",
+        "app/D6EB8AAC02032"
+      ],
+      "parent": "app/A03",
+      "aliases": [
+        "R65",
+        "R79",
+        "K0479",
+        "U25"
+      ]
+    },
+    {
+      "id": "APP-G19",
+      "kind": "gap",
+      "revision": 2,
+      "title": "首页完成提示与未完断点冲突",
+      "owner": "程序岗",
+      "spec": "app/D8F3E20277E90",
+      "criteria": [
+        "APP-G19@2"
+      ],
+      "depends": [],
+      "state": "gap",
+      "detail": "同一设备记录出现完成标题并能回到未完题。K3840 观察刷新按钮，不足以核定真正的继续落点。",
+      "scope": "gap",
+      "acceptance": [
+        "一并比较标题、未完阶段、到期数、剩余数与点击后题号",
+        "失败重试核实际课程和题号，概览后变更范围或停用教材须重新判断",
+        "全部新目标合格前不提示结束。旧题独立复习可随时离开，重开不撤销收轮。"
+      ],
+      "refs": [
+        "app/DAE47FC7CEEBE",
+        "app/D6EC7359E91F8",
+        "app/D18C8CD7BC24F",
+        "app/DDE8EF2D22070",
+        "app/DEF8E1F1185A6",
+        "app/DD9967132F19F",
+        "app/T7DEC58E770D7/R02",
+        "app/T7DEC58E770D7/R03",
+        "app/T7DEC58E770D7/R04",
+        "app/T7DEC58E770D7/R57",
+        "app/D071E3A97C90B"
+      ],
+      "parent": "app/A04",
+      "aliases": [
+        "Q04",
+        "R02",
+        "R03",
+        "R04",
+        "R57",
+        "K3840",
+        "U26",
+        "U27"
+      ]
+    },
+    {
+      "id": "APP-G20",
+      "kind": "gap",
+      "revision": 1,
+      "title": "主线内换序、能力身份和只补缺项",
+      "owner": "程序岗",
+      "spec": "app/D74B8DBFF54FC",
+      "criteria": [
+        "APP-G20@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "同内容同能力跨主线路线与主线跨专项的取数规则不同。首页 924、教材 124 小节及 2,111 课程标识分母不同。",
+      "scope": "unknown",
+      "acceptance": [
+        "保留课程位置和有效能力，同域同义同能力衔接",
+        "同形异义、同词不同能力、不同字种不借分",
+        "核加入数、初学完成及本轮剩余"
+      ],
+      "refs": [
+        "app/D0FE033139D53",
+        "app/D131AEB8C14C0",
+        "app/DB05B7C5285C7",
+        "app/D739E7CD8631E",
+        "app/DBB96C27091A4",
+        "app/D65DFC8E98718",
+        "app/T7DEC58E770D7/R05",
+        "app/T7DEC58E770D7/R38"
+      ],
+      "parent": "app/A04",
+      "aliases": [
+        "Q10",
+        "Q17",
+        "教09",
+        "R05",
+        "R38",
+        "KM-73",
+        "KM-74",
+        "KM-85"
+      ]
+    },
+    {
+      "id": "APP-G21",
+      "kind": "gap",
+      "revision": 1,
+      "title": "删个人路线与移出课程的相反后果",
+      "owner": "程序岗",
+      "spec": "app/D120DB9946BC2",
+      "criteria": [
+        "APP-G21@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "K3259 验移出课程，不能证明删除个人路线保留成绩。缺共享课程两路线删一重开对照。",
+      "scope": "unknown",
+      "acceptance": [
+        "删除路线后另一条、课程进度、复习预约和到期仍在",
+        "移出课展示筛选外及下游影响、允许撤销待移出",
+        "确认失效或删除失败时全量记录不变"
+      ],
+      "refs": [
+        "app/DD0681CA8C871",
+        "app/D43D8A0F661DE",
+        "app/D414FB79F4BDF",
+        "app/T7DEC58E770D7/R66",
+        "app/T7DEC58E770D7/R67"
+      ],
+      "parent": "app/A04",
+      "aliases": [
+        "R66",
+        "R67",
+        "K3259",
+        "K3266"
+      ]
+    },
+    {
+      "id": "APP-G22",
+      "kind": "gap",
+      "revision": 2,
+      "title": "布局、键盘组合态和返回顺序",
+      "owner": "程序岗",
+      "spec": "app/D22078386167B",
+      "criteria": [
+        "APP-G22@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "四选一双列默认关闭，现版重开同题可改变列数。缺真实小屏、字号、输入法和跨进程保存偏好的组合观察。",
+      "scope": "unknown",
+      "acceptance": [
+        "普通布局一般下一题生效，可读性和无障碍调整立即生效",
+        "键盘或弹层优先关闭，无遮挡返回核进入页",
+        "组合输入不提前提交，重复旧按钮无效，核重复选项的位置",
+        "首答提交决定逐拍提示的显示时点，未交重开或更改布局不可提前泄露词长。"
+      ],
+      "refs": [
+        "app/DBC551B2EB0A4",
+        "app/D4D330DC63203",
+        "app/DB917F22DF861",
+        "app/DAAF9FA664D75",
+        "app/D3A6522628B87",
+        "app/D639C236E2A64",
+        "app/T7DEC58E770D7/R28",
+        "app/T7DEC58E770D7/R29",
+        "app/T7DEC58E770D7/R30",
+        "app/D185EEFF94733"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "Q11",
+        "Q12",
+        "U11",
+        "KM-02",
+        "KM-05",
+        "KM-06",
+        "KM-22",
+        "KM-23",
+        "KM-56",
+        "R28",
+        "R29",
+        "R30",
+        "U28"
+      ]
+    },
+    {
+      "id": "APP-G23",
+      "kind": "gap",
+      "revision": 2,
+      "title": "重开已提交待评、已评和未交题",
+      "owner": "程序岗",
+      "spec": "app/D731A59E65DE9",
+      "criteria": [
+        "APP-G23@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "进程内临时计划、存储题序及界面恢复分别观察。草稿计时器重挂不证明回调已执行。",
+      "scope": "unknown",
+      "acceptance": [
+        "真正重开读取已存题号、顺序、首答、提示与材料位置",
+        "已交未评继续反馈，已评不重复，旧回调不能覆盖新题",
+        "计时器推进后仅一次，再过空窗口无重复",
+        "首答提交决定逐拍提示的显示时点，未交重开或更改布局不可提前泄露词长。"
+      ],
+      "refs": [
+        "app/DBDBA141BE790",
+        "app/D263995DC65C0",
+        "app/D51E0D7E3431E",
+        "app/D082B6D4C3534",
+        "app/D3A54C382362C",
+        "app/D333682381EE8",
+        "app/T7DEC58E770D7/R34",
+        "app/T7DEC58E770D7/R35",
+        "app/T7DEC58E770D7/R40",
+        "app/T7DEC58E770D7/R80",
+        "app/D185EEFF94733"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "Q05",
+        "R34",
+        "R35",
+        "R40",
+        "R80",
+        "K2207",
+        "K4357",
+        "K4358",
+        "K4359",
+        "KM-43",
+        "U28"
+      ]
+    },
+    {
+      "id": "APP-G24",
+      "kind": "gap",
+      "revision": 1,
+      "title": "后台失败、忙锁与过期页面",
+      "owner": "程序岗",
+      "spec": "app/D264014FB894D",
+      "criteria": [
+        "APP-G24@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "练习线程、概览、外部请求不是同一组件。替身锁及代码结构检查不能证明所有异常点均已实测。",
+      "scope": "unknown",
+      "acceptance": [
+        "离页或修订变化时丢弃旧结果，核连接释放和同页失败提示",
+        "确认故障触达目标写入点并对照事务前后",
+        "锁解除重试不重复计分，区分写入成功与跳页失败"
+      ],
+      "refs": [
+        "app/DDC2867C2CDF6",
+        "app/DFA04D5D61B54",
+        "app/DB77C1859A319",
+        "app/DA1AEDDB4F868",
+        "app/DC8B517C48ACD",
+        "app/D7172A9247C82",
+        "app/D4E9A0C53549C",
+        "app/D3A54C382362C",
+        "app/T7DEC58E770D7/R35",
+        "app/T7DEC58E770D7/R55",
+        "app/T7DEC58E770D7/R56",
+        "app/T7DEC58E770D7/R80"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "R35",
+        "R55",
+        "R56",
+        "R80",
+        "K2228"
+      ]
+    },
+    {
+      "id": "APP-G25",
+      "kind": "research",
+      "revision": 1,
+      "title": "未列合并映射与旧义项兼容",
+      "owner": "程序岗",
+      "spec": "app/D53F434062586",
+      "criteria": [
+        "APP-G25@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "既有换序、拆分与来源不明规则未定义多份旧成绩合并成一个到期值的算法。文档例子不构成新增需求。",
+      "scope": "unknown",
+      "acceptance": [
+        "向教材侧对照新旧标识与等价范围，未证等价保留历史、不授予新能力",
+        "只有实际需要合并时再核算法、冲突和反例"
+      ],
+      "refs": [
+        "app/D309543AB7AB8",
+        "app/D739E7CD8631E",
+        "app/D60CA55F32C5E",
+        "app/T7DEC58E770D7/R48",
+        "app/T7DEC58E770D7/R49",
+        "app/T7DEC58E770D7/R50"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "R48",
+        "R49",
+        "R50",
+        "教08",
+        "教09"
+      ]
+    },
+    {
+      "id": "APP-G26",
+      "kind": "gap",
+      "revision": 1,
+      "title": "覆盖升级、异身份并存和换机",
+      "owner": "程序岗",
+      "spec": "app/D53F434062586",
+      "criteria": [
+        "APP-G26@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本人版实际安装 replace=false。尚无旧成绩在同身份覆盖、不同身份双应用及跨机接档后的完整设备回读。",
+      "scope": "unknown",
+      "acceptance": [
+        "核应用身份、签名连续性、构建号和目标机教材",
+        "比课程、题序、待评分题、下次到期与首次重开",
+        "完成一题再开，保留两边旧档，不从新装推断可降级"
+      ],
+      "refs": [
+        "app/DB48768873192",
+        "app/DC3BE75070D53",
+        "app/D671DA4897899",
+        "app/DF217277038AE",
+        "app/D969A2C714141",
+        "app/D89F57BA9567F",
+        "app/D392F0594FC94",
+        "app/DA13A42E8F0E0",
+        "app/T7DEC58E770D7/R63"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "R63",
+        "KM-61"
+      ]
+    },
+    {
+      "id": "APP-G27",
+      "kind": "gap",
+      "revision": 1,
+      "title": "旧结构转换与重复执行保护",
+      "owner": "程序岗",
+      "spec": "app/D53F434062586",
+      "criteria": [
+        "APP-G27@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "结构版本 1 的题序拆行不等于教学语义迁移。仅已知格式可转换，旧断点和类型应单独回读。",
+      "scope": "unknown",
+      "acceptance": [
+        "核原卷顺序、能力、题号、字段类型与重复执行不增记录",
+        "坏旧档、未知结构或副本失败拒绝且回滚",
+        "另存转换不改当前档"
+      ],
+      "refs": [
+        "app/D2552B33AB405",
+        "app/DE79A885C7FE6",
+        "app/D2BC0AE6F04B9",
+        "app/T7DEC58E770D7/R48",
+        "app/T7DEC58E770D7/R68"
+      ],
+      "parent": "app/A06",
+      "aliases": [
+        "R48",
+        "R68",
+        "K4920",
+        "K4925",
+        "K4928",
+        "K4929"
+      ]
+    },
+    {
+      "id": "APP-G28",
+      "kind": "gap",
+      "revision": 1,
+      "title": "安装、替代确认与登记后镜像失败",
+      "owner": "程序岗",
+      "spec": "app/D3110E4011E35",
+      "criteria": [
+        "APP-G28@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "既有检测覆盖部分目录和注册变动，缺本人包选择器、冲突包与实际重启后题目和进度对照。",
+      "scope": "unknown",
+      "acceptance": [
+        "坏包、过期确认或身份变动不得改变原库",
+        "普通、重复及明确接受替代各查实际生效内容",
+        "镜像失败不重复安装，重开复查注册、版本及实际候选"
+      ],
+      "refs": [
+        "app/D6186E1E9D23C",
+        "app/D9E5C4A4FF4AD",
+        "app/D7294B7C2E7E3",
+        "app/D3DBB49BC2C96",
+        "app/DAF226E6441E3",
+        "app/T7DEC58E770D7/R41",
+        "app/T7DEC58E770D7/R42",
+        "app/T7DEC58E770D7/R43",
+        "app/T7DEC58E770D7/R46",
+        "app/T7DEC58E770D7/R74"
+      ],
+      "parent": "app/A07",
+      "aliases": [
+        "R41",
+        "R42",
+        "R43",
+        "R46",
+        "R74",
+        "K1161",
+        "K1152"
+      ]
+    },
+    {
+      "id": "APP-G29",
+      "kind": "gap",
+      "revision": 2,
+      "title": "选版、回退与占用目录清理",
+      "owner": "程序岗",
+      "spec": "app/D3110E4011E35",
+      "criteria": [
+        "APP-G29@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "unknown",
+      "detail": "手选后重开、应用更新、删除活动版本各有不同选择规则，缺不可比、损坏和有效候选共存的设备结果。",
+      "scope": "unknown",
+      "acceptance": [
+        "重开尊重手选，更新排除受损候选并核提示",
+        "移除活动版本分别核剩余导入、内置核心和扩展退出",
+        "占用目录重启清理，不丢学习记录",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。"
+      ],
+      "refs": [
+        "app/D67EED95D7BC9",
+        "app/D3DBB49BC2C96",
+        "app/D9B9777F81FF3",
+        "app/T7DEC58E770D7/R44",
+        "app/T7DEC58E770D7/R45",
+        "app/T7DEC58E770D7/R74",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7"
+      ],
+      "parent": "app/A07",
+      "aliases": [
+        "R44",
+        "R45",
+        "R74",
+        "教16"
+      ]
+    },
+    {
+      "id": "APP-G30",
+      "kind": "asset",
+      "revision": 2,
+      "title": "资源配套、来源与读音未核范围",
+      "owner": "程序岗",
+      "spec": "app/D6F5FD64456CF",
+      "criteria": [
+        "APP-G30@2"
+      ],
+      "depends": [
+        "corelib/教16"
+      ],
+      "state": "unknown",
+      "detail": "六对 SQLite 摘要匹配仅限数据库。111 条映射与 64 个 WAV 口径不同，66 件合成读音未核是另一项限制。",
+      "scope": "unknown",
+      "acceptance": [
+        "区分运行目录、教材归档和活动版本，逐件绑定来源、许可和适用范围",
+        "实播核音频来源，不把归档有效或题目编译成功推为已使用",
+        "所有版本及回退资源先核公开条件与组合许可。缺证、冲突或条件不满足的条目不得随附。"
+      ],
+      "refs": [
+        "app/D60457A3BE36B",
+        "app/DEFAF13BC2B99",
+        "app/D65AB998E464A",
+        "app/DAF966630EE64",
+        "app/T7DEC58E770D7/R53",
+        "app/T7DEC58E770D7/R77",
+        "app/D8E7B8E85CCA1",
+        "corelib/D47E617D112F7"
+      ],
+      "parent": "app/A07",
+      "aliases": [
+        "R53",
+        "R77",
+        "KM-30",
+        "KM-31",
+        "教16"
+      ]
+    },
+    {
+      "id": "APP-G31",
+      "kind": "gap",
+      "revision": 1,
+      "title": "完整备份、范围导出与两种上限",
+      "owner": "程序岗",
+      "spec": "app/D53F434062586",
+      "criteria": [
+        "APP-G31@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "完整学习档与范围档同为 ZIP 也不能互换。64 MiB 文件限制与 1 GiB 暂存磁盘数据限制互相独立。",
+      "scope": "unknown",
+      "acceptance": [
+        "核两类限制的上下界、未知结构及范围档拒绝",
+        "确认应绑定同一已核文件，修改或替换后不得沿用",
+        "低空间要保留原记录，不把上限当所需空闲空间"
+      ],
+      "refs": [
+        "app/D93EC96363398",
+        "app/D3010C8F8988D",
+        "app/D3DBC2CDF3319",
+        "app/T7DEC58E770D7/R51",
+        "app/T7DEC58E770D7/R68"
+      ],
+      "parent": "app/A08",
+      "aliases": [
+        "R51",
+        "R68"
+      ]
+    },
+    {
+      "id": "APP-G32",
+      "kind": "gap",
+      "revision": 1,
+      "title": "恢复副本、失败阶段与重开核实",
+      "owner": "程序岗",
+      "spec": "app/DBECD51C026BC",
+      "criteria": [
+        "APP-G32@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "Q06 要求先保存并校验副本、展示替换范围再确认。现版手册描述确认后再写副本，尚需核顺序和可恢复性。",
+      "scope": "unknown",
+      "acceptance": [
+        "不同源与目标值分别测取消、拒绝、写入中失败、提交后重开失败和成功",
+        "核副本可回退、最近副本身份、替换后的课程及下一题",
+        "提交已成不得按回滚重试，预检不等于故障回退"
+      ],
+      "refs": [
+        "app/D50FF605CF8F1",
+        "app/D1836FFC71D8A",
+        "app/D5D2467DC89B1",
+        "app/DD4D664D58B6D",
+        "app/D38C12A4BE601",
+        "app/D082B6D4C3534",
+        "app/D1523253B8A32",
+        "app/T7DEC58E770D7/R37",
+        "app/T7DEC58E770D7/R62"
+      ],
+      "parent": "app/A08",
+      "aliases": [
+        "Q06",
+        "R37",
+        "R62",
+        "K0519",
+        "K4360",
+        "K2175",
+        "KM-61"
+      ]
+    },
+    {
+      "id": "APP-G33",
+      "kind": "gap",
+      "revision": 1,
+      "title": "异机恢复保留接收端教材注册",
+      "owner": "程序岗",
+      "spec": "app/D31885C1AE677",
+      "criteria": [
+        "APP-G33@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "K1101、K1194 只验格式。缺两机教材、启用状态及个人记录均不同的联合证据。",
+      "scope": "unknown",
+      "acceptance": [
+        "甲完整档入乙后核甲的进度、书签、摘录及最近原稿",
+        "保留乙的注册、目录与启用，缺库仅提示",
+        "外部文件和模型另管，两份进度不能默认为合并"
+      ],
+      "refs": [
+        "app/DD33746F3263E",
+        "app/D9EF7FEBC1EDE",
+        "app/DFB5E618C3669",
+        "app/DFC6EFD5398A3",
+        "app/D969A2C714141",
+        "app/DB2523AA65E5E",
+        "app/T7DEC58E770D7/R54",
+        "app/T7DEC58E770D7/R08"
+      ],
+      "parent": "app/A08",
+      "aliases": [
+        "R54",
+        "R08",
+        "K1101",
+        "K1194"
+      ]
+    },
+    {
+      "id": "APP-G34",
+      "kind": "gap",
+      "revision": 1,
+      "title": "清理历史与删除学习数据范围",
+      "owner": "程序岗",
+      "spec": "app/DBECD51C026BC",
+      "criteria": [
+        "APP-G34@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "清理明细和清空进度不可互代。已有分支检查，缺相邻午夜及多次操作前副本顺序的联合证据。",
+      "scope": "unknown",
+      "acceptance": [
+        "自选截止日不含当日，清历史保留进度和排程",
+        "核删除学习数据作用范围、保留的设置教材及副本",
+        "失败对比原表，确认最近副本对应哪次操作"
+      ],
+      "refs": [
+        "app/D3FF5C22F6783",
+        "app/DE1267F23DC67",
+        "app/T7DEC58E770D7/R69",
+        "app/T7DEC58E770D7/R62"
+      ],
+      "parent": "app/A08",
+      "aliases": [
+        "R69",
+        "R62"
+      ]
+    },
+    {
+      "id": "APP-G35",
+      "kind": "gap",
+      "revision": 1,
+      "title": "词库工具与罗马音转换不记分",
+      "owner": "程序岗",
+      "spec": "app/D8042EA98F712",
+      "criteria": [
+        "APP-G35@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "普通课程搜索与工具内完整词库各有入口。复制使用替身，尚缺真实课程和假名复习次数对照。",
+      "scope": "unknown",
+      "acceptance": [
+        "分别核课程筛选、汉字详情和例句库可达",
+        "原文或字种变化旧复制失效，转换和浏览前后正式评分及复习数不变"
+      ],
+      "refs": [
+        "app/D06DB231A0C53",
+        "app/D551741D7830B",
+        "app/D889DC3830D9E",
+        "app/D7D0A753CFC4F",
+        "app/T7DEC58E770D7/R64",
+        "app/T7DEC58E770D7/R72"
+      ],
+      "parent": "app/A02",
+      "aliases": [
+        "R64",
+        "R72"
+      ]
+    },
+    {
+      "id": "APP-G36",
+      "kind": "gap",
+      "revision": 1,
+      "title": "反馈导出、附件及归档分开回读",
+      "owner": "程序岗",
+      "spec": "app/D762548D1B1D2",
+      "criteria": [
+        "APP-G36@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "导出可能包含上下文或截图。既有检查不能证明自动脱敏或异常恢复后附件一致。",
+      "scope": "unknown",
+      "acceptance": [
+        "只用受控内容核导出预览、截图缺失和交付后归档",
+        "条目已改则不按旧件归档，归档失败不重复发送",
+        "异常重开核附件与记录一致"
+      ],
+      "refs": [
+        "app/DC99C31426D62",
+        "app/DECDF64B7C281",
+        "app/T7DEC58E770D7/R70",
+        "app/T7DEC58E770D7/R78"
+      ],
+      "parent": "app/A05",
+      "aliases": [
+        "R70",
+        "R78"
+      ]
+    },
+    {
+      "id": "APP-G38",
+      "kind": "version",
+      "revision": 1,
+      "title": "八个画面与六十四组探针对照",
+      "owner": "程序岗",
+      "spec": "app/D21EA01EB3D0D",
+      "criteria": [
+        "APP-G38@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "本人版新装后八个画面是一条首课路径。64 个合成探针属于独立测试包，既存回执比对一致，未重放。",
+      "scope": "recorded",
+      "acceptance": [
+        "须成对读取完成提示和实际继续落点",
+        "另测首次答错、返回、退出复评",
+        "探针按原索引区分分支，不推及个人档案迁移、所有设备或正式界面全程"
+      ],
+      "refs": [
+        "app/D6AD2D0B78013",
+        "app/D37BF31B51DA2",
+        "app/DB35EE35F3809",
+        "app/D8F5D5B1A9F48",
+        "app/T7DEC58E770D7/R01",
+        "app/T7DEC58E770D7/R28",
+        "app/T7DEC58E770D7/R59"
+      ],
+      "parent": "app/A09",
+      "aliases": [
+        "R01",
+        "R28",
+        "R59",
+        "KM-59"
+      ]
+    },
+    {
+      "id": "APP-G39",
+      "kind": "research",
+      "revision": 1,
+      "title": "浏览器重开与大包安装联验",
+      "owner": "程序岗",
+      "spec": "app/D983B54F67C65",
+      "criteria": [
+        "APP-G39@1"
+      ],
+      "depends": [],
+      "state": "deferred",
+      "detail": "浏览器分支需显式运行，服务端成功不证明浏览器恢复。大包安装及恢复在远期双端范围。",
+      "scope": "deferred",
+      "acceptance": [
+        "核诊断与反馈重开只推进一次、多空不提前判、替换失败后旧确认无效、重复块一次撤销一处",
+        "各端另核装包、恢复和实际可学"
+      ],
+      "refs": [
+        "app/D4CC72C0832A0",
+        "app/D0F9CCC6DEAA6",
+        "app/DF0493C64B7C2",
+        "app/T7DEC58E770D7/R58"
+      ],
+      "parent": "app/A10",
+      "aliases": [
+        "R58",
+        "K6053",
+        "K6054",
+        "K6055",
+        "K6060",
+        "KM-66",
+        "KM-67"
+      ]
+    },
+    {
+      "id": "APP-X01",
+      "kind": "goal",
+      "revision": 1,
+      "title": "仅跨专项共享的旧解释失效",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "APP-X01@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "Q10、Q17 与 KM-16 的跨域共享方向暂不沿用。同域、同目标能力及主线换序部分仍保留。 Q10、Q17 涉及专项跨主线共享的部分不沿用。已明确归属的旧记录仍留原范围。",
+      "scope": "superseded",
+      "acceptance": [
+        "按 U09 分域核首页与候选",
+        "旧测试中无写入及错题修复的保护继续保留，跨读只记当版特征",
+        "无法区分的旧共用记录只归主线并标来源不明",
+        "专项不继承",
+        "不能凭新版位置反推旧归属",
+        "无实际迁移"
+      ],
+      "refs": [
+        "app/DB9C8BC91865B",
+        "app/D58645093598B",
+        "app/D739E7CD8631E",
+        "app/DBC546D97F17F",
+        "app/DBB96C27091A4",
+        "app/D65DFC8E98718",
+        "app/T7DEC58E770D7/R39",
+        "corelib/D0A29BB7E21EC",
+        "corelib/DD5217000209B",
+        "corelib/D5E0AC266F935",
+        "corelib/DFB7B7A89D08F",
+        "corelib/D3C291B6A00A1"
+      ],
+      "parent": "app/U09",
+      "aliases": [
+        "Q10",
+        "Q17",
+        "KM-16",
+        "R39",
+        "K3024",
+        "U09",
+        "U12",
+        "库11-01",
+        "corelib/库11-01"
+      ]
+    },
+    {
+      "id": "APP-X02",
+      "kind": "goal",
+      "revision": 1,
+      "title": "逐字恢复单题草稿不再强制",
+      "owner": "程序岗",
+      "spec": "app/D1EDC14C124C9",
+      "criteria": [
+        "APP-X02@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "仅旧 Q05、Q12 的强制单题草稿范围被缩小，旧版本回归可保留。材料疑问、已存记录、无障碍例外继续生效。",
+      "scope": "superseded",
+      "acceptance": [
+        "保留原阶段、真实已存结果和读写边界",
+        "不把旧草稿可读当成任何中断后必须逐字还原"
+      ],
+      "refs": [
+        "app/D0D9743CDA146",
+        "app/D333682381EE8",
+        "app/D639C236E2A64",
+        "app/D48EBF022EEED",
+        "app/T7DEC58E770D7/R34"
+      ],
+      "parent": "app/U11",
+      "aliases": [
+        "Q05",
+        "Q12",
+        "R34",
+        "K6054"
+      ]
+    },
+    {
+      "id": "APP-T01",
+      "kind": "asset",
+      "revision": 1,
+      "title": "手册勘误只修正文档",
+      "owner": "程序岗",
+      "spec": "app/DF8E609414DDC",
+      "criteria": [
+        "APP-T01@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "历史 37 篇逐篇核对，差01–08、漏01–12、复01–05 处理表述、遗漏与重复范围。不能计成软件修复。",
+      "scope": "recorded",
+      "acceptance": [
+        "事实按原负责章节登记",
+        "仍未核的词例显示、专项评分影响、换义、换机、系统下载离线和长期成效各回相应验标"
+      ],
+      "refs": [
+        "app/D36DCD45A7407",
+        "app/D032288DA72DC",
+        "app/DEF0D1B5C5170",
+        "app/D69E1026AC6CF",
+        "app/DBB1B4F27EFD0",
+        "app/D7495080E5A74",
+        "app/DDC0909C3A14E",
+        "app/DF81B90831E55"
+      ],
+      "parent": "",
+      "aliases": [
+        "U20",
+        "U21",
+        "APP-D01"
+      ]
+    },
+    {
+      "id": "APP-T02",
+      "kind": "research",
+      "revision": 1,
+      "title": "静态用例逐条复核剩余范围",
+      "owner": "程序岗",
+      "spec": "app/D7B9435E5F6BA",
+      "criteria": [
+        "APP-T02@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "6,246 定义中 283 关联 R，另 5,963 有调用追踪，其中 520 份已有分项理由，余 5,443 待逐条核。后续分表优先于早期粗判。",
+      "scope": "unknown",
+      "acceptance": [
+        "按原 K 核实际分支、夹具、替身、结果及独立反例",
+        "核检查是否被绕过，标明环境跳过",
+        "不以静态展开、默认选择器命中或保留建议计算执行数与通过率"
+      ],
+      "refs": [
+        "app/DCB971E510DDC",
+        "app/DCC416D26394A",
+        "app/DAA9180C5EE80",
+        "app/DB1CFD4E91AF1",
+        "app/DABE3E0D56924",
+        "app/DCF05A46B40CD",
+        "app/T7DEC58E770D7/R81",
+        "app/T4AC5E5564BC0",
+        "app/T79A57513D8F6",
+        "app/T945A9A84AE1F",
+        "app/TCEBC241FDCC0",
+        "app/TC612313914C1"
+      ],
+      "parent": "",
+      "aliases": [
+        "R81"
+      ]
+    },
+    {
+      "id": "APP-T03",
+      "kind": "research",
+      "revision": 1,
+      "title": "改写薄弱测试并保留独立反例",
+      "owner": "程序岗",
+      "spec": "app/D07B018D3EBA4",
+      "criteria": [
+        "APP-T03@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "520 个已对照定义中保留 366、建议改写 120、合并准备 34，仅静态建议。未发现足以整条删除的证据。",
+      "scope": "unknown",
+      "acceptance": [
+        "改写过度依赖内部字段、相同算法期望或空集可过的判据",
+        "合并保留输入、分支、失败定位及有效负例",
+        "按相同前提能否检出同一错误判断冗余"
+      ],
+      "refs": [
+        "app/DEC8D21D017C3",
+        "app/DA33174310808",
+        "app/D86C700BF3A6E",
+        "app/DEE20338BA1BE",
+        "app/D921DE5E35275",
+        "app/D755E9FE64C7C",
+        "app/DA411F30BC7B8",
+        "app/DEEB8FBDAFE3A",
+        "app/D66A8FAC77CE4",
+        "app/D6A5B30741981",
+        "app/D0A69162D6C33",
+        "app/TE3FCDA97313A",
+        "app/T53E34055CC46",
+        "app/TF154BF68680C",
+        "app/TDCDF633F1673"
+      ],
+      "parent": "app/APP-T02",
+      "aliases": [
+        "K0419",
+        "K0436",
+        "K5670",
+        "K3112",
+        "K3481"
+      ]
+    },
+    {
+      "id": "APP-T04",
+      "kind": "research",
+      "revision": 1,
+      "title": "路线缓存与用户可见结果对照",
+      "owner": "程序岗",
+      "spec": "app/DFDEBACC50EE1",
+      "criteria": [
+        "APP-T04@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "缓存身份、模块边界和 SQL 形状检查有工程价值，不能证明页面显示的版本、候选或实际性能。",
+      "scope": "unknown",
+      "acceptance": [
+        "分别测坏数据、超限及替换失败后旧计划仍可读，不能因链接能力缺失跳过",
+        "读出版本、最新页面与多余读取次数分开核",
+        "保持逐线顺序及重复成员计数"
+      ],
+      "refs": [
+        "app/DAF226E6441E3",
+        "app/D2B7E42F293F1",
+        "app/D5B82B84E8C59",
+        "app/T7DEC58E770D7/R55",
+        "app/T7DEC58E770D7/R56",
+        "app/T7DEC58E770D7/R74"
+      ],
+      "parent": "app/APP-T02",
+      "aliases": [
+        "R55",
+        "R56",
+        "R74",
+        "K5097",
+        "K5098",
+        "K4326",
+        "K5677",
+        "KM-60"
+      ]
+    },
+    {
+      "id": "APP-T05",
+      "kind": "research",
+      "revision": 2,
+      "title": "短期模拟与长周期证据分层",
+      "owner": "程序岗",
+      "spec": "app/D1EECA416D826",
+      "criteria": [
+        "APP-T05@2"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "B4 的 51 个定义覆盖诊断工具、模拟贡献及部分真实存储。影子分组、离线策略和合成学习者不能推定已启用或有效。",
+      "scope": "unknown",
+      "acceptance": [
+        "将实际任务、计时与模拟等待分列",
+        "区分两个独立成功和同一事件重放",
+        "核试验分支、成本和真实设备观察的适用范围",
+        "第 181 天暂停与另两份 1,461 天结果分列，首次学习与旧题积压分列。"
+      ],
+      "refs": [
+        "app/D2E3CFAC2C647",
+        "app/DDCAF8CCB6E11",
+        "app/DEEB8FBDAFE3A",
+        "app/D988B203966D5"
+      ],
+      "parent": "app/APP-T02",
+      "aliases": [
+        "KM-46",
+        "KM-48",
+        "KM-49",
+        "KM-50",
+        "KM-51",
+        "KM-52",
+        "KM-53",
+        "KM-54",
+        "K5292",
+        "K5293",
+        "K5294",
+        "K5295",
+        "K5296",
+        "K5297",
+        "K5326",
+        "K5335",
+        "RS01"
+      ]
+    },
+    {
+      "id": "APP-T06",
+      "kind": "research",
+      "revision": 1,
+      "title": "JVM 解码与片段生命周期专项",
+      "owner": "程序岗",
+      "spec": "app/D983B54F67C65",
+      "criteria": [
+        "APP-T06@1"
+      ],
+      "depends": [],
+      "state": "unknown",
+      "detail": "两份 JVM 入口使用替身或合成采样，未确认执行。不能作为本人包能录音或能准确评分的证据。",
+      "scope": "unknown",
+      "acceptance": [
+        "分别核等待时取消、输入时取消、超时释放及迟到结果",
+        "核容量和只读封存、逐样本播放、部分写入拒绝、擦除旧视图和全静音拒绝"
+      ],
+      "refs": [
+        "app/DA120255165A0",
+        "app/D621B105DF729",
+        "app/T7DEC58E770D7/R33"
+      ],
+      "parent": "app/APP-T02",
+      "aliases": [
+        "R33",
+        "K5466"
+      ]
+    }
+  ],
+  "tables": {
+    "T7DEC58E770D7": {
+      "columns": [
+        "核对项",
+        "正文编号",
+        "核对行为",
+        "判断",
+        "关联用例含邻近反例",
+        "已有检查与证据",
+        "缺口或不应推出的结论"
+      ],
+      "examples": []
+    },
+    "T4AC5E5564BC0": {
+      "columns": [
+        "编号",
+        "建议",
+        "推测用意",
+        "判断理由",
+        "源码节点",
+        "定义行",
+        "检查摘录",
+        "调用线索",
+        "直接检查点",
+        "静态规模",
+        "参数维度",
+        "显式循环",
+        "同体组",
+        "默认选择器命中",
+        "标记与条件"
+      ],
+      "examples": []
+    },
+    "T79A57513D8F6": {
+      "columns": [
+        "组合编号",
+        "定义编号",
+        "沿用建议",
+        "参数位置与简记",
+        "源码节点"
+      ],
+      "examples": []
+    },
+    "T945A9A84AE1F": {
+      "columns": [
+        "测试文件",
+        "首编号",
+        "末编号",
+        "定义数",
+        "静态规模",
+        "判断分布",
+        "文件SHA256"
+      ],
+      "examples": []
+    },
+    "TCEBC241FDCC0": {
+      "columns": [
+        "编号",
+        "相关章节",
+        "行为核对项",
+        "语法观察",
+        "复核线索",
+        "解释边界",
+        "检查点计数",
+        "检查行",
+        "源码节点",
+        "定义行",
+        "下标键摘记",
+        "调用摘记",
+        "大写属性摘记"
+      ],
+      "examples": []
+    },
+    "TC612313914C1": {
+      "columns": [
+        "节点",
+        "文件",
+        "检查表达式",
+        "待定接收者或外部方法"
+      ],
+      "examples": []
+    },
+    "TE3FCDA97313A": {
+      "columns": [
+        "编号",
+        "分批",
+        "正文",
+        "夹具与输入",
+        "调用与观察顺序",
+        "取舍",
+        "真正验证的行为",
+        "证据边界与处理理由",
+        "测试节点",
+        "行段",
+        "参数维度",
+        "夹具解析",
+        "替换线索",
+        "本体断言与异常期望",
+        "含检查的辅助节点",
+        "追踪分表号"
+      ],
+      "examples": []
+    },
+    "T53E34055CC46": {
+      "columns": [
+        "编号",
+        "复核状态",
+        "测试节点",
+        "行段",
+        "参数维度",
+        "标记与条件",
+        "夹具及依赖",
+        "替换线索",
+        "本体可定位调用",
+        "辅助调用边",
+        "进入应用或工具",
+        "直接应用入口的下一层",
+        "本体待定接收者或外部方法",
+        "本体断言与异常期望",
+        "含检查的辅助节点",
+        "观察类别",
+        "宽异常行",
+        "提前返回线索"
+      ],
+      "examples": [
+        "K0001",
+        "K0002",
+        "K0003"
+      ]
+    },
+    "TF154BF68680C": {
+      "columns": [
+        "编号",
+        "复核状态",
+        "测试节点",
+        "行段",
+        "参数维度",
+        "标记与条件",
+        "夹具及依赖",
+        "替换线索",
+        "本体可定位调用",
+        "辅助调用边",
+        "进入应用或工具",
+        "直接应用入口的下一层",
+        "本体待定接收者或外部方法",
+        "本体断言与异常期望",
+        "含检查的辅助节点",
+        "观察类别",
+        "宽异常行",
+        "提前返回线索"
+      ],
+      "examples": [
+        "K2194",
+        "K2195",
+        "K2196"
+      ]
+    },
+    "TDCDF633F1673": {
+      "columns": [
+        "编号",
+        "复核状态",
+        "测试节点",
+        "行段",
+        "参数维度",
+        "标记与条件",
+        "夹具及依赖",
+        "替换线索",
+        "本体可定位调用",
+        "辅助调用边",
+        "进入应用或工具",
+        "直接应用入口的下一层",
+        "本体待定接收者或外部方法",
+        "本体断言与异常期望",
+        "含检查的辅助节点",
+        "观察类别",
+        "宽异常行",
+        "提前返回线索"
+      ],
+      "examples": [
+        "K4920",
+        "K4925",
+        "K4928"
+      ]
+    }
+  }
+}
