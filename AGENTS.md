@@ -11,10 +11,10 @@
 
 ## 命令
 
-在 `builder` 目录运行。`$py` 是构建区的解释器，缺少时按 `builder/BUILD.md` 第 2 步准备。
+在 `builder` 目录运行。`$py` 是共用的解释器，缺少时按 `builder/BUILD.md` 第 2 步准备。
 
 ```powershell
-$py = Join-Path $env:KM_BUILD_ROOT '.venv\Scripts\python.exe'
+$py = 'E:\KanaMemory-Build\.venv\Scripts\python.exe'
 & $py -B -X utf8 verify.py            # 交付前必跑，三仓一起查，约一分钟
 ```
 
@@ -30,6 +30,8 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 ## 工作流
 
 任务、认领和复核的规则只写在同级的 `builder/WORKFLOW.md`。没有任务单就先问用户，不要自己找活干。
+
+**新建任何文件前，先看其中的“文件放哪里”。** 任务用 `workspace.py new` 建工作区，结束用 `workspace.py finish` 清理，不在别处留文件。
 
 ## 代码地图
 
