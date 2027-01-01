@@ -25,3 +25,41 @@ jobs:
         run: |
           $PSVersionTable.PSVersion.ToString()
           & ..\app\environment\bootstrap_windows.ps1
+      - name: Bootstrap again with redirected output
+        working-directory: KanaMemory/builder
+        run: |
+          & ..\app\environment\bootstrap_windows.ps1 2>&1 | Out-File again.log
+          Get-Content again.log -Tail 3
+          Remove-Item again.log
+      - name: Verify
+        working-directory: KanaMemory/builder
+        run: |
+          $py = Resolve-Path ..\..\KanaMemory-Build\.venv\Scripts\python.exe
+          & $py -B -X utf8 ..\app\tools\build_environment.py --host; if ($LASTEXITCODE) { exit 1 }
+          & $py -I -B -X utf8 .\build.py check-repo; if ($LASTEXITCODE) { exit 1 }
+          & $py -B -X utf8 verify.py
+          if ($LASTEXITCODE) { Get-ChildItem ..\..\KanaMemory-Build\verify-*\*.log | ForEach-Object { "== $_"; Get-Content $_ -Tail 60 }; exit 1 }
+      - name: Workspace
+        if: always()
+        working-directory: KanaMemory/builder
+        run: |
+          $py = Resolve-Path ..\..\KanaMemory-Build\.venv\Scripts\python.exe
+          & $py -X utf8 workspace.py new prep-trial --edit app --by Claude --purpose "windows trial"; if ($LASTEXITCODE) { exit 1 }
+          & $py -X utf8 workspace.py list
+          $t = Resolve-Path ..\..\KanaMemory-Work\prep-trial
+          Set-Content $t\keep\a.txt x
+          & $py -X utf8 workspace.py finish prep-trial; if (-not $LASTEXITCODE) { throw "should refuse" }
+          Remove-Item $t\keep\a.txt
+          & $py -X utf8 workspace.py finish prep-trial; if ($LASTEXITCODE) { exit 1 }
+          $old = Get-ChildItem ..\..\KanaMemory-Work\_trash
+          Rename-Item $old.FullName "prep-trial--20200101-000000"
+          & $py -X utf8 workspace.py tidy; if (Test-Path ..\..\KanaMemory-Work\_trash\prep-trial*) { throw "trash not emptied" }
+          git -C ..\app fsck --connectivity-only; if ($LASTEXITCODE) { exit 1 }
+          git -C ..\app status --short; git status --short; git -C ..\corelib status --short
+      - name: Full
+        if: always()
+        working-directory: KanaMemory/builder
+        run: |
+          $py = Resolve-Path ..\..\KanaMemory-Build\.venv\Scripts\python.exe
+          & $py -B -X utf8 verify.py --full
+          if ($LASTEXITCODE) { Get-ChildItem ..\..\KanaMemory-Build\verify-*\core-build.log | ForEach-Object { Get-Content $_ -Tail 60 }; exit 1 }

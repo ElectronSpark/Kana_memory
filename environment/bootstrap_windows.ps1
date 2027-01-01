@@ -36,8 +36,10 @@ $toolPath = Resolve-KanaExternalRoot $ToolRoot
 if ($toolPath -match '[^\x00-\x7F]|\s') {
     throw 'Python ToolRoot must be a local ASCII path without spaces. The separate Android SDK build root must also be short.'
 }
+# Windows PowerShell 5.1 drops double quotes inside native arguments, so Python code passed with -c uses none.
 function Invoke-Checked {
     param([string]$Executable, [string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'   # 5.1 treats progress text on stderr as an error when output is redirected
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE : $Executable" }
 }
@@ -95,7 +97,7 @@ try {
         Invoke-Checked $uvPath @('venv','--python',$managedPython,'--cache-dir',$cachePath,$venvPath)
     }
     $targetPython = Join-Path $venvPath 'Scripts\python.exe'
-    $interpreterCheck = & $targetPython -B -X utf8 -c 'import sys,json; print(json.dumps({"version":list(sys.version_info[:3]),"base":sys.base_prefix}))'
+    $interpreterCheck = & $targetPython -B -X utf8 -c 'import sys,json; print(json.dumps(dict(version=list(sys.version_info[:3]),base=sys.base_prefix)))'
     if ($LASTEXITCODE -ne 0) { throw 'Existing .venv cannot start; preserve it and choose another project environment.' }
     $interpreterState = $interpreterCheck | ConvertFrom-Json
     if (($interpreterState.version -join '.') -ne '3.13.16') { throw 'Existing .venv is not Python 3.13.16; it was not changed.' }
@@ -105,7 +107,7 @@ try {
     $requirements = Join-Path $PSScriptRoot 'windows-py313.lock.txt'
     Invoke-Checked $uvPath @('pip','sync','--python',$targetPython,'--cache-dir',$cachePath,'--link-mode','copy',$requirements)
     Invoke-Checked $targetPython @('-B','-X','utf8',(Join-Path $projectRoot 'tools/build_environment.py'),'--host')
-    Invoke-Checked $targetPython @('-B','-X','utf8','-c','import sys,sqlite3,importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ["briefcase","toga","fsrs","jsonschema"]}); print(sqlite3.sqlite_version)')
+    Invoke-Checked $targetPython @('-B','-X','utf8','-c','import sys,sqlite3,importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ''briefcase toga fsrs jsonschema''.split()}); print(sqlite3.sqlite_version)')
     Write-Output "Preparation environment ready: $targetPython"
 } finally {
     Pop-Location
