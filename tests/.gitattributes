@@ -1,0 +1,18 @@
+# Preserve mixed line endings in these archived tests and fixtures exactly.
+/support/feedback_clipboard_ui_support.py -text
+/support/feedback_ui_support.py -text
+/support/session_snapshots.py -text
+/test_ai_connection.py -text
+/test_backup_background_candidate.py -text
+/test_feedback_clipboard_independent.py -text
+/test_feedback_clipboard_ui.py -text
+/test_feedback_direct_actions.py -text
+/test_feedback_export_responsiveness.py -text
+/test_feedback_ui.py -text
+/test_library_activity.py -text
+/test_multi_cloze_ui.py -text
+/test_practice_expansion281_presentation.py -text
+/test_retention_request_errors.py -text
+/test_selection_layout.py -text
+/test_text_layout.py -text
+/test_word_romaji_unit_state.py -text
