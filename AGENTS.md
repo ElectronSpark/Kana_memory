@@ -21,7 +21,7 @@ $py = Join-Path $env:KM_BUILD_ROOT '.venv\Scripts\python.exe'
 开发中可以只跑相关部分，在 `app` 目录运行：
 
 ```powershell
-& $py -B -X utf8 -m unittest discover -s tests -p test_kana_rating.py
+& $py -B -X utf8 -m pytest -q -p no:cacheprovider tests/test_kana_rating.py
 & $py -B -X utf8 tools/check_architecture.py
 ```
 
@@ -38,10 +38,10 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 | 要改什么 | 从哪里看起 |
 |---|---|
 | 启动与页面装配 | `app.py` 的 `KanaMemory` |
-| 首页、“继续学习”选哪一步 | `home/`、`continue_runtime.py` |
+| 首页、“继续学习”选哪一步 | `home/`，入口 `study_path_runtime.py`，由 `continue_runtime.py` 的 `decide` 决定 |
 | 排程规则（纯规则，无界面） | `arrangement/rules/`，取数在 `sources/`，编排在 `services/` |
 | 课程出题 | `learning_questions.py`、`learning_practice_policy.py` |
-| 课程判答 | `course_answer_runtime.py`、`answer_policy/` |
+| 课程判答 | `course_answer_runtime.py`、`course_line/answer.py`、`answer_policy/` |
 | 课程进度写入 | `learning_store.py`：`submit` 记录首答，`finalize` 结算评分 |
 | 假名进度与 FSRS | `domain.py` 的 `StudyStore`、`kana_practice/` |
 | 备份、恢复与旧档转换 | `progress_backup.py`、`record_*.py`、`legacy_*.py` |
@@ -61,14 +61,16 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 
 | 区 | 范围 | 做法 |
 |---|---|---|
-| 红 | 进度写入、备份恢复、旧档转换、排程、判答 | 先写能复现问题的失败测试，再改。改数据格式或已有进度的含义，先得到用户同意 |
+| 红 | 进度写入、备份恢复、旧档转换、排程、判答 | 任务单的“风险区”须写明红。先写能复现问题的失败测试，再改。改数据格式或已有进度的含义，还要单独得到用户同意 |
 | 黄 | `app.py`、`learning_ui.py`、教材导入、Android 与原生代码 | 先补覆盖受影响行为的测试 |
 | 绿 | 图示、图标、文案、纯展示模块 | 正常修改并跑验证 |
 
 ## 测试规则
 
 - 测试用临时目录和合成数据，不读真实学习记录。
-- 旧版有 448 个测试模块，保存在分支 `archive/main-20261230` 的 `tests/` 下。补测试前先去那里找，用 `git show origin/archive/main-20261230:<路径>` 查看。
+- 旧版有 448 个测试模块，保存在分支 `archive/main-20261230` 的 `tests/` 下。补测试前先去那里找：
+  1. 先取回分支：`git fetch origin archive/main-20261230:refs/remotes/origin/archive/main-20261230`
+  2. 再查看文件：`git show origin/archive/main-20261230:<路径>`
 - 不得为了通过而删除、跳过或放宽已有测试。认为测试本身错了，单独说明理由并等用户决定。
 - 修 bug 的提交要包含一个修复前会失败的测试。
 - 重构与行为改动分开提交。
