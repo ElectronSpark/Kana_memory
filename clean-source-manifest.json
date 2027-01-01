@@ -896,7 +896,7 @@
     "config/build_environment.json": "f719619895a741819ac121a4575868c5998a7dba9d6228d5014093b3561479e8",
     "demo/content.json": "6be687773bee98fc3a304b0f6af3eb08f83616b25b3cdd520592c28e907e1126",
     "environment/android-runtime.lock.txt": "7df17914d9d4240e0341ed8290da75357f2f0a46e32d9205978f724a0cec06ca",
-    "environment/bootstrap_windows.ps1": "fc8908e57c2f46a0356d9dcb81270fdbd928916348d9f704d4028af80f743b46",
+    "environment/bootstrap_windows.ps1": "8c453130563543953d42221dff97a33e1e54be1805b8ad4805f3f9f9a3e0d20f",
     "environment/build_personal_app.ps1": "3a8dec0c6334b0e10e0a10e735a0d60e4cf3ba543fa1f5353272aece0223168b",
     "environment/build_public_app.ps1": "5d6474e1f46c00f8cd0cf67ea41ae6a4e1b0e2acb582355d69cbd56977d7f6d9",
     "environment/inspect_apk.py": "49e6875a3b0a8ea35eb90ab0fd3baeb49c76537446f0a98cdff96702a5cf7022",
