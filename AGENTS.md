@@ -55,7 +55,7 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 - 顶层导入不得成环。已有约 500 个模块靠函数内导入互相依赖，这个数字只许减少。
 - `arrangement/rules/` 不得依赖界面。`domain.py`、`learning_store.py` 不得新增对界面或 `*_runtime` 的依赖。
 - 超过 1,500 行的文件都有行数上限。新逻辑放进对应子包，需要的数据用参数传入。
-- 检查失败时修代码，不要调高 `architecture_policy.json` 的上限。确需调整时先问用户。
+- 检查失败时修代码，不要调高 `architecture_policy.json` 的上限。确需调整时按 `builder/WORKFLOW.md` 的“合并”一节处理。
 
 ## 风险分区
 
@@ -71,7 +71,7 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 - 旧版有 448 个测试模块，保存在分支 `archive/main-20261230` 的 `tests/` 下。补测试前先去那里找：
   1. 先取回分支：`git fetch origin archive/main-20261230:refs/remotes/origin/archive/main-20261230`
   2. 再查看文件：`git show origin/archive/main-20261230:<路径>`
-- 不得为了通过而删除、跳过或放宽已有测试。认为测试本身错了，单独说明理由并等用户决定。
+- 不得为了通过而删除、跳过或放宽已有测试。认为测试本身错了，单独说明理由，由复核的一家判断。涉及产品行为取舍时才问用户。
 - 修 bug 的提交要包含一个修复前会失败的测试。
 - 重构与行为改动分开提交。
 
@@ -95,4 +95,4 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 ## 完成标准
 
 `verify.py` 显示 PASS；说明改了什么、哪些行为变了、哪些没有验证。测试通过不等于真机通过。
-可以推送自己的任务分支并开 PR。合并、签名、装机和发布都由用户决定。
+可以推送自己的任务分支并开 PR。合并按 `builder/WORKFLOW.md` 的条件进行，不需要用户审代码。签名、装机和发布由用户决定。
