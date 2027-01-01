@@ -1,0 +1,27 @@
+{
+  "top_level_cycle": 1,
+  "cycle_including_lazy_imports": 509,
+  "functions_over_100_lines": 181,
+  "files_over_1500_lines": {
+    "kanamemory.app": 3900,
+    "kanamemory.browse_bank.service": 1750,
+    "kanamemory.content_library_rules": 2050,
+    "kanamemory.content_library_service": 1600,
+    "kanamemory.content_pack": 2100,
+    "kanamemory.continue_runtime": 1750,
+    "kanamemory.domain": 4300,
+    "kanamemory.learning_practice_policy": 1800,
+    "kanamemory.learning_questions": 2950,
+    "kanamemory.learning_store": 4750,
+    "kanamemory.learning_ui": 3300,
+    "kanamemory.materials.ui.pages": 1800,
+    "kanamemory.platform_android": 2050,
+    "kanamemory.question_presentation": 1800,
+    "kanamemory.question_support": 1800,
+    "kanamemory.study_path": 2050
+  },
+  "rules_importing_ui": [],
+  "stores_importing_ui_or_runtime": [
+    "kanamemory.domain -> kanamemory.kana_dependency_runtime"
+  ]
+}

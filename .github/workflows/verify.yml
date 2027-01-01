@@ -1,0 +1,65 @@
+name: verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TOGA_BACKEND: toga_dummy
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Changed limits need the owner's label
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'limits-approved')
+        working-directory: app
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- tools/architecture_policy.json; then
+            echo "::error::tools/architecture_policy.json 有改动，需要用户加上 limits-approved 标签"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ElectronSpark/kana_memory_build
+          path: builder
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ElectronSpark/kana_memory_corelib
+          path: corelib
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - run: echo "KM_BUILD_ROOT=$RUNNER_TEMP/km-build" >> "$GITHUB_ENV"
+
+      - run: python -m pip install -r builder/config/verify-linux.txt
+
+      - run: python -B -X utf8 builder/verify.py --log-dir "$RUNNER_TEMP/km-verify"
+
+      - name: Show the end of each log
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP"/km-verify/*.log || true
