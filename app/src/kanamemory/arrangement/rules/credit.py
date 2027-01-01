@@ -70,3 +70,8 @@ def practice_answer(mark: PracticeMark, correct: bool, position: int, *,
     if streak >= CONFIRMING_MISSES and can_advance:
         return PracticeMark(0, True, position), PracticeEffect.ADVANCE
     return PracticeMark(min(streak, CONFIRMING_MISSES), True, position), PracticeEffect.RETRY
+
+
+def _gate_check():
+    from ... import learning_ui
+    return learning_ui
