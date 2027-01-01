@@ -27,12 +27,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Changed limits need the reviewer's label
+      - name: Changes to the checks need the reviewer's label
         if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'limits-approved')
         working-directory: app
         run: |
-          if ! git diff --quiet HEAD^1 HEAD -- tools/architecture_policy.json; then
-            echo "::error::tools/architecture_policy.json 有改动，需要复核的一家确认理由并加上 limits-approved 标签"
+          if ! git diff --quiet HEAD^1 HEAD -- tools/architecture_policy.json tools/check_architecture.py .github/workflows/verify.yml; then
+            echo "::error::检查本身有改动，需要复核者核对后加上 limits-approved 标签"
             exit 1
           fi
 
