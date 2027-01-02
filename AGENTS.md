@@ -6,16 +6,16 @@
 ## 开始前
 
 1. 以用户当前的指令和 `main` 的代码为准。仓内文档里的旧状态描述不代表现状。
-2. 先认领任务，再从 `main` 新建分支和独立工作树，一次只做一件事。本仓同一时间只允许一个 agent 写。开工前看 `git status`，不要覆盖别人未提交的改动。
+2. 先读 `builder/WORKFLOW.md` 的“当前阶段”，按它开工。任务在工作区里做，一次只做一件事。本仓同一时间只允许一个任务修改。开工前看 `git status`，不要覆盖别人未提交的改动。
 3. 先读本页的代码地图，再搜索代码。不要从头通读 `docs/`。
 
 ## 命令
 
-在 `builder` 目录运行。`$py` 是共用的解释器，缺少时按 `builder/BUILD.md` 第 2 步准备。
+在 `builder` 目录运行。`$py` 是共用的解释器，缺少，或上次准备没有成功时，按 `builder/BUILD.md` 第 2 步重跑，不用先删除。
 
 ```powershell
 $py = 'E:\KanaMemory-Build\.venv\Scripts\python.exe'
-& $py -B -X utf8 verify.py            # 交付前必跑，三仓一起查，约一分钟
+& $py -B -X utf8 verify.py            # 交付前必跑，三仓一起查，Windows 约 6 分钟，Linux 约 3 分钟
 ```
 
 开发中可以只跑相关部分，在 `app` 目录运行：
@@ -29,7 +29,7 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 
 ## 工作流
 
-任务、认领和复核的规则只写在同级的 `builder/WORKFLOW.md`。没有任务单就先问用户，不要自己找活干。
+任务、认领和复核的规则只写在同级的 `builder/WORKFLOW.md`。不要自己找活干，没有明确的任务就先问用户。
 
 **新建任何文件前，先看其中的“文件放哪里”。** 任务用 `workspace.py new` 建工作区，结束用 `workspace.py finish` 清理，不在别处留文件。
 
@@ -70,10 +70,10 @@ Linux（云端 agent）的环境准备和命令见 `builder/AGENTS.md`，参数�
 ## 测试规则
 
 - 测试用临时目录和合成数据，不读真实学习记录。
-- 旧版有 448 个测试模块，保存在分支 `archive/main-20261230` 的 `tests/` 下。补测试前先去那里找：
+- 旧版有 448 个测试文件，能直接通过的 213 个已经恢复。其余的在分支 `archive/main-20261230` 的 `tests/` 下，分类见 builder 的 Issue #3。补测试前先去那里找：
   1. 先取回分支：`git fetch origin archive/main-20261230:refs/remotes/origin/archive/main-20261230`
   2. 再查看文件：`git show origin/archive/main-20261230:<路径>`
-- 不得为了通过而删除、跳过或放宽已有测试。认为测试本身错了，单独说明理由，由复核的一家判断。涉及产品行为取舍时才问用户。
+- 不得为了通过而删除、跳过或放宽已有测试。认为测试本身错了，单独说明理由，由复核者判断。涉及产品行为取舍时才问用户。
 - 修 bug 的提交要包含一个修复前会失败的测试。
 - 重构与行为改动分开提交。
 
