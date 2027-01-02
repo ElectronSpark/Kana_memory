@@ -9,6 +9,8 @@ SPELLINGS = [
     ("tu", "つ", "ツ"), ("tsu", "つ", "ツ"), ("hu", "ふ", "フ"), ("fu", "ふ", "フ"),
     ("zi", "じ", "ジ"), ("ji", "じ", "ジ"), ("di", "ぢ", "ヂ"), ("du", "づ", "ヅ"),
     ("sya", "しゃ", "シャ"), ("sha", "しゃ", "シャ"), ("tya", "ちゃ", "チャ"), ("jya", "じゃ", "ジャ"),
+    ("zya", "じゃ", "ジャ"), ("zyu", "じゅ", "ジュ"), ("zyo", "じょ", "ジョ"),
+    ("zyama", "じゃま", "ジャマ"), ("kazzyo", "かっじょ", "カッジョ"),
     ("sushi", "すし", "スシ"), ("susi", "すし", "スシ"), ("assi", "あっし", "アッシ"),
 ]
 
@@ -28,3 +30,16 @@ def test_si_appears_while_typing_letter_by_letter():
         field.update(edited, len(edited), "hiragana")
         shown.append(field.text)
     assert shown == ["s", "し", "しs", "しし"]
+
+
+@pytest.mark.parametrize("script,shown", [
+    ("hiragana", ["z", "zy", "じゃ", "じゃz", "じゃzy", "じゃじゅ", "じゃじゅz", "じゃじゅzy", "じゃじゅじょ"]),
+    ("katakana", ["z", "zy", "ジャ", "ジャz", "ジャzy", "ジャジュ", "ジャジュz", "ジャジュzy", "ジャジュジョ"]),
+])
+def test_zy_spellings_appear_while_typing_letter_by_letter(script, shown):
+    field = InlineKana("", script)
+    for letter, expected in zip("zyazyuzyo", shown, strict=True):
+        edited = field.text + letter
+        field.update(edited, len(edited), script)
+        assert field.text == expected
+        assert not list(field.errors())

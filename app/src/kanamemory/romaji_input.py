@@ -44,7 +44,7 @@ for _stem, _head in (("f", "ふ"), ("v", "ゔ")):
 for _stem, _head in (("ky", "き"), ("gy", "ぎ"), ("ny", "に"), ("hy", "ひ"),
                      ("my", "み"), ("ry", "り"), ("by", "び"), ("py", "ぴ")):
     _COMMON[_stem + "e"] = _head + "ぇ"
-for _stem, _head in (("sy", "し"), ("cy", "ち"), ("jy", "じ")):
+for _stem, _head in (("sy", "し"), ("cy", "ち"), ("jy", "じ"), ("zy", "じ")):
     for _vowel, _small in zip("auo", "ゃゅょ"):
         _COMMON[_stem + _vowel] = _head + _small
 
